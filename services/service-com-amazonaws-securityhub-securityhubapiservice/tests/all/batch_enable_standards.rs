@@ -42,7 +42,11 @@ struct CatalogEntry {
 /// what `DescribeStandards` reports. Every entry is driven below, so a standard a
 /// caller can read out of the catalog is a standard it can enable — including the two
 /// the issue never cited and the one partition-wide `ruleset/` ARN.
-const CATALOG: [CatalogEntry; 13] = [
+///
+/// The cases below address single rows BY POSITION, so an entry published after this
+/// table was first written is appended rather than slotted into catalog order; the
+/// whole-catalog cases iterate the table and so cover every row wherever it sits.
+const CATALOG: [CatalogEntry; 15] = [
     CatalogEntry {
         slug: "ai-security-best-practices",
         version: "1.0.0",
@@ -118,6 +122,21 @@ const CATALOG: [CatalogEntry; 13] = [
     CatalogEntry {
         slug: "pci-dss",
         version: "4.0.1",
+        provider: "AWS",
+        partition_wide_ruleset: false,
+    },
+    // The GCP-provider benchmark — the only catalog entry of that provider, so enabling
+    // it is what proves a standard is enableable whatever cloud it evaluates — and the
+    // CRI Profile.
+    CatalogEntry {
+        slug: "cis-gcp-foundation-benchmark",
+        version: "4.0.0",
+        provider: "GCP",
+        partition_wide_ruleset: false,
+    },
+    CatalogEntry {
+        slug: "cri-profile",
+        version: "2.2.0",
         provider: "AWS",
         partition_wide_ruleset: false,
     },

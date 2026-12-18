@@ -613,7 +613,7 @@ pub struct StandardDefinition {
 ///
 /// Ordered by `Name`, which is the order `DescribeStandards` reports the catalog in,
 /// so a page boundary falls in the same place on every call.
-pub const STANDARDS_CATALOG: [StandardDefinition; 13] = [
+pub const STANDARDS_CATALOG: [StandardDefinition; 15] = [
     StandardDefinition {
         slug: "ai-security-best-practices",
         version: "1.0.0",
@@ -706,6 +706,35 @@ pub const STANDARDS_CATALOG: [StandardDefinition; 13] = [
         // family template.
         description: "The Center for Internet Security (CIS) Microsoft Azure Foundations Benchmark v4.0.0 is a set of security configuration best practices for Azure. This Security Hub standard automatically checks your compliance readiness against a subset of CIS requirements.",
         provider: "Azure",
+        enabled_by_default: false,
+        partition_wide_ruleset: false,
+    },
+    StandardDefinition {
+        slug: "cis-gcp-foundation-benchmark",
+        version: "4.0.0",
+        name: "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        // This benchmark's catalog text names the evaluated platform in full —
+        // "Google Cloud Platform", not the `GCP` of its `Provider` — and, like the
+        // CIS Azure entry and unlike the older CIS AWS entries, says "checks your
+        // compliance readiness" rather than "checks for your". The standard's own
+        // name spells the family singular ("Foundation Benchmark") where the AWS and
+        // Azure benchmarks say "Foundations Benchmark".
+        description: "The Center for Internet Security (CIS) Google Cloud Platform Foundation Benchmark v4.0.0 is a set of security configuration best practices for Google Cloud Platform. This Security Hub standard automatically checks your compliance readiness against a subset of CIS requirements.",
+        provider: "GCP",
+        enabled_by_default: false,
+        partition_wide_ruleset: false,
+    },
+    StandardDefinition {
+        slug: "cri-profile",
+        version: "2.2.0",
+        name: "CRI Profile v2.2.0",
+        // The shortest entry of the catalog: one noun phrase, with no closing period
+        // and none of the "set of automated security checks" or "compliance readiness"
+        // sentences the other entries carry, and it names the revision "v2.2" where
+        // this standard's own name and ARN carry "2.2.0". Copied as published rather
+        // than lengthened into a neighbour's form.
+        description: "Cyber Risk Institute (CRI) Profile v2.2 compliance standard for financial services",
+        provider: "AWS",
         enabled_by_default: false,
         partition_wide_ruleset: false,
     },
@@ -1214,6 +1243,38 @@ const AZURE_KEY_VAULT_1: StandardsControlDefinition = StandardsControlDefinition
     related_requirements: &[],
 };
 
+// The controls of the standards whose provider is GCP, which evaluate Google Cloud
+// resources. Their ids follow the `<Service>.<n>` form the Azure controls above use,
+// and the three of them are the representative subset this emulator carries for its
+// GCP-provider standard — enough that every published standard reports controls, not
+// a transcription of that benchmark's published control list. A caller that needs one
+// published control's exact wording reads the standard-agnostic security controls
+// below, which carry the controls reference's own text.
+
+const GCP_CLOUD_SQL_1: StandardsControlDefinition = StandardsControlDefinition {
+    control_id: "GCPCloudSQL.1",
+    title: "Google Cloud SQL instances should require SSL for incoming connections",
+    description: "This control checks whether a Google Cloud SQL instance requires incoming connections to use SSL. The control fails if the instance accepts unencrypted connections, in which case a client's credentials and query results travel in the clear.",
+    severity_rating: "HIGH",
+    related_requirements: &[],
+};
+
+const GCP_CLOUD_STORAGE_1: StandardsControlDefinition = StandardsControlDefinition {
+    control_id: "GCPCloudStorage.1",
+    title: "Google Cloud Storage buckets should not be publicly accessible",
+    description: "This control checks whether a Google Cloud Storage bucket grants access to allUsers or allAuthenticatedUsers. The control fails if either principal holds a role on the bucket, which lets a caller read its objects without credentials.",
+    severity_rating: "HIGH",
+    related_requirements: &[],
+};
+
+const GCP_COMPUTE_ENGINE_1: StandardsControlDefinition = StandardsControlDefinition {
+    control_id: "GCPComputeEngine.1",
+    title: "Google Compute Engine instances should not have public IP addresses",
+    description: "This control checks whether a Google Compute Engine instance has an external IP address attached to one of its network interfaces. The control fails if the instance carries an external address, which reaches it from the internet.",
+    severity_rating: "MEDIUM",
+    related_requirements: &[],
+};
+
 /// The controls of the AI Security Best Practices standard: the controls of the
 /// AI services whose resources it evaluates.
 const AI_SECURITY_BEST_PRACTICES_CONTROLS: [StandardsControlDefinition; 4] =
@@ -1247,6 +1308,16 @@ const AZURE_FSBP_CONTROLS: [StandardsControlDefinition; 4] =
 /// The controls of the CIS Microsoft Azure Foundations Benchmark v4.0.0 standard.
 const CIS_AZURE_FOUNDATIONS_4_0_0_CONTROLS: [StandardsControlDefinition; 3] =
     [AZURE_STORAGE_1, AZURE_SQL_1, AZURE_VM_1];
+
+/// The controls of the CIS Google Cloud Platform Foundation Benchmark v4.0.0
+/// standard, which evaluates Google Cloud resources and so carries the GCP controls.
+const CIS_GCP_FOUNDATION_4_0_0_CONTROLS: [StandardsControlDefinition; 3] =
+    [GCP_CLOUD_SQL_1, GCP_CLOUD_STORAGE_1, GCP_COMPUTE_ENGINE_1];
+
+/// The controls of the CRI Profile v2.2.0 standard: it is built on the security
+/// controls, so it addresses each one by the control's own id.
+const CRI_PROFILE_2_2_0_CONTROLS: [StandardsControlDefinition; 6] =
+    [CLOUDTRAIL_1, CLOUDTRAIL_2, CONFIG_1, IAM_4, KMS_4, S3_1];
 
 /// The controls of the CIS AWS Foundations Benchmark v1.4.0 standard: a revision
 /// built on the security controls, so it addresses each one by the control's own id
@@ -1424,7 +1495,7 @@ const PCI_DSS_3_2_1_CONTROLS: [StandardsControlDefinition; 5] = [
 /// consolidated control findings — CIS AWS Foundations Benchmark v1.2.0 and PCI DSS
 /// v3.2.1 — address a control by their own prefixed requirement id and publish their
 /// own requirement wording for it, so each of those has its own list.
-pub const STANDARDS_CONTROL_CATALOG: [StandardControlSet; 13] = [
+pub const STANDARDS_CONTROL_CATALOG: [StandardControlSet; 15] = [
     StandardControlSet {
         slug: "ai-security-best-practices",
         version: "1.0.0",
@@ -1469,6 +1540,16 @@ pub const STANDARDS_CONTROL_CATALOG: [StandardControlSet; 13] = [
         slug: "cis-azure-foundations-benchmark",
         version: "4.0.0",
         controls: &CIS_AZURE_FOUNDATIONS_4_0_0_CONTROLS,
+    },
+    StandardControlSet {
+        slug: "cis-gcp-foundation-benchmark",
+        version: "4.0.0",
+        controls: &CIS_GCP_FOUNDATION_4_0_0_CONTROLS,
+    },
+    StandardControlSet {
+        slug: "cri-profile",
+        version: "2.2.0",
+        controls: &CRI_PROFILE_2_2_0_CONTROLS,
     },
     StandardControlSet {
         slug: "nist-800-171",

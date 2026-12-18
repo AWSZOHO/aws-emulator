@@ -351,8 +351,7 @@ async fn only_the_documented_default_standards_are_enabled_by_default() {
 /// constrains nothing.
 ///
 /// The table is driven by `StandardsProvider`'s own value list, so every modelled
-/// provider — including the one no published standard uses — is exercised, together
-/// with the empty filter and the full list.
+/// provider is exercised, together with the empty filter and the full list.
 #[tokio::test]
 async fn providers_selects_the_standards_of_the_providers_it_names() {
     let region = "eu-central-1";
@@ -717,11 +716,11 @@ struct PublishedStandard {
     description_mentions: &'static str,
 }
 
-/// The published catalog, in `Name` order. Rows the reported issue never cited (the
+/// The published catalog, in `Name` order. Rows the reported issues never cited (the
 /// CIS AWS Foundations Benchmark v1.4.0 and v3.0.0 entries, the Azure benchmark) are
 /// in the table on purpose: the rule is about the catalog, not about the entries one
 /// recording happened to flag.
-const PUBLISHED_CATALOG: [PublishedStandard; 13] = [
+const PUBLISHED_CATALOG: [PublishedStandard; 15] = [
     PublishedStandard {
         name: "AI Security Best Practices v1.0.0",
         slug: "ai-security-best-practices",
@@ -795,6 +794,22 @@ const PUBLISHED_CATALOG: [PublishedStandard; 13] = [
         description_mentions: "Azure Foundations Benchmark v4.0.0",
     },
     PublishedStandard {
+        name: "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        slug: "cis-gcp-foundation-benchmark",
+        version: "4.0.0",
+        provider: "GCP",
+        legacy_ruleset_arn: false,
+        description_mentions: "Google Cloud Platform Foundation Benchmark v4.0.0",
+    },
+    PublishedStandard {
+        name: "CRI Profile v2.2.0",
+        slug: "cri-profile",
+        version: "2.2.0",
+        provider: "AWS",
+        legacy_ruleset_arn: false,
+        description_mentions: "Cyber Risk Institute (CRI) Profile v2.2",
+    },
+    PublishedStandard {
         name: "NIST Special Publication 800-171 Revision 2",
         slug: "nist-800-171",
         version: "2.0.0",
@@ -841,13 +856,13 @@ const ABBREVIATED_NAME_FORMS: [&str; 5] = ["NIST SP", "SP 800", " Rev.", " Rev "
 /// apostrophe, so typography is per entry and not a catalog-wide rule.
 ///
 /// Source: the recorded AWS `DescribeStandards` response for these standards, as
-/// quoted in the two catalog divergence reports this suite was extended for. The
+/// quoted in the catalog divergence reports this suite was extended for. The
 /// rows span every description style the catalog uses — the "set of automated
 /// security checks" family (AI, both Foundational Security Best Practices entries,
-/// resource tagging), the CIS benchmark family, the NIST publications and both PCI DSS
-/// revisions — and include entries no report cited (AI, resource tagging, PCI DSS
-/// v3.2.1) beside the ones that were.
-const VERBATIM_DESCRIPTIONS: [(&str, &str); 9] = [
+/// resource tagging), the CIS benchmark family, the NIST publications, both PCI DSS
+/// revisions and the one single-phrase entry (the CRI Profile) — and include entries
+/// no report cited (AI, resource tagging, PCI DSS v3.2.1) beside the ones that were.
+const VERBATIM_DESCRIPTIONS: [(&str, &str); 11] = [
     (
         "AI Security Best Practices v1.0.0",
         "The AI Security Best Practices standard is a set of automated security checks that detect when deployed AI resources do not align with security best practices. The standard is defined by AWS security experts. This curated set of controls helps improve your security posture for most popular AI services.",
@@ -867,6 +882,18 @@ const VERBATIM_DESCRIPTIONS: [(&str, &str); 9] = [
     (
         "CIS Azure Foundations Benchmark v4.0.0",
         "The Center for Internet Security (CIS) Microsoft Azure Foundations Benchmark v4.0.0 is a set of security configuration best practices for Azure. This Security Hub standard automatically checks your compliance readiness against a subset of CIS requirements.",
+    ),
+    // The two multi-cloud-era entries this suite was last extended for: a
+    // GCP-provider benchmark whose text names the platform in full, and the catalog's
+    // one single-phrase entry, which carries no closing period and names its revision
+    // "v2.2" where its own name and ARN carry "2.2.0".
+    (
+        "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        "The Center for Internet Security (CIS) Google Cloud Platform Foundation Benchmark v4.0.0 is a set of security configuration best practices for Google Cloud Platform. This Security Hub standard automatically checks your compliance readiness against a subset of CIS requirements.",
+    ),
+    (
+        "CRI Profile v2.2.0",
+        "Cyber Risk Institute (CRI) Profile v2.2 compliance standard for financial services",
     ),
     (
         "NIST Special Publication 800-171 Revision 2",
@@ -903,7 +930,21 @@ const VERBATIM_DESCRIPTIONS: [(&str, &str); 9] = [
 /// (each of these is a difference the recording shows). Stated as forbidden
 /// SUBSTRINGS rather than whole strings, so a fresh rewording of the same entry
 /// fails here too.
-const PARAPHRASE_FORMS: [(&str, &str); 7] = [
+const PARAPHRASE_FORMS: [(&str, &str); 10] = [
+    // The GCP benchmark's published text names the platform in full and uses the
+    // "checks your" form, so the provider abbreviation of its `Provider` member and
+    // the older CIS entries' "checks for your" are both emulator-only wordings.
+    (
+        "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        "(CIS) GCP",
+    ),
+    (
+        "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        "checks for your compliance readiness",
+    ),
+    // The CRI entry names its revision "v2.2"; the three-part version of its name and
+    // ARN there is what a description composed from the entry's own name looks like.
+    ("CRI Profile v2.2.0", "(CRI) Profile v2.2.0"),
     (
         "NIST Special Publication 800-171 Revision 2",
         "The National Institute of Standards and Technology (NIST)",
@@ -947,10 +988,11 @@ fn entry_named(body: &Value, name: &str) -> Option<Value> {
 ///
 /// The table spans the whole catalog — every standard family (AI, the two
 /// Foundational Security Best Practices standards, resource tagging, four CIS AWS
-/// benchmark versions, the CIS Azure benchmark, both NIST publications and both PCI
-/// DSS revisions), both providers, and the one standard still published under the
-/// partition-wide `ruleset/` ARN — so an entry renamed, dropped, invented or
-/// paraphrased fails here whether or not any recording flagged it.
+/// benchmark versions, the CIS Azure and CIS Google Cloud Platform benchmarks, both
+/// NIST publications, the CRI Profile and both PCI DSS revisions), all three
+/// providers, and the one standard still published under the partition-wide
+/// `ruleset/` ARN — so an entry renamed, dropped, invented or paraphrased fails here
+/// whether or not any recording flagged it.
 #[tokio::test]
 async fn the_catalog_reports_every_published_standard_under_its_full_name() {
     let region = "us-west-2";
@@ -1240,18 +1282,23 @@ async fn every_catalog_entry_satisfies_the_modelled_constraints() {
 ///
 /// Source: the recorded AWS `DescribeStandards` response, as quoted in the catalog
 /// divergence reports this suite was extended for. The rows are deliberately NOT a
-/// family template: the four CIS AWS benchmark revisions and the CIS Azure benchmark
-/// all name the subset plainly "CIS" even though each entry's opening clause carries
+/// family template: the four CIS AWS benchmark revisions and the CIS Azure and CIS
+/// Google Cloud Platform benchmarks all name the subset plainly "CIS" even though each
+/// entry's opening clause carries
 /// its own version, the NIST entries use the catalog's short publication form, and the
 /// two PCI DSS revisions disagree with each other — the older names it "PCI DSS", the
 /// newer qualifies it with the revision, "PCI DSS V4.0.1" (capital "V", beside the
 /// lowercase "v4.0.1" of that entry's opening clause).
-const REQUIREMENT_SUBSET_NAMES: [(&str, &str); 9] = [
+const REQUIREMENT_SUBSET_NAMES: [(&str, &str); 10] = [
     ("CIS AWS Foundations Benchmark v1.2.0", "CIS"),
     ("CIS AWS Foundations Benchmark v1.4.0", "CIS"),
     ("CIS AWS Foundations Benchmark v3.0.0", "CIS"),
     ("CIS AWS Foundations Benchmark v5.0.0", "CIS"),
     ("CIS Azure Foundations Benchmark v4.0.0", "CIS"),
+    (
+        "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        "CIS",
+    ),
     (
         "NIST Special Publication 800-171 Revision 2",
         "NIST 800-171 R2",
@@ -1269,11 +1316,14 @@ const REQUIREMENT_SUBSET_NAMES: [(&str, &str); 9] = [
 ///
 /// Source: the same recorded response; these are the entries whose verbatim text is
 /// asserted in `VERBATIM_DESCRIPTIONS`.
-const NO_REQUIREMENT_SUBSET: [&str; 4] = [
+const NO_REQUIREMENT_SUBSET: [&str; 5] = [
     "AI Security Best Practices v1.0.0",
     "AWS Foundational Security Best Practices v1.0.0",
     "AWS Resource Tagging Standard v1.0.0",
     "Azure Foundational Security Best Practices v1.0.0",
+    // The catalog's one single-phrase entry, which describes the standard without
+    // either of the two sentence forms the rest of the catalog uses.
+    "CRI Profile v2.2.0",
 ];
 
 /// RULE: a catalog entry's `Description` is the published text for THAT standard, so
@@ -1282,9 +1332,10 @@ const NO_REQUIREMENT_SUBSET: [&str; 4] = [
 /// into a sibling revision's sentence (nor by dropping one from it).
 ///
 /// The table spans every entry of the catalog that uses the requirement-subset
-/// sentence — three standard families, both providers, four revisions of one benchmark
-/// and both revisions of another, including entries no report cited — plus the four
-/// entries whose published text names no subset at all, which must not grow the phrase.
+/// sentence — three standard families, all three providers, four revisions of one
+/// benchmark and both revisions of another, including entries no report cited — plus
+/// the five entries whose published text names no subset at all, which must not grow
+/// the phrase.
 #[tokio::test]
 async fn each_entry_names_its_requirement_subset_as_published() {
     let region = "us-east-2";
@@ -1333,5 +1384,134 @@ async fn each_entry_names_its_requirement_subset_as_published() {
             "case {case:?}: this entry's published text names no requirement subset, \
              got {description:?}"
         );
+    }
+}
+
+/// One managed standard per `StandardsProvider` value, written out by hand rather than
+/// read from the seeded catalog: the provider whose resources it evaluates, its full
+/// published name, and the resource path of the ARN it is published under.
+///
+/// Source: the AWS Security Hub user guide's "Security Hub standards reference" (the
+/// `standards/<slug>/v/<version>` ARN and evaluated cloud provider of each entry).
+/// None of these three is one of the two standards `EnableSecurityHub` turns on by
+/// default ("you also automatically enable the following standards: Center for
+/// Internet Security (CIS) Amazon Web Services Foundations Benchmark v1.2.0 [and]
+/// Amazon Web Services Foundational Security Best Practices. Other standards are not
+/// automatically enabled", `smithy_query(query="doc",
+/// shape="EnableSecurityHubRequest")`).
+const PROVIDER_COVERAGE: [(&str, &str, &str); 3] = [
+    ("AWS", "CRI Profile v2.2.0", "standards/cri-profile/v/2.2.0"),
+    (
+        "Azure",
+        "CIS Azure Foundations Benchmark v4.0.0",
+        "standards/cis-azure-foundations-benchmark/v/4.0.0",
+    ),
+    (
+        "GCP",
+        "CIS Google Cloud Platform Foundation Benchmark v4.0.0",
+        "standards/cis-gcp-foundation-benchmark/v/4.0.0",
+    ),
+];
+
+/// RULE: the catalog `DescribeStandards` reports is the whole managed-standards set
+/// the service publishes for the Region, so every cloud provider `StandardsProvider`
+/// defines is represented in it, each entry carries the ARN it is published under
+/// (Region-qualified, no account) and the AWS-managed `StandardsManagedBy` pair, and
+/// the `Providers` filter narrows over that same full set rather than over a shorter
+/// one.
+///
+/// The table spans all three modelled providers, one standard each, named by hand so a
+/// catalog that drops an entry — or one whose multi-cloud entries exist only
+/// unfiltered — fails here; it is checked in two Regions, because the ARN is the one
+/// part of an entry the request contributes to.
+#[tokio::test]
+async fn the_catalog_covers_every_modelled_cloud_provider_unfiltered_and_filtered() {
+    for region in ["us-west-2", "eu-north-1"] {
+        let harness = Harness::new(region);
+        let (status, body) = harness.describe_standards("").await;
+        assert_eq!(
+            status, 200,
+            "region {region:?}: expected 200, got {status} with {body}"
+        );
+
+        for (provider, name, resource_path) in PROVIDER_COVERAGE {
+            let case = format!("{provider}/{name}");
+            let entry = entry_named(&body, name).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?} in {region}: the unfiltered catalog must report this \
+                     standard, got {body}"
+                )
+            });
+            let expected_arn = format!("arn:aws:securityhub:{region}::{resource_path}");
+            assert_eq!(
+                entry["StandardsArn"].as_str(),
+                Some(expected_arn.as_str()),
+                "case {case:?} in {region}: expected {expected_arn}, got {entry}"
+            );
+            assert_eq!(
+                entry["Provider"].as_str(),
+                Some(provider),
+                "case {case:?} in {region}: expected Provider {provider:?}, got {entry}"
+            );
+            assert_eq!(
+                entry["EnabledByDefault"].as_bool(),
+                Some(false),
+                "case {case:?} in {region}: this standard is not one EnableSecurityHub \
+                 turns on by default, got {entry}"
+            );
+            assert_eq!(
+                entry["StandardsManagedBy"]["Company"].as_str(),
+                Some(STANDARDS_MANAGED_BY_COMPANY),
+                "case {case:?} in {region}: expected managing Company \
+                 {STANDARDS_MANAGED_BY_COMPANY:?}, got {entry}"
+            );
+            assert_eq!(
+                entry["StandardsManagedBy"]["Product"].as_str(),
+                Some(STANDARDS_MANAGED_BY_PRODUCT),
+                "case {case:?} in {region}: expected managing Product \
+                 {STANDARDS_MANAGED_BY_PRODUCT:?}, got {entry}"
+            );
+
+            // The same entry is reachable through the filter for its own provider, and
+            // that page holds nothing of another provider.
+            let (status, filtered) = harness
+                .describe_standards(&format!("Providers={provider}"))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} in {region}: expected 200, got {status} with {filtered}"
+            );
+            assert_eq!(
+                entry_named(&filtered, name).as_ref(),
+                Some(&entry),
+                "case {case:?} in {region}: the provider filter must report the same \
+                 entry as the unfiltered catalog, got {filtered}"
+            );
+            for standard in returned_standards(&filtered) {
+                assert_eq!(
+                    standard["Provider"].as_str(),
+                    Some(provider),
+                    "case {case:?} in {region}: Providers={provider} selects only that \
+                     provider's standards, got {standard}"
+                );
+            }
+        }
+
+        // No modelled provider is left without a standard: a catalog missing a
+        // provider's entries answers an empty page for it.
+        for provider in STANDARDS_PROVIDER_VALUES {
+            let (status, filtered) = harness
+                .describe_standards(&format!("Providers={provider}"))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {provider:?} in {region}: expected 200, got {status} with {filtered}"
+            );
+            assert!(
+                !returned_standards(&filtered).is_empty(),
+                "case {provider:?} in {region}: the catalog must publish at least one \
+                 standard for every modelled provider, got {filtered}"
+            );
+        }
     }
 }

@@ -62,7 +62,7 @@ struct StandardRow {
 
 /// Every standard of the published catalog, so no enabled standard is left without
 /// coverage: each one must report controls.
-const STANDARDS: [StandardRow; 13] = [
+const STANDARDS: [StandardRow; 15] = [
     StandardRow {
         slug: "ai-security-best-practices",
         version: "1.0.0",
@@ -151,6 +151,31 @@ const STANDARDS: [StandardRow; 13] = [
         every_control_id: &[],
     },
     StandardRow {
+        slug: "cis-gcp-foundation-benchmark",
+        version: "4.0.0",
+        partition_wide_ruleset: false,
+        expected_control_id: "GCPCloudStorage.1",
+        every_control_id: &[
+            "GCPCloudSQL.1",
+            "GCPCloudStorage.1",
+            "GCPComputeEngine.1",
+        ],
+    },
+    StandardRow {
+        slug: "cri-profile",
+        version: "2.2.0",
+        partition_wide_ruleset: false,
+        expected_control_id: "KMS.4",
+        every_control_id: &[
+            "CloudTrail.1",
+            "CloudTrail.2",
+            "Config.1",
+            "IAM.4",
+            "KMS.4",
+            "S3.1",
+        ],
+    },
+    StandardRow {
         slug: "nist-800-171",
         version: "2.0.0",
         partition_wide_ruleset: false,
@@ -223,11 +248,20 @@ impl StandardRow {
     }
 }
 
+/// The row of [`STANDARDS`] published under `slug` and `version`, so a case names
+/// the standard it drives rather than its position in the table.
+fn row(slug: &str, version: &str) -> &'static StandardRow {
+    STANDARDS
+        .iter()
+        .find(|candidate| candidate.slug == slug && candidate.version == version)
+        .unwrap_or_else(|| panic!("{slug}/v/{version} must be a published standard"))
+}
+
 /// The `aws-foundational-security-best-practices` row: one of the two standards
 /// `EnableSecurityHub` enables by default, and the one whose nine controls the paging
 /// cases walk.
 fn fsbp() -> &'static StandardRow {
-    &STANDARDS[1]
+    row("aws-foundational-security-best-practices", "1.0.0")
 }
 
 /// One emulator with the Security Hub service mounted, driven over HTTP.
@@ -380,6 +414,41 @@ fn returned_controls(body: &Value) -> Vec<Value> {
         .as_array()
         .unwrap_or_else(|| panic!("Controls must be a list: {body}"))
         .clone()
+}
+
+/// How long a wait on a transition the clock owes may take before a case gives up:
+/// far longer than any span the service owes, so a loaded host is not a failure.
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Look at `DescribeStandardsControls` until the subscription reports its controls —
+/// its `PENDING` -> `READY` transition has then been materialised — or
+/// [`SETTLE_DEADLINE`] passes. The wait is on the CONDITION, never on a fixed pause,
+/// so it ends as soon as the transition the enabling call owes falls due, whatever
+/// speed the host runs at.
+async fn wait_until_controls_are_reported(
+    harness: &Harness,
+    region: &str,
+    subscription_arn: &str,
+) {
+    let started = std::time::Instant::now();
+    loop {
+        let (status, body) = harness
+            .describe_controls_in(region, subscription_arn, "")
+            .await;
+        assert_eq!(
+            status, 200,
+            "{subscription_arn}: DescribeStandardsControls must succeed, got {status} with {body}"
+        );
+        if !returned_controls(&body).is_empty() {
+            return;
+        }
+        assert!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "{subscription_arn}: expected the subscription to report its controls once \
+             the transition it owes fell due, last read {body}"
+        );
+        tokio::task::yield_now().await;
+    }
 }
 
 /// The `ControlId`s of a `DescribeStandardsControls` response, in response order.
@@ -696,12 +765,17 @@ async fn a_control_status_belongs_to_one_subscription() {
         status, 200,
         "EnableSecurityHub in {OTHER_REGION} must succeed, got {status} with {body}"
     );
-    tokio::time::sleep(PAST_READY_DUE).await;
+    wait_until_controls_are_reported(
+        &harness,
+        OTHER_REGION,
+        &fsbp().subscription_arn(OTHER_REGION),
+    )
+    .await;
 
     // `CloudTrail.1` is published by several standards, so disabling it on one says
     // nothing about the others.
     let fsbp = fsbp();
-    let nist = &STANDARDS[10];
+    let nist = row("nist-800-53", "5.0.0");
     let (status, body) = harness
         .update_control(
             &fsbp.control_arn(REGION, "CloudTrail.1"),
@@ -966,7 +1040,7 @@ async fn requests_outside_the_modelled_input_are_refused() {
 async fn an_arn_that_names_no_resource_of_the_hub_is_refused() {
     let harness = Harness::enabled_and_ready().await;
     let standard = fsbp();
-    let not_enabled = &STANDARDS[12];
+    let not_enabled = row("pci-dss", "4.0.1");
 
     // Each row is an ARN that resolves to no subscription of this hub: a standard the
     // account has not enabled, another Region's subscription, a subscription of
