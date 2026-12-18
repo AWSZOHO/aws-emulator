@@ -357,13 +357,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
         };
-        // The guardrail stage: the account-enforced guardrail is applied to this
-        // invocation whether or not the request asked for one, and the action it
-        // took is reported on the body the caller gets back. Its recognizers are
-        // synchronous, CPU-bound work over the caller's own body, so like every
-        // such stage of this service it runs off the async worker, under the one
-        // budget a caller waits for.
-        let (turn, guardrail_action) = {
+        // The guardrail stage: the account-enforced guardrail applies to this
+        // invocation whether or not the request asked for one, and the guardrail
+        // the REQUEST named applies on top of what that stage left; the body
+        // reports what they came to under the one action member
+        // (`crate::state::invoke_guardrail::reported_action`). The request's own
+        // guardrail is applied LAST because it is the one that reports its
+        // assessments on the body, and a later stage that rebuilt the turn's
+        // response would drop the trace the caller asked for. Their recognizers
+        // are synchronous, CPU-bound work over the caller's own body, so like
+        // every such stage of this service they run off the async worker, under
+        // the one budget a caller waits for.
+        let (turn, enforced_action) = {
             let engine = ::std::sync::Arc::clone(&self.engine);
             let model = model.clone();
             let guarded_body = body.to_vec();
@@ -392,6 +397,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
+        let named_guardrail = crate::state::invoke_guardrail::named(
+            &*self.engine,
+            input.guardrail_identifier.as_deref(),
+            input.guardrail_version.as_deref(),
+            body,
+        );
+        let (turn, named_action) = match named_guardrail {
+            None => (turn, None),
+            Some(guardrail) => {
+                let model = model.clone();
+                let trace = crate::state::invoke_guardrail::Trace::named(input.trace.as_deref());
+                match crate::state::turn_composition::off_worker(move || {
+                    crate::state::invoke_guardrail::guard_invoke_turn(
+                        guardrail, &model, family, trace, turn,
+                    )
+                })
+                .await
+                {
+                    Ok((turn, action)) => (turn, Some(action)),
+                    // The guardrail did not answer, so there is no inference to
+                    // serve: one served unguarded would be one this request
+                    // required to be guarded.
+                    Err(failed) => {
+                        return Err(InvokeModelErrorModeled::InternalServerException(
+                            InternalServerException {
+                                message: Some(failed.message),
+                            },
+                        )
+                        .into())
+                    }
+                }
+            }
+        };
+        let guardrail_action =
+            crate::state::invoke_guardrail::reported_action(named_action, enforced_action);
         let input_tokens = turn.input_tokens;
         let output_tokens = turn.output_tokens;
         let mut response = turn.response;

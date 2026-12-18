@@ -124,7 +124,7 @@ pub async fn answered(
             }
         }
         let session = role_arn.and_then(|role_arn| super::role_session::minted(context, role_arn));
-        signed(&mut request, signing_name, region, context, session.as_ref())
+        super::role_session::signed(&mut request, signing_name, region, context, session.as_ref())
             .await
             .map_err(|error| Refused::unmade(&format!("{NOT_SIGNED} {error}")))?;
         let answered = sent(context, request).await;
@@ -136,44 +136,6 @@ pub async fn answered(
         return answered;
     }
     sent(context, request).await
-}
-
-/// SigV4-sign one outbound request, as the identity this call is made as.
-///
-/// The session of the data source's role where one was minted for it — whose token travels in
-/// the header a temporary credential is served with, put on the request BEFORE the signature so
-/// it is signed with the rest — and otherwise the credential the framework hands this emulator's
-/// handlers. Either way the signature is the tree's one in-process signature
-/// (`service_common::in_process_sigv4`), so the emulator's own verifier computes the same one.
-async fn signed(
-    request: &mut ::http::Request<Vec<u8>>,
-    signing_name: &str,
-    region: &str,
-    context: &PlaneContext,
-    session: Option<&super::role_session::RoleSession>,
-) -> Result<(), String> {
-    let Some(session) = session else {
-        return ::service_common::in_process_sigv4::sign_callback_request(
-            request,
-            signing_name,
-            region,
-            &context.callback,
-        )
-        .await;
-    };
-    request.headers_mut().insert(
-        SESSION_TOKEN_FIELD,
-        ::http::HeaderValue::from_str(&session.session_token)
-            .map_err(|error| error.to_string())?,
-    );
-    ::service_common::in_process_sigv4::sign_in_process_request_as(
-        request,
-        signing_name,
-        region,
-        &session.access_key_id,
-        &session.secret_access_key,
-    )
-    .await
 }
 
 /// Whether this data source's outbound requests are SIGNED: "the authorization configuration
@@ -510,10 +472,6 @@ const RESERVED_FIELDS: &[&str] = &[
     "connection",
     "transfer-encoding",
 ];
-
-/// The field the session token of a TEMPORARY credential travels in, which a signed call made
-/// as a role session carries beside its signature.
-const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
 
 /// How several values of one response field are reported as one: the separator a field carrying
 /// a list of values travels in.

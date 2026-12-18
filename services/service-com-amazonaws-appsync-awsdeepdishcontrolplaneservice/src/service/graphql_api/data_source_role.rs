@@ -195,11 +195,36 @@ pub const REQUEST_FAULT_ERROR_TYPE: &str = "Code";
 /// One wording for every data-source type, beside the class such a refusal carries
 /// ([`REQUEST_FAULT_ERROR_TYPE`]): the set of operations is the called resource's own — the
 /// calls a table serves ([`super::dynamodb`]), the two invocations a function is made with
-/// ([`super::execution::LambdaInvocation`]) — while the refusal of a value outside that set is
+/// ([`super::execution::LambdaInvocation`]), the two inference calls the Bedrock runtime serves
+/// ([`super::bedrock_runtime`]) — while the refusal of a value outside that set is
 /// one fault of a request object, so it reads alike whichever data source refused it.
 #[must_use]
 pub fn unsupported_operation(named: &str) -> String {
     format!("Unsupported operation '{named}'.")
+}
+
+/// One field of a request object as a refusal about that object NAMES it: the path syntax
+/// AppSync states a field by in those sentences, `$` then one bracketed segment per step down
+/// into the object (`$[operation]`, `$[condition][expressionValues][:id]`).
+///
+/// One syntax for every data-source type, like the two refusals below it: a request object is
+/// the calling definition's own document whatever data source is to act on it, so the field of
+/// it a refusal points at is located the same way everywhere.
+#[must_use]
+pub fn field_path(segments: &[&str]) -> String {
+    let mut path = String::from("$");
+    for segment in segments {
+        path.push('[');
+        path.push_str(segment);
+        path.push(']');
+    }
+    path
+}
+
+/// How a request object LEAVING OUT a field the operation it names takes is refused.
+#[must_use]
+pub fn value_not_found(segments: &[&str]) -> String {
+    format!("Value for field '{}' not found.", field_path(segments))
 }
 
 /// Whether a refusal of the class `error_type` is one the CALL came to.

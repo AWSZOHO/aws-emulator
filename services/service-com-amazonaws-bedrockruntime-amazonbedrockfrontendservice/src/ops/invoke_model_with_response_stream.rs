@@ -284,12 +284,14 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
                 ),
             );
         }
-        // The guardrail stage `InvokeModel` runs, for the same reason: the
-        // account-enforced guardrail applies to this invocation whether or not
-        // the request asked for one — and like every synchronous, CPU-bound stage
-        // over caller-supplied text it runs off the async worker, under the one
+        // The guardrail stage `InvokeModel` runs, for the same reason and in the
+        // same order: the account-enforced guardrail applies whether or not the
+        // request asked for one, and the guardrail the REQUEST named applies last,
+        // on top of what that stage left, because it is the one that reports its
+        // assessments on the body — and like every synchronous, CPU-bound stage
+        // over caller-supplied text they run off the async worker, under the one
         // budget a caller waits for.
-        let (turn, guardrail_action) = {
+        let (turn, enforced_action) = {
             let engine = Arc::clone(&self.engine);
             let model = model.clone();
             let guarded_body = body.to_vec();
@@ -308,6 +310,31 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
                 Err(failed) => return Err(internal(failed.message)),
             }
         };
+        let named_guardrail = crate::state::invoke_guardrail::named(
+            &*self.engine,
+            input.guardrail_identifier.as_deref(),
+            input.guardrail_version.as_deref(),
+            body,
+        );
+        let (turn, named_action) = match named_guardrail {
+            None => (turn, None),
+            Some(guardrail) => {
+                let model = model.clone();
+                let trace = crate::state::invoke_guardrail::Trace::named(input.trace.as_deref());
+                match crate::state::turn_composition::off_worker(move || {
+                    crate::state::invoke_guardrail::guard_invoke_turn(
+                        guardrail, &model, family, trace, turn,
+                    )
+                })
+                .await
+                {
+                    Ok((turn, action)) => (turn, Some(action)),
+                    Err(failed) => return Err(internal(failed.message)),
+                }
+            }
+        };
+        let guardrail_action =
+            crate::state::invoke_guardrail::reported_action(named_action, enforced_action);
         let first_byte_latency_ms = crate::state::latency_ms(started.elapsed());
 
         let logged = crate::state::InvocationLogEntry {

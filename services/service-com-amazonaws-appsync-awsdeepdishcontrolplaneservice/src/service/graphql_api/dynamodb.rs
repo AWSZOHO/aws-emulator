@@ -1950,19 +1950,18 @@ const ATTRIBUTE_VALUES_MEMBER: &str = "attributeValues";
 /// One field of the request object as a refusal about the request NAMES it: the path syntax
 /// AppSync states a field by in those sentences, `$` then one bracketed segment per step down
 /// into the object (`$[operation]`, `$[condition][expressionValues][:id]`).
+///
+/// The syntax belongs to no one data-source type — every type locates a field of a request
+/// object it cannot act on alike — so it is read from the one place that states it
+/// ([`super::data_source_role::field_path`]).
 fn field_path(segments: &[&str]) -> String {
-    let mut path = String::from("$");
-    for segment in segments {
-        path.push('[');
-        path.push_str(segment);
-        path.push(']');
-    }
-    path
+    super::data_source_role::field_path(segments)
 }
 
-/// How a request object LEAVING OUT a field the operation it names takes is refused.
+/// How a request object LEAVING OUT a field the operation it names takes is refused, in that
+/// same one wording ([`super::data_source_role::value_not_found`]).
 fn value_not_found(segments: &[&str]) -> String {
-    format!("Value for field '{}' not found.", field_path(segments))
+    super::data_source_role::value_not_found(segments)
 }
 
 /// How an EXPRESSION BLOCK of the request object stated without the expression it holds over is

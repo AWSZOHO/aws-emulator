@@ -143,6 +143,51 @@ pub fn minted(context: &PlaneContext, role_arn: &str) -> Option<RoleSession> {
     })
 }
 
+/// SigV4-sign one outbound data-source call, as the identity that call is made as.
+///
+/// The session of the data source's role where one was minted for it ([`minted`]) — whose token
+/// travels in the field a temporary credential is served with, put on the request BEFORE the
+/// signature so it is signed with the rest — and otherwise the credential the framework hands
+/// this emulator's handlers. Either way the signature is the tree's one in-process signature
+/// (`service_common::in_process_sigv4`), so the emulator's own verifier computes the same one.
+///
+/// The ONE signing of a data-source call this endpoint makes, read by every type that signs one
+/// ([`super::http_endpoint`], [`super::bedrock_runtime`]), so two of them cannot present one
+/// role's session differently.
+pub async fn signed(
+    request: &mut ::http::Request<Vec<u8>>,
+    signing_name: &str,
+    region: &str,
+    context: &PlaneContext,
+    session: Option<&RoleSession>,
+) -> Result<(), String> {
+    let Some(session) = session else {
+        return ::service_common::in_process_sigv4::sign_callback_request(
+            request,
+            signing_name,
+            region,
+            &context.callback,
+        )
+        .await;
+    };
+    request.headers_mut().insert(
+        SESSION_TOKEN_FIELD,
+        ::http::HeaderValue::from_str(&session.session_token).map_err(|error| error.to_string())?,
+    );
+    ::service_common::in_process_sigv4::sign_in_process_request_as(
+        request,
+        signing_name,
+        region,
+        &session.access_key_id,
+        &session.secret_access_key,
+    )
+    .await
+}
+
+/// The field the session token of a TEMPORARY credential travels in, which a signed call made as
+/// a role session carries beside its signature.
+const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
+
 /// Forget the session `access_key_id` names, in both stores that held it: the credential store
 /// (so a request presenting it no longer verifies) and the token service's own registry (so it
 /// names no identity either).

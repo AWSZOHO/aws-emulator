@@ -12045,6 +12045,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service-com-amazonaws-acm-certificatemanager",
+ "service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",

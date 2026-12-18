@@ -490,6 +490,12 @@ const HTTP_DATA_SOURCE: &str = crate::state::HTTP_DATA_SOURCE_TYPE;
 /// ([`super::relational_database`]).
 const RELATIONAL_DATABASE_DATA_SOURCE: &str = crate::state::RELATIONAL_DATABASE_TYPE;
 
+/// The `DataSourceType` of a data source whose resource is the Amazon Bedrock RUNTIME: a step
+/// resolving against one RUNS the inference its request half asked for on the model that
+/// request names, and the result is what the model answered
+/// ([`super::bedrock_runtime`]).
+const BEDROCK_RUNTIME_DATA_SOURCE: &str = "AMAZON_BEDROCK_RUNTIME";
+
 /// The member a request function returns the result of a local resolver in, and — for a data
 /// source that is a function — the event that function is invoked with: AppSync's Lambda
 /// data-source request carries `{"version", "operation", "payload"}`, and the `payload` IS
@@ -2557,7 +2563,9 @@ impl Execution<'_> {
     /// answered ([`super::event_bridge`]). A `RELATIONAL_DATABASE` data source is CALLED as
     /// well: the statements the request carries are run against the database it was configured
     /// with, and the result is what that database's own HTTP endpoint answered
-    /// ([`super::relational_database`]). Every other type names a resource of another
+    /// ([`super::relational_database`]). An `AMAZON_BEDROCK_RUNTIME` data source is CALLED
+    /// too: the inference the request asks for is run on the model it names, and the result is
+    /// what that model answered ([`super::bedrock_runtime`]). Every other type names a resource of another
     /// service, which this endpoint does not call, so the step is one no data source was
     /// called for rather than one answered with a value nothing produced — the distinction
     /// [`DataSourceOutcome`] draws, and what keeps such a refusal reaching the CALLER instead
@@ -2821,6 +2829,45 @@ impl Execution<'_> {
                         Failure::Raised(Box::new(Raised {
                             message: refused.message,
                             error_type: Some(error_type.clone()),
+                            ..Raised::default()
+                        })),
+                    )
+                }
+            },
+            // The inference a `AMAZON_BEDROCK_RUNTIME` data source's request half asked for is
+            // RUN against the Amazon Bedrock Runtime this emulator mounts, over its in-process
+            // transport, so the model inventory, the request rules and the guardrail this
+            // account enforces are that service's own ([`super::bedrock_runtime`]).
+            BEDROCK_RUNTIME_DATA_SOURCE => match super::bedrock_runtime::answered(
+                self.context,
+                &super::bedrock_runtime::Configured {
+                    name: &data_source.name,
+                    service_role_arn: data_source.service_role_arn.as_deref(),
+                },
+                requested,
+            )
+            .await
+            {
+                Ok(result) => DataSourceOutcome::Result(result),
+                // Carried as a RAISED failure, so the step's own `ctx.error` states the type
+                // the refusal is of and an error of the field reports it as its `errorType`.
+                //
+                // WHICH class a refusal of the REQUEST OBJECT is reported under follows the
+                // half that produced that object ([`reported_request_fault_class`]). A refusal
+                // the called service ANSWERED is neither, and is reported as that service
+                // worded it whichever half asked for it.
+                Err(refused) => {
+                    let reported = match refused.error_type
+                        == data_source_role::REQUEST_FAULT_ERROR_TYPE
+                    {
+                        true => reported_request_fault_class(step).to_string(),
+                        false => refused.error_type.clone(),
+                    };
+                    requested_outcome(
+                        &refused.error_type,
+                        Failure::Raised(Box::new(Raised {
+                            message: refused.message,
+                            error_type: Some(reported),
                             ..Raised::default()
                         })),
                     )

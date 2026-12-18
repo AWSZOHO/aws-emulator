@@ -53,6 +53,7 @@ use crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState as Serv
 
 pub mod api_cache;
 pub mod authorizer;
+pub mod bedrock_runtime;
 pub mod caller;
 pub mod data_source_role;
 pub mod dynamodb;
@@ -126,8 +127,9 @@ impl PlaneContext {
     /// family.
     ///
     /// The hops this module holds — [`lambda`], [`dynamodb`], [`event_bridge`],
-    /// [`http_endpoint`], [`relational_database`] and the role reading they share
-    /// ([`data_source_role`]) — are about a DATA SOURCE of an API rather than about GraphQL:
+    /// [`http_endpoint`], [`relational_database`], [`bedrock_runtime`] and the role reading
+    /// they share ([`data_source_role`]) — are about a DATA SOURCE of an API rather than about
+    /// GraphQL:
     /// a data source is created by the one `CreateDataSource` under an API of either family
     /// (`crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState::data_sources_of`),
     /// so a channel namespace's handler integration reaches the very same resource the same
@@ -327,6 +329,16 @@ pub enum TokenDecision {
 /// ([`open_id_connect::decided`]). A mode the API did not set up decides nothing, so an API
 /// that set up neither leaves every value to the plane's own authorization rule
 /// ([`authorized`]).
+///
+/// The THIRD token mode ([`authorizer::LAMBDA_AUTH_TYPE`]) is not decided here and never was:
+/// its decision is an INVOCATION of the function the API named, which no synchronous reading of
+/// the presented value can make. The GraphQL endpoint makes it on the request path, before any
+/// field of the document is resolved — `authorizer::decided(...)` in
+/// [`query::served_buffered_request`]'s own authorization stage — and refuses the request with
+/// what that function answered (`Decided::refusal`), so a call in that mode is decided by the
+/// authorizer rather than by the form of what it presented. This seam covers the two modes that
+/// are decided from the value ALONE; a value neither of them places is [`TokenDecision::NotApplicable`]
+/// precisely so that stage can reach the authorizer with it.
 pub fn token_decision(
     context: &PlaneContext,
     presented: &str,

@@ -580,8 +580,9 @@ async fn a_data_source_this_endpoint_does_not_call_is_reported_to_the_caller() {
     let role = given_role(&router, "appsync-uncalled", Some(&allowing(&bus))).await;
     let api = create_api(&router, "uncalled", &bus, &role).await;
 
-    // A data source of a type this endpoint does NOT call, named by two further resolvers —
-    // one defined by `code`, one by mapping templates — NEITHER of which reads `ctx.error`.
+    // A data source of a type this endpoint does NOT call — an OpenSearch domain, which names a
+    // resource of another service — named by two further resolvers, one defined by `code` and
+    // one by mapping templates, NEITHER of which reads `ctx.error`.
     // The refusal is not a failure of the data source, because no data source was called at
     // all, so it must reach the client rather than leave the field silently null.
     let (status, created) = appsync(
@@ -590,8 +591,12 @@ async fn a_data_source_this_endpoint_does_not_call_is_reported_to_the_caller() {
         &format!("/v1/apis/{}/datasources", api.api_id),
         Some(json!({
             "name": UNCALLED_DATA_SOURCE,
-            "type": "AMAZON_BEDROCK_RUNTIME",
+            "type": "AMAZON_OPENSEARCH_SERVICE",
             "serviceRoleArn": role,
+            "openSearchServiceConfig": {
+                "endpoint": "https://search-orders.us-east-1.es.amazonaws.com",
+                "awsRegion": "us-east-1",
+            },
         })),
     )
     .await;

@@ -171,6 +171,10 @@ pub mod usage_cache_counts;
 mod invoke_validation;
 pub use invoke_validation::*;
 
+/// Applying the guardrail an invoke request NAMED, over the body that request carries — the
+/// other guardrail one invocation can be made under, beside the account-enforced one.
+pub mod invoke_guardrail;
+
 // Re-exported so every caller reaches the stop-reason stage where it reached the
 // per-family vocabulary before: the per-family table MOVED into its own module,
 // which is also where the modelled `StopReason` a halted turn carries is decided.

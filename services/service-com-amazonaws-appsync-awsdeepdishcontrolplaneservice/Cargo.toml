@@ -216,6 +216,12 @@ chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # specified range". The same generator the property-based API-key deletion-time suite draws
 # its expirations with.
 rand = "0.9"
+# RFC 3986 percent-encoding, so a model identifier or ARN travels in the single non-greedy
+# `{modelId}` path segment of the Bedrock Runtime route a resolver step calls
+# (`src/service/graphql_api/bedrock_runtime.rs`) the way an AWS SDK writes a label, rather
+# than being escaped by hand. The API-identifier test suite writes a whole API ARN into a
+# label the same way.
+percent-encoding = "2.3"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -258,10 +264,6 @@ aws-sdk-secretsmanager = { version = "1", default-features = false, features = [
 # Certificate Manager, so a case's expectation rests on a certificate whose subject
 # alternative names that service really holds rather than on a hand-written record.
 rcgen = "0.13"
-# RFC 3986 percent-encoding, so the API-identifier suite can put a whole API ARN in the
-# single non-greedy `{apiId}` path segment the way an AWS SDK does, rather than escaping it
-# by hand.
-percent-encoding = "2.3"
 # The service that OWNS the table an `AMAZON_DYNAMODB` data source resolves against, mounted
 # beside this one in the real-time suite that drives the whole recorded topology — a signed
 # subscriber, a mutation that WRITES through such a resolver, and the query that reads it back
@@ -276,6 +278,11 @@ service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
 # written with is one too.)
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The service that OWNS the model an `AMAZON_BEDROCK_RUNTIME` data source runs its inference
+# on, mounted beside this one in the Bedrock Runtime data-source suite: the model inventory,
+# each family's own request and response envelope and the guardrail this account enforces are
+# that service's facts, so a case reads what the field resolved to against what it answered.
+service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice = { workspace = true }
 
 [lints]
 workspace = true

@@ -563,11 +563,14 @@ fn full_request_metrics() -> Value {
 const OPTED_IN_SOURCE: &str = "reported";
 const OPTED_OUT_SOURCE: &str = "unreported";
 
-/// The type every data source of this suite but one is of, and the type of the one this
-/// endpoint does not call at all — configured by no member of either kind, so it is created
-/// with nothing beside its type (`crate::data_source_configuration_refusals` grades that
-/// rule). A step resolving against it makes no invocation, so no data-source series of it
-/// exists.
+/// The type every data source of this suite but one is of, and the type of the one no
+/// invocation is made of: a step resolving against an `AMAZON_BEDROCK_RUNTIME` data source
+/// calls the Bedrock runtime only for a request object that names one of the inference calls
+/// it serves (`crate::graphql_api_bedrock_runtime_data_source` grades that), and the
+/// definition below returns the `payload` object a local resolver returns, which names no
+/// operation at all — so nothing is invoked and no data-source series of it exists. It is
+/// configured by no member of either kind, so it is created with nothing beside its type
+/// (`crate::data_source_configuration_refusals` grades that rule).
 pub(crate) const CALLED_TYPE: &str = "NONE";
 const UNCALLED_TYPE: &str = "AMAZON_BEDROCK_RUNTIME";
 const UNCALLED_SOURCE: &str = "uncalled";

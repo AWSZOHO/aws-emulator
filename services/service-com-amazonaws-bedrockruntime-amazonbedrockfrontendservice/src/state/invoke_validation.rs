@@ -100,25 +100,65 @@ pub fn guardrail_enabled_input_violation(
     if pieces.iter().all(|piece| piece.trim().is_empty()) {
         return true;
     }
-    match tag_suffix(parsed) {
+    match guarded_tag_suffix(parsed) {
         // No inline configuration, or one that marks nothing: the whole input is
         // guarded, which needs no marking.
         None => false,
         Some(suffix) => {
-            let opening = format!("{GUARD_CONTENT_TAG_PREFIX}{suffix}>");
+            let opening = guard_content_opening(suffix);
             !pieces.iter().any(|piece| piece.contains(&opening))
         }
     }
 }
 
+/// The OPENING tag a body marks content to guard with, under the suffix its inline
+/// configuration named — written in one place, so the tag the format check looks for and the
+/// tag the marked spans are read by cannot differ.
+fn guard_content_opening(suffix: &str) -> String {
+    format!("{GUARD_CONTENT_TAG_PREFIX}{suffix}>")
+}
+
+/// The CLOSING tag that matches it.
+fn guard_content_closing(suffix: &str) -> String {
+    format!(
+        "</{}{suffix}>",
+        GUARD_CONTENT_TAG_PREFIX.trim_start_matches('<')
+    )
+}
+
 /// The tag suffix the body's inline guardrail configuration marks the content to guard
 /// with, or `None` when it carries no such configuration or asks for no marking.
-fn tag_suffix(parsed: &serde_json::Value) -> Option<&str> {
+#[must_use]
+pub fn guarded_tag_suffix(parsed: &serde_json::Value) -> Option<&str> {
     parsed
         .get(INLINE_GUARDRAIL_CONFIG_FIELD)?
         .get(TAG_SUFFIX_MEMBER)?
         .as_str()
         .filter(|suffix| !suffix.is_empty())
+}
+
+/// The spans of `text` a body MARKED for guarding under `suffix`: everything between each
+/// opening `<amazon-bedrock-guardrails-guardContent_<suffix>>` tag and the closing tag that
+/// matches it, in the order the text carries them.
+///
+/// Empty for text carrying no such span, which is the whole of what a body asking for selective
+/// guarding submits when it marked nothing ([`guardrail_enabled_input_violation`] refuses such a
+/// request up front, so nothing a served invocation submits is missing here).
+#[must_use]
+pub fn guarded_spans(text: &str, suffix: &str) -> Vec<String> {
+    let opening = guard_content_opening(suffix);
+    let closing = guard_content_closing(suffix);
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(&opening) {
+        rest = &rest[start + opening.len()..];
+        let Some(end) = rest.find(&closing) else {
+            break;
+        };
+        spans.push(rest[..end].to_string());
+        rest = &rest[end + closing.len()..];
+    }
+    spans
 }
 
 /// Every refusal both invoke surfaces make, in the order they make them.
