@@ -42,14 +42,18 @@
 
 //! ## This service's edited seam: how a broken constraint is stated
 //!
-//! Two parts of a constraint refusal are this service's rather than the framework's: a
+//! Three parts of a constraint refusal are this service's rather than the framework's: a
 //! `@pattern` is quoted as the expression the value has to satisfy, without the `^` / `$`
-//! the model writes around it to make the match total, and a constraint a LIST's ELEMENTS
-//! break is stated at the list member, quoting the list the request sent. The wording of
-//! both is [`element_refusals`], over the tree's shared renderer, so it lives in one place;
-//! the second half needs the REQUEST, which `override_refusal` is never handed, so the
-//! operations whose input declares such a list are served through [`StatedPerOperation`].
+//! the model writes around it to make the match total; a constraint a LIST's ELEMENTS break
+//! is stated at the list member, quoting the list the request sent; and the requirement an
+//! expression this model writes a `.` in states is applied as the class it is, because the
+//! engines behind the boundary read that `.` as reaching a line terminator
+//! ([`applied_patterns`]). The wording of all three is [`element_refusals`], over the tree's
+//! shared renderer, so it lives in one place; the last two need the REQUEST, which
+//! `override_refusal` is never handed, so the operations whose input declares such a list or
+//! such a member are served through [`StatedPerOperation`].
 
+mod applied_patterns;
 mod element_refusals;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -63,7 +67,8 @@ use std::sync::Arc;
 
 /// One modelled operation, served so that a request refused before its handler runs is
 /// stated the way this service states it — with the list a failed element belongs to in
-/// hand, which only the request carries.
+/// hand, and with the requirement a member's own expression states applied, both of which
+/// only the request carries.
 ///
 /// Nothing else is re-implemented. A request this wrapper does not refuse is handed to the
 /// generated [`ErasedOperation::run`], which owns deserialize -> validate -> handle ->
@@ -120,6 +125,22 @@ where
     }
 }
 
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
+/// [`StatedPerOperation`] and keyed by its operation shape name — the routing key
+/// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
+macro_rules! wrap_operations {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                Box::new(StatedPerOperation::new(
+                    crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+                )) as Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+}
+
 /// The `com-amazonaws-cloudcontrol-cloudapiservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -140,15 +161,26 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         let mut stated = OperationRoutingTable::new();
-        // The ONE operation whose input declares a list of scalar values — the two criteria
-        // `ResourceRequestStatusFilter` carries. A constraint a list's ELEMENTS break can
-        // arise in no other operation this model declares, so no other request is read
-        // twice; an operation this model grows such a member in is added here as well.
-        stated.add_operation(
-            <crate::ops::list_resource_requests::ListResourceRequests<Eng> as Operation>::NAME,
-            Box::new(StatedPerOperation::new(
-                crate::ops::list_resource_requests::ListResourceRequests::new(Arc::clone(&engine)),
-            )) as Box<dyn ErasedOperation>,
+        // The operations whose input carries a member this service judges from the REQUEST:
+        // `ListResourceRequests`, the ONE operation whose input declares a list of scalar
+        // values (the two criteria `ResourceRequestStatusFilter` carries, so a constraint a
+        // list's elements break can arise in no other operation this model declares), and
+        // every operation declaring a member whose expression writes a `.`
+        // ([`applied_patterns`]) — an `Identifier`, a resource listing's `NextToken` or a
+        // `RoleArn`. The two that declare neither (`CancelResourceRequest` and
+        // `GetResourceRequestStatus`, whose only text member is a `RequestToken`) are served
+        // by the generated table alone, so no request of theirs is read twice for a clause
+        // that cannot arise in it. An operation this model grows such a member in is added
+        // here as well.
+        wrap_operations!(
+            stated,
+            engine,
+            create_resource::CreateResource,
+            delete_resource::DeleteResource,
+            get_resource::GetResource,
+            list_resource_requests::ListResourceRequests,
+            list_resources::ListResources,
+            update_resource::UpdateResource,
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),

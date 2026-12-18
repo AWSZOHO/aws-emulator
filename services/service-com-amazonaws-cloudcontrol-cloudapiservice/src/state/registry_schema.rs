@@ -1133,6 +1133,21 @@ mod tests {
         }
     }
 
+    /// Every type this stage holds a model to is a type the REGISTRY holds a record for: the
+    /// schema a model is validated against is that record's own, so a row for a type the
+    /// registry answered nothing for would be a rule no request could ever reach — the type is
+    /// resolved before any model is read (`crate::state::type_is_registered`).
+    #[test]
+    fn every_type_this_stage_judges_is_one_the_registry_holds() {
+        for schema in TYPE_SCHEMAS {
+            assert!(
+                crate::state::type_is_registered(schema.type_name),
+                "case {:?}: a type whose model this stage judges must be one the registry holds",
+                schema.type_name
+            );
+        }
+    }
+
     /// Every row names one type once and every property of a row once, every property it
     /// judges and every required key is one the type DECLARES, and a row's declared
     /// constraints are ones its declared type can fail: a length or a pattern over a number,

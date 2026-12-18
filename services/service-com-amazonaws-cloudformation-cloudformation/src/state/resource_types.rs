@@ -1507,6 +1507,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::SecretsManager::RotationSchedule",
     "AWS::SecretsManager::Secret",
     "AWS::SecretsManager::SecretTargetAttachment",
+    // Amazon Web Services Security Agent. An agent space is the space that service's own
+    // control plane creates, addressed by the name it was created under and reported with the
+    // identifier that plane assigns; Cloud Control API acts on one through this registry
+    // record (`service-com-amazonaws-cloudcontrol-cloudapiservice`'s
+    // `state::registry_schema`).
+    "AWS::SecurityAgent::AgentSpace",
     // AWS Security Hub. The CSPM hub, and the three V2 resources the account's V2
     // subscription is enabled and configured through, each created in that service
     // (`super::provisioner::securityhub_v2`).

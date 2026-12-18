@@ -72,6 +72,11 @@ service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
 # over the framework's callback (`state::owning_api::stacks`). No network client feature:
 # the transport is the emulator's own.
 aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# And the same service's own CloudFormation REGISTRY: which resource types the registry holds
+# a record for is one catalogue, the set CloudFormation holds a template's declarations to, so
+# the API that reports a type and this one, which refuses an action against a type the registry
+# does not hold, cannot disagree about which types exist (`state::type_is_registered`).
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # And `AWS::ApiGatewayV2::Api`, whose create does work of its own too — it imports an
 # OpenAPI definition, with the routes and integrations that document declares — so the api is
 # created, read, patched and removed by API Gateway v2's own calls, dispatched in process
@@ -129,14 +134,11 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`, which declares every
 # `tests/all/<name>.rs` as a suite, so adding one is adding a file.
 automod = { workspace = true }
-# The service that OWNS `AWS::CloudFormation::Stack`: a suite about that type mounts it
-# beside this one on the same engine, exactly as the assembled router does, and drives the
-# stack through its own API — `DescribeStackResource` and `SignalResource` — while the
-# Cloud Control request follows it.
-service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
-# The service that OWNS `AWS::Lambda::Function`, for the same reason: a suite about that type
-# mounts it beside this one on the same engine and drives the function through its own API —
-# `CreateFunction`, `GetFunction` and `UpdateFunctionCode` — while Cloud Control API reads it.
+# The service that OWNS `AWS::Lambda::Function`: a suite about that type mounts it beside this
+# one on the same engine, exactly as the assembled router does, and drives the function through
+# its own API — `CreateFunction`, `GetFunction` and `UpdateFunctionCode` — while Cloud Control
+# API reads it. The service that owns `AWS::CloudFormation::Stack` is mounted the same way by
+# the suite about that type, and is a dependency above.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # The test harness drives the services that OWN some resource types over their own
 # `awsQuery` wire, whose form values are percent-encoded by this crate rather than by an

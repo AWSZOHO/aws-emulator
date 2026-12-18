@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A constraint a LIST's ELEMENTS break, stated the way this service states it: at the list
-//! member, quoting the list the request sent.
+//! member, quoting the list the request sent — and, beside it, the requirement an expression
+//! whose `.` reaches a line terminator states, which no engine of this tree applies from the
+//! expression's text ([`super::applied_patterns`]).
 //!
 //! ## The rule
 //!
@@ -28,15 +30,19 @@
 //! ## Where it is applied
 //!
 //! In [`super::StatedPerOperation`], the wrapper the operations whose input declares such a
-//! list are served through, because the collecting half needs the REQUEST:
-//! `Service::override_refusal` is handed the violations alone, and the value a clause states
-//! at a list member is not among them. A refusal that reaches the centralized walk anyway is
-//! stated through the SAME function with no list in hand, so the two paths cannot word one
-//! refusal differently — that one just has only the violations to state from.
+//! list — or a member whose expression this tree's engines read too widely — are served
+//! through, because both collecting halves need the REQUEST: `Service::override_refusal` is
+//! handed the violations alone, so neither the value a clause states at a list member nor a
+//! value no walk of the boundary refused is among them. A refusal that reaches the centralized
+//! walk anyway is stated through the SAME function with no list in hand, so the two paths
+//! cannot word one refusal differently — that one just has only the violations to state from.
 
 use ::std::collections::HashMap;
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
+use ::service_common::unapplied_patterns::{
+    stated_together, violations_outside_the_applied_class,
+};
 use ::service_common::validation::{list_of_element, unanchored};
 use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating, element_constraint_set, element_set_requirement,
@@ -112,23 +118,47 @@ fn element_set(collection: &str) -> Option<String> {
 }
 
 /// The refusal this service states for `req` under the operation `O`, and the violations it
-/// is about — or `None` when the request breaks no constraint of a list's ELEMENTS, which
-/// leaves the centralized walk's own path (and this service's wording of it) exactly as it
-/// is.
+/// is about — or `None` when the request breaks nothing this service has to state itself,
+/// which leaves the centralized walk's own path (and this service's wording of it) exactly as
+/// it is.
+///
+/// Two classes need the REQUEST rather than the violations alone, so both are decided here:
+/// a constraint a list's ELEMENTS break, whose clause quotes the list the request sent, and
+/// the requirement an expression this model writes a `.` in states, which no engine of this
+/// tree applies from the expression's text ([`super::applied_patterns`]). The two sets are
+/// stated TOGETHER, so a request breaking a constraint the walk found and one it did not is
+/// ONE counted refusal with a clause for each — the clauses in the order AWS aggregates them
+/// in, each naming the member's own declared expression.
 pub(super) fn stated_from_request<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let (violations, lists) =
+    let (walked, lists) =
         ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
-    // Only this class needs the request. Everything else — an absent required member, a bound
-    // or a pattern on a plain member — is stated identically from the violations alone, so a
-    // request that breaks no element constraint is handed straight to the operation and the
-    // centralized walk keeps answering it.
-    if !violations
-        .iter()
-        .any(|violation| list_of_element(&violation.path).is_some())
+    let outside: Vec<Violation> = violations_outside_the_applied_class::<O>(
+        protocol,
+        req,
+        super::applied_patterns::applied_class,
+        &[],
+    )
+    .into_iter()
+    // The violation already carries the value this service's clause quotes, so the echo
+    // beside it is dropped.
+    .map(|(violation, _echo)| violation)
+    .collect();
+    // Only those two classes need the request. Everything else — an absent required member, a
+    // bound, or an expression the boundary applies on a plain member — is stated identically
+    // from the violations alone, so a request that breaks only those is handed straight to the
+    // operation and the centralized walk keeps answering it.
+    if outside.is_empty()
+        && !walked
+            .iter()
+            .any(|violation| list_of_element(&violation.path).is_some())
     {
+        return None;
+    }
+    let violations = stated_together(O::INPUT_SCHEMA, walked, outside);
+    if violations.is_empty() {
         return None;
     }
     let refused = stated(&violations, &lists)?;

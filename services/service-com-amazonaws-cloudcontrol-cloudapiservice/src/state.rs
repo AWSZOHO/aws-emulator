@@ -1946,218 +1946,22 @@ pub fn properties_match_selector(properties: &Value, selector: &Value) -> bool {
 // The registry of resource types
 // ---------------------------------------------------------------------------
 
-/// The namespaces this emulator's CloudFormation registry holds resource types under —
-/// the `<Organization>::<Service>` half of a `TypeName`.
+/// The `<Organization>::<Service>` namespaces this emulator's CloudFormation registry holds
+/// resource types under whose own catalogue of TYPE NAMES it does not hold.
 ///
-/// Catalog source: the namespaces CloudFormation publishes resource types under, as the
-/// AWS CloudFormation resource and property type reference lists them (one
-/// `AWS::<Service>::…` section per service, plus Alexa's own `Alexa::ASK`).
+/// The registry keys a resource type's record by the WHOLE `TypeName`, and which names it
+/// holds a record for is answered from the catalogue of published resource types this
+/// emulator already carries ([`type_is_registered`]) — the types Amazon Web Services
+/// publishes, that one publisher's namespaces. A PUBLIC EXTENSION another publisher
+/// registered has a record of the same registry, and no catalogue of those type names is
+/// published here, so for such a publisher the namespace is as far as the registry can be
+/// asked: a namespace listed here holds whichever type a request spells under it, and a
+/// namespace that is not listed holds none.
 ///
-/// A `TypeName` is `<Organization>::<Service>::<Resource>` and the registry is keyed by
-/// the whole triple, but WHICH resources one service publishes is that service's own
-/// business and changes with every release, while the namespace a type has to live in
-/// does not: a namespace the registry holds nothing under can hold no type at all, which
-/// is what [`type_is_registered`] decides. A private type a particular account
-/// registered is not here either, because this emulator's registry holds none.
-const REGISTERED_NAMESPACES: &[&str] = &[
-    "Alexa::ASK",
-    "AWS::ACMPCA",
-    "AWS::AccessAnalyzer",
-    "AWS::AmazonMQ",
-    "AWS::Amplify",
-    "AWS::AmplifyUIBuilder",
-    "AWS::ApiGateway",
-    "AWS::ApiGatewayV2",
-    "AWS::AppConfig",
-    "AWS::AppFlow",
-    "AWS::AppIntegrations",
-    "AWS::AppMesh",
-    "AWS::AppRunner",
-    "AWS::AppStream",
-    "AWS::AppSync",
-    "AWS::ApplicationAutoScaling",
-    "AWS::ApplicationInsights",
-    "AWS::Athena",
-    "AWS::AuditManager",
-    "AWS::AutoScaling",
-    "AWS::AutoScalingPlans",
-    "AWS::Backup",
-    "AWS::Batch",
-    "AWS::Bedrock",
-    "AWS::Budgets",
-    "AWS::CE",
-    "AWS::Cassandra",
-    "AWS::CertificateManager",
-    "AWS::Chatbot",
-    "AWS::Cloud9",
-    "AWS::CloudFormation",
-    "AWS::CloudFront",
-    "AWS::CloudTrail",
-    "AWS::CloudWatch",
-    "AWS::CodeArtifact",
-    "AWS::CodeBuild",
-    "AWS::CodeCommit",
-    "AWS::CodeDeploy",
-    "AWS::CodeGuruProfiler",
-    "AWS::CodeGuruReviewer",
-    "AWS::CodePipeline",
-    "AWS::CodeStar",
-    "AWS::CodeStarConnections",
-    "AWS::Cognito",
-    "AWS::Comprehend",
-    "AWS::Config",
-    "AWS::Connect",
-    "AWS::ControlTower",
-    "AWS::CustomerProfiles",
-    "AWS::DAX",
-    "AWS::DLM",
-    "AWS::DMS",
-    "AWS::DataBrew",
-    "AWS::DataPipeline",
-    "AWS::DataSync",
-    "AWS::Detective",
-    "AWS::DevOpsGuru",
-    "AWS::DirectoryService",
-    "AWS::DocDB",
-    "AWS::DynamoDB",
-    "AWS::EC2",
-    "AWS::ECR",
-    "AWS::ECS",
-    "AWS::EFS",
-    "AWS::EKS",
-    "AWS::EMR",
-    "AWS::EMRContainers",
-    "AWS::EMRServerless",
-    "AWS::ElastiCache",
-    "AWS::ElasticBeanstalk",
-    "AWS::ElasticLoadBalancing",
-    "AWS::ElasticLoadBalancingV2",
-    "AWS::Elasticsearch",
-    "AWS::EventSchemas",
-    "AWS::Events",
-    "AWS::Evidently",
-    "AWS::FIS",
-    "AWS::FMS",
-    "AWS::FSx",
-    "AWS::FinSpace",
-    "AWS::Forecast",
-    "AWS::FraudDetector",
-    "AWS::GameLift",
-    "AWS::GlobalAccelerator",
-    "AWS::Glue",
-    "AWS::Grafana",
-    "AWS::Greengrass",
-    "AWS::GreengrassV2",
-    "AWS::GroundStation",
-    "AWS::GuardDuty",
-    "AWS::HealthLake",
-    "AWS::IAM",
-    "AWS::IVS",
-    "AWS::ImageBuilder",
-    "AWS::Inspector",
-    "AWS::InspectorV2",
-    "AWS::InternetMonitor",
-    "AWS::IoT",
-    "AWS::IoTAnalytics",
-    "AWS::IoTEvents",
-    "AWS::IoTFleetHub",
-    "AWS::IoTSiteWise",
-    "AWS::IoTTwinMaker",
-    "AWS::IoTWireless",
-    "AWS::KMS",
-    "AWS::KafkaConnect",
-    "AWS::Kendra",
-    "AWS::Kinesis",
-    "AWS::KinesisAnalytics",
-    "AWS::KinesisAnalyticsV2",
-    "AWS::KinesisFirehose",
-    "AWS::KinesisVideo",
-    "AWS::LakeFormation",
-    "AWS::Lambda",
-    "AWS::Lex",
-    "AWS::LicenseManager",
-    "AWS::Lightsail",
-    "AWS::Location",
-    "AWS::Logs",
-    "AWS::LookoutEquipment",
-    "AWS::LookoutMetrics",
-    "AWS::LookoutVision",
-    "AWS::M2",
-    "AWS::MSK",
-    "AWS::Macie",
-    "AWS::ManagedBlockchain",
-    "AWS::MediaConnect",
-    "AWS::MediaConvert",
-    "AWS::MediaLive",
-    "AWS::MediaPackage",
-    "AWS::MediaStore",
-    "AWS::MediaTailor",
-    "AWS::MemoryDB",
-    "AWS::Neptune",
-    "AWS::NetworkFirewall",
-    "AWS::NetworkManager",
-    "AWS::NimbleStudio",
-    "AWS::OpenSearchServerless",
-    "AWS::OpenSearchService",
-    "AWS::OpsWorks",
-    "AWS::Organizations",
-    "AWS::Panorama",
-    "AWS::Personalize",
-    "AWS::Pinpoint",
-    "AWS::Pipes",
-    "AWS::QLDB",
-    "AWS::QuickSight",
-    "AWS::RAM",
-    "AWS::RDS",
-    "AWS::RUM",
-    "AWS::Redshift",
-    "AWS::RedshiftServerless",
-    "AWS::RefactorSpaces",
-    "AWS::Rekognition",
-    "AWS::ResilienceHub",
-    "AWS::ResourceExplorer2",
-    "AWS::ResourceGroups",
-    "AWS::RoboMaker",
-    "AWS::Route53",
-    "AWS::Route53RecoveryControl",
-    "AWS::Route53RecoveryReadiness",
-    "AWS::Route53Resolver",
-    "AWS::S3",
-    "AWS::S3ObjectLambda",
-    "AWS::S3Outposts",
-    "AWS::SDB",
-    "AWS::SES",
-    "AWS::SNS",
-    "AWS::SQS",
-    "AWS::SSM",
-    "AWS::SSMContacts",
-    "AWS::SSMIncidents",
-    "AWS::SSO",
-    "AWS::SageMaker",
-    "AWS::Scheduler",
-    "AWS::SecretsManager",
-    "AWS::SecurityAgent",
-    "AWS::SecurityHub",
-    "AWS::ServiceCatalog",
-    "AWS::ServiceCatalogAppRegistry",
-    "AWS::ServiceDiscovery",
-    "AWS::Shield",
-    "AWS::Signer",
-    "AWS::SimSpaceWeaver",
-    "AWS::StepFunctions",
-    "AWS::SupportApp",
-    "AWS::Synthetics",
-    "AWS::Timestream",
-    "AWS::Transfer",
-    "AWS::VoiceID",
-    "AWS::VpcLattice",
-    "AWS::WAF",
-    "AWS::WAFRegional",
-    "AWS::WAFv2",
-    "AWS::Wisdom",
-    "AWS::WorkSpaces",
-    "AWS::XRay",
-];
+/// Catalog source: the namespaces the CloudFormation resource and property type reference
+/// lists outside Amazon Web Services' own `AWS::<Service>::…` sections — Alexa's own
+/// `Alexa::ASK`.
+const REGISTERED_NAMESPACES_OF_ANOTHER_PUBLISHER: &[&str] = &["Alexa::ASK"];
 
 /// The `<Organization>::<Service>` namespace of `type_name`, or `None` for a value that
 /// is not a three-segment type name at all.
@@ -2173,12 +1977,38 @@ fn type_namespace(type_name: &str) -> Option<String> {
         .then(|| format!("{organization}::{service}"))
 }
 
-/// Whether this emulator's CloudFormation registry holds `type_name` —
-/// what every operation that names a `TypeName` asks before it resolves anything that
-/// type name names ([`REGISTERED_NAMESPACES`] states what the registry holds).
+/// Whether this emulator's CloudFormation registry holds a record for `type_name` — what
+/// every operation that names a `TypeName` asks before it resolves anything that type name
+/// names.
+///
+/// The question is about the WHOLE three-segment name, because that is what a registry record
+/// is keyed by: a name of the right shape under a namespace the registry DOES publish types
+/// under is no type of its own unless the registry publishes that very name, so a resource
+/// segment nothing publishes names nothing.
+///
+/// Which names those are is the catalogues this emulator already holds, so the registry that
+/// REPORTS a type and the APIs that act on one cannot disagree about which types exist: the
+/// set a template may declare
+/// ([`::service_com_amazonaws_cloudformation_cloudformation::state::resource_types`]), and the
+/// types a handler block is recorded for
+/// ([`::service_common::cfn_provisioning::handler_catalogued_resource_types`]) — a record
+/// ABOUT a type is a record OF it. The generic custom resource is a record of that registry
+/// too, and so is every type of a publisher whose own catalogue is not held here
+/// ([`REGISTERED_NAMESPACES_OF_ANOTHER_PUBLISHER`]). A private type a particular account
+/// registered is in none of them, because this emulator's registry holds none.
+///
+/// Compared byte for byte, as the catalogues themselves are: a `TypeName` is case SENSITIVE,
+/// so `AWS::Logs::Loggroup` is not `AWS::Logs::LogGroup`.
 pub fn type_is_registered(type_name: &str) -> bool {
-    type_namespace(type_name)
-        .is_some_and(|namespace| REGISTERED_NAMESPACES.contains(&namespace.as_str()))
+    use ::service_com_amazonaws_cloudformation_cloudformation::state::resource_types;
+
+    let Some(namespace) = type_namespace(type_name) else {
+        return false;
+    };
+    resource_types::is_published(type_name)
+        || resource_types::is_custom_resource(type_name)
+        || ::service_common::cfn_provisioning::declared_handlers(type_name).is_some()
+        || REGISTERED_NAMESPACES_OF_ANOTHER_PUBLISHER.contains(&namespace.as_str())
 }
 
 /// Whether a resource type's provider publishes the handler the ACTION `action` would call.
@@ -3191,24 +3021,60 @@ mod tests {
         }
     }
 
-    /// The registry holds the namespaces CloudFormation publishes types under, and
-    /// nothing else — so a type name of the right SHAPE is still not a type the registry
-    /// can find.
+    /// The registry holds a record per resource TYPE, so a name of the right SHAPE — and
+    /// even one whose namespace the registry does publish types under — is still not a type
+    /// the registry can find.
     #[test]
-    fn only_a_namespace_the_registry_holds_names_a_registered_type() {
+    fn only_a_type_the_registry_publishes_is_a_registered_type() {
         for registered in [
-            // Not a type any check of this service names: the rule is about the
-            // namespace, not about the types one suite happens to use.
+            // Not a type any check of this service names: the rule is about the catalogue,
+            // not about the types one suite happens to use.
             "AWS::Kinesis::Stream",
             "AWS::S3::Bucket",
+            // A publisher whose own catalogue of type names this emulator does not hold.
             "Alexa::ASK::Skill",
+            // The generic custom resource, which the registry holds a record for as well.
+            "AWS::CloudFormation::CustomResource",
         ] {
             assert!(
                 type_is_registered(registered),
                 "type {registered:?}: expected the registry to hold it"
             );
         }
+        // Every type a handler block is recorded for is a record of the same registry: a
+        // record ABOUT a type is a record OF it.
+        for recorded in ::service_common::cfn_provisioning::handler_catalogued_resource_types() {
+            assert!(
+                type_is_registered(recorded),
+                "type {recorded:?}: a type whose handlers the registry reports must be one it \
+                 holds"
+            );
+        }
+        // And every type this service itself SERVES: a provider that states a type's declared
+        // properties acts on resources of it, as does the owning service's own API for a type
+        // reached that way, so a registry answer that did not hold one would refuse an action
+        // this emulator can carry out.
+        let served = native::DECLARED_PROPERTIES
+            .iter()
+            .map(|(type_name, _)| *type_name)
+            .chain([
+                owning_api::stacks::TYPE_NAME,
+                owning_api::apis::TYPE_NAME,
+                owning_api::functions::TYPE_NAME,
+            ]);
+        for type_name in served {
+            assert!(
+                type_is_registered(type_name),
+                "type {type_name:?}: a type this service serves must be one the registry holds"
+            );
+        }
         for unregistered in [
+            // A resource segment nothing publishes, under a namespace that does publish
+            // types — what tells a type-keyed registry from a namespace-keyed one.
+            "AWS::Logs::Absentkind",
+            "AWS::S3::Bucketeer",
+            // The same name a published type has, spelled in another case.
+            "AWS::Logs::Loggroup",
             "AWS::NoSuchService::FakeResource",
             "AWS::SimParityProbe::NoSuchType",
             "AWS::Custom::Widget",
