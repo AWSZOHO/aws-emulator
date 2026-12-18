@@ -357,7 +357,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The name must be unique for AMIs in the Region for this account": the one reader
         // of that question, so the refusal names the AMI that already holds the name.
-        if let Some(image_id) = store.image_named(&input.name) {
+        if let Some(image_id) = store.image_named(&region, &input.name) {
             return Err(state::invalid_ami_name_duplicate(&input.name, &image_id));
         }
 
@@ -439,6 +439,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // nothing at all for a Region where the feature is off or an owner that belongs to
             // no organization.
             owner_organization_paths,
+            // An AMI is a resource of ONE Region: this one was registered by a request signed
+            // for this Region, so its id resolves through this Region's endpoint alone.
+            region: Some(region.clone()),
             ..state::ImageSpec::default()
         };
 

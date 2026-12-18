@@ -1491,6 +1491,7 @@ pub fn invalid_ami_id_malformed_expecting_ami<E>(image_id: &str) -> Scaffolded<E
 /// only thing the operations sharing this rule differ in.
 pub fn require_own_image_by<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
     not_found: fn(&str) -> Scaffolded<E>,
 ) -> Result<&'store Image, Scaffolded<E>> {
@@ -1498,9 +1499,10 @@ pub fn require_own_image_by<'store, E>(
         return Err(invalid_ami_id_malformed(image_id));
     }
     let account = ::engine::emulator_account_id();
-    let image = store
-        .images
-        .get(image_id)
+    // The images an id resolves against are the ones the Region this request was signed for
+    // holds ([`super::image_in_region`]): an AMI of another Region is as absent here as an id
+    // no image ever carried.
+    let image = super::image_in_region(store, region, image_id)
         .filter(|image| image_is_visible(image, account))
         .ok_or_else(|| not_found(image_id))?;
     if image.owner_id.as_deref() != Some(account) {
@@ -1519,9 +1521,10 @@ pub fn require_own_image_by<'store, E>(
 /// operation words it otherwise.
 pub fn require_own_modifiable_image<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
 ) -> Result<&'store Image, Scaffolded<E>> {
-    require_own_image_by(store, image_id, invalid_ami_id_not_found)
+    require_own_image_by(store, region, image_id, invalid_ami_id_not_found)
 }
 
 /// Refuse an owner or executable-by term that names no account and no alias: HTTP 400
@@ -1646,6 +1649,17 @@ pub struct ImageSpec {
     /// `CreateImage`" (`Image$SourceInstanceId`), and `None` for an image no instance was
     /// imaged into — which is every image a register, a copy or an import produces.
     pub source_instance_id: Option<String>,
+    /// The Region that HOLDS the image: the Region the request creating it was signed for.
+    ///
+    /// An AMI is a resource of ONE Region, so an id resolves only through that Region's
+    /// endpoint ([`super::image_in_region`], which reads this back off
+    /// [`ComAmazonawsEc2Amazonec2State::image_regions`]); a copy into another Region is a
+    /// SEPARATE image with an id of its own, stored with that Region here.
+    ///
+    /// `None` is an image AMAZON publishes rather than one a request created: Amazon publishes
+    /// its public catalog in every Region, so this store's copy of it is held by every Region.
+    /// Every writer that stores an image a REQUEST asked for names that request's Region.
+    pub region: Option<String>,
     /// "The organization path of the account that owns the AMI, as it was when the AMI was
     /// created … Amazon EC2 records the path when the owning account creates the AMI, if the
     /// account's organization has image organization path stamping enabled in that Amazon Web
@@ -1710,6 +1724,9 @@ impl Default for ImageSpec {
             // An image carries its owner's organization path only where the writer that
             // created it recorded one (see the field's own docs).
             owner_organization_paths: None,
+            // The catalog Amazon publishes, which every Region holds (see the field's own
+            // docs); a writer storing an image a REQUEST asked for names its Region.
+            region: None,
         }
     }
 }
@@ -1784,6 +1801,9 @@ pub fn image_payload_bytes(spec: &ImageSpec) -> usize {
         // The parent link a copy records: the source AMI's id and the Region it lives in.
         .saturating_add(optional(spec.source_image_id.as_ref()))
         .saturating_add(optional(spec.source_image_region.as_ref()))
+        // The Region holding the image, which comes from the credential scope of the request
+        // that created it and is kept beside the image under its own id.
+        .saturating_add(optional(spec.region.as_ref()))
 }
 
 /// The caller-chosen bytes a block device mapping list holds: each entry's device name, its
@@ -2097,6 +2117,13 @@ impl ComAmazonawsEc2Amazonec2State {
         if let Some(uefi_data) = spec.uefi_data {
             self.image_uefi_data.insert(image_id.clone(), uefi_data);
         }
+        // The Region that holds the image, another fact the `Image` shape carries no member
+        // for, written here with the image so no path can store one without the other. An
+        // image Amazon publishes names no Region, every Region holding the published catalog
+        // ([`ImageSpec::region`]).
+        if let Some(region) = spec.region {
+            self.image_regions.insert(image_id.clone(), region);
+        }
         self.images.insert(image_id.clone(), image);
         // The identifier this mint has now spent on an AMI, so the id still reads as an AMI
         // id after the image itself has been deregistered and deleted.
@@ -2138,25 +2165,30 @@ impl ComAmazonawsEc2Amazonec2State {
         Ok(())
     }
 
-    /// The id of the AMI of the calling account that carries the name `name`, or `None` when
-    /// no image of this account does.
+    /// The id of the AMI of the calling account IN `region` that carries the name `name`, or
+    /// `None` when no image of this account there does.
     ///
     /// "The name must be unique for AMIs in the Region for this account"
     /// (`CreateRestoreImageTaskRequest$Name`), so a register that would take a name already
     /// in use is refused with [`invalid_ami_name_duplicate`] naming the image this resolves
-    /// to. The scope is the ACCOUNT's own AMIs: a public image of another account, which
-    /// this account can see but does not own, does not reserve a name against it. An AMI in
+    /// to. The scope is the account's own AMIs IN ONE REGION, exactly as that sentence states
+    /// it: an AMI is a resource of one Region ([`super::image_in_region`]), so the same name
+    /// is free in every other Region — which is what lets one build be distributed into
+    /// several Regions under one name. A public image of another account, which this account
+    /// can see but does not own, does not reserve a name against it either. An AMI in
     /// the Recycle Bin is deregistered and holds no name against a register either — it is
     /// restorable, so what it would clash with is the restore rather than this call.
     ///
     /// The lowest such id, the store being ordered by id, so one name is always reported
     /// against the same image.
-    pub fn image_named(&self, name: &str) -> Option<String> {
+    pub fn image_named(&self, region: &str, name: &str) -> Option<String> {
         let account = ::engine::emulator_account_id();
         self.images
             .iter()
-            .find(|(_, image)| {
-                image.owner_id.as_deref() == Some(account) && image.name.as_deref() == Some(name)
+            .find(|(image_id, image)| {
+                image.owner_id.as_deref() == Some(account)
+                    && image.name.as_deref() == Some(name)
+                    && super::image_id_is_held_by_region(self, region, image_id)
             })
             .map(|(image_id, _)| image_id.clone())
     }

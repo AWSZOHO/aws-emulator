@@ -269,6 +269,9 @@ impl ComAmazonawsEc2Amazonec2State {
         };
         self.release_stored_bytes(tag_list_bytes(image.tags.as_deref().unwrap_or_default()));
         self.image_uefi_data.remove(image_id);
+        // The Region that held the image goes with it, the way the UEFI variable store beside
+        // it does: nothing can restore the image any more, so nothing is left to hold.
+        self.image_regions.remove(image_id);
         // An AMI that is permanently gone can share nothing, so the launch permissions granted
         // on it go with it — the same rule the UEFI variable store beside it leaves under.
         self.forget_image_launch_permissions(image_id);

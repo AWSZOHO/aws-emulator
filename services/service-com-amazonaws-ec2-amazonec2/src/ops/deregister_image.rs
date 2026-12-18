@@ -198,16 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::invalid_ami_id_unavailable`]), which is what lets a retrying caller
         // read it as "already done". Any other well-formed id the account holds no image under
         // keeps this operation's recorded MALFORMED refusal — a caller cannot learn from it
-        // which AMI ids exist — worded through the one place this crate words that refusal.
-        if !store.images.contains_key(&input.image_id) {
+        // which AMI ids exist — worded through the one place this crate words that refusal. An
+        // AMI of ANOTHER Region is not an image this endpoint holds at all, an AMI being a
+        // resource of one Region ([`crate::state::image_in_region`]).
+        if state::image_in_region(&store, &region, &input.image_id).is_none() {
             if store.image_was_deregistered(&input.image_id) {
                 return Err(state::invalid_ami_id_unavailable(&input.image_id));
             }
             return Err(state::invalid_ami_id_malformed(&input.image_id));
         }
-        let image = store
-            .images
-            .get(&input.image_id)
+        let image = state::image_in_region(&store, &region, &input.image_id)
             .ok_or_else(|| state::invalid_ami_id_malformed(&input.image_id))?;
         // "Only the owner of an AMI can deregister it": an image the account can see but
         // does not own — a public AMI another account published — exists and the caller

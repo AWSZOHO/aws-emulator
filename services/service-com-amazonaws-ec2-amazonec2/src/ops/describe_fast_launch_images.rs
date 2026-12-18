@@ -149,12 +149,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
             MAX_FILTERS, MAX_RESOURCE_IDS, MatchBudget, account_can_see_image, decode_page_token,
             encode_page_token, image_id_is_well_formed, invalid_pagination_token_for, invalid_request,
-            require_service_state,
+            request_region, require_service_state,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the ids it names are resolved among — an AMI is a resource of one Region. The store
         // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = request_region(ctx.parts());
 
         let requested_ids = input.image_ids.clone().unwrap_or_default();
         if requested_ids.len() > MAX_RESOURCE_IDS {
@@ -235,7 +236,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one of the "images that meet the requested criteria" (`FastLaunchImages`), so
         // naming it narrows the report instead.
         for image_id in &requested_ids {
-            if !image_id_is_well_formed(image_id) || !account_can_see_image(&store, image_id) {
+            if !image_id_is_well_formed(image_id) || !account_can_see_image(&store, &region, image_id)
+            {
                 return Err(invalid_request(format!(
                     "Can't describe EC2 Fast Launch images. Image ID: {image_id} is not valid."
                 )));
@@ -266,6 +268,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .any(|id| record.view.image_id.as_deref() == Some(id.as_str()))
             {
+                continue;
+            }
+            // A configuration belongs to its AMI, and an AMI is a resource of ONE Region, so
+            // this report carries only the configurations of the images this Region holds —
+            // the same scope the ids above were resolved in.
+            if record.view.image_id.as_deref().is_some_and(|image_id| {
+                !crate::state::image_id_is_held_by_region(&store, &region, image_id)
+            }) {
                 continue;
             }
             if matches_every_filter(&record.view, &selectors, &mut budget) {

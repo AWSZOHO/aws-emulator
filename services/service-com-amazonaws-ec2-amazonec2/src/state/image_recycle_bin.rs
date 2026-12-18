@@ -131,6 +131,8 @@ impl ComAmazonawsEc2Amazonec2State {
         // granted on it go the same way: an AMI that is permanently gone can share nothing.
         for image_id in purged {
             self.image_uefi_data.remove(&image_id);
+            // The Region that held the image goes with it for the same reason.
+            self.image_regions.remove(&image_id);
             self.forget_image_launch_permissions(&image_id);
         }
         self.release_stored_bytes(released);

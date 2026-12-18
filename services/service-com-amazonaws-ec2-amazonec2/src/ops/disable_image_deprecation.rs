@@ -142,12 +142,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             dry_run_operation, image_id_is_well_formed, internal_error, invalid_ami_id_malformed,
-            require_own_image, require_service_state,
+            request_region, require_own_image, require_service_state,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store is
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store is
         // reached through the engine held on `self`.
-        let _ = ctx;
+        let region = request_region(ctx.parts());
 
         // An id that is not an AMI id at all names no image that could ever exist, so it is
         // refused before anything is looked up under it — and before the `DryRun` arm below,
@@ -172,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Only the AMI owner can enable or disable AMI deprecation": the id has to resolve
         // to an image this account owns.
-        require_own_image(&store, &input.image_id)?;
+        require_own_image(&store, &region, &input.image_id)?;
 
         // Written through the store's ONE writer of that member: the image carries no
         // deprecation date afterwards, whether or not it carried one before.

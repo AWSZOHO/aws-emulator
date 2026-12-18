@@ -147,10 +147,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it — the AMI is
-        // named by the request and a finding is a fact of that AMI rather than of the Region
-        // the call was made in. The store is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store is
+        // reached through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
 
         // "Checks whether you have the required permissions for the action, without actually
         // making the request" (`DryRun`): a question about the CALLER, answered before
@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !store.image_id_was_issued(&input.image_id) {
             return Err(unresolvable_image_id(&input.image_id));
         }
-        if !account_can_see_image(&store, &input.image_id) {
+        if !account_can_see_image(&store, &region, &input.image_id) {
             return Err(invalid_ami_id_not_found(&input.image_id));
         }
 

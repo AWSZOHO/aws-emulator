@@ -168,10 +168,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it — an AMI's
-        // lineage is a fact of the stored images, not of the Region the call was made in.
-        // The store is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The chain
+        // itself is a fact of the stored images: an ancestor a copy was made from lives in the
+        // Region the entry names for it (`ImageAncestryEntry$SourceImageRegion`), so the walk
+        // reports the lineage whatever Region each AMI of it belongs to. The store is reached
+        // through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
 
         // Something that is not an AMI id at all is refused BEFORE any lookup, the way
         // every image-id reader of this crate refuses one. This operation's validator words
@@ -197,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // later caller sees.
         let store = state.lock();
 
-        if !account_can_see_image(&store, &input.image_id) {
+        if !account_can_see_image(&store, &region, &input.image_id) {
             // The rest of the FORM question, which only the store can answer: EC2 decodes a
             // long-form id before it resolves anything, and the identifiers this service
             // ever issued are the ones its mint has counted

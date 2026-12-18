@@ -2661,6 +2661,21 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`Self::images`] under the same id, written by the one writer of an image
     /// ([`Self::insert_image`]) and reported by `DescribeImageAttribute`'s `uefiData`.
     pub image_uefi_data: BTreeMap<String, String>,
+    /// The Region that HOLDS each AMI a request created, by `ImageId`.
+    ///
+    /// An AMI is a resource of ONE Region — a copy into another Region is a separate AMI with
+    /// an id of its own — so the Region a request was signed for when it created the image is
+    /// part of what this store holds about it. The modelled [`Image`] shape carries no member
+    /// for it, so it is held here beside [`Self::images`] under the same id, exactly as
+    /// [`Self::image_uefi_data`] is: written by the one writer of an image
+    /// ([`Self::insert_image`]) from [`ImageSpec::region`], read through the crate's one
+    /// reading of an AMI's Region scope ([`super::image_in_region`]), and dropped when the
+    /// image it names is permanently deleted.
+    ///
+    /// An id with NO entry is an image Amazon PUBLISHES rather than one a request created:
+    /// "the images available to you include public images" is a catalog Amazon publishes in
+    /// every Region, so this store's copy of it is held by every Region too.
+    pub(super) image_regions: BTreeMap<String, String>,
     /// The EXPLICIT launch permissions granted on each AMI of the account, by `ImageId`: "a new
     /// launch permission for the AMI" (`ModifyImageAttributeRequest$LaunchPermission`), one entry
     /// per image that has been shared with an account, an organization or an organizational unit

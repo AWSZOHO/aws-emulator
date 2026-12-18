@@ -1058,6 +1058,8 @@ fn seed_task(engine: &engine::InMemoryEngine, status: &str) -> String {
             },
             started_at: now,
             completed_at,
+            // The Region a planted task was asked in: the one this suite signs for.
+            region: "us-east-1".to_string(),
         },
     );
     task_id

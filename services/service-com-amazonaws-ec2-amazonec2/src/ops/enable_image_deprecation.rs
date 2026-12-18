@@ -149,13 +149,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_STORED_BYTES, deprecation_date_beyond_limit, deprecation_date_in_the_past,
             deprecation_instant, deprecation_time_rendering, dry_run_operation,
             image_deprecation_limit, image_id_is_well_formed, internal_error,
-            invalid_ami_id_malformed, require_own_image, require_service_state,
+            invalid_ami_id_malformed, request_region, require_own_image, require_service_state,
             resource_limit_exceeded,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store is
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store is
         // reached through the engine held on `self`.
-        let _ = ctx;
+        let region = request_region(ctx.parts());
 
         // An id that is not an AMI id at all names no image that could ever exist, so it is
         // refused before anything is looked up under it — and before the `DryRun` arm below:
@@ -199,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // image's public launch permissions and its creation date — are read off that one
         // resolution.
         let (limit, public, refund) = {
-            let image = require_own_image(&store, &input.image_id)?;
+            let image = require_own_image(&store, &region, &input.image_id)?;
             (
                 image_deprecation_limit(image, now),
                 image.public.unwrap_or(false),

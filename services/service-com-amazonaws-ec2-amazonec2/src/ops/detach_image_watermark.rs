@@ -150,15 +150,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; nothing about this detach depends on the
-        // Region the call was signed for — the image and the watermark are each named in the
-        // request. The store is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region, and the
+        // watermark is named in the request. The store is reached through the engine held on
+        // `self`.
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             dry_run_operation, image_id_is_readable, image_id_is_well_formed, image_is_visible,
-            invalid_ami_id_not_found, require_service_state, unresolvable_image_id,
+            invalid_ami_id_not_found, request_region, require_service_state, unresolvable_image_id,
         };
+
+        let region = request_region(ctx.parts());
 
         // The FORM question first, in the wording this image family's strict validator words
         // it with — the same reading and the same sentence `AttachImageWatermark` answers, so
@@ -183,9 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let account = ::engine::emulator_account_id().to_string();
         {
-            let image = store
-                .images
-                .get(&input.image_id)
+            let image = crate::state::image_in_region(&store, &region, &input.image_id)
                 .filter(|image| image_is_visible(image, &account))
                 .ok_or_else(|| invalid_ami_id_not_found(&input.image_id))?;
             // "Only the AMI owner can detach watermarks" (`DetachImageWatermark`).

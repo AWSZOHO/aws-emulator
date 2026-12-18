@@ -573,6 +573,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An import AWS hands back is `active` and reaches `completed` without anyone
             // asking: the same clock-owed span every other transition in this crate takes.
             completed_at: now + TRANSITION_DELAY,
+            // The AMI this import completes into is a resource of the Region the import was
+            // made in, so the Region is recorded with the task that will create it.
+            region: region.clone(),
         };
         if let Some(token) = input.client_token.clone() {
             store

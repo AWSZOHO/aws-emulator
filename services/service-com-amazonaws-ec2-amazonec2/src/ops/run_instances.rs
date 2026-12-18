@@ -1005,6 +1005,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 _ => image_id,
             };
+            // An AMI is a resource of ONE Region, so an id this store holds an image for in
+            // ANOTHER Region names no image this launch could run from: it is refused the way
+            // every reader of an absent AMI id refuses one, before anything is minted
+            // ([`crate::state::require_image_not_of_another_region`]).
+            crate::state::require_image_not_of_another_region(&store, &region, &image_id)?;
             let root_block_device = store
                 .launch_root_block_device(
                     Some(&image_id),

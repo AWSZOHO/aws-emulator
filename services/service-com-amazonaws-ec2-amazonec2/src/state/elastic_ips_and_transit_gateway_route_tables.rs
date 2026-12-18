@@ -2187,27 +2187,35 @@ pub fn image_is_visible(image: &Image, account: &str) -> bool {
     image.public.unwrap_or(false) || image.owner_id.as_deref() == Some(account)
 }
 
-/// Can the calling account see the image `image_id` at all — does the store hold an image
-/// under that id that [`image_is_visible`] admits?
-pub fn account_can_see_image(store: &ComAmazonawsEc2Amazonec2State, image_id: &str) -> bool {
+/// Can the calling account see the image `image_id` at all in `region` — does that Region hold
+/// an image under that id that [`image_is_visible`] admits?
+///
+/// The Region is part of the question: an AMI is a resource of ONE Region, so an id naming an
+/// image another Region holds names no image here ([`super::image_in_region`], the crate's one
+/// reading of that scope).
+pub fn account_can_see_image(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    image_id: &str,
+) -> bool {
     let account = ::engine::emulator_account_id();
-    store
-        .images
-        .get(image_id)
+    super::image_in_region(store, region, image_id)
         .is_some_and(|image| image_is_visible(image, account))
 }
 
-/// Refuse an image id a request named that the calling account cannot resolve: something
-/// that is not an AMI id at all is malformed, and a well-formed id the account can see no
-/// image for does not exist — the order EC2 answers the two in.
+/// Refuse an image id a request named that the calling account cannot resolve in the Region it
+/// asked in: something that is not an AMI id at all is malformed, and a well-formed id the
+/// account can see no image of that Region for does not exist — the order EC2 answers the two
+/// in.
 pub fn require_visible_image<E>(
     store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
 ) -> Result<(), Scaffolded<E>> {
     if !image_id_is_well_formed(image_id) {
         return Err(invalid_ami_id_malformed(image_id));
     }
-    if !account_can_see_image(store, image_id) {
+    if !account_can_see_image(store, region, image_id) {
         return Err(invalid_ami_id_not_found(image_id));
     }
     Ok(())
@@ -2260,9 +2268,10 @@ pub fn unresolvable_image_id<E>(image_id: &str) -> Scaffolded<E> {
 /// `InvalidAMIID.NotFound` for.
 pub fn require_resolvable_image<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
 ) -> Result<&'store Image, Scaffolded<E>> {
-    require_resolvable_image_by(store, image_id, unresolvable_image_id)
+    require_resolvable_image_by(store, region, image_id, unresolvable_image_id)
 }
 
 /// [`require_resolvable_image`] for an operation whose recorded refusal of a value it cannot
@@ -2278,15 +2287,17 @@ pub fn require_resolvable_image<'store, E>(
 /// [`require_own_image_by`] takes its not-found sentence from its caller.
 pub fn require_resolvable_image_by<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
     malformed: fn(&str) -> Scaffolded<E>,
 ) -> Result<&'store Image, Scaffolded<E>> {
     if !image_id_is_readable(store, image_id) {
         return Err(malformed(image_id));
     }
-    store
-        .images
-        .get(image_id)
+    // The images an id resolves against are the ones THIS Region holds: an AMI is a resource
+    // of one Region ([`super::image_in_region`]), so an id naming another Region's image is as
+    // absent as an id no image ever carried.
+    super::image_in_region(store, region, image_id)
         .filter(|image| image_is_visible(image, ::engine::emulator_account_id()))
         .ok_or_else(|| invalid_ami_id_not_found(image_id))
 }
@@ -2334,13 +2345,12 @@ pub const DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE: &str =
 /// [`require_own_image_by`] comes from its caller.
 pub fn require_windows_image<E>(
     store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
     unsupported_platform: &str,
 ) -> Result<(), Scaffolded<E>> {
-    require_visible_image(store, image_id)?;
-    let is_windows = store
-        .images
-        .get(image_id)
+    require_visible_image(store, region, image_id)?;
+    let is_windows = super::image_in_region(store, region, image_id)
         .and_then(|image| image.platform.as_deref())
         == Some(IMAGE_PLATFORM_WINDOWS);
     if !is_windows {

@@ -151,6 +151,10 @@ pub struct ImportImageTaskRecord {
     /// ([`Instant`]), because it is only ever compared against the clock and never
     /// reported, so a wall-clock adjustment cannot move a task back to `active`.
     pub completed_at: Instant,
+    /// The Region the import was asked in, which is the Region the AMI it completes into
+    /// belongs to: an AMI is a resource of ONE Region, and an import creates its image where
+    /// the import itself was made.
+    pub region: String,
 }
 
 impl ImportImageTaskRecord {
@@ -608,6 +612,8 @@ impl ComAmazonawsEc2Amazonec2State {
             // import asked for rather than always reporting none.
             root_volume_encrypted: record.view.encrypted.unwrap_or(false),
             state: IMAGE_STATE_AVAILABLE.to_string(),
+            // The AMI belongs to the Region the import was asked in, which the task recorded.
+            region: Some(record.region.clone()),
             ..defaults
         })
     }

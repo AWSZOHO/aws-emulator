@@ -344,10 +344,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instance itself was launched from, which is where that launch state comes from.
         let restore_image = input.image_id.clone().or_else(|| instance.image_id.clone());
 
-        // The restore source, resolved against what the account actually holds, so a task
-        // is never stored naming a resource that does not exist.
+        // The restore source, resolved against what the account actually holds IN THIS REGION
+        // — an AMI is a resource of one Region — so a task is never stored naming a resource
+        // that does not exist here.
         if let Some(image_id) = input.image_id.as_deref() {
-            require_visible_image(&store, image_id)?;
+            require_visible_image(&store, &region, image_id)?;
         }
         if let Some(snapshot_id) = input.snapshot_id.as_deref() {
             // "The specified snapshot must be a snapshot that you previously created"

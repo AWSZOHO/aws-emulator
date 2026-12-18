@@ -174,6 +174,11 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // catalog below, which is what records the ones it spends.
             issued_image_identifiers: BTreeSet::new(),
             image_uefi_data: BTreeMap::new(),
+            // The images a fresh account holds are the catalog Amazon publishes below, which
+            // is published in every Region and so is held by no Region in particular: an AMI
+            // gets an entry here only when a request creates one in the Region it was signed
+            // for.
+            image_regions: BTreeMap::new(),
             // A fresh account has shared no AMI of its own with anybody by name.
             image_launch_permissions: BTreeMap::new(),
             // Nothing has had to name the root snapshot of an AMI this store holds no image

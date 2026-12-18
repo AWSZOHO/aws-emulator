@@ -625,13 +625,24 @@ async fn a_chain_of_copies_reports_its_ancestry_to_the_root() {
     let (router, engine) = emulator();
     let root = seed(&engine, own_spec("ancestry-chain-root"));
 
-    let first = copy_ok(&router, case, "ancestry-chain-first", &root, REGION, Vec::new()).await;
+    // Each copy names the Region that HOLDS the AMI it copies: the root is a seeded image of
+    // the account's catalog, and the first copy was made in — so belongs to — the Region this
+    // suite signs for.
+    let first = copy_ok(
+        &router,
+        case,
+        "ancestry-chain-first",
+        &root,
+        OTHER_REGION,
+        Vec::new(),
+    )
+    .await;
     let second = copy_ok(
         &router,
         case,
         "ancestry-chain-second",
         &first,
-        OTHER_REGION,
+        REGION,
         Vec::new(),
     )
     .await;
@@ -653,7 +664,7 @@ async fn a_chain_of_copies_reports_its_ancestry_to_the_root() {
     );
     assert_eq!(
         elements(&body, "sourceImageRegion"),
-        vec![OTHER_REGION.to_string(), REGION.to_string()],
+        vec![REGION.to_string(), OTHER_REGION.to_string()],
         "case {case:?}: each entry names the Region its parent was copied from: {body}"
     );
 }

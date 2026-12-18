@@ -172,10 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A usage report carries no Region member of its own — `DescribeImageUsageReports`
-        // reads one back without consulting the Region either — so nothing here depends on
-        // the Region the request was signed for; `ctx` carries request metadata only, and the
-        // store is reached through the engine held on `self`.
-        let _ = ctx;
+        // reads one back without consulting the Region either — but the AMI it is created over
+        // is a resource of ONE Region, so the Region this request was signed for is what that
+        // id is resolved among. The store is reached through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
 
         // "A unique, case-sensitive identifier that you provide to ensure idempotency of the
         // request" (`$ClientToken`): the token map keeps whatever it is given for the
@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the image to report on" (`$ImageId`): resolved by this operation's own
         // validator ([`require_reportable_image`]), which answers a long-form id the account
         // can see no image for differently from a legacy short-form one.
-        require_reportable_image(&store, &input.image_id)?;
+        require_reportable_image(&store, &region, &input.image_id)?;
 
         // Idempotency: one token names the one report it created, so a replay reports that
         // report and creates nothing. Read here, answered below the DryRun check, because a
@@ -374,6 +374,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// account's images agree about which AMIs exist for a caller.
 fn require_reportable_image(
     store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
 ) -> Result<(), CreateImageUsageReportError> {
     use crate::state::{
@@ -384,7 +385,7 @@ fn require_reportable_image(
     if !image_id_is_well_formed(image_id) {
         return Err(invalid_ami_id_malformed(image_id));
     }
-    if account_can_see_image(store, image_id) {
+    if account_can_see_image(store, region, image_id) {
         return Ok(());
     }
     let long_form = image_id

@@ -184,9 +184,10 @@ pub fn not_authorized_for_image<E>(image_id: &str) -> Scaffolded<E> {
 /// were recorded answering ([`image_id_not_found_for_deprecation`]).
 pub fn require_own_image<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
     image_id: &str,
 ) -> Result<&'store Image, Scaffolded<E>> {
-    super::require_own_image_by(store, image_id, image_id_not_found_for_deprecation)
+    super::require_own_image_by(store, region, image_id, image_id_not_found_for_deprecation)
 }
 
 impl ComAmazonawsEc2Amazonec2State {

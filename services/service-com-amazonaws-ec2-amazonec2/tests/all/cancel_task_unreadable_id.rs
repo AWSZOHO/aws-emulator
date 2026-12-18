@@ -282,6 +282,8 @@ fn plant_task(engine: &engine::InMemoryEngine, cancel: Cancel, key: &str) {
                     // Far enough out that nothing the clock owes this planted task can fall
                     // due while the test runs.
                     completed_at: now + std::time::Duration::from_secs(3_600),
+                    // The Region a planted task was asked in: the one this suite signs for.
+                    region: "us-east-1".to_string(),
                 },
             );
         }

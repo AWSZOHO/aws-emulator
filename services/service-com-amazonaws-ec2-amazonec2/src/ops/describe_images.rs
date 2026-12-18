@@ -203,9 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // this report is of: EC2 is a regional service, and an AMI is a resource of ONE Region.
+        // The store is reached through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
 
         let requested_ids: &[String] = input.image_ids.as_deref().unwrap_or_default();
         let owners: &[String] = input.owners.as_deref().unwrap_or_default();
@@ -325,9 +326,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(invalid_ami_id_malformed(image_id));
             }
-            if store
-                .images
-                .get(image_id.as_str())
+            // The images an id resolves against are the ones THIS Region holds: an AMI is a
+            // resource of one Region, and a copy or a distribution of one into another Region
+            // is a separate image with an id of its own, so an id naming an image another
+            // Region holds names no image here
+            // ([`crate::state::image_in_region`]).
+            if crate::state::image_in_region(&store, &region, image_id.as_str())
                 .is_some_and(|image| image_is_visible(image, account))
             {
                 continue;
@@ -370,6 +374,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .images
             .values()
             .filter(|image| image_is_visible(image, account))
+            // Every image this report carries is one of the Region the request was signed for:
+            // an AMI of another Region is invisible through this endpoint, the same scope the
+            // named ids above are resolved in.
+            .filter(|image| {
+                image.image_id.as_deref().is_some_and(|image_id| {
+                    crate::state::image_id_is_held_by_region(&store, &region, image_id)
+                })
+            })
             .filter(|image| {
                 !named_ids
                     || requested_ids

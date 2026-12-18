@@ -295,6 +295,8 @@ fn seed_image_task(engine: &engine::InMemoryEngine, state: Option<&str>, disks: 
             },
             started_at: now,
             completed_at: now + BEYOND_THIS_TEST,
+            // The Region a seeded task was asked in: the one this suite signs for.
+            region: "us-east-1".to_string(),
         },
     );
     import_task_id

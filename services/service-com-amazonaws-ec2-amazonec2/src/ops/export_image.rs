@@ -301,9 +301,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an id the calling account can see no image for has nothing to export. The FORM of
         // the id was read above, with this operation's own class for a value outside the ids
         // EC2 issues, so what is left here is the EXISTENCE question — a readable id the
-        // account can see no image for is `InvalidAMIID.NotFound`, the answer the describes of
-        // this account's images give for one.
-        require_visible_image(&store, &input.image_id)?;
+        // account can see no image of THIS REGION for is `InvalidAMIID.NotFound`, the answer the
+        // describes of this account's images give for one.
+        require_visible_image(&store, &region, &input.image_id)?;
 
         // Idempotency: "Token to enable idempotency for export image requests"
         // (`ExportImageRequest$ClientToken`) — one token names the one task it started, so a

@@ -205,9 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let watermark_key = image_watermark_key(&account, &input.watermark_name);
         let (source_image_creation_time, attached_watermarks, already_attached) = {
-            let image = store
-                .images
-                .get(&input.image_id)
+            let image = crate::state::image_in_region(&store, &region, &input.image_id)
                 .filter(|image| image_is_visible(image, &account))
                 .ok_or_else(|| invalid_ami_id_not_found(&input.image_id))?;
             // "Only the AMI owner can attach watermarks. Watermarks cannot be added to

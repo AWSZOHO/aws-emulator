@@ -226,10 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The attributes are attributes OF AN AMI, and only the owner may change them, so the
         // image is resolved first through the crate's one reading of that rule: a value that is no
-        // AMI id is malformed, a well-formed one the account can see no image for does not exist,
-        // and one it can see but does not own is not authorized.
+        // AMI id is malformed, a well-formed one the account can see no image of this Region for
+        // does not exist, and one it can see but does not own is not authorized.
         let sells_through_marketplace = {
-            let image = require_own_modifiable_image(&store, &input.image_id)?;
+            let image = require_own_modifiable_image(&store, &region, &input.image_id)?;
             // "Any product codes associated with the AMI" (`Image$ProductCodes`): read off the
             // resolved image here, so the public-sharing rule below asks nothing further of the
             // store and the borrow ends before the first write.

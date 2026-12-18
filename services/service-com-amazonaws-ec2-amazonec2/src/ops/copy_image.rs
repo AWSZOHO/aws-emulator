@@ -470,14 +470,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| invalid_ami_id_not_found(&image_id));
         }
 
-        // The copy's source is an image of this account's store, resolved through EC2's STRICT
-        // image-id reading: a value this service cannot read as an AMI id it ever issued is
-        // answered as malformed before any image is looked up — in the quoted-id sentence this
-        // crate words that code with — and only a readable id the account can see no image for
-        // is reported absent, so a caller can tell a value EC2 cannot read from an AMI that is
-        // not there.
+        // The copy's source is an image of this account's store IN THE REGION the request
+        // names as the source — "the Region that contains the AMI to copy" (`SourceRegion`),
+        // an AMI being a resource of one Region — resolved through EC2's STRICT image-id
+        // reading: a value this service cannot read as an AMI id it ever issued is answered as
+        // malformed before any image is looked up — in the quoted-id sentence this crate words
+        // that code with — and only a readable id the account can see no image of that Region
+        // for is reported absent, so a caller can tell a value EC2 cannot read from an AMI that
+        // is not there.
         let source = require_resolvable_image_by(
             &store,
+            &source_region,
             &input.source_image_id,
             invalid_ami_id_malformed,
         )?
@@ -485,7 +488,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The name must be unique for AMIs in the Region for this account": the one reader
         // of that question, so the refusal names the AMI that already holds the name.
-        if let Some(image_id) = store.image_named(&input.name) {
+        if let Some(image_id) = store.image_named(&region, &input.name) {
             return Err(invalid_ami_name_duplicate(&input.name, &image_id));
         }
 
@@ -618,6 +621,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // source's — "Amazon EC2 doesn't add it to AMIs that already exist", and a copy is
             // a new AMI of the copying account.
             owner_organization_paths,
+            // "The copy operation must be initiated in the destination Region" (`CopyImage`):
+            // the new AMI is a resource of THIS Region, and the source stays a resource of the
+            // Region `SourceRegion` names, so the two ids resolve one Region each.
+            region: Some(region.clone()),
             ..state::ImageSpec::default()
         };
 

@@ -165,10 +165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only, and this operation reads none of it: the AMI is
-        // named by id and the permissions are the calling account's to reset. The store is
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store is
         // reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         // "The attribute to reset (currently you can only reset the launch permission
         // attribute)" (`$Attribute`): the modelled `ResetImageAttributeName` catalog — the
@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through the crate's one reading of that rule: a value that is no AMI id is malformed, a
         // well-formed one the account can see no image for does not exist, and one it can see but
         // does not own is not authorized.
-        require_own_modifiable_image(&store, &input.image_id)?;
+        require_own_modifiable_image(&store, &region, &input.image_id)?;
 
         // "Checks whether you have the required permissions for the action, WITHOUT actually
         // making the request, and provides an error response" (`DryRun`): after every parameter

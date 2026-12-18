@@ -232,9 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // operation's validator asks the FORM question before the EXISTENCE one in this
             // validator's own wording — a value this service cannot READ as an AMI id is
             // `InvalidAMIID.Malformed` before any image is looked up, and a readable id the
-            // account can see no image for is `InvalidAMIID.NotFound`
+            // account can see no image of THIS REGION for is `InvalidAMIID.NotFound`
             // ([`crate::state::require_resolvable_image`], where both halves are worded).
-            let image = require_resolvable_image(&store, &input.image_id)?;
+            let image = require_resolvable_image(&store, &region, &input.image_id)?;
             let object = stored_ami_object(image);
 
             // A count ceiling is not a memory bound on its own: the bucket name is

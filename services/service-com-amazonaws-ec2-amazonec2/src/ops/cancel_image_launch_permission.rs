@@ -157,13 +157,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             ImageLaunchPermissionGrantees, dry_run_operation, echoed_resource_id, internal_error,
-            require_resolvable_image, require_service_state,
+            request_region, require_resolvable_image, require_service_state,
         };
 
-        // `ctx` carries request metadata only; nothing about this cancellation depends on it —
-        // the image is named in the request and the account whose permission comes off is the
-        // one this emulator serves. The store is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. Nothing else
+        // about this cancellation depends on it: the image is named in the request and the
+        // account whose permission comes off is the one this emulator serves. The store is
+        // reached through the engine held on `self`.
+        let region = request_region(ctx.parts());
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
@@ -176,9 +178,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the AMI that was shared with your Amazon Web Services account"
         // (`$ImageId`): the image is resolved first, through the reading the attribute
         // operations of an AMI share — a value that is no AMI id this service could have
-        // issued is malformed, and a readable id the account can see no image for does not
-        // exist.
-        require_resolvable_image(&store, &input.image_id)?;
+        // issued is malformed, and a readable id this Region holds no image the account can see
+        // for does not exist.
+        require_resolvable_image(&store, &region, &input.image_id)?;
 
         // The permission question, answered once everything that would have refused this
         // request has had its say and before the one write, so a dry run of a call that would

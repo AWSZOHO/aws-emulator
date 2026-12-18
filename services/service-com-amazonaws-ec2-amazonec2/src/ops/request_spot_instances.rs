@@ -456,8 +456,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // have succeeded and this one would not have.
         //
         // The AMI first: "the ID of the AMI" is what the instance is launched from, so
-        // there is nothing to launch without one the account can see.
-        require_visible_image(&store, &image_id)?;
+        // there is nothing to launch without one the account can see in this Region.
+        require_visible_image(&store, &region, &image_id)?;
         if let Some(subnet_id) = launch.subnet_id.as_deref() {
             if !store.subnets.contains_key(subnet_id) {
                 return Err(invalid_subnet_id_not_found(subnet_id));

@@ -166,13 +166,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE, FAST_LAUNCH_STATE_DISABLING,
             FastLaunchMove, FastLaunchRecord, FastLaunchTransition, image_id_is_well_formed,
-            incorrect_state, invalid_ami_id_malformed, require_service_state,
+            incorrect_state, invalid_ami_id_malformed, request_region, require_service_state,
             require_windows_image, system_time_to_date_time,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store
         // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = request_region(ctx.parts());
 
         // "Forces the image settings to turn off Windows fast launch for your Windows AMI.
         // This parameter overrides any errors that are encountered while cleaning up
@@ -212,6 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // BEFORE anything about a stored configuration is read.
         require_windows_image(
             &store,
+            &region,
             &input.image_id,
             DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
         )?;

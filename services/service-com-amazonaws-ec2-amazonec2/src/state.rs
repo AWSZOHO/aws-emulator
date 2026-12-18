@@ -3572,6 +3572,11 @@ mod byoip_and_capacity_reservations;
 mod resource_dependencies_and_conversion_tasks;
 mod security_group_rules_and_page_tokens;
 mod images_and_zone_facts;
+/// The Region scope of a named AMI: the one reading of whether an image is one of the Region
+/// a request was signed for. Re-exported below, so the image-id resolvers and the handlers
+/// reach it as `crate::state::image_in_region` like any other primitive here.
+mod image_region_scope;
+pub use image_region_scope::*;
 /// The Amazon Linux images Amazon publishes and the public Systems Manager parameter name
 /// each one's id is published under — the POPULATION of the public AMI alias namespace, in a
 /// file of its own rather than as more rows of `images_and_zone_facts`. Everything it

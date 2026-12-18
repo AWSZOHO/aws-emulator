@@ -174,13 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             FastLaunchRecord, FastLaunchTransition, MIN_FAST_LAUNCH_MAX_PARALLEL_LAUNCHES,
             MIN_FAST_LAUNCH_TARGET_RESOURCE_COUNT, image_id_is_well_formed, incorrect_state,
             invalid_ami_id_malformed, launch_template_key, launch_template_version_request,
-            require_service_state, require_windows_image, resolve_launch_template_id,
+            require_service_state, require_windows_image, request_region,
+            resolve_launch_template_id,
             resolve_launch_template_version, system_time_to_date_time,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store
         // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = request_region(ctx.parts());
 
         // "The type of resource to use for pre-provisioning the AMI for Windows fast
         // launch. Supported values include: snapshot, which is the default value"
@@ -274,6 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an image that is not a Windows AMI cannot carry this setting at all.
         require_windows_image(
             &store,
+            &region,
             &input.image_id,
             ENABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
         )?;
