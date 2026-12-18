@@ -32,7 +32,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## CreateAcmeDomainValidation
 
-- **Input:** `IdempotencyToken` (string, @idempotencyToken), `AcmeEndpointArn` (string, len 1..200, pattern ^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:acme-endpoint/[a-zA-Z0-9-]+$, required), `DomainName` (string, len 1..253, pattern ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$, required), `PrevalidationOptions` (PrevalidationOptions, required), `Tags` (list<Tag>, len 1..50)
+- **Input:** `IdempotencyToken` (string, @idempotencyToken), `AcmeEndpointArn` (string, len 1..200, pattern ^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:acme-endpoint/[a-zA-Z0-9-]+$, required), `DomainName` (string, len 1..253, pattern ^((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]$, required), `PrevalidationOptions` (PrevalidationOptions, required), `Tags` (list<Tag>, len 1..50)
 - **Output:** `AcmeDomainValidationArn` (string, len 1..200, pattern ^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:acme-endpoint/[a-zA-Z0-9-]+/acme-domain-validation/[a-zA-Z0-9-]+$, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 

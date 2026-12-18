@@ -1,74 +1,59 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How a request to one of this service's ACME operations that broke a rule the model declares
-//! is WORDED, which is not how the certificate and tag operations word the same failure.
+//! WHICH operations this service's ACME surface is, and what must hold of them.
 //!
-//! ACM's surface is served by two validation layers, and their refusals differ in one clause:
-//! the certificate and tag operations state the input POSITION that failed and nothing of the
-//! value that arrived there, while the ACME operations — the managed-ACME-server surface added
-//! beside them — are refused by the standard server-side layer in front of them, whose clause
-//! QUOTES that value in single quotes ([`super::StatedBy`]). Everything else about the refusal
-//! is one rule for both: the same error code and status, the same envelope over the same number
-//! of clauses in the same order, the same requirement prose, the same unanchored `@pattern`, and
-//! the same reading of a position with no submitted text to state (a blob, a `@sensitive`
-//! member) and of a member the request never sent.
+//! ACM's surface is served by two validation layers, and their refusals are not worded alike.
+//! The CERTIFICATE and tag operations state the input POSITION that failed and nothing of the
+//! value that arrived there; the ACME operations — the managed-ACME-server surface added
+//! beside them, which this crate serves through the same codegen — are refused by the
+//! standard server-side layer in front of them, whose clause QUOTES the rejected value in
+//! single quotes ([`super::StatedBy`]). A refusal reaches the wording seam with the violations
+//! ALONE and not the operation they came from, and one member name is declared by inputs on
+//! both sides of the surface, so the layer cannot be chosen there: it travels with the
+//! OPERATION, which is what this module files.
 //!
-//! WHY the choice is taken here. [`super::Service::override_refusal`] is handed the violations
-//! and NOT the operation they were found in (`Refusal::Invalid` carries no schema), so the
-//! layer cannot be chosen there: the member path alone does not say which layer is serving,
-//! because one member name is declared by inputs on both sides of the surface. So each ACME
-//! operation is served WRAPPED in [`StatedPerOperation`], which runs the framework's own
-//! validating walk against that operation's input schema — the same walk, finding the same
-//! violations — and words what it finds in the ACME layer's clause before the centralized walk
-//! is reached. An operation this module does not wrap keeps `override_refusal`, which is the
-//! certificate surface's wording.
+//! The mechanism — what is collected from a request and how the clauses are stated — belongs
+//! to [`super::stated_refusals`] and is not restated here. What is here is the MEMBERSHIP of
+//! that surface and the two facts about it that only the model can settle: that the list
+//! below is the whole of it, and that no input of it carries a `@sensitive` value, which is
+//! what makes a clause worded from the submitted value safe.
 //!
-//! The violations come from the tree's shared collecting half
-//! (`service_common::validation::refusing_violations`), so this cannot refuse a request the
-//! framework's own walk would accept, nor accept one it would refuse; what it adds is each
-//! value echo restored to the bytes the caller sent, which is what a quoting clause states.
-//! The cost is that a request this wrapper does NOT refuse is read twice, once here and once in
-//! the operation's own sequence, because the framework hands no already-built input to an
-//! operation.
-//!
-//! WHAT A QUOTING CLAUSE STATES IS WHAT THE CALLER SENT, AND NOTHING THE WALK WITHHELD. That
-//! collecting half puts a withheld value back as the framework's own walk would have stored it,
-//! so what keeps material out of a clause is the clause's own reading of a position with no
-//! submitted TEXT to state — a blob, which has no text rendering at all, keeps the valueless
-//! subject (`super::clause_values`) — plus the fact that this model declares no `@sensitive`
-//! member on any ACME operation's INPUT: its one sensitive shape is an ACME account's contact
-//! list, which an ACME account is REPORTED with and no request carries. The test below holds
-//! the model to that, so a sensitive input member added later fails here rather than reaching a
-//! clause. Each quoted value is also bounded by the collecting half's own per-value and
-//! per-message ceilings, so no response is sized by the request.
+//! WHAT A QUOTING CLAUSE STATES IS WHAT THE CALLER SENT, AND NOTHING THE WALK WITHHELD. The
+//! shared collecting half puts a withheld value back as the framework's own walk would have
+//! stored it, so what keeps material out of a clause is the clause's own reading of a position
+//! with no submitted TEXT to state — a blob, which has no text rendering at all, keeps the
+//! valueless subject ([`super::clause_values`]) — plus the fact that this model declares no
+//! `@sensitive` member on any ACME operation's INPUT: its one sensitive shape is an ACME
+//! account's contact list, which an ACME account is REPORTED with and no request carries. The
+//! second test below holds the model to that, so a sensitive input member added later fails
+//! here rather than reaching a clause. Each quoted value is also bounded by the collecting
+//! half's own per-value and per-message ceilings, so no response is sized by the request.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_schema_server::ProtocolError;
-use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
-    ServerHttpProtocol, Service, Violation,
-};
+use smithy_server_runtime::OperationRoutingTable;
 use std::sync::Arc;
 
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatedPerOperation`] and keyed by its operation shape name — the routing key
+use super::StatedBy;
+
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind the
+/// per-operation refusal layer ([`super::stated_refusals::wrap`]) under the ACME surface's
+/// wording and keyed by its operation shape name — the routing key
 /// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! stated_operations {
+macro_rules! acme_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new(StatedPerOperation::new(
+                super::stated_refusals::wrap(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
+                    StatedBy::AcmeSurface,
+                ),
             );
         )+
     };
 }
 
-/// Every modelled operation of this service's ACME surface, each wrapped so a request it
-/// refuses is worded by the layer that serves that surface, keyed by the routing key the
-/// protocol resolves.
+/// Add every modelled operation of this service's ACME surface to `table`, each served behind
+/// the layer that words its refusals.
 ///
 /// Built from the SAME shared engine the generated entry threads into its own copy of these
 /// operations, so a wrapped operation reads and writes the one store.
@@ -78,11 +63,11 @@ macro_rules! stated_operations {
 /// with it. The TAG operations are deliberately absent, ACME resource or not: `TagResource`,
 /// `UntagResource` and `ListTagsForResource` are certificate-surface operations that happen to
 /// address an ACME resource's ARN, and their recorded refusals state the position alone.
-pub(super) fn stated_acme_operations<Eng: Send + Sync + 'static>(
+pub(super) fn add_acme_operations<Eng: Send + Sync + 'static>(
+    table: &mut OperationRoutingTable,
     engine: &Arc<Eng>,
-) -> OperationRoutingTable {
-    let mut table = OperationRoutingTable::new();
-    stated_operations!(
+) {
+    acme_operations!(
         table,
         engine,
         create_acme_domain_validation::CreateAcmeDomainValidation,
@@ -105,86 +90,13 @@ pub(super) fn stated_acme_operations<Eng: Send + Sync + 'static>(
         update_acme_domain_validation::UpdateAcmeDomainValidation,
         update_acme_endpoint::UpdateAcmeEndpoint,
     );
-    table
-}
-
-/// One modelled ACME operation, served so that a request it refuses is stated the way the layer
-/// serving that surface states it: the clause quoting the value as submitted.
-///
-/// Nothing else is re-implemented. A request this wrapper does not refuse is handed to the
-/// generated [`ErasedOperation::run`], which owns deserialize -> validate -> handle ->
-/// serialize, telemetry and every modelled error.
-pub(super) struct StatedPerOperation<O> {
-    operation: O,
-}
-
-impl<O> StatedPerOperation<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
-    }
-}
-
-/// The ACME layer's answer to every modelled constraint `req` breaks, for the operation `O`:
-/// the violations the framework's own walk finds and the wording [`super::constraint_envelope`]
-/// gives them under [`super::StatedBy::AcmeSurface`].
-///
-/// `None` when the request breaks none — and for a failure that is NOT a refusal (a body the
-/// codec cannot read at all, a member of the wrong type), which the framework's own walk answers
-/// in its own envelope.
-fn stated_refusal<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-) -> Option<(Vec<Violation>, Refused)> {
-    let violations = ::service_common::validation::refusing_violations::<O>(protocol, req);
-    let message =
-        super::constraint_envelope(&violations, super::StatedBy::AcmeSurface)?;
-    Some((
-        violations,
-        Refused {
-            code: super::VALIDATION_EXCEPTION.to_string(),
-            message,
-        },
-    ))
-}
-
-impl<O> ErasedOperation for StatedPerOperation<O>
-where
-    O: Operation + ErasedOperation,
-{
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The definition is read, used and dropped inside each statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
-            if let Some((violations, stated)) = refused {
-                return svc.definition().refusal_response(
-                    ProtocolError::Invalid(violations),
-                    Some(stated),
-                    req,
-                );
-            }
-            self.operation.run(svc, req, ctx).await
-        })
-    }
-
-    /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
-    /// which schemes sign it.
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        self.operation.auth_schemes()
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    //! The one thing about the wiring above that a wire test cannot see: that the
-    //! hand-maintained list of wrapped operations is the WHOLE ACME surface of the model.
+    //! The two things about the membership above that a wire test cannot see: that the
+    //! hand-maintained list is the WHOLE ACME surface of the model, and that no input of that
+    //! surface carries a value the quoting clause must not state.
 
     use super::*;
 
@@ -197,12 +109,11 @@ mod tests {
 
     /// How an ACME operation of this model is named: every operation of that surface carries
     /// this word in its shape name, and no certificate or tag operation does.
-    const ACME: &str = "Acme";
+    pub(super) const ACME: &str = "Acme";
 
     /// RULE applied to the whole surface: every operation the model declares on the ACME
-    /// resources is served behind the wrapper that words that surface's refusals, under the
-    /// same key the generated routing table is keyed by — and no other operation is, so a
-    /// certificate or tag operation keeps the wording its own layer states.
+    /// resources is served behind the layer that words that surface's refusals, under the
+    /// same key the generated routing table is keyed by.
     ///
     /// The names come from the MODEL rather than from a second hand list, so an ACME operation
     /// added to the model and not to the list above fails here instead of silently answering a
@@ -220,20 +131,20 @@ mod tests {
             .iter()
             .filter(|(_, shape)| shape["type"] == "operation")
             .filter_map(|(id, _)| id.split('#').nth(1))
+            .filter(|operation| operation.contains(ACME))
             .collect();
         assert!(
             !operations.is_empty(),
-            "case setup: the model must declare operations, got {}",
+            "case setup: the model must declare ACME operations, got none of {}",
             shapes.len()
         );
-        let table = stated_acme_operations(&Arc::new(::engine::InMemoryEngine::new()));
+        let mut table = OperationRoutingTable::new();
+        add_acme_operations(&mut table, &Arc::new(::engine::InMemoryEngine::new()));
         for operation in operations {
-            let acme = operation.contains(ACME);
-            assert_eq!(
+            assert!(
                 table.get(operation).is_some(),
-                acme,
-                "case {operation:?}: expected it to be served behind the ACME layer's refusal \
-                 wording = {acme}"
+                "case {operation:?}: every ACME operation must be served behind the layer that \
+                 words that surface's refusals"
             );
         }
     }

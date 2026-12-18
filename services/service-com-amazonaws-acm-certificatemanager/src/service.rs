@@ -93,7 +93,9 @@ pub mod acme_role_trust;
 pub mod authorization;
 mod acme_refusals;
 mod clause_values;
+mod declared_patterns;
 mod enum_value_sets;
+mod stated_refusals;
 
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
@@ -168,7 +170,8 @@ const VALUELESS_SUBJECT: &str = "Value at";
 ///
 /// A refusal reaches the wording seam with the violations alone and NOT the operation they
 /// came from, so the layer is chosen where the operation IS known: an ACME operation is
-/// served wrapped ([`acme_refusals`]), which words its own refusals before the centralized
+/// served wrapped ([`stated_refusals`], over the membership [`acme_refusals`] files), which
+/// words its own refusals before the centralized
 /// walk is reached, and everything else keeps [`Service::override_refusal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatedBy {
@@ -259,7 +262,7 @@ fn enum_value_set<S: AsRef<str>>(allowed: &[S]) -> String {
 /// The withheld subject because the one handler that words this refusal is a CERTIFICATE
 /// operation's (`SearchCertificates`' filter statement), whose layer states the position
 /// alone ([`StatedBy::CertificateSurface`]); an ACME operation's refusals are worded by the
-/// other layer ([`acme_refusals`]) and never reach here.
+/// other layer ([`stated_refusals`]) and never reach here.
 ///
 /// `path` is the member path of the position that failed, in the wire spelling a clause
 /// names it with ([`lower_camel`] per step, dot-joined from the input root), which is
@@ -713,7 +716,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     acme_http: acme_http::AcmeHttpSurface<Eng>,
     /// The modelled ACME operations the generated table already holds, each wrapped so a
     /// request it refuses is worded by the layer that serves THAT surface
-    /// ([`acme_refusals`], [`StatedBy::AcmeSurface`]). Keyed by the routing key the protocol
+    /// ([`stated_refusals`], [`StatedBy::AcmeSurface`]). Keyed by the routing key the protocol
     /// resolves — the key the generated table uses — and built from the SAME shared engine, so
     /// a wrapped operation reads the one store. Every other operation is served from the
     /// generated table and keeps [`Service::override_refusal`].
@@ -727,7 +730,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             acme_http: acme_http::AcmeHttpSurface::new(Arc::clone(&engine)),
-            stated_acme: acme_refusals::stated_acme_operations(&engine),
+            stated_acme: stated_refusals::stated_operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -776,7 +779,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // A request naming one of the modelled ACME operations is served by the SAME
         // operation the generated table holds — the key is that table's own, resolved by that
         // table's own protocol — wrapped so a request it refuses is worded by the layer that
-        // serves the ACME surface ([`acme_refusals`]). This is not a re-route: a key the model
+        // serves the ACME surface ([`stated_refusals`]). This is not a re-route: a key the model
         // does not name, and every key naming a certificate or tag operation, resolves to
         // `None` here exactly as it would in the generated table, so the router's routing-error
         // path is unchanged.
@@ -795,7 +798,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it.
         //
         // It is reached for the CERTIFICATE and tag operations: an ACME operation is served
-        // wrapped ([`acme_refusals`]), which words its own refusals — quoting the value the
+        // wrapped ([`stated_refusals`]), which words its own refusals — quoting the value the
         // request carried — before this walk is reached. So the layer this states is the
         // certificate surface's ([`StatedBy::CertificateSurface`]): a member-constraint failure
         // against the INPUT POSITION that failed and the constraint it failed, with nothing of

@@ -19,7 +19,8 @@
 //! store cannot pass. The wire harness is shared with [`crate::certificate_lifecycle`].
 //!
 //! The table below spans the classes the rule generalises over: domain names of several
-//! forms (apex, deep subdomain, punycode, single label, and one at `DomainName`'s
+//! forms (apex, deep subdomain, punycode, a label at the longest its `@pattern` admits, and
+//! one at `DomainName`'s
 //! modelled maximum length), prevalidation options with and without a `DomainScope`,
 //! with and without a `HostedZoneId`, across both `DomainScopeOption` values, and tag
 //! sets of several sizes and scripts — not the single configuration the stub issue
@@ -164,13 +165,19 @@ fn tag_pairs(tags: &Value) -> Vec<(String, String)> {
     pairs
 }
 
-/// A domain name of exactly `DomainName`'s modelled maximum length (253), built from
-/// labels the member's pattern admits (`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*...$`).
+/// A domain name of exactly `DomainName`'s modelled maximum length (253), built from labels
+/// the member's pattern admits
+/// (`^((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]$`): every label is at
+/// most 63 characters, none of them opens with a hyphen, and the last carries the two
+/// characters the expression requires of it.
 fn longest_domain_name() -> String {
-    // 12 labels of "abcdefghijk." (12 bytes each) = 144, plus a 108-byte label and the
-    // apex below bring the whole name to exactly 253 bytes.
+    // 12 labels of "abcdefghijk." (12 bytes each) = 144, plus a 63-byte label — the longest
+    // the expression admits — and the apex below bring the whole name to 253 bytes with a
+    // filler label in between.
     let mut name = "abcdefghijk.".repeat(12);
-    name.push_str(&"c".repeat(253 - name.len() - "example.com".len() - 1));
+    name.push_str(&"c".repeat(63));
+    name.push('.');
+    name.push_str(&"f".repeat(253 - name.len() - "example.com".len() - 1));
     name.push('.');
     name.push_str("example.com");
     assert_eq!(name.len(), 253, "the longest name must be 253 bytes");
@@ -204,8 +211,8 @@ pub(crate) fn validation_cases() -> Vec<ValidationCase<'static>> {
             }),
         ),
         (
-            "single-label domain, mixed scope and a hosted zone",
-            "localhost".to_string(),
+            "a label at the longest the pattern admits, mixed scope and a hosted zone",
+            format!("{}.example.com", "l".repeat(63)),
             json!({
                 "DnsPrevalidation": {
                     "DomainScope": {

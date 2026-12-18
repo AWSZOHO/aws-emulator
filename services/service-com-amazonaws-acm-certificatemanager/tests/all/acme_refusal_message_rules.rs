@@ -252,12 +252,13 @@ async fn a_duplicate_domain_validation_is_refused_by_the_domain_the_request_name
     let endpoint_arn = create_endpoint(&router, "duplicate host", &endpoint_body()).await;
 
     // The forms `DomainName`'s modelled pattern admits
-    // (`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$`), including one
+    // (`^((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]$`), including one
     // at its modelled maximum length (253) — the row the issue cited is only one of them.
     let apex = "dup-apex.example.com".to_string();
     let deep = "a.b.c.d.deep-dup.example.com".to_string();
     let punycode = "xn--dup-9na.example.com".to_string();
-    let single_label = "duplabel".to_string();
+    // The longest label the expression admits (63 characters), under a two-label apex.
+    let longest_label = format!("{}.example.com", "d".repeat(63));
     let longest = {
         let label = "dup-abcdefghij";
         let mut name = String::new();
@@ -276,7 +277,7 @@ async fn a_duplicate_domain_validation_is_refused_by_the_domain_the_request_name
         longest.len()
     );
 
-    for domain in [apex, deep, punycode, single_label, longest] {
+    for domain in [apex, deep, punycode, longest_label, longest] {
         let case = format!("a second validation for {domain}");
         let body = json!({
             "AcmeEndpointArn": endpoint_arn,

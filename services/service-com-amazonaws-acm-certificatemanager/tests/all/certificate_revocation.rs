@@ -437,7 +437,12 @@ async fn revoking_an_already_revoked_certificate_keeps_the_first_revocation() {
             &router,
             &engine,
             &revocable_request(
-                &format!("twice-{}.example.com", second_reason.to_lowercase()),
+                // The reason reads as a label the modelled `DomainNameString` grammar
+                // admits: its underscore is not a character that grammar allows.
+                &format!(
+                    "twice-{}.example.com",
+                    second_reason.to_lowercase().replace('_', "-")
+                ),
                 &[],
             ),
         )

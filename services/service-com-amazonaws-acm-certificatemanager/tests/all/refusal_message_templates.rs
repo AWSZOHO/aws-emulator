@@ -69,8 +69,43 @@ const DOMAIN_NAME_MAX: usize = 253;
 const HOSTED_ZONE_ID_PATTERN: &str = "Z[A-Z0-9]+";
 
 /// The `@pattern` of `com.amazonaws.acm#DomainName`, unanchored, as a clause reports it
-/// (`smithy_query(query="shape", shape="com.amazonaws.acm#DomainName")`).
-const DOMAIN_NAME_PATTERN: &str = r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?";
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#DomainName")`): a name of at least
+/// two labels, each at most 63 characters and none of them opening with a hyphen — the
+/// negative lookahead that spells the last of those is what the validating walk's own regex
+/// engine cannot compile.
+const DOMAIN_NAME_PATTERN: &str =
+    r"((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]";
+
+/// A domain name of exactly `octets` characters that `DomainName`'s expression ADMITS, so a
+/// row about its `@length` bound states that bound alone: labels of at most 20 characters,
+/// well inside the 63 the expression allows, and a final label of at least the two it
+/// requires.
+fn admitted_name_of(octets: usize) -> String {
+    assert!(
+        octets >= 24,
+        "{octets} is shorter than the names this generator builds"
+    );
+    // Each full label plus the dot that joins it to the next costs 21 characters; what is
+    // left over at the end (always between 2 and 22) is the final label.
+    let mut lengths = Vec::new();
+    let mut left = octets;
+    while left > 22 {
+        lengths.push(20);
+        left -= 21;
+    }
+    lengths.push(left);
+    let name = lengths
+        .iter()
+        .map(|length| "n".repeat(*length))
+        .collect::<Vec<String>>()
+        .join(".");
+    assert_eq!(
+        name.len(),
+        octets,
+        "the generator must build a name of exactly {octets} octets, got {name:?}"
+    );
+    name
+}
 
 /// The `@pattern` of `com.amazonaws.acm#TagValue`, unanchored, as a clause reports it.
 const TAG_VALUE_PATTERN: &str = r"([\p{L}\p{Z}\p{N}_.:/=+\-@]*)";
@@ -151,13 +186,13 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
     let certificate_arn = well_formed_certificate_arn();
     // A value satisfying `@pattern ^Z[A-Z0-9]+$` but one character past the maximum.
     let too_long_zone = format!("Z{}", "A".repeat(HOSTED_ZONE_ID_MAX));
-    // A single-label domain name far past `DomainName`'s maximum AND past the walk's
-    // 256-byte echo cap, so the walk holds only an elision of it.
-    let huge_domain = "a".repeat(DOMAIN_NAME_MAX * 4);
-    // One character past `DomainName`'s maximum and a legal single label, so the length
-    // bound is the only requirement — and still inside the walk's echo cap, so the whole
-    // value is text a clause can quote.
-    let too_long_domain = "a".repeat(DOMAIN_NAME_MAX + 1);
+    // A domain name far past `DomainName`'s maximum AND past the walk's 256-byte echo cap,
+    // so the walk holds only an elision of it.
+    let huge_domain = admitted_name_of(DOMAIN_NAME_MAX * 4);
+    // One character past `DomainName`'s maximum and otherwise inside the expression, so the
+    // length bound is the only requirement — and still inside the walk's echo cap, so the
+    // whole value is text a clause can quote.
+    let too_long_domain = admitted_name_of(DOMAIN_NAME_MAX + 1);
     let min_length = |min: i64| format!("Member must have length greater than or equal to {min}");
     let max_length = |max: i64| format!("Member must have length less than or equal to {max}");
     let pattern = |expression: &str| {

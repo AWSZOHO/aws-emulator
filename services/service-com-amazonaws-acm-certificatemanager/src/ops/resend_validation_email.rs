@@ -7,8 +7,8 @@
 //! reports the new `ValidationDomain` and `ValidationEmails` — and restarting the
 //! documented 72-hour resend window.
 //!
-//! The request's own values are checked first (`ValidationDomain` must be `Domain` or a
-//! superdomain of it): that is
+//! The request's own values are checked first: a `ValidationDomain` that is neither `Domain`
+//! nor a superdomain of it is
 //! `InvalidDomainValidationOptionsException`, whatever state the certificate is in. A
 //! `Domain` the certificate holds no validation record for is
 //! `ResourceNotFoundException`, as the unknown certificate itself is.

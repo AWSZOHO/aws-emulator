@@ -66,7 +66,7 @@
 //!   ^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:acme-endpoint/[a-zA-Z0-9-]+$) **required** —
 //!   The Amazon Resource Name (ARN) of the ACME endpoint.
 //! * `DomainName` (DomainName, len 1..253, pattern
-//!   ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$) **required** — The
+//!   ^((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]$) **required** — The
 //!   domain name to validate.
 //! * `IdempotencyToken` (String, @idempotencyToken) — A unique, case-sensitive identifier to
 //!   ensure idempotency of the request.

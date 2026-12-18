@@ -536,7 +536,7 @@ pub const MATERIAL_TYPE_VALUES: &[&str] = &["X509_CERTIFICATE"];
 
 
 /// The values `PrevalidationType` accepts on the wire.
-pub const PREVALIDATION_TYPE_VALUES: &[&str] = &["DNS_PREVALIDATION"];
+pub const PREVALIDATION_TYPE_VALUES: &[&str] = &["DNS", "DNS_PREVALIDATION"];
 
 
 /// The values `PrivateCaCertificateAuthorityRelationship` accepts on the wire.

@@ -504,7 +504,12 @@ async fn a_search_result_reports_the_key_algorithm_its_filter_selects_on() {
         let arn = request_certificate(
             &router,
             &json!({
-                "DomainName": format!("{}.algorithms.example.com", algorithm.to_lowercase()),
+                // The algorithm name reads as a label the modelled `DomainNameString`
+                // grammar admits: its underscore is not a character that grammar allows.
+                "DomainName": format!(
+                    "{}.algorithms.example.com",
+                    algorithm.to_lowercase().replace('_', "-")
+                ),
                 "ValidationMethod": "DNS",
                 "KeyAlgorithm": algorithm,
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,

@@ -116,9 +116,14 @@ fn unvalidatable_suffixes() -> Vec<&'static str> {
 }
 
 /// The name one row requests under `suffix`, in the form `FORMS[form]` names.
+///
+/// A wildcard name carries a label of its own under the suffix, because the modelled
+/// `DomainNameString` grammar admits a leading `*.` only over a name of at least two labels
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#DomainNameString")`), and a
+/// one-label catalog entry is one label.
 fn requested_name(form: usize, suffix: &str) -> String {
     match FORMS[form] {
-        "wildcard" => format!("*.{suffix}"),
+        "wildcard" => format!("*.wild.{suffix}"),
         "deep" => format!("a.b.{suffix}"),
         // DNS labels are case-insensitive, so the catalogs must match whatever case the
         // request spelled — and the answer must echo that spelling back.

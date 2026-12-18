@@ -196,7 +196,7 @@ async fn an_acme_prevalidation_target_is_a_name_in_the_validation_zone() {
     let domains = [
         ("an apex name", "acme-apex.example.com"),
         ("a subdomain", "svc.acme-sub.example.net"),
-        ("a domain of one label", "acme-single"),
+        ("a domain whose label carries digits", "acme-01.example.org"),
     ];
     for (case, domain) in domains {
         let arn = create_validation(
