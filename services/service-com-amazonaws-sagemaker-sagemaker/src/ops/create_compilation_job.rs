@@ -3,8 +3,8 @@
 //! @op CreateCompilationJob
 //! IMPLEMENTED: registers a model compilation job in `crate::state` under its
 //! `CompilationJobName`, minting the `CompilationJobArn` from the request's region, after
-//! refusing a `RoleArn` SageMaker cannot assume (see `crate::state::admission`) and the request
-//! shapes the model's prose rules out — a request carrying both an `InputConfig` and a
+//! refusing the request shapes the model's prose rules out — a request carrying both an
+//! `InputConfig` and a
 //! `ModelPackageVersionArn` or neither of them, and an `OutputConfig` naming both a
 //! `TargetDevice` and a `TargetPlatform` or neither. A request that names a model PACKAGE
 //! instead of an input configuration is compiled from the model that package registers, whose
@@ -15,6 +15,11 @@
 //! are owed by the clock (`crate::state::CompilationJob::settle_status`) and materialised by
 //! `DescribeCompilationJob`. This is the ONLY file to touch for this operation.
 //!
+//! The `RoleArn` is NOT resolved by this call: SageMaker admits a compilation job around a role
+//! it cannot assume and the job itself then fails on it
+//! (`crate::state::compilation_assume_role_failed`), so the refusal travels as the job's
+//! `FailureReason` rather than as a refusal of the create.
+//!
 //! The job's WORK is performed here (`crate::state::run_compilation_job`): the trained model
 //! `InputConfig.S3Uri` names is read AS the job's execution role and the compiled model is
 //! built from it, so the artifact a completed job reports is an object a client can download
@@ -22,9 +27,9 @@
 //! `OutputConfig.S3OutputLocation` when the stage that publishes it falls due
 //! (`crate::state::publish_due_compiled_model`), so no caller reads a `COMPLETED` job whose
 //! object is still missing, and a job the caller stopped leaves nothing behind. Either leg can
-//! FAIL the job — an input location holding no object, a read or a write its policies, the
-//! role's grant or the object's KMS key refuses, an input that is not the archive the member
-//! documents — and the job then reports the `ClientError:` reason naming that leg.
+//! FAIL the job — a role SageMaker cannot assume, an input location holding no object, a read or
+//! a write its policies, the role's grant or the object's KMS key refuses, an input that is not
+//! the archive the member documents — and the job then reports the reason naming that leg.
 //!
 //! ## Shape of an operation
 //!
@@ -204,17 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
-        // The job RUNS AS the role the request names, so the role is settled BEFORE anything
-        // else about the request is judged and before the store is locked: a role SageMaker
-        // cannot assume backs no run at all. The question is put to the emulator's OWN IAM over
-        // its OWN in-process callback (see `crate::state::admission`), and only what IAM
-        // ANSWERED is refused, so an emulator with no IAM to ask refuses nothing.
+        // The role the job would RUN AS is not resolved here: the recorded service accepts a
+        // compilation job around a role it cannot assume and reports that on the JOB, so the
+        // question is put to the emulator's own IAM by the run below
+        // (`crate::state::run_compilation_job`) and answered as the job's `FailureReason`.
         let region = crate::state::request_region(ctx);
-        if crate::state::execution_role_is_unassumable(ctx, &region, &input.role_arn).await {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::could_not_assume_role(&input.role_arn),
-            ));
-        }
 
         // The rules the model states in prose rather than in a constraint trait, so the
         // centralized validation walk cannot have refused them already.
@@ -222,7 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHERE the model to compile comes from: the request's own input configuration, or the
         // one derived from the model package it named instead. Exactly one of the two, which is
         // what the model's own prose requires.
-        let input_config = match (input.input_config.clone(), input.model_package_version_arn.as_deref()) {
+        let input_config = match (
+            input.input_config.clone(),
+            input.model_package_version_arn.as_deref(),
+        ) {
             (Some(_), Some(_)) => {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     crate::state::COMPILATION_INPUT_IS_AMBIGUOUS.to_string(),

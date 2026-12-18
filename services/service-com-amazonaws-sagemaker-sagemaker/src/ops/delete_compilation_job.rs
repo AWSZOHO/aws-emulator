@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteCompilationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteCompilationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: releases the compilation job stored under this `CompilationJobName`, so the
+//! name resolves to nothing afterwards and `DescribeCompilationJob` refuses it the way it
+//! refuses any name no job is held under. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteCompilationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "You can delete a compilation job only if its current status is COMPLETED, FAILED, or
+//! STOPPED. If the job status is STARTING or INPROGRESS, stop the job, and then delete it after
+//! its status becomes STOPPED" (this operation's own doc), so a job still running is refused and
+//! left exactly as it was — after the moves the CLOCK already owed it have been materialised
+//! (`crate::state::CompilationJob::settle_status`), because a job whose terminal status was due
+//! is one AWS lets the caller delete whether or not anybody had read it. The compiled model the
+//! clock had already made due is published first, the way every read of a compilation job
+//! publishes it, because this call releases the JOB and not the model artifacts it wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +158,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteCompilationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteCompilationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteCompilationJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The compiled model the clock has already made due is published BEFORE the job's status
+        // is judged, exactly as every read of a compilation job publishes it: the object was owed
+        // at this instant whether or not anybody called, and this call RELEASES the job, so
+        // leaving it unpublished would drop an artifact AWS had already written (a delete "deletes
+        // only the compilation job resource", not the model artifacts). Made with no store guard
+        // held, and a no-op for a job with nothing held or whose stage is not due yet.
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        crate::state::publish_due_compiled_model(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+            now,
+            &input.compilation_job_name,
+        )
+        .await;
+
+        let arn = {
+            let mut store = state.lock();
+            let refusal = || {
+                crate::scaffolded::Scaffolded::validation(
+                    crate::state::compilation_job_cannot_be_deleted(&input.compilation_job_name),
+                )
+            };
+            // Nothing stored under the name and a job whose run is not over are refused with the
+            // SAME sentence, which is what the recorded service answers: the refusal does not say
+            // which of the two conditions it was.
+            let Some(job) = store.compilation_jobs.get_mut(&input.compilation_job_name) else {
+                return Err(refusal());
+            };
+            // The moves the clock already owed this job, materialised before its status is
+            // judged: each was due at a stored instant whether or not anybody read the job, so a
+            // job whose terminal status had fallen due is released here exactly as it would be
+            // for a caller that had described it first. The move is a state change in its own
+            // right, so it leaves the same record here as it does on a reporting path — including
+            // on the refusal below.
+            let settled = job.settle_status(now);
+            let arn = job.arn.clone();
+            if !job.is_terminal() {
+                let refusal = refusal();
+                drop(store);
+                if settled {
+                    crate::state::record_state_change(Self::NAME, &arn, ctx);
+                }
+                return Err(refusal);
+            }
+            store.compilation_jobs.remove(&input.compilation_job_name);
+            arn
+        };
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteCompilationJobOutput)
     }
 }

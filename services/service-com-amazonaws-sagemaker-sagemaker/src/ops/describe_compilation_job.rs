@@ -213,11 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&input.compilation_job_name)
         else {
             // Nothing is stored under the name, so there is nothing to report. The service
-            // answers that with HTTP 400 `ValidationException` carrying its read template and
-            // the name the request presented — the code and the sentence a client matches on —
-            // rather than with the `ResourceNotFound` the model lists.
+            // answers that with HTTP 400 `ValidationException` carrying the compilation-job
+            // API's own not-found sentence and the name the request presented — the code and the
+            // sentence a client matches on — rather than with the `ResourceNotFound` the model
+            // lists.
             return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::job_not_found_for_read(&input.compilation_job_name),
+                crate::state::compilation_job_not_found(&input.compilation_job_name),
             ));
         };
 
@@ -234,8 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             compilation_end_time: job.compilation_end_time.map(crate::state::timestamp),
             stopping_condition: job.stopping_condition.clone(),
             // "The inference image to use when compiling a model. Specify an image only if the
-            // target device is a cloud instance": nothing specifies one here, so there is none
-            // to report.
+            // target device is a cloud instance": nothing specifies one here — the compiled model
+            // this service serves is the artifact the job's own run built, pulled from no
+            // registry — so there is no image to report.
             inference_image: None,
             model_package_version_arn: job.model_package_version_arn.clone(),
             creation_time: crate::state::timestamp(job.creation_time),

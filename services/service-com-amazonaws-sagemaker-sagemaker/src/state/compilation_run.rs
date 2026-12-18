@@ -23,6 +23,11 @@
 //! write the destination refuses — and the job then reports the `ClientError:` reason naming
 //! that leg instead of a status for work that produced nothing.
 //!
+//! So can the ROLE itself: the job runs AS the role its request named, and SageMaker resolves
+//! that role when the job RUNS rather than when the request is admitted, so a role it cannot
+//! assume fails the job with what this emulator's own IAM answered about that role
+//! ([`compilation_assume_role_failed`]) instead of refusing the create.
+//!
 //! Nothing here holds a store guard across a call into another service.
 
 use super::*;
@@ -60,6 +65,14 @@ pub async fn run_compilation_job<Eng: Send + Sync + 'static>(
     region: &str,
     target: &CompilationTarget,
 ) -> (CompilationOutcome, Option<PendingArtifact>) {
+    // The FIRST leg of the work: the job is performed AS the role its request named, so a role
+    // this emulator's own IAM answers SageMaker cannot assume backs no leg at all and the job
+    // reports that rather than a read it never made. Asked here rather than at the create,
+    // because the recorded service ACCEPTS a compilation job around such a role and fails the
+    // job on it ([`execution_role_failure_reason`] is the one reading of what IAM answered).
+    if let Some(detail) = execution_role_failure_reason(ctx, region, &target.role_arn).await {
+        return (failed(compilation_assume_role_failed(&detail)), None);
+    }
     let Some(source) = S3Location::parse(&target.input.s3_uri) else {
         return (
             failed(compilation_download_failed(
@@ -292,6 +305,27 @@ pub fn derived_data_input_config(model: &[u8]) -> Option<String> {
 /// `InputConfig$DataInputConfig`'s own examples use for a single-input model
 /// (`{"input":[1,1024,1024,3]}`).
 const DERIVED_INPUT_NAME: &str = "input";
+
+/// How a compilation job reports an execution role SageMaker could not assume: the exception
+/// class the compilation-job API names such a failure by, then what this emulator's own IAM
+/// ANSWERED about that role.
+///
+/// `detail` is the crate's ONE reading of that answer
+/// ([`execution_role_failure_reason`]), so a role this account holds nothing under and a held role
+/// whose trust document withholds the service principal are worded here exactly as every other
+/// run-resolved role in this crate words them, and the only variable part is the role ARN the
+/// request supplied.
+///
+/// A compilation job's role is resolved when the job RUNS, so this is the JOB's own reason rather
+/// than a refusal of the call that created it.
+#[must_use]
+pub fn compilation_assume_role_failed(detail: &str) -> String {
+    format!("{ASSUME_ROLE_EXCEPTION}: {detail}")
+}
+
+/// The class the compilation-job API names a failure to assume the job's execution role by,
+/// which is what a client matching the reason reads it off.
+const ASSUME_ROLE_EXCEPTION: &str = "AssumeRoleException";
 
 /// How SageMaker words a compilation job that could not read the model it was given: the
 /// `ClientError:` class a failure of the caller's own input carries, then the leg that failed

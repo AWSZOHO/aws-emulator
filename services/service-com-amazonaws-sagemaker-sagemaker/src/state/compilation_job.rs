@@ -445,6 +445,40 @@ pub const COMPILATION_TARGET_IS_MISSING: &str =
     "Specify either a TargetDevice or a TargetPlatform in OutputConfig to name the target your \
      model runs on after the compilation has completed.";
 
+/// How the compilation-job API words a `CompilationJobName` that resolves to no job for a call
+/// that REPORTS it: fixed text, then the name the request presented.
+///
+/// Recorded wire behaviour: the read is refused with the error code `ValidationException` and
+/// HTTP 400 — not with the `ResourceNotFound` the model lists — carrying this sentence, which is
+/// the compilation-job API's own wording of the fact rather than the one the `Describe*Job`
+/// readers of the processing and batch-transform families answer with
+/// ([`job_not_found_for_read`]). The only variable part is the name, taken verbatim from the
+/// request.
+#[must_use]
+pub fn compilation_job_not_found(name: &str) -> String {
+    format!("No Compilation Job with name {name} found")
+}
+
+/// Why a `DeleteCompilationJob` this service will not perform is refused: the ONE sentence the
+/// compilation-job API states for both conditions that leave it nothing to release, naming the
+/// job and the statuses a job CAN be deleted in.
+///
+/// Recorded wire behaviour: a delete of a job this account does not hold and a delete of a job
+/// whose run is not over are refused with the SAME sentence — the service does not say which of
+/// the two it was — carrying the error code `ValidationException` and HTTP 400 rather than the
+/// `ResourceNotFound` the model lists, exactly as the stop is
+/// ([`compilation_job_cannot_be_stopped`]). The statuses it names are the ones the operation's
+/// own doc admits: "you can delete a compilation job only if its current status is COMPLETED,
+/// FAILED, or STOPPED". The only variable part is the name the request presented.
+#[must_use]
+pub fn compilation_job_cannot_be_deleted(name: &str) -> String {
+    format!(
+        "Failed to delete Compilation Job with name {name}. Job does not exist or its status \
+         not {COMPILATION_STATUS_STOPPED}, {COMPILATION_STATUS_FAILED} or \
+         {COMPILATION_STATUS_COMPLETED}."
+    )
+}
+
 /// Why a `StopCompilationJob` this service will not perform is refused: the ONE sentence the
 /// compilation-job API states for both conditions that leave it nothing to stop, naming the job
 /// and the statuses a job CAN be stopped in.
