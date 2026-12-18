@@ -887,6 +887,7 @@ pub fn seed_build_workflow(
         document_description: None,
         annotations: Vec::new(),
         annotations_updated_at: created_at,
+        scenarios: Vec::new(),
         created_at,
         updated_at: created_at,
     };

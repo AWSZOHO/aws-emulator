@@ -326,6 +326,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let id = store.mint_build_workflow_id(now);
         let document = source_document(&input.source_content);
+        // The scenario set this build will have produced when it completes, derived HERE from
+        // the definition the build runs on: the one the start's own `sourceContent` carries
+        // where it carries one — "an existing policy definition that serves as the starting
+        // point for the build workflow" — and the policy's draft definition otherwise. Only a
+        // scenario-generating build produces scenarios at all
+        // ([`crate::state::generated_policy_scenarios`]); every other kind leaves the workflow
+        // with the empty set, which is why a read of its next scenario finds none.
+        let scenarios = if input.build_workflow_type
+            == crate::state::BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS
+        {
+            crate::state::generated_policy_scenarios(
+                input.source_content.policy_definition.as_ref().or_else(|| {
+                    store
+                        .automated_reasoning_policy(&input.policy_arn)
+                        .and_then(|policy| policy.definition.as_ref())
+                }),
+            )
+        } else {
+            Vec::new()
+        };
         // The build runs after this call returns, so the workflow is reported as scheduled
         // now and the start arms every later transition at once: each status of the
         // progression is owed at an instant fixed HERE, on this start's own timeline, so the
@@ -356,6 +376,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that set leaves behind. The instant the (empty) set was written goes with it.
             annotations: Vec::new(),
             annotations_updated_at: now,
+            scenarios,
             created_at: now,
             updated_at: now,
         };

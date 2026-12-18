@@ -221,7 +221,8 @@ use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::
 use crate::ops::types::{
     AdvancedPromptOptimizationInputConfig, AdvancedPromptOptimizationOutputConfig,
     AutomatedReasoningPolicyAnnotation,
-    AutomatedReasoningPolicyDefinition, AutomatedReasoningPolicyTestCase,
+    AutomatedReasoningPolicyDefinition, AutomatedReasoningPolicyScenario,
+    AutomatedReasoningPolicyTestCase,
     AutomatedReasoningPolicyTestResult, CustomModelDataSource,
     CustomModelDeploymentSummary,
     CapabilitySupport,
@@ -333,6 +334,12 @@ mod automated_reasoning_policies;
 /// rendering and the `annotationSetHash` that rendering is digested into.
 mod annotations;
 pub use annotations::*;
+
+/// The test SCENARIO set of an Automated Reasoning policy build workflow: the scenarios a
+/// scenario-generating build derives from the policy definition it ran on, and which of them
+/// a read of the next scenario reports.
+mod policy_scenarios;
+pub use policy_scenarios::*;
 
 /// The CHECK a run of an Automated Reasoning policy test performs: what a completed run
 /// reports as its findings and the result they aggregate to, and the verdict the test's own

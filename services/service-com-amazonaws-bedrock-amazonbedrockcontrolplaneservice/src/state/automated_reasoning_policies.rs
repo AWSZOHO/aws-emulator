@@ -416,6 +416,21 @@ pub struct AutomatedReasoningPolicyBuildWorkflowRecord {
     /// own clock moves that instant on every status transition while the annotations stay
     /// as they were written.
     pub annotations_updated_at: SystemTime,
+    /// The workflow's TEST SCENARIO set: the scenarios this build generates out of the policy
+    /// definition it runs on ([`generated_policy_scenarios`]), which
+    /// `GetAutomatedReasoningPolicyNextScenario` walks one at a time.
+    ///
+    /// Fixed by the START, like every other thing a build is run on, rather than read out of
+    /// the policy's draft per request: the set a build produced is the set it produced, so a
+    /// later write to the policy's definition leaves the scenarios of a build that has already
+    /// run as they were. A build of a kind that generates no scenarios
+    /// ([`BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS`]) holds the EMPTY set, and so does one
+    /// whose definition states no rules; which of the set a read reports is
+    /// [`Self::generated_scenarios`]. The set is bounded by the definition it is derived from
+    /// (`AutomatedReasoningPolicyDefinition$rules` is `@length(min: 0, max: 1500)`), as the
+    /// number of workflows one policy may hold is bounded by
+    /// [`MAX_BUILD_WORKFLOWS_PER_POLICY`].
+    pub scenarios: Vec<AutomatedReasoningPolicyScenario>,
     pub created_at: SystemTime,
     /// When the workflow last changed: the start instant until the clock moves its status.
     pub updated_at: SystemTime,
@@ -442,6 +457,24 @@ impl AutomatedReasoningPolicyBuildWorkflowRecord {
     pub fn is_cancelled(&self) -> bool {
         self.status == BUILD_WORKFLOW_STATUS_CANCEL_REQUESTED
             || self.status == BUILD_WORKFLOW_STATUS_CANCELLED
+    }
+
+    /// The test scenarios this build HAS generated: [`Self::scenarios`] once the build has
+    /// run to completion, and nothing at all before that.
+    ///
+    /// The scenarios are the OUTPUT of the build, published beside its other results
+    /// (`AutomatedReasoningPolicyBuildResultAssetType$POLICY_SCENARIOS`), so a workflow the
+    /// clock has not yet carried to [`BUILD_WORKFLOW_STATUS_COMPLETED`] — one still working,
+    /// or one a cancel stopped before it finished — has produced none of them. Settle the
+    /// record first ([`Self::settle`]), so what has been generated is read as of the instant
+    /// the caller asked.
+    #[must_use]
+    pub fn generated_scenarios(&self) -> &[AutomatedReasoningPolicyScenario] {
+        if self.status == BUILD_WORKFLOW_STATUS_COMPLETED {
+            &self.scenarios
+        } else {
+            &[]
+        }
     }
 
     /// Materialise every status transition the clock has already made due at `now`: the
