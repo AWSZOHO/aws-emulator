@@ -220,7 +220,7 @@ pub struct DataSource {
     /// live under and the values every row read there carries. EMPTY for a table that
     /// declares no partition keys, and for a partitioned table whose partitions the catalog
     /// does not hold — whose rows carry what their own object paths name instead
-    /// ([`Self::hive_partition_values`]).
+    /// ([`Self::partition_values_of`]).
     partitions: Vec<PartitionSplit>,
     /// Where the data lives, as the catalog recorded it.
     location: Option<String>,
@@ -264,6 +264,12 @@ pub struct DataSource {
     /// ([`partition_projection`]). A value outside the projection addresses no partition of
     /// the table, so the prefix naming it is no part of the table's data.
     projection: Option<Vec<partition_projection::KeyProjection>>,
+    /// WHERE the objects of this table's projected partitions live, where its properties
+    /// state a path template of their own rather than the Hive directories under the table's
+    /// location (`storage.location.template`): the template is what says which partition an
+    /// object found under it belongs to, and the literal text in front of its first
+    /// placeholder is the prefix a read of the table lists under.
+    projection_template: Option<partition_projection::LocationTemplate>,
 }
 
 /// One PARTITION of a catalog table as a read of it addresses it: the values that address
@@ -571,13 +577,13 @@ impl DataSource {
         }
         let location = storage.and_then(|storage| storage.location.clone());
         let partition_keys = ddl::partition_key_columns(table);
-        let projection = partition_projection::declared(
-            &table_parameters,
-            &partition_keys
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<String>>(),
-        );
+        let key_names: Vec<String> = partition_keys
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        let projection = partition_projection::declared(&table_parameters, &key_names);
+        let projection_template =
+            partition_projection::location_template(&table_parameters, &key_names);
         let partition_keys = partition_keys.len();
         Ok(Self {
             relation: relation.clone(),
@@ -589,6 +595,7 @@ impl DataSource {
             // narrows which of them can hold a row it reads.
             partition_filter: vec![None; partition_keys],
             projection,
+            projection_template,
             partition_keys,
             partitions: partition_splits(table, location.as_deref()),
             columns,
@@ -853,7 +860,7 @@ impl DataSource {
                 let partition = match &scan.values {
                     Some(values) => Cow::Borrowed(values.as_slice()),
                     None if self.partition_keys == 0 => Cow::Borrowed([].as_slice()),
-                    None => match self.hive_partition_values(key) {
+                    None => match self.partition_values_of(&bucket_name, key) {
                         Some(values) => Cow::Owned(values),
                         None => continue,
                     },
@@ -1035,7 +1042,7 @@ impl DataSource {
     fn scans(&self, location: &str) -> Vec<Scan> {
         if self.partition_keys == 0 || self.partitions.is_empty() {
             return vec![Scan {
-                location: location.to_string(),
+                location: self.projected_root(location),
                 values: None,
             }];
         }
@@ -1049,6 +1056,17 @@ impl DataSource {
                 values: Some(partition.values.clone()),
             })
             .collect()
+    }
+
+    /// Where a read of a table whose partitions are PROJECTED lists: the table's own
+    /// location, and the literal prefix of the path template where its properties state one
+    /// (`storage.location.template`) — the partitions it projects are written under that
+    /// template, which may name a prefix of its own rather than the table's directories.
+    fn projected_root(&self, location: &str) -> String {
+        match &self.projection_template {
+            Some(template) if !template.head().is_empty() => template.head().to_string(),
+            _ => location.to_string(),
+        }
     }
 
     /// Whether the partition addressed by `values` is one of the partitions this table
@@ -1086,20 +1104,29 @@ impl DataSource {
             })
     }
 
-    /// The partition values the object `key` names in its own path: for each declared
-    /// partition key in order, the value of the `<key>=<value>` path component naming it.
+    /// The partition values the object at `key` names in its own path: for each declared
+    /// partition key in order, the value the path component naming it carries.
+    ///
+    /// Which component that is follows from the table's properties: the Hive
+    /// `<key>=<value>` directory by default ([`hive_path_values`]), and the component the
+    /// path template states where the table declares one
+    /// ([`partition_projection::LocationTemplate`]) — the template is written as a whole
+    /// `s3://` location, so it is matched against the object's own location rather than
+    /// against the key alone.
     ///
     /// `None` when the path names no value for one of the keys, which is what says the
-    /// object belongs to no partition of this table. The key names are matched FOLDED, the
-    /// way the catalog holds every name it stores.
-    fn hive_partition_values(&self, key: &str) -> Option<Vec<String>> {
+    /// object belongs to no partition of this table.
+    fn partition_values_of(&self, bucket: &str, key: &str) -> Option<Vec<String>> {
         let keys: Vec<String> = self
             .columns
             .iter()
             .skip(self.data_columns())
             .map(|column| column.name.clone())
             .collect();
-        hive_path_values(key, &keys)
+        match &self.projection_template {
+            Some(template) => template.values(&format!("{S3_SCHEME}{bucket}/{key}"), &keys),
+            None => hive_path_values(key, &keys),
+        }
     }
 
     /// How many of [`Self::columns`] the objects' own records carry values for: every column
@@ -1967,7 +1994,7 @@ pub(super) fn hive_path_values(key: &str, keys: &[String]) -> Option<Vec<String>
 /// partition key under it, each named `<key>=<value>`.
 ///
 /// This is the layout Hive, Athena and every engine that writes a partitioned table use, and
-/// the one [`DataSource::hive_partition_values`] reads a partition's values back out of — so
+/// the one [`DataSource::partition_values_of`] reads a partition's values back out of — so
 /// a partition registered with no location of its own is read where such a writer put it.
 ///
 /// It is also the layout a statement that WRITES a partitioned table lays its objects out in

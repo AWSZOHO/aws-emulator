@@ -825,6 +825,7 @@ pub fn create_view(
     catalog_id: &str,
     region: &str,
     view: &ViewStatement,
+    sql: &str,
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
     // A view's columns are stored in the Data Catalog as HIVE columns, and the ZONED date/time
@@ -837,7 +838,7 @@ pub fn create_view(
             "{UNSUPPORTED_HIVE_TYPE}: {named}"
         )));
     }
-    let columns = view_columns(store, catalog_id, view)?;
+    let columns = view_columns(store, catalog_id, view, sql)?;
     let store_can_hold_another = store.can_store_table();
     let Some(database) = registered_in(store, catalog_id, region, &view.target.database, now)
     else {
@@ -881,12 +882,26 @@ pub fn create_view(
 /// expression carries the name it is projected under. A column list the statement declared
 /// names them instead, position by position. Every source must exist: a view over a
 /// relation the catalog does not hold is refused.
+///
+/// The view's body is ANALYSED against those entries as well: a projection that reads a
+/// source column no source declares resolves against nothing, so the statement is refused
+/// where it named that column ([`Failure::defined_column_not_found`]) and no view is
+/// registered — a view whose body cannot be resolved is not one a later read could answer
+/// with. Only a query every relation of which is a catalog entry is analysed
+/// ([`statement::reads_only_named_relations`]): a query that reads a relation of its own
+/// carries columns no entry declares, and a projection that is an EXPRESSION rather than a
+/// plain column reference names no one source column to resolve.
 fn view_columns(
     store: &glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
     view: &ViewStatement,
+    sql: &str,
 ) -> Result<Vec<DeclaredColumn>, Failure> {
     let mut source_columns: Vec<DeclaredColumn> = Vec::new();
+    // Every name the sources make resolvable: a partitioned table's partition keys are
+    // columns a statement reads it by like any others ([`relation_columns`]), even though
+    // the columns a `*` expands to are the storage descriptor's own.
+    let mut resolvable: Vec<String> = Vec::new();
     for source in &view.sources {
         let Some(database) = store.database_in_any_region(catalog_id, &source.database) else {
             // A database the catalog serves without holding a record of it holds no
@@ -900,6 +915,25 @@ fn view_columns(
             return Err(Failure::table_not_found(source));
         };
         source_columns.extend(table_columns(table));
+        resolvable.extend(relation_columns(table).into_iter().map(|column| column.name));
+    }
+    if view.analysable {
+        // The first source column the projection names and no source declares is where the
+        // analysis stops, reported where the SUBMITTED statement wrote that name — the
+        // position every refusal about a name carries
+        // ([`statement::identifier_position`]).
+        let unresolved = view.projection.iter().find_map(|projected| match projected {
+            Projection::Column {
+                source: Some(source),
+                ..
+            } if !resolvable.iter().any(|column| column == source) => Some(source),
+            _ => None,
+        });
+        if let Some(column) = unresolved {
+            let at = statement::identifier_position(sql, column)
+                .unwrap_or(statement::Position::START);
+            return Err(Failure::defined_column_not_found(at, column));
+        }
     }
     let typed = |name: &str| {
         source_columns

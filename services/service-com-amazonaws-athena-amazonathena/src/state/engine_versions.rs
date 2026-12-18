@@ -60,6 +60,25 @@ pub const SELECTABLE_ENGINE_VERSIONS: &[&str] = &[
 /// resolves into.
 pub const ENGINE_CATEGORY_PRESTO: &str = "Presto";
 
+/// What a version name carries when it names Athena's DuckDB engine line, the engine whose
+/// query results Athena serves out of its OWN storage rather than from an output location
+/// ([`selects_duckdb_engine`]). Matched without regard to ASCII case, for the reason this
+/// catalog's other name comparisons are.
+const DUCKDB_FAMILY_MARKER: &str = "duckdb";
+
+/// Whether a workgroup or a submission that selected the engine version `version` runs its
+/// queries on Athena's DUCKDB engine.
+///
+/// Read off the selected engine version alone, so the decision is the same whichever
+/// operation asks it — and a selection naming nothing, or Athena's SQL or Spark lines,
+/// names that engine for no caller.
+#[must_use]
+pub fn selects_duckdb_engine(version: Option<&str>) -> bool {
+    version
+        .map(str::trim)
+        .is_some_and(|version| version.to_ascii_lowercase().contains(DUCKDB_FAMILY_MARKER))
+}
+
 /// The engine family of Athena's Spark engine versions, the one a Spark enabled workgroup
 /// runs its sessions and notebooks on.
 pub const ENGINE_CATEGORY_SPARK: &str = "Spark";

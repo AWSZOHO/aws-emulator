@@ -12,10 +12,13 @@
 //! physically there.
 //!
 //! What this module answers is exactly that: whether one partition's values are values the
-//! declared projection produces. A property it cannot read — a type it gives no values for,
-//! a range whose bounds it cannot read, a date format written in letters it translates no
-//! field for — admits EVERY value for that key, so a projection this module does not
-//! understand narrows nothing rather than dropping rows the statement asked for.
+//! declared projection produces, and — where the properties say the partitions do not live in
+//! the Hive directories under the table's own location (`storage.location.template`) — which
+//! partition one object path belongs to ([`LocationTemplate`]). A property it cannot read — a
+//! type it gives no values for, a range whose bounds it cannot read, a date format written in
+//! letters it translates no field for — admits EVERY value for that key, so a projection this
+//! module does not understand narrows nothing rather than dropping rows the statement asked
+//! for.
 
 use ::std::collections::HashMap;
 
@@ -308,6 +311,164 @@ fn chrono_format(format: &str) -> Option<String> {
     translated.date.then_some(translated.format)
 }
 
+/// The table property that says WHERE the objects of a projected partition live, when they
+/// do not live in the Hive directories under the table's own location:
+/// `storage.location.template`, "a custom S3 path template for projected partitions", whose
+/// `${<key>}` placeholders stand for that partition's values.
+pub const LOCATION_TEMPLATE: &str = "storage.location.template";
+
+/// What opens a placeholder in [`LOCATION_TEMPLATE`].
+const PLACEHOLDER_OPEN: &str = "${";
+
+/// What closes one.
+const PLACEHOLDER_CLOSE: char = '}';
+
+/// Where a projected partition's objects live, as [`LOCATION_TEMPLATE`] states it: the
+/// literal text of the template with a placeholder wherever one of the partition keys stands.
+///
+/// What this answers is the INVERSE of that statement — which partition an object found under
+/// the template belongs to ([`Self::values`]) — because a projected partition is registered
+/// nowhere: the properties say which partitions the table has, and the template says which
+/// path each of them is written at, so an object's own path is what says which of them its
+/// rows belong to. The literal text in front of the first placeholder ([`Self::head`]) is the
+/// prefix every one of those paths starts with, and so the prefix a read of the table lists
+/// under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationTemplate {
+    /// The template's own text, split into the literal runs and the keys between them.
+    parts: Vec<TemplatePart>,
+}
+
+/// One run of [`LocationTemplate`]: literal text, or the value of one partition key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TemplatePart {
+    /// Text that stands for itself.
+    Literal(String),
+    /// The value of the partition key named here, folded the way the catalog folds a name.
+    Key(String),
+}
+
+impl LocationTemplate {
+    /// The template `declared` states, or `None` for text that names no partition key at all
+    /// — which is a location that projects nothing and stands for itself.
+    ///
+    /// `keys` are the table's partition keys: a placeholder naming anything else is not a
+    /// value this table's partitions are addressed by, so it is read as the literal text it
+    /// is.
+    #[must_use]
+    pub fn read(declared: &str, keys: &[String]) -> Option<Self> {
+        let folded: Vec<String> = keys.iter().map(|key| fold(key)).collect();
+        let mut parts: Vec<TemplatePart> = Vec::new();
+        let mut rest = declared;
+        let mut names_a_key = false;
+        while let Some(at) = rest.find(PLACEHOLDER_OPEN) {
+            let (literal, placeholder) = rest.split_at(at);
+            let after = &placeholder[PLACEHOLDER_OPEN.len()..];
+            let Some(close) = after.find(PLACEHOLDER_CLOSE) else {
+                break;
+            };
+            let named = fold(&after[..close]);
+            if !folded.contains(&named) {
+                // A placeholder naming no partition key of this table stands for itself,
+                // exactly as the text around it does.
+                let (stands_for_itself, tail) = rest.split_at(at + PLACEHOLDER_OPEN.len());
+                push_literal(&mut parts, stands_for_itself);
+                rest = tail;
+                continue;
+            }
+            push_literal(&mut parts, literal);
+            parts.push(TemplatePart::Key(named));
+            names_a_key = true;
+            rest = &after[close + PLACEHOLDER_CLOSE.len_utf8()..];
+        }
+        push_literal(&mut parts, rest);
+        names_a_key.then_some(Self { parts })
+    }
+
+    /// The literal text in front of the first placeholder: the prefix every path this
+    /// template states starts with, whatever values a partition carries.
+    #[must_use]
+    pub fn head(&self) -> &str {
+        match self.parts.first() {
+            Some(TemplatePart::Literal(literal)) => literal,
+            _ => "",
+        }
+    }
+
+    /// The partition values the path `path` names under this template, one per key of `keys`
+    /// and in key order, or `None` when the path is no path this template states — one
+    /// outside it, or one naming no value for a key the table declares.
+    ///
+    /// The path is matched from its START, because the template states a partition's
+    /// DIRECTORY and the objects of that partition live under it: what follows the matched
+    /// template is the object's own name. A value runs to the next literal the template
+    /// writes and never across a path separator, since the value of one key is written inside
+    /// one path component.
+    #[must_use]
+    pub fn values(&self, path: &str, keys: &[String]) -> Option<Vec<String>> {
+        let mut found: HashMap<String, String> = HashMap::with_capacity(keys.len());
+        let mut rest = path;
+        let mut parts = self.parts.iter().peekable();
+        while let Some(part) = parts.next() {
+            match part {
+                TemplatePart::Literal(literal) => rest = rest.strip_prefix(literal.as_str())?,
+                TemplatePart::Key(key) => {
+                    let until = match parts.peek() {
+                        Some(TemplatePart::Literal(literal)) => rest.find(literal.as_str())?,
+                        // Two keys written with nothing between them name no two values, and
+                        // a template ending in a key runs to the end of the path component.
+                        _ => rest.find('/').unwrap_or(rest.len()),
+                    };
+                    let (value, tail) = rest.split_at(until);
+                    if value.is_empty() || value.contains('/') {
+                        return None;
+                    }
+                    found.insert(key.clone(), value.to_string());
+                    rest = tail;
+                }
+            }
+        }
+        keys.iter()
+            .map(|key| found.get(&fold(key)).cloned())
+            .collect()
+    }
+}
+
+/// Append `literal` to `parts`, joining it to the literal run already there so the parse
+/// holds one literal between two keys.
+fn push_literal(parts: &mut Vec<TemplatePart>, literal: &str) {
+    if literal.is_empty() {
+        return;
+    }
+    match parts.last_mut() {
+        Some(TemplatePart::Literal(held)) => held.push_str(literal),
+        _ => parts.push(TemplatePart::Literal(literal.to_string())),
+    }
+}
+
+/// One name as this module compares names: a partition key is matched the way the catalog
+/// folds every name it stores, so a template naming a key in another case names that key.
+fn fold(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+/// The location template the table properties `parameters` declare for the partition `keys`,
+/// or `None` for a table whose projected partitions live in the Hive directories under its
+/// own location.
+///
+/// Only a table whose partitions are PROJECTED has one: the template states where a projected
+/// partition's objects are, and a table whose partitions the catalog records holds each
+/// partition's own location on the record instead.
+#[must_use]
+pub fn location_template(
+    parameters: &HashMap<String, String>,
+    keys: &[String],
+) -> Option<LocationTemplate> {
+    declared(parameters, keys)?;
+    let template = property(parameters, LOCATION_TEMPLATE)?;
+    LocationTemplate::read(template.trim(), keys)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +476,12 @@ mod tests {
     /// One row of the admission table: what the row is, the key's projection properties, the
     /// value offered to it, and whether the projection admits that value.
     type Admission<'c> = (&'c str, Vec<(&'c str, &'c str)>, &'c str, bool);
+    /// One row of the location table: what the row is, the template declared, the table's
+    /// partition keys, the object path offered to it, and the partition that path names.
+    type Located<'c> = (&'c str, &'c str, Vec<String>, &'c str, Option<Vec<&'c str>>);
+    /// One row of the template-presence table: what the row is, the table's properties, and
+    /// whether a template is read from them.
+    type Declared<'c> = (&'c str, Vec<(&'c str, &'c str)>, bool);
     /// The projection properties of one key, as a table's `TBLPROPERTIES` carry them.
     fn properties(entries: &[(&str, &str)]) -> HashMap<String, String> {
         entries
@@ -537,6 +704,163 @@ mod tests {
                 actual, expected,
                 "case {case:?}: expected the value {value:?} to be admitted={expected}, got \
                  {actual} from {declared:?}"
+            );
+        }
+    }
+
+    /// Which partition one object path belongs to under a declared path template.
+    ///
+    /// The rows differ along the shape of the template — one placeholder per path component,
+    /// two inside one component, a placeholder naming no partition key of the table — and
+    /// along the path offered to it: one the template names, one under another prefix, one
+    /// naming no value for a key, and one whose value would run across a path separator.
+    #[test]
+    fn a_path_template_names_the_partition_an_object_belongs_to() {
+        /// The keys of the three-key layout the rows below share.
+        fn dated() -> Vec<String> {
+            ["year", "month", "day"]
+                .iter()
+                .map(|key| (*key).to_string())
+                .collect()
+        }
+        // (case, the template, the table's partition keys, the object path, the values)
+        let cases: Vec<Located<'_>> = vec![
+            (
+                "one placeholder per path component",
+                "s3://logs/proj/${year}/${month}/${day}/",
+                dated(),
+                "s3://logs/proj/2026/12/08/rows.csv",
+                Some(vec!["2026", "12", "08"]),
+            ),
+            (
+                "a deeper object under the same partition",
+                "s3://logs/proj/${year}/${month}/${day}/",
+                dated(),
+                "s3://logs/proj/2026/12/08/part/0.csv",
+                Some(vec!["2026", "12", "08"]),
+            ),
+            (
+                "a path naming no value for the last key",
+                "s3://logs/proj/${year}/${month}/${day}/",
+                dated(),
+                "s3://logs/proj/2026/12/rows.csv",
+                None,
+            ),
+            (
+                "a path under another prefix altogether",
+                "s3://logs/proj/${year}/${month}/${day}/",
+                dated(),
+                "s3://logs/other/2026/12/08/rows.csv",
+                None,
+            ),
+            (
+                "two placeholders inside one component",
+                "s3://logs/joined/${year}-${month}/",
+                vec!["year".to_string(), "month".to_string()],
+                "s3://logs/joined/2026-12/rows.csv",
+                Some(vec!["2026", "12"]),
+            ),
+            (
+                "a component the template writes as one value and the path splits",
+                "s3://logs/joined/${year}-${month}/",
+                vec!["year".to_string(), "month".to_string()],
+                "s3://logs/joined/2026/12/rows.csv",
+                None,
+            ),
+            (
+                "a key the template names in another case",
+                "s3://logs/proj/${YEAR}/",
+                vec!["year".to_string()],
+                "s3://logs/proj/2026/rows.csv",
+                Some(vec!["2026"]),
+            ),
+            (
+                "a placeholder naming no partition key, which stands for itself",
+                "s3://logs/${env}/${year}/",
+                vec!["year".to_string()],
+                "s3://logs/${env}/2026/rows.csv",
+                Some(vec!["2026"]),
+            ),
+        ];
+
+        for (case, declared, keys, path, expected) in cases {
+            let template = LocationTemplate::read(declared, &keys)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a template"));
+            let actual = template.values(path, &keys);
+            let expected: Option<Vec<String>> = expected
+                .map(|values| values.iter().map(|value| (*value).to_string()).collect());
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?} for {path:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A template that names no partition key of the table states one fixed path, so there is
+    /// no template to read: the properties then address no partition by the object's path.
+    #[test]
+    fn a_template_naming_no_partition_key_is_no_template() {
+        // (case, the template, the table's partition keys)
+        let cases: Vec<(&str, &str, Vec<String>)> = vec![
+            ("no placeholder at all", "s3://logs/proj/", vec!["dt".to_string()]),
+            (
+                "a placeholder naming another name",
+                "s3://logs/proj/${env}/",
+                vec!["dt".to_string()],
+            ),
+            (
+                "a placeholder that is never closed",
+                "s3://logs/proj/${dt/",
+                vec!["dt".to_string()],
+            ),
+        ];
+
+        for (case, declared, keys) in cases {
+            let template = LocationTemplate::read(declared, &keys);
+            assert!(
+                template.is_none(),
+                "case {case:?}: expected no template, got {template:?}"
+            );
+        }
+    }
+
+    /// The template is read only for a table whose partitions are PROJECTED: the property
+    /// states where a projected partition is, and a table whose partitions the catalog records
+    /// holds each one's location on the record instead.
+    #[test]
+    fn only_a_projected_table_has_a_location_template() {
+        let template = ("storage.location.template", "s3://logs/proj/${dt}/");
+        // (case, the properties, whether a template is read)
+        let cases: Vec<Declared<'_>> = vec![
+            (
+                "projection enabled",
+                vec![
+                    ("projection.enabled", "true"),
+                    ("projection.dt.type", "enum"),
+                    ("projection.dt.values", "eu,us"),
+                    template,
+                ],
+                true,
+            ),
+            (
+                "projection turned off",
+                vec![("projection.enabled", "false"), template],
+                false,
+            ),
+            ("the switch never declared", vec![template], false),
+            (
+                "projection enabled with no template",
+                vec![("projection.enabled", "true")],
+                false,
+            ),
+        ];
+
+        for (case, entries, expected) in cases {
+            let actual =
+                location_template(&properties(&entries), &["dt".to_string()]).is_some();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected a template={expected}, got {actual}"
             );
         }
     }

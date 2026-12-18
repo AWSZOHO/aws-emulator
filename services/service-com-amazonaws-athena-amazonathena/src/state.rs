@@ -2663,12 +2663,31 @@ fn output_location(configuration: Option<&ResultConfiguration>) -> Option<&str> 
 /// location of its own — which is the second of the two ways the missing-location refusal
 /// ([`NO_OUTPUT_LOCATION`]) names — and the configuration it ran under is what a read of
 /// the execution reports.
+///
+/// A workgroup whose ENGINE serves its results out of that same storage holds them there
+/// too, whatever its configuration says: Athena's DuckDB engine
+/// ([`selects_duckdb_engine`]) delivers a query's results through Athena managed query
+/// results rather than writing them as objects a caller named a location for, so a query in
+/// such a workgroup runs with no location of its own as well.
 pub fn resolved_managed_query_results(
     work_group: Option<&WorkGroupRecord>,
 ) -> Option<ManagedQueryResultsConfiguration> {
-    work_group
+    let configured = work_group
         .and_then(|record| record.configuration.managed_query_results_configuration.clone())
-        .filter(|managed| managed.enabled)
+        .filter(|managed| managed.enabled);
+    if configured.is_some() {
+        return configured;
+    }
+    let engine = work_group
+        .and_then(|record| record.configuration.engine_version.as_ref())
+        .and_then(|version| version.selected_engine_version.as_deref());
+    selects_duckdb_engine(engine).then_some(ManagedQueryResultsConfiguration {
+        enabled: true,
+        // Nothing of the workgroup's encrypts those results, and the retention is put on
+        // the configuration where a read reports it ([`reported_managed_query_results`]).
+        encryption_configuration: None,
+        time_to_live: None,
+    })
 }
 
 /// The unit the retention Athena applies to results it holds in its own storage is counted

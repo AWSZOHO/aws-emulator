@@ -637,6 +637,13 @@ pub struct ViewStatement {
     pub projection: Vec<Projection>,
     /// The column names the statement declared for the view, if it declared any.
     pub columns: Vec<String>,
+    /// Whether the columns [`Self::sources`] declare are ALL the columns that query reads
+    /// from, which is what lets the view's body be analysed against the catalog
+    /// ([`reads_only_named_relations`]): a query that also reads a relation of its own — a
+    /// subquery it selects from, a name a `WITH` clause defined — projects columns no
+    /// catalog entry declares, and a reference to one of those is resolvable without the
+    /// catalog holding it.
+    pub analysable: bool,
 }
 
 /// One column a view's query projects.
@@ -1124,6 +1131,33 @@ pub fn projection_of(query: &::sqlparser::ast::Query) -> Vec<Projection> {
         .collect()
 }
 
+/// Whether every relation one query reads is a NAMED one, which the data catalog resolves.
+///
+/// That is what makes the catalog's own entries the whole of what the query's names resolve
+/// against: a query that reads a relation of its OWN — a subquery it selects from, a name a
+/// `WITH` clause defined, the rows a `VALUES` list writes out — carries columns no catalog
+/// entry declares, so what it projects cannot be judged against the catalog alone.
+#[must_use]
+pub fn reads_only_named_relations(query: &::sqlparser::ast::Query) -> bool {
+    use ::sqlparser::ast::{SetExpr, TableFactor};
+    fn named(factor: &TableFactor) -> bool {
+        matches!(factor, TableFactor::Table { .. })
+    }
+    fn body_is_named(body: &SetExpr) -> bool {
+        match body {
+            SetExpr::Select(select) => select.from.iter().all(|from| {
+                named(&from.relation) && from.joins.iter().all(|join| named(&join.relation))
+            }),
+            SetExpr::Query(query) => reads_only_named_relations(query),
+            SetExpr::SetOperation { left, right, .. } => {
+                body_is_named(left) && body_is_named(right)
+            }
+            _ => false,
+        }
+    }
+    query.with.is_none() && body_is_named(query.body.as_ref())
+}
+
 /// The name a query engine gives the column of an unnamed expression: its position in the
 /// projection, counted from zero.
 ///
@@ -1506,6 +1540,7 @@ fn read_plan(statement: SqlStatement, context: &QueryContext) -> Plan {
                     .iter()
                     .map(|column| glue_state::fold_name(&column.name.value))
                     .collect(),
+                analysable: reads_only_named_relations(query),
             }))),
             None => Plan::Engine,
         },

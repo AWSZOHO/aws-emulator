@@ -495,6 +495,23 @@ impl Failure {
         ))
     }
 
+    /// The statement DEFINES a relation whose body names a column no relation it reads
+    /// carries, which is what the ANALYSIS of that body reports before anything is
+    /// registered.
+    ///
+    /// The same sentence and the same locator as [`Self::column_not_found`] — "cannot be
+    /// resolved" is fixed text, around the column the statement wrote and the line and
+    /// column where it wrote it — stated on its own: the analysis of a definition reports
+    /// the position and the sentence, while the class an unresolvable name belongs to
+    /// ([`COLUMN_NOT_FOUND`]) is what a RUN that stopped on one carries in front of the
+    /// engine's diagnostic ([`classify_unresolvable_name`]).
+    pub fn defined_column_not_found(at: Position, column: &str) -> Self {
+        Self::user(format!(
+            "line {}:{}: Column '{column}' cannot be resolved",
+            at.line, at.column
+        ))
+    }
+
     /// The statement names a column the relation it reads DECLARES and the caller may not
     /// see, because the Lake Formation grant it reads that relation through covers other
     /// columns.
@@ -1106,7 +1123,7 @@ pub fn execute<Eng: Send + Sync + 'static>(
         }
         Plan::Catalog(statement) => {
             let started = Instant::now();
-            let outcome = match perform(engine, &statement, submission) {
+            let outcome = match perform(engine, &statement, sql, submission) {
                 Ok(result) => Outcome::Succeeded {
                     result,
                     update_count: None,
@@ -2281,6 +2298,7 @@ const ENGINE_QUOTE: char = '"';
 fn perform<Eng: Send + Sync + 'static>(
     engine: &Eng,
     statement: &CatalogStatement,
+    sql: &str,
     submission: &Submission<'_>,
 ) -> Result<StoredResultSet, Failure> {
     let now = submission.now;
@@ -2374,7 +2392,7 @@ fn perform<Eng: Send + Sync + 'static>(
             ))
         }
         CatalogStatement::CreateView(view) => {
-            ddl::create_view(&mut store, &catalog_id, submission.region, view, now)
+            ddl::create_view(&mut store, &catalog_id, submission.region, view, sql, now)
         }
         CatalogStatement::DropTable { target, if_exists } => {
             let dropped = ddl::drop_table(&mut store, &catalog_id, target, *if_exists)?;
