@@ -76,6 +76,10 @@ enum DeclaredType {
     Number,
     /// `"type": "boolean"`.
     Flag,
+    /// `"type": "object"`.
+    Structure,
+    /// `"type": "array"`.
+    Collection,
 }
 
 impl DeclaredType {
@@ -86,6 +90,8 @@ impl DeclaredType {
             Self::Integer => "Integer",
             Self::Number => "Number",
             Self::Flag => "Boolean",
+            Self::Structure => "JSONObject",
+            Self::Collection => "JSONArray",
         }
     }
 
@@ -97,6 +103,8 @@ impl DeclaredType {
             Self::Integer => is_integer(value),
             Self::Number => value.is_number(),
             Self::Flag => value.is_boolean(),
+            Self::Structure => value.is_object(),
+            Self::Collection => value.is_array(),
         }
     }
 }
@@ -118,8 +126,8 @@ fn found_type(value: &Value) -> &'static str {
         Value::Number(_) if is_integer(value) => DeclaredType::Integer.name(),
         Value::Number(_) => DeclaredType::Number.name(),
         Value::String(_) => DeclaredType::Text.name(),
-        Value::Array(_) => "Array",
-        Value::Object(_) => "Object",
+        Value::Array(_) => DeclaredType::Collection.name(),
+        Value::Object(_) => DeclaredType::Structure.name(),
     }
 }
 
@@ -197,14 +205,28 @@ impl PropertySchema {
     /// The diagnostic for `value` at this property, or `None` where the schema admits it.
     ///
     /// The declared TYPE is judged first, because a constraint over a value of another type
-    /// states nothing about it.
+    /// states nothing about it. A property whose schema publishes a value SET is judged as the
+    /// COMPOSITION it is ([`COMPOSED_SUBSCHEMAS`]), so a value that satisfies neither the type
+    /// nor the set is reported as matching neither subschema, with the failure of each one.
     fn failure(&self, value: &Value) -> Option<String> {
+        let enumerated = self
+            .constraints
+            .iter()
+            .any(|constraint| constraint.keyword() == ENUM_KEYWORD);
         if !self.declared.admits(value) {
-            return Some(type_failure(
-                self.property,
-                self.declared.name(),
-                found_type(value),
-            ));
+            let found = found_type(value);
+            return Some(if enumerated {
+                composition_failure(
+                    self.property,
+                    0,
+                    &[
+                        type_clause(self.property, self.declared.name(), found),
+                        keyword_clause(self.property, ENUM_KEYWORD),
+                    ],
+                )
+            } else {
+                type_failure(self.property, self.declared.name(), found)
+            });
         }
         let violated = self
             .constraints
@@ -341,8 +363,9 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     },
     // `AWS::Logs::LogGroup`: the name's class and length, the retention catalogue and the
     // class set — the last two being the value sets Amazon CloudWatch Logs' own API publishes,
-    // read from that service rather than restated here — the bound on the key id, and the two
-    // switches the schema declares as flags.
+    // read from that service rather than restated here — the bound on the key id, the two
+    // switches the schema declares as flags, and the two policy properties it declares as a
+    // document and a list of documents.
     TypeSchema {
         type_name: "AWS::Logs::LogGroup",
         // A log group is the name it answers to, and the schema declares even that optional:
@@ -356,8 +379,18 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
                 constraints: &[],
             },
             PropertySchema {
+                property: "DataProtectionPolicy",
+                declared: DeclaredType::Structure,
+                constraints: &[],
+            },
+            PropertySchema {
                 property: "DeletionProtectionEnabled",
                 declared: DeclaredType::Flag,
+                constraints: &[],
+            },
+            PropertySchema {
+                property: "FieldIndexPolicies",
+                declared: DeclaredType::Collection,
                 constraints: &[],
             },
             PropertySchema {
@@ -635,10 +668,7 @@ fn extraneous_failure(property: &str) -> String {
 /// fixed text, around the JSON pointer of the offending property in the validated document
 /// and the name of the schema keyword the value failed.
 fn failure(pointer: &str, keyword: &str) -> String {
-    format!(
-        "Model validation failed ({ROOT}/{pointer}: failed validation constraint for keyword \
-         [{keyword}])"
-    )
+    diagnostic(&[keyword_clause(pointer, keyword)])
 }
 
 /// How the model validator states a value outside a LENGTH bound its schema declares: the
@@ -662,16 +692,46 @@ fn characters(value: &Value) -> usize {
 /// composition the validator matched the value against first, and then the constraint that
 /// failed — two lines, both located at the offending property.
 fn enum_failure(pointer: &str) -> String {
-    format!(
-        "Model validation failed ({ROOT}/{pointer}: {ROOT}: only 1 subschema matches out of \
-         2\n{ROOT}/{pointer}: failed validation constraint for keyword [{ENUM_KEYWORD}])"
-    )
+    composition_failure(pointer, 1, &[keyword_clause(pointer, ENUM_KEYWORD)])
 }
 
 /// How the model validator states a value whose JSON type is not the one its schema declares:
 /// the type the schema declared and the type of the value it found.
 fn type_failure(pointer: &str, declared: &str, found: &str) -> String {
-    format!("Model validation failed ({ROOT}/{pointer}: expected type: {declared}, found: {found})")
+    diagnostic(&[type_clause(pointer, declared, found)])
+}
+
+/// How many subschemas a property whose schema publishes a value SET is composed of: the one
+/// that gives the value its type and the one that enumerates the values it may be.
+const COMPOSED_SUBSCHEMAS: usize = 2;
+
+/// How the model validator states a failure about a property its schema states as a
+/// COMPOSITION: how many of the composition's subschemas the value matched, and then the
+/// failure of each one it did not — one line each, all located at the offending property.
+fn composition_failure(pointer: &str, matched: usize, failures: &[String]) -> String {
+    let mut clauses = vec![format!(
+        "{ROOT}/{pointer}: {ROOT}: only {matched} subschema matches out of \
+         {COMPOSED_SUBSCHEMAS}"
+    )];
+    clauses.extend(failures.iter().cloned());
+    diagnostic(&clauses)
+}
+
+/// One clause of a diagnostic about a value whose JSON type is not the declared one.
+fn type_clause(pointer: &str, declared: &str, found: &str) -> String {
+    format!("{ROOT}/{pointer}: expected type: {declared}, found: {found}")
+}
+
+/// One clause of a diagnostic about a value outside a constraint the schema states under
+/// `keyword`.
+fn keyword_clause(pointer: &str, keyword: &str) -> String {
+    format!("{ROOT}/{pointer}: failed validation constraint for keyword [{keyword}]")
+}
+
+/// The validator's own envelope around the clauses of one diagnostic, which it writes one to
+/// a line.
+fn diagnostic(clauses: &[String]) -> String {
+    format!("Model validation failed ({})", clauses.join("\n"))
 }
 
 /// Whether `text` matches the whole regular expression `pattern` a schema declares.
@@ -772,10 +832,17 @@ mod tests {
                 None,
             ),
             (
-                "a retention that is not a whole number",
+                "a retention that is not a whole number, which no subschema admits either",
                 "AWS::Logs::LogGroup",
                 ::serde_json::json!({"LogGroupName": "orders", "RetentionInDays": 1.5}),
-                Some(type_failure("RetentionInDays", "Integer", "Number")),
+                Some(composition_failure(
+                    "RetentionInDays",
+                    0,
+                    &[
+                        type_clause("RetentionInDays", "Integer", "Number"),
+                        keyword_clause("RetentionInDays", ENUM_KEYWORD),
+                    ],
+                )),
             ),
             (
                 "a log group class outside the published set",
@@ -954,6 +1021,37 @@ mod tests {
                 None,
             ),
             (
+                "a retention of no value at all, which satisfies neither subschema",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({"LogGroupName": "orders", "RetentionInDays": Value::Null}),
+                Some(composition_failure(
+                    "RetentionInDays",
+                    0,
+                    &[
+                        type_clause("RetentionInDays", "Integer", "Null"),
+                        keyword_clause("RetentionInDays", ENUM_KEYWORD),
+                    ],
+                )),
+            ),
+            (
+                "a data protection policy of no value at all, at a property typed as a document",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "DataProtectionPolicy": Value::Null,
+                }),
+                Some(type_failure("DataProtectionPolicy", "JSONObject", "Null")),
+            ),
+            (
+                "field index policies stated as a document where the schema declares a list",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "FieldIndexPolicies": {"Fields": []},
+                }),
+                Some(type_failure("FieldIndexPolicies", "JSONArray", "JSONObject")),
+            ),
+            (
                 "a type the catalogue holds no row for",
                 "AWS::SQS::Queue",
                 ::serde_json::json!({"QueueName": "orders:1", "Flavour": "vanilla"}),
@@ -996,6 +1094,20 @@ mod tests {
             "Model validation failed (#/Tier: #: only 1 subschema matches out of 2\n#/Tier: \
              failed validation constraint for keyword [enum])",
             "expected the validator's wording for a published set"
+        );
+        assert_eq!(
+            composition_failure(
+                "Tier",
+                0,
+                &[
+                    type_clause("Tier", "String", "Null"),
+                    keyword_clause("Tier", ENUM_KEYWORD),
+                ],
+            ),
+            "Model validation failed (#/Tier: #: only 0 subschema matches out of 2\n#/Tier: \
+             expected type: String, found: Null\n#/Tier: failed validation constraint for \
+             keyword [enum])",
+            "expected the validator's wording for a value no subschema of a composition admits"
         );
         assert_eq!(
             required_failure("Value"),

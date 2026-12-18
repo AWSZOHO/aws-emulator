@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudcontrol-cloudapiservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudcontrol#ListResourcesInput")]
+// `skip_validation = ["ResourceModel"]`: the selector a listing is narrowed by is a
+// structured-data document, whose SIZE this service does not judge at the request boundary
+// for the reason given on `CreateResourceInput$DesiredState` — a model at or past the length
+// the model declares for `Properties` selects resources exactly as a shorter one does.
+// `skip_validation` drops only this member's constraint traits, so `MaxResults` and
+// `NextToken` keep theirs.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudcontrol#ListResourcesInput",
+    skip_validation = ["ResourceModel"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListResourcesInput {
     pub type_name: String,

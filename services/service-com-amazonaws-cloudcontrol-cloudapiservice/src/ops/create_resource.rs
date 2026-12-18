@@ -230,6 +230,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The one bound of `DesiredState`'s declared length this service applies, stated
+        // before anything the request names is resolved because it is what the boundary walk
+        // would have stated: a member carrying no document at all describes no resource. The
+        // document's SIZE is not judged here — a desired state at or past the length the
+        // model declares is read like any other and judged by what it describes
+        // (`crate::state::document_refusal`).
+        if let Some(refusal) = crate::state::document_refusal("DesiredState", &input.desired_state)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // The registry is consulted at the front door: a `TypeName` it does not hold
         // names no resource provider to run, so nothing about the request is resolved
         // and no resource operation request is minted for it.
@@ -265,6 +276,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries the type's primary identifier has to hold something that can be one.
         let properties = crate::state::parse_properties("DesiredState", &input.desired_state)
             .map_err(invalid_request)?;
+        // ...and the model it describes has to be one this service can report back: every
+        // answer about the resource carries that model, so a desired state describing one
+        // past the length the `Properties` shape carries on the way out is refused here
+        // rather than accepted and then unreportable. The DOCUMENT's own length is not what
+        // this bounds — padding is dropped by the reader, and what is measured is the model.
+        if !crate::state::properties_within_bound(&properties) {
+            return Err(invalid_request(crate::state::unreportable_model_detail(
+                "DesiredState",
+            )));
+        }
         // The desired state is validated against the resource type's REGISTRY SCHEMA here,
         // at the front door: a value outside a constraint that schema declares is a fault in
         // the call itself, so it is refused synchronously — with the model validator's own

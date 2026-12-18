@@ -78,6 +78,17 @@ fn type_failure(pointer: &str, declared: &str, found: &str) -> String {
     format!("Model validation failed ({ROOT}/{pointer}: expected type: {declared}, found: {found})")
 }
 
+/// The diagnostic it states a value that satisfies NEITHER subschema of a property whose
+/// schema publishes a value set: no subschema matched, and then each one that failed — the
+/// type the schema declares and the set it publishes.
+fn composed_failure(pointer: &str, declared: &str, found: &str) -> String {
+    format!(
+        "Model validation failed ({ROOT}/{pointer}: {ROOT}: only 0 subschema matches out of \
+         2\n{ROOT}/{pointer}: expected type: {declared}, found: {found}\n{ROOT}/{pointer}: \
+         failed validation constraint for keyword [enum])"
+    )
+}
+
 /// Check that `answer` is the front door's refusal of `case` carrying `expected`.
 fn refused(case: &str, answer: &(u16, Value), expected: &str) {
     let (status, body) = answer;
@@ -137,7 +148,7 @@ async fn a_value_outside_a_schema_constraint_is_refused_by_the_call_itself() {
             "a retention that is not the whole number the schema declares".to_string(),
             LOG_GROUP,
             json!({ "LogGroupName": "refused-retention-type", "RetentionInDays": 1.5 }),
-            type_failure("RetentionInDays", "Integer", "Number"),
+            composed_failure("RetentionInDays", "Integer", "Number"),
         ),
         (
             "a log group class outside the set the schema publishes".to_string(),
@@ -389,7 +400,7 @@ async fn the_model_a_patch_leaves_behind_is_validated_by_the_same_front_door() {
         (
             "a retention that is not the whole number the schema declares".to_string(),
             json!([{ "op": "replace", "path": "/RetentionInDays", "value": 7.5 }]),
-            type_failure("RetentionInDays", "Integer", "Number"),
+            composed_failure("RetentionInDays", "Integer", "Number"),
         ),
         (
             "a class outside the set the schema publishes".to_string(),

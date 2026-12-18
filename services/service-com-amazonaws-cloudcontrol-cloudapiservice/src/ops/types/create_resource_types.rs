@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudcontrol-cloudapiservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudcontrol#CreateResourceInput")]
+// `skip_validation = ["DesiredState"]`: the SIZE of a structured-data document is not
+// something this service judges at the request boundary — a desired state at or past the
+// length the model declares for `Properties` is accepted and judged by the resource type's
+// schema, which is what decides whether a document describes the resource
+// (`crate::state::document_refusal`, the one place the bound this service DOES apply is
+// stated). `skip_validation` drops only this member's constraint traits, so `TypeName`,
+// `RoleArn`, `TypeVersionId` and `ClientToken` keep theirs and the member stays `@required`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudcontrol#CreateResourceInput",
+    skip_validation = ["DesiredState"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateResourceInput {
     pub type_name: String,

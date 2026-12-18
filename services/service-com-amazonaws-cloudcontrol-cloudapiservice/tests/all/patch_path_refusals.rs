@@ -373,15 +373,15 @@ async fn a_test_operation_whose_asserted_value_does_not_hold_is_refused_as_a_val
 }
 
 #[tokio::test]
-async fn a_property_the_owning_service_reports_once_set_is_added_before_it_can_be_replaced() {
+async fn a_property_the_owning_service_reports_once_set_is_patched_before_anything_sets_it() {
     let emulator = Emulator::with_cloudwatch_logs();
     let group = "no-such-path-group";
     let identifier = emulator
         .provision(GROUP, &json!({ "LogGroupName": group }))
         .await;
 
-    // The owning service reports no retention for a group under none, so the model carries
-    // no such property to replace.
+    // The owning service reports no retention for a group under none, so no read of the
+    // resource carries that property...
     let model = emulator.properties(GROUP, &identifier).await;
     assert_eq!(
         model.get("RetentionInDays"),
@@ -389,40 +389,49 @@ async fn a_property_the_owning_service_reports_once_set_is_added_before_it_can_b
         "a group under no retention must carry no RetentionInDays, got {model:?}"
     );
 
-    let replace = json!([{ "op": "replace", "path": "/RetentionInDays", "value": 7 }]);
-    let (status, body) = emulator.update(GROUP, &identifier, &replace, None).await;
+    // ...but the model a patch is applied to is the type's COMPLETE one, so an operation
+    // naming a property the schema declares and the resource holds no value for resolves:
+    // which properties happen to be present is not something a caller composing a patch can
+    // know. A pointer the schema declares NOTHING at still resolves to nothing.
+    let (status, body) = emulator
+        .update(
+            GROUP,
+            &identifier,
+            &json!([{ "op": "replace", "path": "/NoSuchProperty", "value": 7 }]),
+            None,
+        )
+        .await;
     assert_eq!(
         status, 400,
-        "replacing an absent retention: expected HTTP 400, got {status} with body {body:?}"
+        "replacing an undeclared property: expected HTTP 400, got {status} with body {body:?}"
     );
     assert_eq!(
         message(&body),
-        "[REPLACE Operation] noSuchPath in source, path provided : //RetentionInDays",
-        "replacing an absent retention: unexpected wording, got {:?}",
+        "[REPLACE Operation] noSuchPath in source, path provided : //NoSuchProperty",
+        "replacing an undeclared property: unexpected wording, got {:?}",
         message(&body)
     );
-    let model = emulator.properties(GROUP, &identifier).await;
-    assert_eq!(
-        model.get("RetentionInDays"),
-        None,
-        "a refused replace must not create the property, got {model:?}"
-    );
 
-    // `add` is the operation that SETS a property the model does not carry, and once it has
-    // been set the identical replace applies — read back through `GetResource`, which is
-    // where a client reads the model it patches.
+    // Each operation that WRITES a declared property applies whether or not the resource
+    // already holds a value for it — read back through `GetResource`, which is where a
+    // client reads the model it patches.
     // Catalog source: the `retentionInDays` values `logs:PutRetentionPolicy` publishes,
-    // of which 7 and 14 are two.
+    // of which 7, 14 and 30 are three.
     for (case, patch, expected) in [
         (
-            "adding the retention",
-            json!([{ "op": "add", "path": "/RetentionInDays", "value": 7 }]),
+            "replacing the retention nothing has set",
+            json!([{ "op": "replace", "path": "/RetentionInDays", "value": 7 }]),
             7,
         ),
         (
             "replacing the retention it now carries",
             json!([{ "op": "replace", "path": "/RetentionInDays", "value": 14 }]),
             14,
+        ),
+        (
+            "adding the retention over the one it carries",
+            json!([{ "op": "add", "path": "/RetentionInDays", "value": 30 }]),
+            30,
         ),
     ] {
         let settled = emulator.update_and_settle(GROUP, &identifier, &patch).await;

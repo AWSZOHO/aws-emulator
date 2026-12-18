@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudcontrol-cloudapiservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudcontrol#UpdateResourceInput")]
+// `skip_validation = ["PatchDocument"]`: a patch document is a structured-data document
+// whose SIZE this service does not judge at the request boundary, for the reason given on
+// `CreateResourceInput$DesiredState` — what judges it is the RFC 6902 reader and the
+// resource type's schema. `skip_validation` drops only this member's constraint traits, so
+// `Identifier`, `TypeName` and the rest keep theirs and the member stays `@required`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudcontrol#UpdateResourceInput",
+    skip_validation = ["PatchDocument"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateResourceInput {
     pub type_name: String,

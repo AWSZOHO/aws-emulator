@@ -216,6 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The one bound of `ResourceModel`'s declared length this service applies, stated
+        // before the type is resolved because it is what the boundary walk would have stated
+        // ([`crate::state::document_refusal`]); the selector's SIZE is not judged here.
+        if let Some(refusal) = input
+            .resource_model
+            .as_deref()
+            .and_then(|model| crate::state::document_refusal("ResourceModel", model))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // A listing is a listing OF A TYPE, so the type is resolved first: a type the
         // CloudFormation registry does not hold has no inventory to report, and
         // answering it with an empty page would make a type name nothing publishes
