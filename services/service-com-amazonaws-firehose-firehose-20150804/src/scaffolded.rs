@@ -177,12 +177,90 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `message` member of the synthetic `AccessDeniedException` error shape.
+static ACCESS_DENIED_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `AccessDeniedException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the two above: this service's
+/// model declares no error shape for an authorization refusal at all
+/// (`smithy_query(query="digest")` lists each operation's errors), so the shape cannot
+/// collide with a modeled one.
+pub static ACCESS_DENIED_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException",
+        "smithy.framework",
+        "AccessDeniedException",
+    ),
+    ShapeType::Structure,
+    &[&ACCESS_DENIED_MESSAGE],
+);
+
+/// The payload of an authorization refusal: IAM's own sentence about the call.
+#[derive(Debug, Clone)]
+pub struct AccessDeniedException {
+    pub message: String,
+}
+
+impl AccessDeniedException {
+    /// An `AccessDeniedException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for AccessDeniedException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{ACCESS_DENIED_CODE}: {}", self.message)
+    }
+}
+
+impl std::error::Error for AccessDeniedException {}
+
+impl SerializableStruct for AccessDeniedException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&ACCESS_DENIED_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
+/// The wire error code an authorization refusal of this service carries.
+pub const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The HTTP status it is answered at: 400, the status the API Reference's Common Errors
+/// section documents for `AccessDeniedException` ("You do not have sufficient access to
+/// perform this action") — the errors every operation of every service can answer, which is
+/// where an authorization refusal of a service whose own model declares no such shape comes
+/// from.
+pub const ACCESS_DENIED_STATUS: u16 = 400;
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
 pub enum Scaffolded<E> {
     /// The operation is generated but has no implementation. Renders as HTTP 501.
     NotImplemented(NotImplemented),
+    /// IAM does not let the caller perform the action the request asked for: HTTP
+    /// [`ACCESS_DENIED_STATUS`] with the error code [`ACCESS_DENIED_CODE`].
+    ///
+    /// It is a variant of the wrapper rather than of an operation's `#[operation_error]`
+    /// enum because authorization is decided for EVERY operation this service serves
+    /// (`crate::service::authorization`) while this service's model declares the shape for
+    /// none of them — and a refusal decided ahead of a handler cannot travel through an
+    /// error channel the handler's own model does not declare.
+    AccessDenied(AccessDeniedException),
     /// A modeled error the operation declares. Renders with the model's own status.
     Modeled(E),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
@@ -221,12 +299,19 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// The authorization refusal carrying `message`: HTTP [`ACCESS_DENIED_STATUS`] with the
+    /// error code [`ACCESS_DENIED_CODE`], the sentence IAM states such a refusal with.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self::AccessDenied(AccessDeniedException::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotImplemented(e) => write!(f, "{e}"),
+            Self::AccessDenied(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
         }
@@ -239,6 +324,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::NotImplemented(e) => e.source(),
+            Self::AccessDenied(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
         }
@@ -253,6 +339,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {
             Self::NotImplemented(e) => e,
+            Self::AccessDenied(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
         }
@@ -261,6 +348,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn variant_schema(&self) -> &'static Schema {
         match self {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
+            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
@@ -273,6 +361,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn shape_name(&self) -> &'static str {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
+            Self::AccessDenied(_) => ACCESS_DENIED_CODE,
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
         }
@@ -285,6 +374,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     fn http_status(&self) -> u16 {
         match self {
             Self::NotImplemented(_) => 501,
+            Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
         }
@@ -296,6 +386,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // no `awsQueryError` trait to honour. The 501 + `<Code>NotImplemented`
             // envelope carries the signal on the query protocols too.
             Self::NotImplemented(_) => None,
+            // Same reason: the synthetic shape carries no `awsQueryError` trait.
+            Self::AccessDenied(_) => None,
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,

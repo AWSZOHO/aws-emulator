@@ -23,8 +23,9 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. EDITED HERE: a request this endpoint's own JSON-RPC surface owns — one
 //!   whose `x-amz-target` names no operation of this API, and one whose body the JSON wire
-//!   could not read — is served by that surface (`front_door`); every other request
-//!   resolves through the generated routing table.
+//!   could not read — is served by that surface (`front_door`); every other request resolves
+//!   to the SAME operation the generated routing table holds, wrapped in
+//!   `authorization::Authorized` so IAM decides the call before the handler runs.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. Firehose words those refusals itself: the clause names the
 //!   member path and the constraint and never the value that was rejected, a
@@ -62,6 +63,7 @@
 //! it, is `enum_value_sets` — which also publishes the order an enumerated type's own set
 //! is built in, for the one type this checkout's model declares in another order.
 
+mod authorization;
 mod enum_value_sets;
 pub mod front_door;
 
@@ -69,7 +71,8 @@ use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
 use aws_smithy_schema_server::constraints::{validate, PatternTrait};
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::{Arc, LazyLock};
 
@@ -1305,6 +1308,11 @@ pub fn absent_source_stream_message(stream_name: &str) -> String {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same operations the generated table holds, each wrapped in
+    /// [`authorization::Authorized`] so IAM decides the call before the handler runs. Keyed by
+    /// the routing key the protocol resolves — the key the generated table uses — and built
+    /// from the SAME shared engine, so a wrapped operation reads and writes the one store.
+    authorized: OperationRoutingTable,
     /// The endpoint's own JSON-RPC surface, which answers a request no operation of this
     /// API serves ([`front_door`]). Held on the service because
     /// [`Service::override_operation`] hands back a borrow of one of its own operations;
@@ -1312,13 +1320,55 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     front_door: front_door::EndpointSurface,
 }
 
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, wrapped in
+/// [`authorization::Authorized`] (IAM decides the call) and keyed by its operation shape name —
+/// the routing key `ServerHttpProtocol::routing_key` resolves and the generated table is keyed
+/// by.
+macro_rules! authorize_operations {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                stringify!($operation),
+                ::std::boxed::Box::new(authorization::Authorized::new(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                    ::std::sync::Arc::clone(&$engine),
+                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+}
+
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let mut authorized = OperationRoutingTable::new();
+        // EVERY operation this crate serves (one per file in `src/ops/`), because
+        // authorization is a fact of the CREDENTIAL the request presented rather than of the
+        // operation it named: an operation added later is added here as well, or it is served
+        // to a caller IAM would have refused. `tests` below reads the operation names off this
+        // crate's own Smithy model and fails when one the generated table serves is missing
+        // from this list.
+        authorize_operations!(
+            authorized,
+            engine,
+            create_delivery_stream::CreateDeliveryStream,
+            delete_delivery_stream::DeleteDeliveryStream,
+            describe_delivery_stream::DescribeDeliveryStream,
+            list_delivery_streams::ListDeliveryStreams,
+            list_tags_for_delivery_stream::ListTagsForDeliveryStream,
+            put_record::PutRecord,
+            put_record_batch::PutRecordBatch,
+            start_delivery_stream_encryption::StartDeliveryStreamEncryption,
+            stop_delivery_stream_encryption::StopDeliveryStreamEncryption,
+            tag_delivery_stream::TagDeliveryStream,
+            untag_delivery_stream::UntagDeliveryStream,
+            update_destination::UpdateDestination,
+        );
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            authorized,
             front_door: front_door::EndpointSurface,
         }
     }
@@ -1357,10 +1407,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Which operations this endpoint publishes is the generated table's answer, so no
         // operation list is restated. Every other request resolves to `None` exactly as it
         // would in an unedited service and is served by that table.
-        front_door::unserved(req, |operation| {
+        if front_door::unserved(req, |operation| {
             self.entry.routing_table().get(operation).is_some()
         })
-        .map(|_| &self.front_door as &dyn ErasedOperation)
+        .is_some()
+        {
+            return Some(&self.front_door as &dyn ErasedOperation);
+        }
+        // NOT a re-route: the key is the one the generated table's own protocol resolves, and
+        // the operation it names is the one served — wrapped in `authorization::Authorized` so
+        // IAM decides the call before the handler runs. A key the model does not name, or one
+        // no handler in `src/ops/` serves, resolves to `None` here exactly as it does in the
+        // generated table, so the router's routing-error path is unchanged.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.authorized.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -1434,5 +1494,82 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one thing about the wiring above that a wire test cannot see: that the
+    //! hand-maintained `authorize_operations!` list is the WHOLE surface this crate serves,
+    //! so no operation is served ahead of the IAM decision.
+
+    use super::*;
+
+    /// This service's Smithy model, as it ships beside this crate.
+    const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-firehose-firehose-20150804.json"
+    );
+
+    /// Every operation name the MODEL declares, read from the model this crate was generated
+    /// from rather than from a hand-kept list — so a rule stated over "every operation of this
+    /// service" is checked over the surface the model publishes.
+    fn modelled_operations() -> Vec<String> {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<String> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next().map(str::to_string))
+            .collect();
+        assert_eq!(
+            operations.len(),
+            SERVED_OPERATIONS,
+            "case \"the model's surface\": expected this service's operations, got {operations:?}"
+        );
+        operations
+    }
+
+    /// How many operations this API publishes, and how many this crate has a handler for —
+    /// the same number, because every operation of this model is implemented
+    /// (`smithy_query(query="digest")` reports twelve).
+    const SERVED_OPERATIONS: usize = 12;
+
+    /// RULE applied to the whole surface: every operation the generated routing table serves is
+    /// also served behind [`authorization::Authorized`], under the same key that table is keyed
+    /// by.
+    ///
+    /// The names come from the MODEL rather than from a second hand-kept list, so an operation
+    /// that gains a handler and not an entry in `authorize_operations!` fails here instead of
+    /// silently being served to a caller IAM would have refused — and a key spelled differently
+    /// from the generated table's fails here instead of silently never being reached by
+    /// [`EmulatedService::override_operation`].
+    #[test]
+    fn every_operation_this_crate_serves_is_decided_by_iam() {
+        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        let mut served = 0usize;
+        for operation in modelled_operations() {
+            let operation = operation.as_str();
+            if service.entry.routing_table().get(operation).is_none() {
+                continue;
+            }
+            served += 1;
+            assert!(
+                service.authorized.get(operation).is_some(),
+                "case {operation}: every operation this crate serves is served behind the \
+                 authorization gate; this one is missing from authorize_operations!, so it is \
+                 served without IAM deciding the call"
+            );
+        }
+        assert_eq!(
+            served, SERVED_OPERATIONS,
+            "case \"the served surface\": expected the {SERVED_OPERATIONS} operations this crate \
+             has a handler for, got {served}"
+        );
     }
 }
