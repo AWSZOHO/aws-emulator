@@ -471,9 +471,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(requested) = input.load_balancers.as_ref() {
             if requested.len() > crate::state::MAX_LOAD_BALANCERS {
                 return Err(UpdateServiceErrorModeled::ClientException(ClientException {
-                    message: Some(crate::state::at_most_items_message(
-                        "load balancers",
+                    message: Some(crate::state::load_balancer_configuration_count_message(
                         crate::state::MAX_LOAD_BALANCERS,
+                        requested.len(),
                     )),
                 })
                 .into());
@@ -481,6 +481,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Each entry a request NAMES has to name ONE Elastic Load Balancing resource,
             // exactly as at create ([`crate::state::load_balancer_member_violation`]).
             if let Some(message) = crate::state::load_balancer_member_violation(requested) {
+                return Err(UpdateServiceErrorModeled::ClientException(ClientException {
+                    message: Some(message),
+                })
+                .into());
+            }
+            // And the blue/green settings an entry a request NAMES carries have to configure
+            // a traffic shift that could really be made, exactly as at create
+            // ([`crate::state::advanced_configuration_violation`]).
+            if let Some(message) = crate::state::advanced_configuration_violation(requested) {
                 return Err(UpdateServiceErrorModeled::ClientException(ClientException {
                     message: Some(message),
                 })

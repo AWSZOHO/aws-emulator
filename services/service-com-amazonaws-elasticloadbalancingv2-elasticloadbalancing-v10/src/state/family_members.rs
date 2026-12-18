@@ -18,6 +18,13 @@
 //! it; the request that states none of them is served, and the resource it creates carries
 //! none of those members at all, which an optional member's ABSENCE is how a read reports.
 //!
+//! And the CONVERSE, for the two members that give a listener its socket: a member the family
+//! DOES carry is one the resource cannot be without, so a call that would leave a listener of
+//! such a family without it is refused in the same way ([`check_listener_socket_members`]). A
+//! listener of those families accepts a client's own connection, and a connection is accepted
+//! at a port under a protocol — a stored listener missing either is one no client could reach
+//! and no read could report a socket for.
+//!
 //! Both halves matter. A member stated for a family that carries none is a pairing no
 //! resource of this service can hold, so storing it would leave a listener with a port its
 //! load balancer cannot listen on and a load balancer with a scheme its nodes cannot have —
@@ -108,22 +115,45 @@ pub fn family_carries_listener_socket(family: LoadBalancerFamily) -> bool {
     family != LoadBalancerFamily::Gateway
 }
 
+/// The sentence a call that would leave a listener of a family that CARRIES the socket
+/// members without one of them is refused with: the member that has to be stated, named as a
+/// listener's own member, and nothing else — no family, because every family whose listeners
+/// accept a connection carries it, and no value, because the request gave the member none.
+///
+/// Recorded behaviour words it exactly this way for a listener created with no port: "A
+/// listener port must be specified".
+pub fn required_listener_member_message(member: &str) -> String {
+    format!("A listener {member} must be specified")
+}
+
 /// Enforce that rule for the two members that give a listener its socket, for a listener of
 /// a load balancer of `family` left on `protocol` and `port` — the values the call LEAVES on
 /// the listener, so a create judges what it would store and a modification what it would
 /// leave behind.
 ///
-/// `Ok(())` for every listener of a family that carries the two members, whichever of them
-/// the request stated, and for a listener of the family that carries neither when the call
-/// states neither; otherwise the message [`unsupported_listener_member_message`] words, naming
-/// the member that cannot be there. The PORT is the one named when a call states both, which
-/// is the member recorded behaviour names for such a request.
+/// `Ok(())` when the two members are exactly the ones the family carries: both left on a
+/// listener of a family that carries them, and neither on a listener of the family that
+/// carries none. A member stated for a family that carries none earns the message
+/// [`unsupported_listener_member_message`] words, and a member LEFT OUT by a family that
+/// carries it the message [`required_listener_member_message`] words, each naming the member
+/// the caller has to act on. The PORT is the one named when both are wrong, which is the
+/// member recorded behaviour names for such a request.
 pub fn check_listener_socket_members(
     family: LoadBalancerFamily,
     protocol: Option<&str>,
     port: Option<i32>,
 ) -> Result<(), String> {
     if family_carries_listener_socket(family) {
+        // The converse half of the rule: this family's listeners accept a client's own
+        // connection, so each of the two members that say WHERE and HOW one is accepted has
+        // to be stated ([`required_listener_member_message`]). The PORT is named first, as it
+        // is when a family that carries neither states both.
+        if port.is_none() {
+            return Err(required_listener_member_message(LISTENER_PORT_MEMBER));
+        }
+        if protocol.is_none() {
+            return Err(required_listener_member_message(LISTENER_PROTOCOL_MEMBER));
+        }
         return Ok(());
     }
     if port.is_some() {
@@ -155,8 +185,9 @@ mod tests {
         Option<&'static str>,
     );
 
-    /// RULE: a member the addressed load balancer's family does not carry is refused when the
-    /// request states it, and the request that states none of them is served.
+    /// RULE: the socket members a listener carries are exactly the ones its load balancer's
+    /// family has — a member the family does not carry is refused when the request states it,
+    /// and a member the family does carry is refused when the request leaves it out.
     ///
     /// The rows span what the rule generalises over: every family the model's
     /// `LoadBalancerTypeEnum` names, crossed with the four ways a request can state the two
@@ -184,14 +215,21 @@ mod tests {
                 LoadBalancerFamily::Application,
                 None,
                 None,
-                None,
+                Some("A listener port must be specified"),
             ),
             (
                 "a network listener stating only its port",
                 LoadBalancerFamily::Network,
                 None,
                 Some(6081),
+                Some("A listener protocol must be specified"),
+            ),
+            (
+                "an application listener stating only its protocol",
+                LoadBalancerFamily::Application,
+                Some("HTTPS"),
                 None,
+                Some("A listener port must be specified"),
             ),
             (
                 "a gateway listener stating neither member",
@@ -283,6 +321,23 @@ mod tests {
         ];
         for (member, family, expected) in listener_rows {
             let stated = unsupported_listener_member_message(member, *family);
+            assert_eq!(
+                stated, *expected,
+                "case {member:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+
+        // And the sentence for a member the family carries and the request left out, which
+        // names the member alone.
+        let required_rows: &[(&str, &str)] = &[
+            (LISTENER_PORT_MEMBER, "A listener port must be specified"),
+            (
+                LISTENER_PROTOCOL_MEMBER,
+                "A listener protocol must be specified",
+            ),
+        ];
+        for (member, expected) in required_rows {
+            let stated = required_listener_member_message(member);
             assert_eq!(
                 stated, *expected,
                 "case {member:?}: expected {expected:?}, got {stated:?}"

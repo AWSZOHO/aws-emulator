@@ -370,6 +370,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The blue/green settings a `loadBalancers` entry carries have to configure a traffic
+        // shift that could really be made, exactly as they do on the service-level create:
+        // the alternate target group has to be one the request does not otherwise name, and
+        // the role Amazon ECS shifts the traffic under has to be stated
+        // ([`crate::state::advanced_configuration_violation`]). Read off the request alone,
+        // so it is decided before anything the entry names is looked up.
+        if let Some(message) = crate::state::advanced_configuration_violation(
+            input.load_balancers.as_deref().unwrap_or_default(),
+        ) {
+            return Err(CreateTaskSetErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // A service ARN carries the cluster that hosts it, so it names the cluster as
         // well as the service; a short name takes the `cluster` member's.
         let (arn_cluster, service_name) =

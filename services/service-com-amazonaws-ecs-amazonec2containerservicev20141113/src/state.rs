@@ -414,6 +414,15 @@ pub use service_utilization::*;
 mod classic_load_balancers;
 pub use classic_load_balancers::*;
 
+/// The blue/green `advancedConfiguration` a `loadBalancers` entry carries, and the number of
+/// load-balancer configurations one service may hold.
+mod blue_green_load_balancers;
+pub use blue_green_load_balancers::*;
+
+/// The published bounds on the members a deployment STRATEGY shifts traffic by.
+mod deployment_strategy_bounds;
+pub use deployment_strategy_bounds::*;
+
 /// The `ECS Task State Change` events this service publishes as a task moves, and the
 /// clock pump that publishes the transitions nobody is waiting on a call for.
 mod task_events;
@@ -3103,20 +3112,24 @@ pub fn deployment_configuration_violation(
             return Some(maximum_percent_message("least", MIN_MAXIMUM_PERCENT));
         }
     }
-    let percent = configuration.minimum_healthy_percent?;
-    if percent < MIN_MINIMUM_HEALTHY_PERCENT {
-        return Some(minimum_healthy_percent_message(
-            "least",
-            MIN_MINIMUM_HEALTHY_PERCENT,
-        ));
+    if let Some(percent) = configuration.minimum_healthy_percent {
+        if percent < MIN_MINIMUM_HEALTHY_PERCENT {
+            return Some(minimum_healthy_percent_message(
+                "least",
+                MIN_MINIMUM_HEALTHY_PERCENT,
+            ));
+        }
+        if percent > MAX_MINIMUM_HEALTHY_PERCENT {
+            return Some(minimum_healthy_percent_message(
+                "most",
+                MAX_MINIMUM_HEALTHY_PERCENT,
+            ));
+        }
     }
-    if percent > MAX_MINIMUM_HEALTHY_PERCENT {
-        return Some(minimum_healthy_percent_message(
-            "most",
-            MAX_MINIMUM_HEALTHY_PERCENT,
-        ));
-    }
-    None
+    // And the members the configuration's own STRATEGY shifts traffic by — the share each
+    // shift moves and the wait between shifts — each held to the range its member publishes
+    // ([`traffic_shift_violation`]).
+    traffic_shift_violation(configuration)
 }
 
 /// `stopCode` for a task the service scheduler stopped (scaling in, or replacing the

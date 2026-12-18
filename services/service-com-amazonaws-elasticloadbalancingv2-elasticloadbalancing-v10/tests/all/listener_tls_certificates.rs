@@ -282,12 +282,15 @@ async fn the_default_certificate_is_bracketed_to_tls_terminating_protocols() {
         });
     }
     // A listener that names no protocol at all — the model: "You can't specify a
-    // protocol for a Gateway Load Balancer" — terminates no TLS either.
+    // protocol for a Gateway Load Balancer" — terminates no TLS either. On THIS load
+    // balancer it is refused for the protocol it does not state, since an Application Load
+    // Balancer's listener carries one; what the row pins is that the certificate bracket
+    // reads such a listener as terminating no TLS, which the row below it shows.
     cases.push(CertificateCase {
         case: "no protocol and no certificate".to_string(),
         protocol: None,
         certificates: Vec::new(),
-        accepted: true,
+        accepted: false,
     });
     cases.push(CertificateCase {
         case: "no protocol with one certificate".to_string(),

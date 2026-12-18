@@ -44,6 +44,10 @@ fn pairing_message(target_group: &str, target_type: &str, network_mode: &str) ->
     )
 }
 
+/// The role every blue/green configuration below shifts its traffic under — a member each of
+/// them has to state, whichever target groups it names.
+const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/ecsInfrastructureRole";
+
 /// One row of the wording table: a network mode the revision declares and a target type the
 /// group carries which that mode does not register its tasks as.
 struct Row {
@@ -234,7 +238,10 @@ async fn every_path_to_the_pairing_refusal_words_it_the_same_way() {
                     "targetGroupArn": ip_group.clone(),
                     "containerName": "web",
                     "containerPort": 80,
-                    "advancedConfiguration": { "alternateTargetGroupArn": instance_group.clone() },
+                    "advancedConfiguration": {
+                        "alternateTargetGroupArn": instance_group.clone(),
+                        "roleArn": ROLE_ARN,
+                    },
                 }],
             }),
             instance_group.clone(),
@@ -249,7 +256,10 @@ async fn every_path_to_the_pairing_refusal_words_it_the_same_way() {
                     "targetGroupArn": instance_group.clone(),
                     "containerName": "web",
                     "containerPort": 80,
-                    "advancedConfiguration": { "alternateTargetGroupArn": ip_group.clone() },
+                    "advancedConfiguration": {
+                        "alternateTargetGroupArn": ip_group.clone(),
+                        "roleArn": ROLE_ARN,
+                    },
                 }],
             }),
             ip_group.clone(),

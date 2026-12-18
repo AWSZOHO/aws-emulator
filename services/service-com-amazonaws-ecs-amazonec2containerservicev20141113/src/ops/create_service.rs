@@ -392,13 +392,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store, so it is bounded HERE, before any per-entry work and before either store
         // is locked, at the ECS service quota for target groups per service. The refusal
         // is a `ClientException` ("specifying an identifier that isn't valid" and the
-        // other client-side refusals) to match this crate's other caller-supplied-list
-        // bound, `MAX_CONTAINER_DEFINITIONS` in `register_task_definition`.
+        // other client-side refusals), stated in the words Amazon ECS states THIS limit in
+        // — the subject of the limit and the number of configurations the request carried
+        // ([`crate::state::load_balancer_configuration_count_message`]) rather than the
+        // generic words of a bounded list.
         if load_balancers.len() > crate::state::MAX_LOAD_BALANCERS {
             return Err(CreateServiceErrorModeled::ClientException(ClientException {
-                message: Some(crate::state::at_most_items_message(
-                    "load balancers",
+                message: Some(crate::state::load_balancer_configuration_count_message(
                     crate::state::MAX_LOAD_BALANCERS,
+                    load_balancers.len(),
                 )),
             })
             .into());
@@ -597,6 +599,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message),
                 },
             )
+            .into());
+        }
+
+        // And the blue/green settings a `loadBalancers` entry carries have to configure a
+        // traffic shift that could really be made: the alternate target group has to be one
+        // the request does not otherwise name, and the role Amazon ECS shifts the traffic
+        // under has to be stated ([`crate::state::advanced_configuration_violation`]).
+        // Read off the request alone, so it is decided before anything the entry names is
+        // looked up and nothing is created for it.
+        if let Some(message) = crate::state::advanced_configuration_violation(&load_balancers) {
+            return Err(CreateServiceErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
             .into());
         }
 

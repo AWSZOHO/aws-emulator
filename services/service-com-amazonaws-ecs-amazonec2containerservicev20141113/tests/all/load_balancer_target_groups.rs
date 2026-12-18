@@ -706,7 +706,12 @@ async fn an_alternate_target_group_is_held_to_the_same_pairing() {
             "targetGroupArn": primary.clone(),
             "containerName": "web",
             "containerPort": 80,
-            "advancedConfiguration": { "alternateTargetGroupArn": alternate },
+            // The role Amazon ECS shifts the traffic under is part of every blue/green
+            // configuration; what this suite is about is the alternate group's target type.
+            "advancedConfiguration": {
+                "alternateTargetGroupArn": alternate,
+                "roleArn": "arn:aws:iam::000000000000:role/ecsInfrastructureRole",
+            },
         }])
     };
 

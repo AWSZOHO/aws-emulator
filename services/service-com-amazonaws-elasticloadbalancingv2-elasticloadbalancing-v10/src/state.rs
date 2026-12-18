@@ -323,13 +323,15 @@ pub mod load_balancer_scheme;
 pub use load_balancer_scheme::{created_scheme, family_carries_scheme, unsupported_scheme_message};
 
 /// The members a load balancer's FAMILY does not carry — its `Scheme`, and the `Protocol`
-/// and `Port` of its listeners — and the refusal a request stating one earns.
+/// and `Port` of its listeners — and the refusal a request stating one earns, beside the
+/// refusal a request LEAVING OUT a socket member its family does carry earns.
 pub mod family_members;
 
 pub use family_members::{
     check_listener_socket_members, family_carries_listener_socket, family_plural_name,
-    unsupported_family_member_message, unsupported_listener_member_message, LISTENER_PORT_MEMBER,
-    LISTENER_PROTOCOL_MEMBER, SCHEME_MEMBER,
+    required_listener_member_message, unsupported_family_member_message,
+    unsupported_listener_member_message, LISTENER_PORT_MEMBER, LISTENER_PROTOCOL_MEMBER,
+    SCHEME_MEMBER,
 };
 
 /// The CLIENT CERTIFICATE IDENTITY FILTERS a listener admits a connection by, and which

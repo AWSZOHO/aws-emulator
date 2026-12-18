@@ -8,13 +8,16 @@
 //! recording happens to carry:
 //!
 //! 1. **A member the family of the load balancer a request addresses does not carry is refused
-//!    when the request STATES it, and the request that states none of them is served.** The
-//!    model states that in the member's own documentation: `CreateListenerInput$Protocol` ends
+//!    when the request STATES it, and a member the family DOES carry is refused when the
+//!    request leaves it out.** The model states the first half in the member's own
+//!    documentation: `CreateListenerInput$Protocol` ends
 //!    "You can't specify a protocol for a Gateway Load Balancer" and `$Port` "You can't
 //!    specify a port for a Gateway Load Balancer"
 //!    (`smithy_query(query="operation",operation="CreateListener")`), repeated verbatim on
 //!    `ModifyListenerInput`'s own two members — so a Gateway Load Balancer's listener carries
-//!    neither, while every other family's carries both.
+//!    neither, while every other family's carries both. The second half follows from what
+//!    those families' listeners DO: each accepts a client's own connection, which arrives at a
+//!    port under a protocol, so a listener stored without either could be reached by nothing.
 //! 2. **A listener's `DefaultActions` are "the actions for the default rule", so they are
 //!    judged by the clauses a RULE's actions are judged by** — how many actions the list
 //!    carries, that no type is repeated, that exactly one routing action is present and that
@@ -187,12 +190,37 @@ const MEMBER_ROWS: &[MemberRow] = &[
         fields: &[("Protocol", "GENEVE"), ("Port", "6081")],
         refused: Some("A port cannot be specified for gateway listeners"),
     },
+    MemberRow {
+        case: "an application listener stating neither member",
+        lb_type: "application",
+        fields: &[],
+        refused: Some("A listener port must be specified"),
+    },
+    MemberRow {
+        case: "an application listener stating only its protocol",
+        lb_type: "application",
+        fields: &[("Protocol", "HTTP")],
+        refused: Some("A listener port must be specified"),
+    },
+    MemberRow {
+        case: "a network listener stating only its port",
+        lb_type: "network",
+        fields: &[("Port", "80")],
+        refused: Some("A listener protocol must be specified"),
+    },
+    MemberRow {
+        case: "a network listener stating neither member",
+        lb_type: "network",
+        fields: &[],
+        refused: Some("A listener port must be specified"),
+    },
 ];
 
 /// RULE 1: a listener carries the `Protocol` and `Port` its load balancer's FAMILY has, and a
-/// request stating one of them for the family that carries neither is refused with this
-/// service's own `ValidationError` and the sentence naming the member — while the request that
-/// states neither is served, read back under the very ARN the create answered.
+/// request stating one of them for the family that carries neither — or leaving one out for a
+/// family that carries both — is refused with this service's own `ValidationError` and the
+/// sentence naming the member, while the request stating exactly the members its family has is
+/// served, read back under the very ARN the create answered.
 ///
 /// A refused create stores NOTHING: the load balancer reports only the listeners that were
 /// created, and the target group the refused request named is deleted straight after, which no

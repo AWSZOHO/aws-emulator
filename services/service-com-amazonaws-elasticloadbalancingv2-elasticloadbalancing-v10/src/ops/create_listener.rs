@@ -500,7 +500,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a Gateway Load Balancer". A request that states one of them for a family that
         // carries none asks for a listener this service cannot hold, so it is refused and
         // nothing is minted ([`crate::state::family_members`]); the request that states
-        // neither is the valid form of such a create and is served.
+        // neither is the valid form of such a create and is served. And the other way about:
+        // a family whose listeners DO accept a connection accepts it at a port under a
+        // protocol, so a create that states neither mints no listener either — a stored
+        // listener without a socket is one no client could reach.
         crate::state::check_listener_socket_members(
             crate::state::load_balancer_family(&lb_type),
             candidate.protocol.as_deref(),
