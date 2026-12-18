@@ -262,12 +262,12 @@ const DEFAULT_REGION: &str = "us-east-1";
 ///
 /// It carries no variable part: the refusal names neither the member nor the
 /// value, so it says nothing about whether a network with that id exists. One
-/// sentence, one class: whether the label is one this API will not place at all —
-/// refused at the boundary in front of the read
-/// ([`crate::service::network_ownership`]) — or a well-formed id that places as no
-/// network of this account, refused by the read itself
-/// ([`crate::ops::get_network`]), an authenticated request for a network its
-/// credentials cannot reach is refused in the permission class.
+/// sentence, and the class around it follows how far the label resolved: a label
+/// this API will not place at all is denied at the boundary in front of the read
+/// ([`crate::service::network_ownership`]) in the permission class, while a
+/// well-formed id that places as no network of this account reaches no network
+/// these credentials can be shown to own and is refused by the read itself
+/// ([`crate::ops::get_network`]) in the authentication class.
 pub const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// The fixed text this API answers for a request naming a network it cannot
@@ -301,7 +301,9 @@ pub const BOT_GONE_MESSAGE: &str = "Bot not found";
 ///
 /// A read of one network is answered from this three-way answer rather than from
 /// a bare map lookup, so an id the caller cannot be shown to own is never
-/// answered with a statement about whether a network holds it.
+/// answered with a statement about whether a network holds it. Which answer each
+/// resolution gets is decided in one place per reader — for a read of one network,
+/// `crate::ops::get_network::network_or_refusal`.
 #[derive(Debug)]
 pub enum NetworkAccess<'a> {
     /// A network this account owns, which the caller may read.

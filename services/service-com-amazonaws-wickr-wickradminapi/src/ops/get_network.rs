@@ -35,6 +35,10 @@
 //! refusal a given case takes.
 //! Each outcome states the fixed sentence the state module holds for it.
 //!
+//! The two refusals this operation itself takes are selected in ONE place,
+//! [`network_or_refusal`], so the class an outcome travels in is stated once rather than
+//! once per arm of the request path.
+//!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken".
 //!
@@ -216,26 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Ownership of the `networkId` is resolved before anything about the network
         // behind it is reported: an id this account cannot be shown to own is denied,
         // and the refusal discloses neither the id nor whether a network holds it.
-        let network = match store.network_access(&input.network_id) {
-            crate::state::NetworkAccess::Owned(record) => record,
-            crate::state::NetworkAccess::Deleted => {
-                return Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
-                    message: Some(crate::state::NETWORK_GONE_MESSAGE.to_string()),
-                })
-                .into())
-            }
-            crate::state::NetworkAccess::Unplaceable => {
-                // An id this store cannot place as a network of this account resolves to
-                // no network these credentials reach at all: the request carries no
-                // credentials that reach such a network, which is what this API answers
-                // `UnauthorizedError` (401) for. The sentence names neither the member
-                // nor the id, so the denial says nothing about whether a network holds it.
-                return Err(GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
-                    message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
-                })
-                .into())
-            }
-        };
+        let network = network_or_refusal(store.network_access(&input.network_id))?;
 
         Ok(GetNetworkOutput {
             network_id: network.network_id.clone(),
@@ -250,5 +235,222 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The network's own tag set, as the store holds it.
             tags: Some(crate::state::network_tags_view(&network.tags)),
         })
+    }
+}
+
+/// The network a read reports for a label that resolved to `access`, or the refusal that
+/// resolution takes.
+///
+/// The ONE place this operation states which class each resolution travels in, so the
+/// answer cannot drift from the module doc above: a network of this account is reported,
+/// a network of this account that is GONE is refused in the permission class with the
+/// store's "gone" sentence, and an id this store cannot PLACE as a network of this account
+/// resolves to no network these credentials reach and is refused in the authentication
+/// class with the denial sentence. Both sentences are fixed text naming neither the member
+/// nor the id, so a refusal says nothing about whether a network holds the label. The
+/// fourth resolution — a label that is no `NetworkId` at all — never reaches here: it is
+/// denied in front of the operation (`crate::service::network_ownership`).
+fn network_or_refusal(
+    access: crate::state::NetworkAccess<'_>,
+) -> Result<&crate::state::NetworkRecord, GetNetworkErrorModeled> {
+    match access {
+        crate::state::NetworkAccess::Owned(record) => Ok(record),
+        crate::state::NetworkAccess::Deleted => {
+            Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
+                message: Some(crate::state::NETWORK_GONE_MESSAGE.to_string()),
+            }))
+        }
+        crate::state::NetworkAccess::Unplaceable => {
+            Err(GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
+                message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
+            }))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithy_server_runtime::OperationError;
+
+    /// The status the model declares for `UnauthorizedError`
+    /// (`smithy_query(query="operation",operation="GetNetwork")`: `@httpError(401)`) — the
+    /// authentication class.
+    const UNAUTHORIZED_STATUS: u16 = 401;
+
+    /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the
+    /// permission class.
+    const FORBIDDEN_STATUS: u16 = 403;
+
+    /// The id a case's store holds a network under.
+    const HELD_ID: &str = "10000000";
+
+    /// The id a case's store minted and deleted.
+    const DELETED_ID: &str = "10000001";
+
+    /// A network record under `network_id`, as a create stores one.
+    fn record(network_id: &str) -> crate::state::NetworkRecord {
+        crate::state::NetworkRecord {
+            network_id: network_id.to_string(),
+            network_name: format!("network-{network_id}"),
+            access_level: "STANDARD".to_string(),
+            aws_account_id: ::engine::emulator_account_id().to_string(),
+            network_arn: ::engine::emulator_arn(
+                "wickr",
+                "us-east-1",
+                &format!("network/{network_id}"),
+            ),
+            standing: crate::state::NETWORK_STANDING_GOOD,
+            free_trial_expiration: None,
+            migration_state: crate::state::MIGRATION_STATE_COMPLETED,
+            encryption_key_arn: None,
+            tags: crate::state::service_set_network_tags(&::engine::emulator_arn(
+                "wickr",
+                "us-east-1",
+                &format!("network/{network_id}"),
+            )),
+        }
+    }
+
+    /// A store holding one network and remembering one it deleted — the two resolutions a
+    /// label can have besides one this store cannot place at all.
+    fn store() -> crate::state::ComAmazonawsWickrWickradminapiState {
+        let mut store = crate::state::ComAmazonawsWickrWickradminapiState::default();
+        store.networks.insert(HELD_ID.to_string(), record(HELD_ID));
+        store
+            .networks
+            .insert(DELETED_ID.to_string(), record(DELETED_ID));
+        store.remove_network(DELETED_ID);
+        store
+    }
+
+    /// The `message` member of a refusal, whichever class carries it.
+    fn message(error: &GetNetworkErrorModeled) -> Option<&str> {
+        match error {
+            GetNetworkErrorModeled::ForbiddenError(error) => error.message.as_deref(),
+            GetNetworkErrorModeled::UnauthorizedError(error) => error.message.as_deref(),
+            other => panic!("expected one of this read's two refusals, got {other:?}"),
+        }
+    }
+
+    /// What one resolution is answered with: the status, the wire code and the fixed
+    /// sentence of its refusal, or `None` where it is reported rather than refused.
+    type Answer = Option<(u16, &'static str, &'static str)>;
+
+    /// Names the resolution a row carries. Matching the enum here is what makes the table
+    /// below exhaustive: a fourth `crate::state::NetworkAccess` variant stops this module
+    /// compiling until the decision site and this table both answer it.
+    fn resolution(access: &crate::state::NetworkAccess<'_>) -> &'static str {
+        match access {
+            crate::state::NetworkAccess::Owned(_) => "a network of this account",
+            crate::state::NetworkAccess::Deleted => "a network of this account that is gone",
+            crate::state::NetworkAccess::Unplaceable => "an id this store cannot place",
+        }
+    }
+
+    /// The decision site answers EVERY resolution of the label in the class that resolution
+    /// decides: a network of this account is reported, one that is gone is refused in the
+    /// permission class with the "gone" sentence, and an id this store cannot place in the
+    /// authentication class with the denial sentence.
+    ///
+    /// The rows are the whole input domain of [`network_or_refusal`] — one per resolution,
+    /// not one per id — and the status and wire code are read back off the selected error
+    /// through the model's own declaration of the shape, so a row fails the moment an arm
+    /// selects the other class. That the label's digits never enter the decision, and the
+    /// wire behaviour a client sees, are the subject of the crate's
+    /// `get_network_refusal_class_by_resolution` and `get_network_refusal_class_invariants`
+    /// suites, which drive the same rule over HTTP.
+    #[test]
+    fn every_resolution_is_answered_in_the_class_it_decides() {
+        let held = record(HELD_ID);
+        // (the resolution, and the status, wire code and fixed sentence it is answered
+        // with — `None` for the one resolution that is reported rather than refused)
+        let rows: [(crate::state::NetworkAccess<'_>, Answer); 3] = [
+            (crate::state::NetworkAccess::Owned(&held), None),
+            (
+                crate::state::NetworkAccess::Deleted,
+                Some((
+                    FORBIDDEN_STATUS,
+                    "ForbiddenError",
+                    crate::state::NETWORK_GONE_MESSAGE,
+                )),
+            ),
+            (
+                crate::state::NetworkAccess::Unplaceable,
+                Some((
+                    UNAUTHORIZED_STATUS,
+                    "UnauthorizedError",
+                    crate::state::ACCESS_DENIED_MESSAGE,
+                )),
+            ),
+        ];
+
+        for (access, expected) in rows {
+            let case = resolution(&access);
+            match (network_or_refusal(access), expected) {
+                (Ok(network), None) => assert_eq!(
+                    network.network_id, HELD_ID,
+                    "case {case:?}: expected the network back, got {:?}",
+                    network.network_id
+                ),
+                (Ok(network), Some((status, wire_code, _))) => panic!(
+                    "case {case:?}: expected {wire_code} at {status}, got the network {:?}",
+                    network.network_id
+                ),
+                (Err(refusal), None) => {
+                    panic!("case {case:?}: expected the network back, got {refusal:?}")
+                }
+                (Err(refusal), Some((status, wire_code, sentence))) => {
+                    assert_eq!(
+                        refusal.http_status(),
+                        status,
+                        "case {case:?}: expected status {status}, got {} from {refusal:?}",
+                        refusal.http_status()
+                    );
+                    assert_eq!(
+                        refusal.shape_name(),
+                        wire_code,
+                        "case {case:?}: expected the modelled {wire_code}, got {:?}",
+                        refusal.shape_name()
+                    );
+                    assert_eq!(
+                        message(&refusal),
+                        Some(sentence),
+                        "case {case:?}: expected the fixed sentence {sentence:?}, got {:?}",
+                        message(&refusal)
+                    );
+                }
+            }
+        }
+    }
+
+    /// And the resolutions above are the ones this store answers a label with: the id it
+    /// holds a network under is reported, the id it minted and deleted is refused in the
+    /// permission class, and an id it never minted in the authentication class — so the
+    /// decision site is reached with the resolution the store decided, not with one the
+    /// caller's label chose.
+    #[test]
+    fn the_store_decides_which_resolution_the_decision_site_answers() {
+        let store = store();
+        for (case, label, expected) in [
+            ("the id this store holds a network under", HELD_ID, None),
+            (
+                "the id this store minted and deleted",
+                DELETED_ID,
+                Some(FORBIDDEN_STATUS),
+            ),
+            (
+                "an id this store never minted",
+                "99999999",
+                Some(UNAUTHORIZED_STATUS),
+            ),
+        ] {
+            let answered = network_or_refusal(store.network_access(label));
+            let status = answered.as_ref().err().map(OperationError::http_status);
+            assert_eq!(
+                status, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
     }
 }
