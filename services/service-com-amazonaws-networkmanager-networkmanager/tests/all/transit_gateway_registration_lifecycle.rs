@@ -355,22 +355,43 @@ async fn a_transit_gateway_is_registered_with_at_most_one_global_network() {
             "case {case} repeated: a retry must not restart the settle span, got {repeated}"
         );
 
-        // The same gateway offered to a SECOND global network is the modelled conflict, and
-        // stores nothing: the other global network still holds no registration for it.
-        let (status, conflict) = register(&emulator, &second, &row.arn).await;
+        // The same gateway offered to a SECOND global network is refused and stores nothing:
+        // the other global network still holds no registration for it. The remedy is to
+        // deregister the gateway where it is tied, which this request cannot become by being
+        // retried, so the answer is the modelled input-validation refusal rather than the
+        // concurrent-state conflict — and its wording is fixed text whose one variable part
+        // is the gateway the REQUEST named, so nothing of the registration it collided with
+        // (the other global network, say) is disclosed.
+        let expected = format!(
+            "Transit gateway {} has already been registered or is in the process of being \
+             registered/deregistered.",
+            row.arn
+        );
+        let (status, refused) = register(&emulator, &second, &row.arn).await;
         assert_eq!(
-            status, 409,
-            "case {case} second network: expected 409, got {status} with {conflict}"
+            status, 400,
+            "case {case} second network: expected 400, got {status} with {refused}"
         );
         assert_eq!(
-            error_code(&conflict),
-            "ConflictException",
-            "case {case} second network: expected ConflictException, got {conflict}"
+            error_code(&refused),
+            "ValidationException",
+            "case {case} second network: expected ValidationException, got {refused}"
         );
         assert_eq!(
-            conflict["ResourceType"],
-            json!(REGISTRATION_KIND),
-            "case {case} second network: the refusal must name the registration kind, got {conflict}"
+            refused["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {case} second network: expected the message {expected:?}, got {refused}"
+        );
+        assert_eq!(
+            refused["Reason"],
+            json!("Other"),
+            "case {case} second network: the member satisfies every modelled constraint, so the \
+             reason is Other, got {refused}"
+        );
+        assert!(
+            refused["Fields"].is_null(),
+            "case {case} second network: the request's members are all well formed, so no field \
+             is at fault, got {refused}"
         );
         assert!(
             read_one(&emulator, &second, &row.arn).await.is_none(),

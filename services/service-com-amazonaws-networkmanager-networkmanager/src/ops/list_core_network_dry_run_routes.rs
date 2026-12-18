@@ -260,11 +260,7 @@ fn coordinates_declared(
     if !topology.has_edge_location(edge_location) {
         return Err(
             ListCoreNetworkDryRunRoutesErrorModeled::ValidationException(
-                crate::state::no_such_edge(
-                    crate::state::FIELD_EDGE_LOCATION,
-                    core_network_id,
-                    edge_location,
-                ),
+                crate::state::no_such_edge(crate::state::FIELD_EDGE_LOCATION, edge_location),
             ),
         );
     }

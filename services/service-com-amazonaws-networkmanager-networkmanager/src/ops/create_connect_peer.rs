@@ -257,7 +257,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ConnectAttachmentId` is what carried the location, so the refusal names it.
         crate::state::check_edge_location(
             crate::state::FIELD_CONNECT_ATTACHMENT_ID,
-            &core_network_id,
             store
                 .core_networks
                 .get(&core_network_id)

@@ -27,7 +27,8 @@
 //! `GetNetworkTelemetry`. The ONE store a suite here writes into directly is the one of the
 //! service that OWNS Connect peers ([`hold_connect_peer`]), because a peer is created there
 //! and this service only ever resolves an ARN against it — a tie is only made to a peer that
-//! exists, and a peer that store does not hold is the not-found refusal the last test pins.
+//! exists, and a peer that store does not hold, like a peer no registration of the addressed
+//! global network could have carried, is the not-found refusal the last two tests pin.
 //!
 //! The harness is the one `global_network_lifecycle` defines — one shared engine, this
 //! service, the production dispatch.
@@ -52,7 +53,7 @@ pub(crate) const ASSOCIATION_KIND: &str = "transit-gateway-connect-peer-associat
 
 /// The resource type a refusal names for the PEER itself: the EC2 ARN resource type a Connect
 /// peer carries, which is what a not-found refusal of one reports.
-const PEER_KIND: &str = "transit-gateway-connect-peer";
+pub(crate) const PEER_KIND: &str = "transit-gateway-connect-peer";
 
 /// The request member a refusal names when the Connect peer ARN is at fault: Network
 /// Manager names the offending member in its own lowerCamelCase spelling.
@@ -864,21 +865,14 @@ async fn an_associate_that_cannot_hold_is_refused_and_stores_nothing() {
     let case = &rows[0];
     let absent_id = "device-0000000000000dead";
 
-    // The two rows below name peers OUTSIDE what this global network's registrations can
-    // reach, which is the refusal they test, so each peer is made to exist in the store of
-    // the service that owns Connect peers: a peer that was never created is the DIFFERENT
-    // refusal `a_connect_peer_the_owning_service_does_not_hold_is_refused_as_not_found`
-    // below owns.
-    let other_region_peer = connect_peer_arn("aws", "sa-east-1", &own_account(), 7, 17);
-    let other_account_peer = connect_peer_arn("aws", "us-west-2", "999988887777", 8, 17);
-    hold_connect_peer(&emulator, &other_region_peer);
-    hold_connect_peer(&emulator, &other_account_peer);
-
     // A device or link reference that names nothing, and one stored under another global
     // network, are an input-validation failure on the member that carried it
     // (`crate::unknown_object_reference_on_a_tie` owns that rule over the associates that
-    // share it); a link not associated with the named device, and a peer no registered
-    // gateway of this global network can carry, are both refused as 400 too.
+    // share it); a link not associated with the named device is refused as 400 too. A peer no
+    // registration of this global network could carry is NOT one of these: that peer is not a
+    // resource this global network has at all, which
+    // `a_peer_on_no_registered_gateway_of_the_global_network_is_refused_as_not_found` below
+    // owns.
     let refusals: Vec<(&str, u16, &str, Value)> = vec![
         (
             "an unknown device",
@@ -914,27 +908,6 @@ async fn an_associate_that_cannot_hold_is_refused_and_stores_nothing() {
                 "TransitGatewayConnectPeerArn": case.arn,
                 "DeviceId": fixture.siteless_device,
                 "LinkId": fixture.link,
-            }),
-        ),
-        (
-            // No gateway of this Region and account is registered with the global network,
-            // so no transit gateway it holds can have been the one the peer was created on.
-            "a peer of a Region no registered gateway is in",
-            400,
-            "ValidationException",
-            json!({
-                "TransitGatewayConnectPeerArn": other_region_peer,
-                "DeviceId": fixture.sited_device,
-            }),
-        ),
-        (
-            // Same Region as a registered gateway, but another account owns the peer.
-            "a peer of an account no registered gateway belongs to",
-            400,
-            "ValidationException",
-            json!({
-                "TransitGatewayConnectPeerArn": other_account_peer,
-                "DeviceId": fixture.sited_device,
             }),
         ),
     ];
@@ -1277,5 +1250,162 @@ async fn a_connect_peer_the_owning_service_does_not_hold_is_refused_as_not_found
         page["TransitGatewayConnectPeerAssociations"][0]["DeviceId"].as_str(),
         Some(control.device(&fixture).as_str()),
         "case after the refusals: the control association must still name its device, got {page}"
+    );
+}
+
+/// One row of the unreachable-peer table: a Connect peer the service that owns Connect peers
+/// DOES hold, asked for on a global network that holds no registration of a gateway it can
+/// have been created on.
+struct Unreachable {
+    /// Names the case in every assertion message.
+    name: &'static str,
+    /// The global network the associate is addressed to.
+    global_network: String,
+    /// A device of that global network, so the only thing wrong with the request is the peer.
+    device: String,
+    /// The ARN of the peer, held by the owning service in its terminal `available` state.
+    arn: String,
+}
+
+#[tokio::test]
+async fn a_peer_on_no_registered_gateway_of_the_global_network_is_refused_as_not_found() {
+    // The rule: a global network's record of a Connect peer comes from the registration of
+    // the transit gateway the peer was created on — "You can only associate transit gateway
+    // Connect peers that have been created on a transit gateway that's registered in your
+    // global network." (`smithy_query query="doc"
+    // shape="AssociateTransitGatewayConnectPeer"`) — so a peer no live registration of the
+    // addressed global network could have carried is not a resource that global network has
+    // at all: it is the modelled missing-resource refusal (404, `ResourceNotFoundException`,
+    // the constant message of `crate::resource_not_found_message`), exactly as a peer the
+    // owning service never created is, and NOT an input-constraint failure. Which is what
+    // lets a client branch on the missing resource to register the gateway and retry.
+    //
+    // The rows span what the rule generalises over: the Region and partition of the peer, the
+    // account that owns it, the id widths the ARN pattern admits, and the reason the global
+    // network cannot reach it — no registration in that Region, a registration of that Region
+    // held by ANOTHER global network, a registration in that Region of another account's
+    // gateway, and a global network holding no registration at all. Every peer below is held
+    // by the owning service, so what the answer is about is the registration alone.
+    let emulator = Emulator::new();
+    let fixture = fixture(&emulator, "unreachable connect peers", 0).await;
+    let account = own_account();
+
+    // The positive control: a peer in a Region this global network DOES hold a registration
+    // in is tied, so every refusal below is about the registration and not about the request.
+    let rows = cases();
+    let control = &rows[0];
+    let (status, made) = associate(
+        &emulator,
+        &fixture.global_network,
+        control.request(&fixture),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the control peer: expected 200, got {status} with {made}"
+    );
+
+    // A second global network, holding a registration of a gateway in a Region the first one
+    // holds none in: a registration is a tie to ONE global network, so it reaches no other.
+    let elsewhere = emulator.create_global_network("another global network").await;
+    register_gateway(
+        &emulator,
+        &elsewhere,
+        &transit_gateway_arn("aws", "sa-east-1", &account, 0x21, 17),
+    )
+    .await;
+
+    // A third global network with a device and no registration at all.
+    let bare = emulator.create_global_network("no registrations").await;
+    let bare_device = create_device_ok(&emulator, &bare, json!({ "Description": "bare" })).await;
+
+    let unreachable = vec![
+        Unreachable {
+            name: "a peer in a Region only another global network holds a registration in",
+            global_network: fixture.global_network.clone(),
+            device: fixture.sited_device.clone(),
+            arn: connect_peer_arn("aws", "sa-east-1", &account, 0xc1, 17),
+        },
+        Unreachable {
+            name: "a peer in a partition and Region no registration covers",
+            global_network: fixture.global_network.clone(),
+            device: fixture.sited_device.clone(),
+            arn: connect_peer_arn("aws-us-gov", "us-gov-west-1", &account, 0xc2, 8),
+        },
+        Unreachable {
+            name: "a peer of another account, in the Region of a registered gateway",
+            global_network: fixture.global_network.clone(),
+            device: fixture.siteless_device.clone(),
+            arn: connect_peer_arn("aws", "us-west-2", "999988887777", 0xc3, 12),
+        },
+        Unreachable {
+            name: "a peer asked for on a global network that holds no registration at all",
+            global_network: bare.clone(),
+            device: bare_device.clone(),
+            arn: connect_peer_arn("aws", "us-west-2", &account, 0xc4, 17),
+        },
+    ];
+    for row in &unreachable {
+        hold_connect_peer(&emulator, &row.arn);
+    }
+
+    for row in &unreachable {
+        assert_not_found_answer(
+            &emulator,
+            row.name,
+            "POST",
+            &format!(
+                "/global-networks/{}/transit-gateway-connect-peer-associations",
+                row.global_network
+            ),
+            Some(json!({
+                "TransitGatewayConnectPeerArn": row.arn,
+                "DeviceId": row.device,
+            })),
+            &row.arn,
+            PEER_KIND,
+        )
+        .await;
+
+        // The refusal stored nothing: the global network it was addressed to holds no
+        // association for that peer.
+        assert!(
+            read_one(&emulator, row.name, &row.global_network, &row.arn)
+                .await
+                .is_none(),
+            "case {:?}: a refused associate must store no association for {}",
+            row.name,
+            row.arn
+        );
+    }
+
+    // The same peer becomes associable the moment the global network holds a registration a
+    // gateway of its Region and account could be: nothing about the request changes.
+    let reachable = &unreachable[0];
+    register_gateway(
+        &emulator,
+        &fixture.global_network,
+        &transit_gateway_arn("aws", "sa-east-1", &account, 0x31, 17),
+    )
+    .await;
+    let (status, tied) = associate(
+        &emulator,
+        &reachable.global_network,
+        json!({
+            "TransitGatewayConnectPeerArn": reachable.arn,
+            "DeviceId": reachable.device,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {:?} once the gateway is registered: expected 200, got {status} with {tied}",
+        reachable.name
+    );
+    assert_eq!(
+        tied["TransitGatewayConnectPeerAssociation"]["TransitGatewayConnectPeerArn"].as_str(),
+        Some(reachable.arn.as_str()),
+        "case {:?} once the gateway is registered: the tie must name the peer, got {tied}",
+        reachable.name
     );
 }

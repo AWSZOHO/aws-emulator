@@ -10,7 +10,10 @@
 //! document in force AT THE MOMENT OF THE CALL — answering the modelled `ValidationException`
 //! (HTTP 400) naming the member that asked when the live document configures no edge there
 //! — whether the request named the location, the Region of an ARN it names implies it, or
-//! the handler takes it from a resource created earlier. Executing another policy version is
+//! the handler takes it from a resource created earlier. That refusal carries ONE wording,
+//! whatever operation it arrives on and whatever resource the request was about: fixed text
+//! whose single variable part is the edge location the request resolved to. Executing
+//! another policy version is
 //! what moves which edges those are, in both directions: a location the version in force
 //! drops stops being attachable even for a resource created while it was configured, and one
 //! that version adds becomes attachable at once.
@@ -323,7 +326,11 @@ async fn reported_edges(emulator: &Emulator, core_network: &str) -> Vec<String> 
 
 /// Assert `row` is refused as a create at an edge `core_network` configures none at, and
 /// that the refusal stores nothing: the identical call answers the same way a second time.
-async fn assert_no_such_edge(emulator: &Emulator, row: &Row, core_network: &str, region: &str) {
+async fn assert_no_such_edge(emulator: &Emulator, row: &Row, region: &str) {
+    // The wording AWS answers for this class: fixed text with the edge location the request
+    // resolved to as its one variable part — the core network the request itself addressed is
+    // not restated, and neither is the member or the resource kind.
+    let expected = format!("Core Network edge location ({region}) not available.");
     for attempt in 1..=2 {
         let (status, refused) = emulator.post(row.uri, row.request.clone()).await;
         assert_eq!(
@@ -351,11 +358,17 @@ async fn assert_no_such_edge(emulator: &Emulator, row: &Row, core_network: &str,
              the reason is {REASON_OTHER}, got {refused}",
             row.name
         );
-        let message = refused["Fields"][0]["Message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains(core_network) && message.contains(region),
-            "case {:?} (attempt {attempt}): the refusal must name the core network and the \
-             location it configures no edge in, got {refused}",
+        assert_eq!(
+            refused["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {:?} (attempt {attempt}): expected the message {expected:?}, got {refused}",
+            row.name
+        );
+        assert_eq!(
+            refused["Fields"][0]["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {:?} (attempt {attempt}): the field entry carries the same wording, got \
+             {refused}",
             row.name
         );
     }
@@ -396,7 +409,7 @@ async fn every_create_judges_its_edge_location_against_the_policy_in_force() {
     let mut refused = request_rows(&core_network, DROPPED, 0x31);
     refused.extend(inherited_rows(&core_network, &dropped, 0x31));
     for row in &refused {
-        assert_no_such_edge(&emulator, row, &core_network, DROPPED).await;
+        assert_no_such_edge(&emulator, row, DROPPED).await;
     }
 
     // The same seven creates at the edge the executed version KEPT are accepted, so what the
@@ -445,7 +458,7 @@ async fn an_edge_a_later_policy_version_adds_is_attachable_at_once() {
     // whose location comes from the request alone, since nothing can be built at an edge
     // that does not exist.
     for row in &request_rows(&core_network, ADDED, 0x61) {
-        assert_no_such_edge(&emulator, row, &core_network, ADDED).await;
+        assert_no_such_edge(&emulator, row, ADDED).await;
     }
 
     put_in_force(&emulator, &core_network, &[KEPT, ADDED]).await;

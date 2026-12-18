@@ -6,9 +6,14 @@
 //! The rule under test: the listing reports ONE summary per attachment of the addressed
 //! core network that carries a routing policy label — whatever kind of attachment it is and
 //! whatever the label says — an attachment carrying no label has no routing policy
-//! association and is absent, an attachment of another core network is never reported, and
+//! association and is absent, and
 //! the summaries are paged by `MaxResults`/`NextToken` in the stable attachment-id order.
 //! Reading changes nothing a later caller sees.
+//!
+//! `AttachmentId` IDENTIFIES a resource rather than selecting by a value, so an id naming no
+//! attachment of the addressed core network — including an attachment of ANOTHER core
+//! network — addresses a resource that is not there and is refused as not found, which is
+//! what distinguishes it from an attachment that exists and carries no label.
 //!
 //! The table below spans that class: rows differing in attachment kind (VPC, Connect,
 //! site-to-site VPN), in edge location and in the label carried — none, the empty label the
@@ -24,6 +29,11 @@ use crate::attachment_lifecycle::{
     vpc_arn,
 };
 use crate::global_network_lifecycle::{error_code, Emulator};
+use crate::resource_not_found_message::assert_not_found_answer;
+
+/// The resource type a not-found refusal names for an attachment: the ARN resource type this
+/// service mints an attachment under, which is what such a refusal reports.
+const ATTACHMENT_KIND: &str = "attachment";
 
 /// The `ListAttachmentRoutingPolicyAssociations` route
 /// (`GET /routing-policy-label/core-network/{CoreNetworkId}`, `smithy_query
@@ -432,31 +442,47 @@ async fn one_core_networks_labels_are_not_reported_by_another() {
         );
     }
 
-    // An attachment of the OTHER core network is a filter that matches nothing here, not a
-    // refusal and not a leak.
+    // An attachment of the OTHER core network is not an attachment of this one, so the
+    // filter addresses a resource that is not there: a refusal, not an empty page and not a
+    // leak.
     let foreign = expected(&second_created)
         .first()
         .map(|(id, _)| id.clone())
         .expect("the second core network must hold a labelled attachment");
-    let case = "a filter naming an attachment of another core network";
-    let body = list(
+    assert_unknown_attachment(
         &emulator,
-        case,
+        "a filter naming an attachment of another core network",
         &first,
-        &format!("attachmentId={foreign}"),
+        &foreign,
     )
     .await;
-    assert_eq!(
-        reported(case, &body),
-        Vec::new(),
-        "case {case:?}: expected no entry, got {body}"
-    );
+}
+
+/// Assert the listing refuses `attachment_id` on `core_network` as not found: the modelled
+/// 404, the service's constant not-found message, and the attachment itself as the resource
+/// the refusal identifies.
+async fn assert_unknown_attachment(
+    emulator: &Emulator,
+    case: &str,
+    core_network: &str,
+    attachment_id: &str,
+) {
+    assert_not_found_answer(
+        emulator,
+        case,
+        "GET",
+        &list_uri(core_network, &format!("attachmentId={attachment_id}")),
+        None,
+        attachment_id,
+        ATTACHMENT_KIND,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn the_listing_refuses_an_unknown_core_network_and_an_unissued_token() {
     let emulator = Emulator::new();
-    let (core_network, _) = seeded(&emulator, "refusals", 0).await;
+    let (core_network, created) = seeded(&emulator, "refusals", 0).await;
 
     // Each row: a request that cannot be served, and the modelled refusal for it. Both
     // errors are declared by this operation (`smithy_query query="operation"
@@ -493,19 +519,80 @@ async fn the_listing_refuses_an_unknown_core_network_and_an_unissued_token() {
         );
     }
 
-    // An attachment id that names nothing stored is a filter matching nothing, not a
-    // refusal: the core network addressed does exist.
-    let case = "a filter naming an attachment nothing was stored for";
+    // An attachment id that names no attachment of this core network addresses a resource
+    // that is not there, whatever the reason: each row below is one such id, and every one of
+    // them is the service's not-found refusal rather than a healthy empty page a
+    // reconciliation loop would converge on. The id is well formed in every row — the
+    // modelled `^attachment-([0-9a-f]{8,17})$` — so nothing here is an input-constraint
+    // failure.
+    let deleted = deleted_attachment(&emulator, &core_network).await;
+    for (case, attachment_id) in [
+        (
+            "an attachment id nothing was ever stored for",
+            "attachment-00000000000000099".to_string(),
+        ),
+        (
+            "an attachment id at the shortest width the pattern admits",
+            "attachment-0000a0a0".to_string(),
+        ),
+        (
+            "an attachment id at the widest width the pattern admits",
+            "attachment-fffffffffffffffff".to_string(),
+        ),
+        ("an attachment this core network held and deleted", deleted),
+    ] {
+        assert_unknown_attachment(&emulator, case, &core_network, &attachment_id).await;
+    }
+
+    // The other half of that rule: an attachment this core network DOES hold answers 200,
+    // with no entry when it carries no label — which is what a caller can now tell apart from
+    // the refusals above.
+    let unlabelled = seeded_unlabelled(&created);
+    let case = "an attachment of this core network that carries no label";
     let body = list(
         &emulator,
         case,
         &core_network,
-        "attachmentId=attachment-00000000000000099",
+        &format!("attachmentId={unlabelled}"),
     )
     .await;
     assert_eq!(
         reported(case, &body),
         Vec::new(),
-        "case {case:?}: expected no entry, got {body}"
+        "case {case:?}: an attachment that exists and carries no label is an empty page, got \
+         {body}"
     );
+}
+
+/// The id of one attachment the table created that carries NO routing policy label.
+fn seeded_unlabelled(created: &[(String, Option<String>)]) -> String {
+    created
+        .iter()
+        .find(|(_, label)| label.is_none())
+        .map(|(id, _)| id.clone())
+        .expect("the table must hold an attachment carrying no label")
+}
+
+/// Create one more VPC attachment on `core_network` and delete it, answering its id: an id
+/// this core network once held and holds no longer.
+async fn deleted_attachment(emulator: &Emulator, core_network: &str) -> String {
+    let id = create_case(
+        emulator,
+        core_network,
+        900,
+        "",
+        &LabelCase {
+            name: "the attachment to be deleted",
+            kind: Kind::Vpc,
+            region: "us-west-2",
+            label: Some("doomed".to_string()),
+        },
+    )
+    .await;
+    let (status, deleted) = emulator.delete(&format!("/attachments/{id}")).await;
+    assert_eq!(
+        status, 200,
+        "DeleteAttachment({id}): expected 200, got {status} with {deleted}"
+    );
+    id
 }

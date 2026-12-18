@@ -20,7 +20,8 @@
 //! The follow-on the ownership rule guards is covered too: a Connect peer is only associable
 //! while the global network holds a registration of a gateway in the peer's Region AND
 //! account, so with no foreign-account registration possible, a foreign-account peer has no
-//! gateway left to stand on.
+//! gateway left to stand on — which makes it a peer that global network has no record of at
+//! all, the missing-resource refusal.
 //!
 //! Every call goes through the real `MultiServiceRouter`, so the restJson1 routes, the
 //! label/query bindings and the error envelopes are exercised as a client hits them.
@@ -31,8 +32,9 @@ use serde_json::json;
 
 use crate::device_lifecycle::create_device_ok;
 use crate::global_network_lifecycle::{error_code, Emulator};
+use crate::resource_not_found_message::assert_not_found_answer;
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    associate, connect_peer_arn, hold_connect_peer, register_gateway,
+    associate, connect_peer_arn, hold_connect_peer, register_gateway, PEER_KIND,
 };
 use crate::transit_gateway_peering::transit_gateway_arn;
 use crate::transit_gateway_registration_lifecycle::{
@@ -259,21 +261,19 @@ async fn a_connect_peer_of_another_account_has_no_registered_gateway_to_stand_on
         // The peer exists in the store of the service that owns Connect peers: what these
         // rows test is the ACCOUNT the registration is held to, not the peer's existence.
         hold_connect_peer(&emulator, &peer);
-        let (status, refused) = associate(
+        // No registration of this global network could have carried that peer, so the peer is
+        // not a resource this global network has: the missing-resource refusal, the same one
+        // a peer that was never created answers.
+        assert_not_found_answer(
             &emulator,
-            &network,
-            json!({ "TransitGatewayConnectPeerArn": peer, "DeviceId": device }),
+            case,
+            "POST",
+            &format!("/global-networks/{network}/transit-gateway-connect-peer-associations"),
+            Some(json!({ "TransitGatewayConnectPeerArn": peer, "DeviceId": device })),
+            &peer,
+            PEER_KIND,
         )
         .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400 for {peer}, got {status} with {refused}"
-        );
-        assert_eq!(
-            error_code(&refused),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {refused}"
-        );
     }
 
     // A peer of the owning account sits on the registered gateway, so the same call holds.

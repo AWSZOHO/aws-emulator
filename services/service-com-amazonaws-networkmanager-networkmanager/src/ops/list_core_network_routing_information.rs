@@ -380,7 +380,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ListCoreNetworkRoutingInformationErrorModeled::ValidationException(
                     crate::state::no_such_edge(
                         crate::state::FIELD_EDGE_LOCATION,
-                        &input.core_network_id,
                         &input.edge_location,
                     ),
                 )

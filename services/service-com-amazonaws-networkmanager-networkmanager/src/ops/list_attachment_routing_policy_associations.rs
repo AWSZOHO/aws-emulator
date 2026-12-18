@@ -4,7 +4,10 @@
 //!
 //! Reports the routing policy associations of ONE core network: one summary per attachment
 //! of that core network that carries a routing policy label, narrowed by the `AttachmentId`
-//! the query string may name and paginated by `MaxResults`/`NextToken`. A reporting
+//! the query string may name and paginated by `MaxResults`/`NextToken`. The core network
+//! the path addresses and the attachment that `AttachmentId` names are both resources this
+//! read ADDRESSES, so either of them naming nothing stored is `ResourceNotFoundException`
+//! (404) rather than an empty page. A reporting
 //! operation — it only reads the store. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -179,6 +182,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // `AttachmentId` IDENTIFIES a resource rather than selecting by a value, so it is
+        // resolved against the store before anything is paginated: an id naming no attachment
+        // of this core network — one nothing was ever stored for, one already deleted, or one
+        // stored under another core network — addresses a resource that is not there, which is
+        // the missing-resource refusal this operation models and not an empty selection. That
+        // is the rule the sibling listing scoped by an attachment
+        // (`ListAttachmentNatConfigurations`) follows, and
+        // `State::require_attachment_of_core_network` is the one resolution the operations
+        // addressing an attachment THROUGH its core network share, so none of them can resolve
+        // it differently. An attachment that IS there and carries no label is a different
+        // answer: it is reported by nothing below, and the page is empty.
+        //
+        // It is not read through [`crate::state::optional_reference`]: the modelled
+        // `AttachmentId` carries `pattern ^attachment-([0-9a-f]{8,17})$`, so the empty string
+        // never reaches this handler.
+        if let Some(attachment_id) = input.attachment_id.as_deref() {
+            store
+                .require_attachment_of_core_network(&input.core_network_id, attachment_id)
+                .map_err(
+                    ListAttachmentRoutingPolicyAssociationsErrorModeled::ResourceNotFoundException,
+                )?;
+        }
+
         // A token this listing did not mint names no position in it, so it is
         // refused on the member rather than answered with an empty page.
         let after = crate::state::page_start_or_reject(Self::NAME, input.next_token.as_deref())
@@ -190,11 +216,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `BTreeMap` keyed by attachment id, so the listing order is stable and the page
         // token below can name a key offset into it.
         //
-        // `AttachmentId` narrows that listing the way every other selector of this service
-        // does: an id naming nothing stored — or an attachment of another core network —
-        // matches no entry rather than failing the read. It is not read through
-        // [`crate::state::optional_reference`]: the modelled `AttachmentId` carries `pattern
-        // ^attachment-([0-9a-f]{8,17})$`, so the empty string never reaches this handler.
+        // `AttachmentId` narrows that listing to the attachment it names, which the check
+        // above established is an attachment of this core network.
         let entries: Vec<(String, AttachmentRoutingPolicyAssociationSummary)> = store
             .attachments
             .iter()

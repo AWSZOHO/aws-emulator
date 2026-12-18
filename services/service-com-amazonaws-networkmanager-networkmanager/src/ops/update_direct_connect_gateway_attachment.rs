@@ -224,7 +224,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@length`, so a caller chooses how long it is — then at least one location, every
         // one an edge this attachment's core network configures, and no location twice.
         crate::state::check_edge_location_list(
-            &record.core_network_id,
             store
                 .core_networks
                 .get(&record.core_network_id)

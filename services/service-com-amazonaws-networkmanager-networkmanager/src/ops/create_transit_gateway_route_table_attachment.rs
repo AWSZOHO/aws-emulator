@@ -270,7 +270,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request's own `PeeringId` is what carried the location, so the refusal names it.
         crate::state::check_edge_location(
             crate::state::FIELD_PEERING_ID,
-            &core_network_id,
             Some(core_network.topology()),
             &edge_location,
         )

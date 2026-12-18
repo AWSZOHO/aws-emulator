@@ -284,7 +284,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carried it.
         crate::state::check_edge_location(
             crate::state::FIELD_EDGE_LOCATION,
-            &input.core_network_id,
             store
                 .core_networks
                 .get(&input.core_network_id)

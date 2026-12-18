@@ -11,7 +11,8 @@
 //! own, so a repeat of the same request reports the stored registration instead of minting
 //! a second one, and "You cannot register a transit gateway in more than one global
 //! network" (`smithy_query query="doc" shape="RegisterTransitGateway"`) makes the same
-//! gateway offered to another global network the modelled conflict. The transit gateway
+//! gateway offered to another global network the modelled input-validation refusal
+//! (`crate::state::transit_gateway_already_registered`). The transit gateway
 //! itself belongs to Amazon VPC, of which this service holds no inventory, so what is
 //! stored is the reference the request carried, once its form is established
 //! (`crate::state::ec2_resource_region`) and it is established to belong to the account
@@ -244,26 +245,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You cannot register a transit gateway in more than one global network"
         // (`smithy_query query="doc" shape="RegisterTransitGateway"`), so the same gateway
-        // offered to a SECOND global network is the conflict this operation models —
-        // "Updating or deleting the resource can cause an inconsistent state" — rather than
-        // a second registration of it.
-        if let Some(existing) = store
+        // offered to a SECOND global network is refused and stores nothing. The remedy is to
+        // deregister the gateway where it is already tied — not to send this request again —
+        // so the answer is the modelled input-validation refusal rather than the
+        // concurrent-state conflict this operation also models, which a client is entitled to
+        // RETRY. [`crate::state::transit_gateway_already_registered`] owns the wording, which
+        // names the gateway the request carried and nothing of the registration it collides
+        // with: which global network holds that gateway is not the caller's to see.
+        if store
             .transit_gateway_registrations
             .values()
-            .find(|registration| registration.transit_gateway_arn == input.transit_gateway_arn)
+            .any(|registration| registration.transit_gateway_arn == input.transit_gateway_arn)
         {
-            return Err(RegisterTransitGatewayErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "transit gateway {} is already registered with global network {}",
-                        existing.transit_gateway_arn, existing.global_network_id
-                    ),
-                    resource_id: crate::state::transit_gateway_registration_key(
-                        &existing.global_network_id,
-                        &existing.transit_gateway_arn,
-                    ),
-                    resource_type: crate::state::TRANSIT_GATEWAY_REGISTRATION_KIND.to_string(),
-                },
+            return Err(RegisterTransitGatewayErrorModeled::ValidationException(
+                crate::state::transit_gateway_already_registered(&input.transit_gateway_arn),
             )
             .into());
         }

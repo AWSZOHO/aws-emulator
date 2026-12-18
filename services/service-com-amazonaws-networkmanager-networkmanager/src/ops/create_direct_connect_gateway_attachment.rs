@@ -216,7 +216,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // how long it is — then at least one location, every one an edge the core network's
         // policy configures, and no location twice.
         crate::state::check_edge_location_list(
-            &input.core_network_id,
             Some(core_network.topology()),
             &input.edge_locations,
         )

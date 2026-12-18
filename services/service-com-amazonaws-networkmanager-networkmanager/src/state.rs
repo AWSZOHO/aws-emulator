@@ -1488,14 +1488,13 @@ pub const MAX_EDGE_LOCATIONS_PER_ATTACHMENT: usize = 50;
 /// a list, so no two of them can judge a location differently.
 pub fn check_edge_location(
     member: &str,
-    core_network_id: &str,
     topology: Option<&PolicyTopology>,
     location: &str,
 ) -> Result<(), ValidationException> {
     if topology.is_some_and(|topology| topology.has_edge_location(location)) {
         Ok(())
     } else {
-        Err(no_such_edge(member, core_network_id, location))
+        Err(no_such_edge(member, location))
     }
 }
 
@@ -1555,7 +1554,6 @@ pub fn check_live_policy(core_network: &CoreNetworkRecord) -> Result<(), Validat
 /// cannot judge a list differently. Every refusal names [`FIELD_EDGE_LOCATIONS`], the
 /// member both requests carry it in.
 pub fn check_edge_location_list(
-    core_network_id: &str,
     topology: Option<&PolicyTopology>,
     requested: &[String],
 ) -> Result<(), ValidationException> {
@@ -1579,7 +1577,7 @@ pub fn check_edge_location_list(
     }
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for location in requested {
-        check_edge_location(FIELD_EDGE_LOCATIONS, core_network_id, topology, location)?;
+        check_edge_location(FIELD_EDGE_LOCATIONS, topology, location)?;
         if !seen.insert(location.as_str()) {
             return Err(field_rejection(
                 FIELD_EDGE_LOCATIONS,
@@ -3259,8 +3257,8 @@ pub fn too_many_tags_message(resulting: usize) -> String {
     )
 }
 
-/// The modelled `ValidationException` (HTTP 400) a create answers when the core network it
-/// must hang off configures no edge in the Region the resource it names lives in.
+/// The modelled `ValidationException` (HTTP 400) a request answers when the core network it
+/// addresses configures no edge in the Region the record it names would sit at.
 ///
 /// A peering and an attachment both sit at a core network EDGE, and a core network's edges
 /// are the ones its policy document configures
@@ -3268,15 +3266,16 @@ pub fn too_many_tags_message(resulting: usize) -> String {
 /// does not configure is refused rather than attached to an edge that does not exist. The
 /// `Reason` is [`VALIDATION_REASON_OTHER`]: the member satisfies every modelled
 /// constraint, it is the stored policy that configures no such edge.
-pub fn no_such_edge(
-    member: &str,
-    core_network_id: &str,
-    edge_location: &str,
-) -> ValidationException {
+///
+/// The wording states the EDGE LOCATION and nothing else — not the core network, which the
+/// request itself addressed — so this takes no core network id to state: every refusal of
+/// this class, on every operation that resolves an edge, reads the same whichever resource
+/// the request was about.
+pub fn no_such_edge(member: &str, edge_location: &str) -> ValidationException {
     field_rejection(
         member,
         VALIDATION_REASON_OTHER,
-        format!("core network {core_network_id} configures no edge location in {edge_location}"),
+        format!("Core Network edge location ({edge_location}) not available."),
     )
 }
 
@@ -3884,6 +3883,33 @@ pub fn malformed_transit_gateway_connect_peer_arn(member: &str) -> ValidationExc
         REASON_FIELD_VALIDATION_FAILED,
         "must name a transit gateway Connect peer and the Region it is in".to_string(),
     )
+}
+
+/// The modelled `ValidationException` (HTTP 400) `RegisterTransitGateway` answers for a
+/// transit gateway that is already tied to a global network of this account, or whose tie
+/// is still being made or taken down.
+///
+/// "You cannot register a transit gateway in more than one global network" (`smithy_query
+/// query="doc" shape="RegisterTransitGateway"`), so the gateway has to be free of every
+/// other registration before it can be registered again, and the caller's remedy is to
+/// deregister it where it is tied — a remedy that is NOT a retry of this request, which is
+/// why the answer is the input-validation refusal rather than the concurrent-state conflict
+/// this operation also models. `reference` is the gateway the REQUEST named, the only
+/// variable part of the wording.
+///
+/// `Reason` is [`VALIDATION_REASON_OTHER`] and no `Fields` entry is carried, by the rule
+/// [`check_live_policy`] states: the member satisfies every modelled constraint and names a
+/// gateway that exists — it is the registration state of that gateway which cannot serve the
+/// request.
+pub fn transit_gateway_already_registered(reference: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "Transit gateway {reference} has already been registered or is in the process of being registered/deregistered."
+        ),
+        reason: Some(VALIDATION_REASON_OTHER.to_string()),
+        reason_code: None,
+        fields: None,
+    }
 }
 
 /// `SystemTime` as the WHOLE epoch second it falls in: the one reading of the clock every

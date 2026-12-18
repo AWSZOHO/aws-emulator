@@ -375,7 +375,6 @@ fn route_table(
                 return Err(GetNetworkRoutesErrorModeled::ValidationException(
                     crate::state::no_such_edge(
                         crate::state::FIELD_EDGE_LOCATION,
-                        core_network_id,
                         edge_location,
                     ),
                 ));
@@ -428,7 +427,6 @@ fn route_table(
                 return Err(GetNetworkRoutesErrorModeled::ValidationException(
                     crate::state::no_such_edge(
                         crate::state::FIELD_EDGE_LOCATION,
-                        core_network_id,
                         edge_location,
                     ),
                 ));

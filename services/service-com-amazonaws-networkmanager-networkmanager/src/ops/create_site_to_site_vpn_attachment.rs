@@ -228,7 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .to_string();
         crate::state::check_edge_location(
             crate::state::FIELD_VPN_CONNECTION_ARN,
-            &input.core_network_id,
             Some(core_network.topology()),
             &edge_location,
         )

@@ -8,10 +8,11 @@
 //! (`ValidationException`, 400), a device or link inside it that
 //! names nothing stored is the same field failure on the member that carried it
 //! (`deviceId` / `linkId`), an ARN that names no transit gateway
-//! Connect peer, a link not associated with the named device and a peer no registered
-//! gateway of this global network can have been created on are all `ValidationException`
-//! (400), a well-formed ARN naming a Connect peer the service that OWNS Connect peers does
-//! not hold is `ResourceNotFoundException` (404), and a peer already tied to another device
+//! Connect peer at all and a link not associated with the named device are
+//! `ValidationException` (400), a well-formed ARN naming a Connect peer this global network
+//! holds no record of — one the service that OWNS Connect peers does not hold, and one on a
+//! transit gateway no live registration of this global network could have carried — is
+//! `ResourceNotFoundException` (404), and a peer already tied to another device
 //! is `ConflictException` (409). This is the ONLY file to touch for this operation.
 //!
 //! ## Reaching this service's state
@@ -283,44 +284,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A tie is only ever stored to a resource that EXISTS, so the ARN is resolved against
-        // the service that owns Connect peers before this service's own precondition on the
-        // global network's registrations is judged: a peer that was never created, or one
-        // already deleted, is the missing-resource answer this operation models
+        // A tie is only ever stored to a Connect peer this global network has a record of,
+        // and a global network's record of a Connect peer comes from the registration of the
+        // transit gateway the peer was created on: "You can only associate transit gateway
+        // Connect peers that have been created on a transit gateway that's registered in your
+        // global network." (same doc). So TWO things have to hold for the ARN to address a
+        // peer here — the service that OWNS Connect peers has to hold it
+        // ([`crate::state::holds_transit_gateway_connect_peer`], read above), and this global
+        // network has to carry a live registration of a gateway it can have been created on
+        // (`carries_transit_gateway_in`, for what the ARN's Region and account establish about
+        // that) — and when either fails the peer is as absent from this global network as one
+        // that was never created at all. Both are therefore the SAME answer: the
+        // missing-resource refusal this operation models
         // ([`crate::state::resource_not_found`] carries the one message every not-found of
-        // this service answers), and nothing is stored for it.
-        if !peer_held {
+        // this service answers, with the addressed peer in `ResourceId`/`ResourceType`), and
+        // nothing is stored for it. A refusal about the STATE a request addresses is never the
+        // input-constraint answer: every member here satisfies its own constraints, and a
+        // client branching on the missing resource is what makes it register the gateway and
+        // retry.
+        if !peer_held
+            || !store.carries_transit_gateway_in(
+                &input.global_network_id,
+                &peer_region,
+                peer_account.as_deref(),
+            )
+        {
             return Err(
                 AssociateTransitGatewayConnectPeerErrorModeled::ResourceNotFoundException(
                     crate::state::resource_not_found(
                         crate::state::TRANSIT_GATEWAY_CONNECT_PEER_TYPE,
                         &input.transit_gateway_connect_peer_arn,
                     ),
-                )
-                .into(),
-            );
-        }
-
-        // "You can only associate transit gateway Connect peers that have been created on a
-        // transit gateway that's registered in your global network." (same doc) — see
-        // `carries_transit_gateway_in` for what this global network's registrations can
-        // establish about the peer's ARN.
-        if !store.carries_transit_gateway_in(
-            &input.global_network_id,
-            &peer_region,
-            peer_account.as_deref(),
-        ) {
-            return Err(
-                AssociateTransitGatewayConnectPeerErrorModeled::ValidationException(
-                    ValidationException {
-                        message: format!(
-                            "global network {} has no transit gateway registered in {peer_region} that Connect peer {} can have been created on",
-                            input.global_network_id, input.transit_gateway_connect_peer_arn
-                        ),
-                        reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
-                        fields: None,
-                        reason_code: None,
-                    },
                 )
                 .into(),
             );
