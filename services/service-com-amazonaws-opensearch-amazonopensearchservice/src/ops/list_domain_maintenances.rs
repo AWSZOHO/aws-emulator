@@ -203,6 +203,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `Status` names the status of an action, and the set a request may name is likewise
+        // the one this service PUBLISHES rather than the five this model declares
+        // ([`crate::state::maintenance_status_refusal`]): a finished action is reported under
+        // the terminal status the model does not carry, so a client that reads that status and
+        // narrows this listing by it is naming a value the service itself answered. The member
+        // is therefore off the request boundary too (`skip_validation` in
+        // [`super::types::list_domain_maintenances_types`]) and the set is applied here, BEFORE
+        // the domain is resolved, exactly as the action's is.
+        if let Some(status) = input.status.as_deref() {
+            if let Some(refusal) = crate::state::maintenance_status_refusal("Status", status) {
+                return Err(
+                    ListDomainMaintenancesErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 

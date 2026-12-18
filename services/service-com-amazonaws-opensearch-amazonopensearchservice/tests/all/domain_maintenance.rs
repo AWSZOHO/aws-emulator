@@ -601,8 +601,10 @@ async fn the_listing_reports_every_action_once_and_narrows_by_action_and_status(
             "case {case}: expected {expected} rows for {query}, got {rows}"
         );
     }
-    // The status the records DO carry is not a value the enum publishes, so naming it
-    // is a malformed request rather than a filter.
+    // The status the records DO carry is one this service PUBLISHES, so naming it is a
+    // FILTER rather than a malformed request: a client that reads a finished action's
+    // status off `GetDomainMaintenanceStatus` can narrow this listing by exactly that
+    // value, and the listing then reports the finished actions under it.
     let answer = list(
         &emulator,
         "listed-domain",
@@ -610,10 +612,40 @@ async fn the_listing_reports_every_action_once_and_narrows_by_action_and_status(
     )
     .await;
     assert_eq!(
+        answer.status, 200,
+        "case status={MAINTENANCE_STATUS_SUCCESS}: the status the service reports a finished \
+         action with is one a request may name, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let finished = answer.body["DomainMaintenances"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case status={MAINTENANCE_STATUS_SUCCESS}: expected a list, got {:?}",
+                answer.body
+            )
+        })
+        .clone();
+    assert_eq!(
+        finished.len(),
+        started.len(),
+        "case status={MAINTENANCE_STATUS_SUCCESS}: expected every finished action, got \
+         {finished:?}"
+    );
+    assert!(
+        finished
+            .iter()
+            .all(|details| details["Status"].as_str() == Some(MAINTENANCE_STATUS_SUCCESS)),
+        "case status={MAINTENANCE_STATUS_SUCCESS}: every row carries the status asked for, got \
+         {finished:?}"
+    );
+    // A value outside the published set is still a malformed request rather than a filter.
+    let answer = list(&emulator, "listed-domain", "?status=SUCCEEDED").await;
+    assert_eq!(
         (answer.status, error_code(&answer).as_str()),
         (400, "ValidationException"),
-        "case status={MAINTENANCE_STATUS_SUCCESS}: a status outside the modelled enum is \
-         refused at the boundary, got {} with {:?}",
+        "case status=SUCCEEDED: a status outside the published set is refused at the boundary, \
+         got {} with {:?}",
         answer.status,
         answer.body
     );
@@ -802,7 +834,7 @@ const NON_TERMINAL_STATUSES: [&str; 2] = [MAINTENANCE_STATUS_PENDING, MAINTENANC
 /// passes on a fast host and on a loaded one and no second polling loop is written
 /// here. Terminal means exactly what a polling client treats as terminal: a status
 /// that is not one of the two the model publishes for an action still under way.
-async fn polled_to_terminal(
+pub(crate) async fn polled_to_terminal(
     emulator: &Emulator,
     name: &str,
     maintenance_id: &str,
@@ -1096,21 +1128,11 @@ async fn the_clock_owes_each_step_and_a_read_reports_the_status_it_is_due() {
             read.body, again.body
         );
 
-        // The listing narrows by that status: it selects this action, and the rows it
-        // answers are the projection the status read reports.
+        // The listing narrows by that status — including the terminal one this service
+        // reports a finished action with, which is a value a request may name
+        // ([`state::PUBLISHED_MAINTENANCE_STATUSES`]): it selects this action, and the rows
+        // it answers are the projection the status read reports.
         let listed = list(&emulator, domain, &format!("?status={expected_status}")).await;
-        if *expected_status == MAINTENANCE_STATUS_SUCCESS {
-            // The terminal status is not a value `MaintenanceStatus` publishes, so a
-            // caller cannot name it: the request is refused at the boundary instead.
-            assert_eq!(
-                (listed.status, error_code(&listed).as_str()),
-                (400, "ValidationException"),
-                "case {case}: a status outside the modelled enum is refused, got {} with {:?}",
-                listed.status,
-                listed.body
-            );
-            continue;
-        }
         let rows = listed.body["DomainMaintenances"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case}: expected a list, got {:?}", listed.body))

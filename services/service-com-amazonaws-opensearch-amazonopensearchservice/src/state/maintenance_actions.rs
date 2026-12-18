@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The maintenance actions a request may name, and how a value outside them is refused.
+//! The maintenance ACTIONS a request may name and the maintenance STATUSES it may name, and
+//! how a value outside either set is refused.
 //!
-//! The set is the SERVICE's rather than the model's: this model's `MaintenanceType`
-//! declares three actions (`smithy_query(query="shape",shape="MaintenanceType")`) while the
-//! live service also takes the replacement of a node, and the refusal recorded for a value
-//! outside the set lists that fourth action among the ones it admits. A set a refusal
-//! advertises is the set the service ACCEPTS — a clause offering a caller a value the
-//! service then refuses would name something it cannot take — so the published set is both
+//! Each set is the SERVICE's rather than the model's. This model's `MaintenanceType` declares
+//! three actions (`smithy_query(query="shape",shape="MaintenanceType")`) while the live
+//! service also takes the replacement of a node, and the refusal recorded for a value outside
+//! the set lists that fourth action among the ones it admits; this model's
+//! `MaintenanceStatus` likewise omits the terminal status the service reports a finished
+//! action with ([`crate::state::MAINTENANCE_STATUS_SUCCESS`]), which a client reads off a
+//! status read and then narrows a listing by. A set a refusal advertises is the set the
+//! service ACCEPTS — a clause offering a caller a value the service then refuses would name
+//! something it cannot take, and a value the service ANSWERS that it then refuses as a filter
+//! would leave a client unable to ask for what it was just told — so the published set is both
 //! what a clause lists and what a request is held to.
 //!
-//! That is why the members carrying it are off the request boundary (`skip_validation` in
-//! `src/ops/types/`, which can only hold a member to the modelled three) and the two
-//! operations that take one apply this rule instead, each BEFORE it resolves the domain the
-//! request names: an action outside the set is a bad request whatever the store holds.
+//! That is why the members carrying either are off the request boundary (`skip_validation` in
+//! `src/ops/types/`, which can only hold a member to the modelled values) and the operations
+//! that take one apply this rule instead, each BEFORE it resolves the domain the request
+//! names: a value outside the published set is a bad request whatever the store holds.
 //!
 //! Stated ONCE for the whole service, so the operation that STARTS a maintenance action and
-//! the one that LISTS a domain's actions cannot admit different sets.
+//! the one that LISTS a domain's actions cannot admit different sets, and the status a record
+//! is reported under and the status a filter may name cannot drift apart.
 
 use crate::ops::types::ValidationException;
 
@@ -39,6 +45,54 @@ pub const PUBLISHED_MAINTENANCE_ACTIONS: &[&str] = &[
 #[must_use]
 pub fn maintenance_action(action: &str) -> bool {
     PUBLISHED_MAINTENANCE_ACTIONS.contains(&action)
+}
+
+/// The maintenance STATUSES this service publishes: every value the model's
+/// `MaintenanceStatus` declares (`smithy_query(query="shape",shape="MaintenanceStatus")`),
+/// and the terminal one it does not — the status this service reports a finished action
+/// with ([`crate::state::MAINTENANCE_STATUS_SUCCESS`]).
+///
+/// The same rule as [`PUBLISHED_MAINTENANCE_ACTIONS`], for the other enumerated type of this
+/// surface: a value the service ANSWERS is a value a request may name. A client reads the
+/// status of an action off `GetDomainMaintenanceStatus` and narrows the listing of the
+/// domain's actions by it, so a status the service reports and then refuses as a filter
+/// would leave the client unable to ask for the very actions it was just told about — and
+/// `ListDomainMaintenances` would be unable to report any finished action at all.
+///
+/// Stated beside the actions, so the status a record is reported under and the status a
+/// filter may name cannot drift apart.
+pub const PUBLISHED_MAINTENANCE_STATUSES: &[&str] = &[
+    "PENDING",
+    "IN_PROGRESS",
+    "COMPLETED",
+    "FAILED",
+    "TIMED_OUT",
+    // Not declared by this model's `MaintenanceStatus`: the terminal status the live
+    // service answers a finished action with, which this service answers too.
+    crate::state::MAINTENANCE_STATUS_SUCCESS,
+];
+
+/// Whether `status` is a maintenance status this service reports an action under.
+#[must_use]
+pub fn maintenance_status(status: &str) -> bool {
+    PUBLISHED_MAINTENANCE_STATUSES.contains(&status)
+}
+
+/// The refusal for a status outside that set at the input member `member`, or `None` for one
+/// it admits — the statuses' twin of [`maintenance_action_refusal`], worded by the same
+/// place.
+#[must_use]
+pub fn maintenance_status_refusal(member: &str, status: &str) -> Option<ValidationException> {
+    if maintenance_status(status) {
+        return None;
+    }
+    Some(ValidationException {
+        message: Some(crate::service::validation::enum_value_set_report(
+            member,
+            status,
+            PUBLISHED_MAINTENANCE_STATUSES,
+        )),
+    })
 }
 
 /// The refusal for a value outside that set at the input member `member`, or `None` for one
@@ -112,5 +166,71 @@ mod tests {
              RESTART_SEARCH_PROCESS, REPLACE_NODE, REBOOT_NODE]",
             "case a value outside the set: got {message:?}"
         );
+    }
+
+    /// RULE: the STATUSES a request is held to are the published ones too — every value the
+    /// model declares, and the terminal one it does not, which is the status this service
+    /// reports a finished action with.
+    #[test]
+    fn the_published_status_set_is_what_a_request_is_held_to() {
+        for status in crate::ops::types::MAINTENANCE_STATUS_VALUES {
+            assert!(
+                maintenance_status(status),
+                "case {status:?}: a modelled status must stay admitted"
+            );
+        }
+        // The published set is the modelled one and the terminal status beside it, and
+        // nothing else: a model that comes to declare another value, or to drop one, leaves
+        // this count wrong rather than leaving the two silently out of step.
+        assert_eq!(
+            PUBLISHED_MAINTENANCE_STATUSES.len(),
+            crate::ops::types::MAINTENANCE_STATUS_VALUES.len() + 1,
+            "case the published set: expected every modelled status and the terminal one, got \
+             {PUBLISHED_MAINTENANCE_STATUSES:?}"
+        );
+        // (case, the value, whether a request may name it)
+        for (case, status, admitted) in [
+            (
+                "the terminal status the model does not declare",
+                crate::state::MAINTENANCE_STATUS_SUCCESS,
+                true,
+            ),
+            ("a near miss of the terminal status", "SUCCEEDED", false),
+            ("a near miss of a modelled status", "IN-PROGRESS", false),
+            ("a published status in lower case", "completed", false),
+            ("the empty value", "", false),
+        ] {
+            assert_eq!(
+                maintenance_status(status),
+                admitted,
+                "case {case}: expected maintenance_status({status:?}) == {admitted}"
+            );
+        }
+    }
+
+    /// RULE: a status outside that set earns the same enumerated-value-set refusal an action
+    /// outside its own set earns, naming the member the request carried it at and listing
+    /// every status the service publishes.
+    #[test]
+    fn a_status_refusal_lists_the_published_statuses() {
+        assert!(
+            maintenance_status_refusal("Status", crate::state::MAINTENANCE_STATUS_SUCCESS)
+                .is_none(),
+            "case the terminal status: expected no refusal"
+        );
+        let refused = maintenance_status_refusal("Status", "SUCCEEDED")
+            .expect("case a value outside the set: expected a refusal");
+        let message = refused.message.unwrap_or_default();
+        assert!(
+            message.contains("Value 'SUCCEEDED' at 'status'"),
+            "case a value outside the set: the refusal names the member and the value, got \
+             {message:?}"
+        );
+        for published in PUBLISHED_MAINTENANCE_STATUSES {
+            assert!(
+                message.contains(published),
+                "case a value outside the set: the refusal lists {published}, got {message:?}"
+            );
+        }
     }
 }

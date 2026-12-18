@@ -11,15 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-opensearch-amazonopensearchservice.json");
 
-// `skip_validation = ["Action"]`: the maintenance actions a request may name are the ones
-// this service PUBLISHES, which this model's `MaintenanceType` does not list in full (see
-// `crate::state::maintenance_actions`), for the reason recorded on
-// `StartDomainMaintenanceInput` — the two operations that take one apply the same published
-// set. `skip_validation` drops only this member's constraint traits, so `DomainName`,
-// `Status` and `MaxResults` are still judged by the boundary walk as the model declares them.
+// `skip_validation = ["Action", "Status"]`: the maintenance actions and the maintenance
+// STATUSES a request may name are the ones this service PUBLISHES, neither of which this
+// model lists in full (see `crate::state::maintenance_actions`) — `MaintenanceType` omits
+// the replacement of a node, and `MaintenanceStatus` omits the terminal status this service
+// answers a finished action with, which a client reads off a status read and then narrows
+// this listing by. `skip_validation` drops only these members' constraint traits, so
+// `DomainName` and `MaxResults` are still judged by the boundary walk as the model declares
+// them.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.opensearch#ListDomainMaintenancesRequest",
-    skip_validation = ["Action"]
+    skip_validation = ["Action", "Status"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListDomainMaintenancesInput {
