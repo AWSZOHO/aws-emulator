@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The rule groups Amazon Web Services PUBLISHES: a second collection this
+//! service answers from, beside the rule groups the account created.
+//!
+//! `ListRuleGroups$Scope` states that there are two: "the default setting of
+//! `ACCOUNT` or a setting of `NULL` returns all of the rule groups in your
+//! account. A setting of `MANAGED` returns all available managed rule groups."
+//! Nothing creates a published rule group — `CreateRuleGroup` makes an account
+//! one — so the published collection is SEEDED here, as a catalog, and read
+//! everywhere a published rule group is named: the managed listing, and the
+//! stateful rule-group references of a firewall policy, which reserve the
+//! referenced rule group's capacity.
+//!
+//! What identifies a published rule group is its ARN in Amazon Web Services' own
+//! account namespace ([`MANAGED_ACCOUNT`]) rather than the caller's, and
+//! `RuleGroupMetadata$VendorName` — "the name of the Amazon Web Services
+//! Marketplace seller that provides this rule group" — names Amazon Web Services
+//! itself ([`MANAGED_VENDOR_NAME`]) for every one of them. The catalog holds no
+//! Region: the same rule groups are published in every Region, so a listing
+//! builds each ARN for the Region its request was signed for and a reference is
+//! read in the Region its own ARN names.
+//!
+//! Each row carries the rule ORDER its rules are written for, which is what makes
+//! a reference to it valid or not in a given firewall policy: a published rule
+//! group is offered in a `DEFAULT_ACTION_ORDER` and a `STRICT_ORDER` form, named
+//! by the suffix of its name, and the engine-form rule groups
+//! ([`ARN_TYPE_IPS_RULE_GROUP`]) carry their rules in neither order's form and so
+//! run under both.
+
+use super::{DEFAULT_RULE_ORDER, RULE_GROUP_STATEFUL, RuleGroupFilter, STRICT_RULE_ORDER};
+use crate::ops::types::RuleGroupMetadata;
+
+/// The account field the ARN of a rule group Amazon Web Services publishes
+/// carries in place of an account id: the rule group belongs to Amazon Web
+/// Services, not to the account that references it.
+pub const MANAGED_ACCOUNT: &str = "aws-managed";
+
+/// `RuleGroupMetadata$VendorName` for every rule group in this catalog: Amazon
+/// Web Services publishes them itself.
+pub const MANAGED_VENDOR_NAME: &str = "AWS";
+
+/// The ARN resource type the IPS-engine form of a published rule group carries,
+/// beside the [`super::ARN_TYPE_STATEFUL_RULE_GROUP`] form of the same
+/// protection.
+pub const ARN_TYPE_IPS_RULE_GROUP: &str = "ips-rulegroup";
+
+/// `ResourceManagedType` members
+/// (`smithy_query(query="shape",shape="ResourceManagedType")`): "the general
+/// category of the Amazon Web Services managed rule group"
+/// (`ListRuleGroups$ManagedType`).
+pub const MANAGED_TYPE_THREAT_SIGNATURES: &str = "AWS_MANAGED_THREAT_SIGNATURES";
+/// See [`MANAGED_TYPE_THREAT_SIGNATURES`].
+pub const MANAGED_TYPE_DOMAIN_LISTS: &str = "AWS_MANAGED_DOMAIN_LISTS";
+/// See [`MANAGED_TYPE_THREAT_SIGNATURES`].
+pub const MANAGED_TYPE_ACTIVE_THREAT_DEFENSE: &str = "ACTIVE_THREAT_DEFENSE";
+/// See [`MANAGED_TYPE_THREAT_SIGNATURES`]. The category of a rule group a
+/// Marketplace PARTNER publishes, of which this catalog holds none: a partner
+/// listing is subscribed to through Amazon Web Services Marketplace, which this
+/// emulator has none of.
+pub const MANAGED_TYPE_PARTNER: &str = "PARTNER_MANAGED";
+
+/// The `SubscriptionStatus` every rule group in this catalog reports
+/// (`smithy_query(query="shape",shape="SubscriptionStatus")`).
+///
+/// `ListRuleGroups$SubscriptionStatus` "filters the results to show only rule
+/// groups with the specified subscription status", which distinguishes a
+/// Marketplace listing an account has subscribed to from one it has not. Every
+/// rule group Amazon Web Services publishes is available to every account, so
+/// each of them is subscribed; the rule groups that can be unsubscribed are the
+/// partner ones this catalog holds none of
+/// ([`MANAGED_TYPE_PARTNER`]).
+pub const MANAGED_SUBSCRIPTION_STATUS: &str = "SUBSCRIBED";
+/// See [`MANAGED_SUBSCRIPTION_STATUS`].
+pub const UNSUBSCRIBED_STATUS: &str = "NOT_SUBSCRIBED";
+
+/// The `RuleGroupType` a published rule group is listed as.
+///
+/// Every row of this catalog holds stateful rules — the published protections
+/// are domain lists and Suricata signature sets, both of them stateful — so the
+/// `Type` of a published rule group is `STATEFUL` whichever ARN resource type it
+/// is published under. INFERRED, not stated by the model: `RuleGroupType` names
+/// the engine a rule group's rules run in, and the managed listing reports the
+/// IPS-engine form of a protection beside its stateful form.
+pub const PUBLISHED_RULE_GROUP_TYPE: &str = RULE_GROUP_STATEFUL;
+
+/// The capacity a published rule group reserves in a firewall policy that
+/// references it, which is what the policy's `ConsumedStatefulRuleCapacity`
+/// reports for that reference.
+///
+/// A rule group's capacity is "the maximum operating resources that this rule
+/// group can use ... when you reference a rule group from a firewall policy,
+/// Network Firewall reserves this capacity for the rule group"
+/// (`CreateRuleGroupRequest$Capacity`). A published rule group is not created
+/// through this API, so its capacity is the one Amazon Web Services published it
+/// with: the catalog records the 1,000 units a published stateful rule group
+/// reserves.
+pub const MANAGED_RULE_GROUP_CAPACITY: i32 = 1_000;
+
+/// One rule group Amazon Web Services publishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedRuleGroup {
+    /// `RuleGroupMetadata$Name`: "the descriptive name of the rule group".
+    pub name: &'static str,
+    /// The ARN resource type it is published under, which is part of its ARN and
+    /// so part of what identifies it.
+    pub arn_type: &'static str,
+    /// Which [`MANAGED_TYPE_THREAT_SIGNATURES`]-style category it belongs to.
+    pub managed_type: &'static str,
+    /// The `RuleOrder` its rules are written for, or `None` for a form that runs
+    /// under either order.
+    pub rule_order: Option<&'static str>,
+}
+
+impl ManagedRuleGroup {
+    /// The resource part of its ARN, `<type>/<name>`.
+    pub fn resource_path(&self) -> String {
+        format!("{}/{}", self.arn_type, self.name)
+    }
+
+    /// Its ARN in `region`:
+    /// `arn:aws:network-firewall:<region>:aws-managed:<type>/<name>`.
+    pub fn arn(&self, region: &str) -> String {
+        format!(
+            "arn:aws:{}:{region}:{MANAGED_ACCOUNT}:{}",
+            super::ARN_NAMESPACE,
+            self.resource_path()
+        )
+    }
+
+    /// The `RuleGroupMetadata` entry `ListRuleGroups` reports for it in
+    /// `region`.
+    pub fn metadata(&self, region: &str) -> RuleGroupMetadata {
+        RuleGroupMetadata {
+            name: Some(self.name.to_string()),
+            arn: Some(self.arn(region)),
+            vendor_name: Some(MANAGED_VENDOR_NAME.to_string()),
+        }
+    }
+
+    /// Whether its rules run under `rule_order` — the order a firewall policy
+    /// that references it is evaluated under ([`super::effective_rule_order`]).
+    ///
+    /// A form published for one order runs under that order only; one published
+    /// for neither runs under both.
+    pub fn runs_under(&self, rule_order: &str) -> bool {
+        self.rule_order.is_none_or(|published| published == rule_order)
+    }
+
+    /// The capacity a reference to it reserves. See
+    /// [`MANAGED_RULE_GROUP_CAPACITY`].
+    pub fn capacity(&self) -> i32 {
+        MANAGED_RULE_GROUP_CAPACITY
+    }
+
+    /// Whether `filter` — what a `ListRuleGroups` request narrows the published
+    /// collection to — keeps it.
+    fn matches(&self, filter: &RuleGroupFilter) -> bool {
+        filter
+            .managed_type
+            .as_ref()
+            .is_none_or(|wanted| wanted == self.managed_type)
+            && filter
+                .subscription_status
+                .as_ref()
+                .is_none_or(|wanted| wanted == MANAGED_SUBSCRIPTION_STATUS)
+            && filter
+                .rule_group_type
+                .as_ref()
+                .is_none_or(|wanted| wanted == PUBLISHED_RULE_GROUP_TYPE)
+    }
+}
+
+/// One published rule group, as a catalog row.
+const fn published_group(
+    name: &'static str,
+    arn_type: &'static str,
+    managed_type: &'static str,
+    rule_order: Option<&'static str>,
+) -> ManagedRuleGroup {
+    ManagedRuleGroup {
+        name,
+        arn_type,
+        managed_type,
+        rule_order,
+    }
+}
+
+/// The ARN resource type the stateful form of a published rule group carries.
+const STATEFUL: &str = super::ARN_TYPE_STATEFUL_RULE_GROUP;
+/// See [`STATEFUL`].
+const IPS: &str = ARN_TYPE_IPS_RULE_GROUP;
+/// The rule order the `…ActionOrder` form of a published rule group is written
+/// for.
+const ACTION: Option<&'static str> = Some(DEFAULT_RULE_ORDER);
+/// The rule order the `…StrictOrder` form is written for.
+const STRICT: Option<&'static str> = Some(STRICT_RULE_ORDER);
+/// What an engine-form rule group is written for: either order.
+const EITHER: Option<&'static str> = None;
+
+/// Every rule group Amazon Web Services publishes, in no particular order (a
+/// listing orders them by their published name — see [`catalog`]).
+///
+/// The rows are the managed rule groups the Network Firewall developer guide
+/// publishes — its "Domain list rule groups", "Threat signature rule groups" and
+/// "Active threat defense rule group" tables — each in the forms it publishes
+/// them in: the domain lists and the signature sets in an `…ActionOrder` and a
+/// `…StrictOrder` form under the `stateful-rulegroup` resource type, and the
+/// domain lists and the active threat defense protection in their engine form
+/// under `ips-rulegroup`.
+pub const CATALOG: [ManagedRuleGroup; 45] = [
+    // Domain lists.
+    published_group("AbusedLegitMalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
+    published_group("AbusedLegitMalwareDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
+    published_group("AbusedLegitMalwareDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
+    published_group("MalwareDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
+    published_group("MalwareDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
+    published_group("MalwareDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
+    published_group("AbusedLegitBotNetCommandAndControlDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
+    published_group("AbusedLegitBotNetCommandAndControlDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
+    published_group("AbusedLegitBotNetCommandAndControlDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
+    published_group("BotNetCommandAndControlDomains", IPS, MANAGED_TYPE_DOMAIN_LISTS, EITHER),
+    published_group("BotNetCommandAndControlDomainsActionOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, ACTION),
+    published_group("BotNetCommandAndControlDomainsStrictOrder", STATEFUL, MANAGED_TYPE_DOMAIN_LISTS, STRICT),
+    // Threat signatures.
+    published_group("ThreatSignaturesBotnetActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesBotnetStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesBotnetWebActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesBotnetWebStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesBotnetWindowsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesBotnetWindowsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesDoSActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesDoSStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesEmergingEventsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesEmergingEventsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesExploitsActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesExploitsStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesFUPActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesFUPStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesIOCActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesIOCStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesMalwareActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesMalwareStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesMalwareCoinminingActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesMalwareCoinminingStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesMalwareMobileActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesMalwareMobileStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesMalwareWebActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesMalwareWebStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesPhishingActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesPhishingStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesScannersActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesScannersStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesSuspectActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesSuspectStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    published_group("ThreatSignaturesWebAttacksActionOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, ACTION),
+    published_group("ThreatSignaturesWebAttacksStrictOrder", STATEFUL, MANAGED_TYPE_THREAT_SIGNATURES, STRICT),
+    // Active threat defense.
+    published_group("AttackInfrastructure", IPS, MANAGED_TYPE_ACTIVE_THREAT_DEFENSE, EITHER),
+];
+
+/// The published rule group `arn` names, or `None` when it names none.
+///
+/// A published rule group is addressed by an ARN of this service carrying Amazon
+/// Web Services' own account field ([`MANAGED_ACCOUNT`]) and a resource field
+/// naming one of the catalog's rows. The REGION the ARN names is not matched
+/// against anything: the same rule groups are published in every Region, so an
+/// ARN that names one of them names it wherever the caller is.
+pub fn published(arn: &str) -> Option<&'static ManagedRuleGroup> {
+    let parsed = ::service_common::arn::parse_of(arn, super::ARN_NAMESPACE)?;
+    if parsed.account != MANAGED_ACCOUNT {
+        return None;
+    }
+    let resource_type = parsed.resource_type();
+    let name = ::service_common::arn::resource_id_of_type(arn, resource_type)?;
+    CATALOG
+        .iter()
+        .find(|entry| entry.arn_type == resource_type && entry.name == name)
+}
+
+/// The published rule groups `filter` selects, as the `(cursor key, metadata)`
+/// pairs [`super::paginate`] cuts into a page, in catalog order.
+///
+/// The key is the published NAME, which identifies a rule group within this
+/// catalog on its own: Amazon Web Services publishes each protection under a name
+/// of its own, naming the form it is published in (`…ActionOrder`,
+/// `…StrictOrder`, or the bare protection for the engine form), so no two rows
+/// share one. That is what an account rule group's key cannot be — a name there
+/// is unique only within its type, so the account listing keys its entries by the
+/// resource path instead — and it puts the catalog in the order a client reads
+/// the published names in.
+pub fn catalog(region: &str, filter: &RuleGroupFilter) -> Vec<(String, RuleGroupMetadata)> {
+    let mut entries: Vec<(String, RuleGroupMetadata)> = CATALOG
+        .iter()
+        .filter(|entry| entry.matches(filter))
+        .map(|entry| (entry.name.to_string(), entry.metadata(region)))
+        .collect();
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: every row of the catalog is addressable by the ARN the listing
+    /// reports for it, in whatever Region the caller asks from.
+    #[test]
+    fn every_published_rule_group_resolves_from_its_own_arn() {
+        for region in ["us-west-2", "eu-west-1", "ap-southeast-2"] {
+            for entry in &CATALOG {
+                let arn = entry.arn(region);
+                assert_eq!(
+                    published(&arn),
+                    Some(entry),
+                    "case {region} {}: expected the ARN the listing reports to resolve back to \
+                     its own row, got {:?}",
+                    entry.name,
+                    published(&arn)
+                );
+            }
+        }
+    }
+
+    /// RULE: a rule group the catalog does not publish is not published, however
+    /// closely its ARN resembles one that is.
+    #[test]
+    fn an_arn_outside_the_catalog_names_no_published_rule_group() {
+        let cases = [
+            // The account's own namespace, not Amazon Web Services'.
+            format!(
+                "arn:aws:network-firewall:us-west-2:000000000000:{}",
+                CATALOG[0].resource_path()
+            ),
+            // A published account namespace, a name nothing publishes.
+            "arn:aws:network-firewall:us-west-2:aws-managed:stateful-rulegroup/NotPublished"
+                .to_string(),
+            // A published name under the wrong resource type.
+            "arn:aws:network-firewall:us-west-2:aws-managed:stateless-rulegroup/MalwareDomainsStrictOrder"
+                .to_string(),
+            // Another vendor's resource.
+            "arn:aws:s3:::aws-managed/MalwareDomainsStrictOrder".to_string(),
+            // Not an ARN at all.
+            "MalwareDomainsStrictOrder".to_string(),
+        ];
+        for arn in cases {
+            assert!(
+                published(&arn).is_none(),
+                "case {arn}: expected no published rule group, got {:?}",
+                published(&arn)
+            );
+        }
+    }
+
+    /// RULE: each published form runs under the rule order it is published for,
+    /// and an engine form under both.
+    #[test]
+    fn a_published_form_runs_under_the_order_it_is_published_for() {
+        for entry in &CATALOG {
+            for order in [DEFAULT_RULE_ORDER, STRICT_RULE_ORDER] {
+                let expected = entry.rule_order.is_none_or(|published| published == order);
+                assert_eq!(
+                    entry.runs_under(order),
+                    expected,
+                    "case {} under {order}: expected {expected} for a form published for {:?}",
+                    entry.name,
+                    entry.rule_order
+                );
+            }
+        }
+    }
+
+    /// RULE: a published name identifies one row, which is what lets the listing
+    /// page by it.
+    #[test]
+    fn every_published_name_is_unique() {
+        let mut names: Vec<&str> = CATALOG.iter().map(|entry| entry.name).collect();
+        names.sort_unstable();
+        let total = names.len();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            total,
+            "case catalog: expected {total} distinct published names, got {}",
+            names.len()
+        );
+    }
+}

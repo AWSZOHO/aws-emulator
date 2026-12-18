@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRuleGroups
-//! IMPLEMENTED: enumerates the stored rule groups in store-key order, narrowed by the
-//! request's `Type` and by the managed-only members, honouring `MaxResults` as a real
-//! page bound and resuming exactly from `NextToken`.
+//! IMPLEMENTED: enumerates either the rule groups Amazon Web Services publishes or the
+//! ones this account created — whichever collection `Scope` and the managed-only
+//! members ask for — in store-key order, narrowed by the request's `Type`, honouring
+//! `MaxResults` as a real page bound and resuming exactly from `NextToken`.
 //!
 //! ## Shape of an operation
 //!
@@ -167,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListRuleGroupsErrorModeled::InternalServerError(
                 InternalServerError {
@@ -187,18 +188,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             rule_group_type: input.r#type,
         };
 
-        // Store-key order, so a page boundary is stable between the two calls
-        // that span it even though the backing map is unordered. The key is the
-        // ARN resource path (`<stateless|stateful>-rulegroup/<name>`), which is
-        // what uniquely identifies a rule group: a name is unique only within
-        // its type.
-        let mut entries: Vec<(String, RuleGroupMetadata)> = state
-            .rule_groups
-            .iter()
-            .filter(|(_, record)| filter.matches(record))
-            .map(|(key, record)| (key.clone(), record.to_metadata()))
-            .collect();
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        // ONE listing over the two collections `Scope` names: the rule groups
+        // Amazon Web Services publishes, or the ones this account created.
+        //
+        // Either way the entries are in key order, so a page boundary is stable
+        // between the two calls that span it even though the backing map is
+        // unordered. The key is what identifies one rule group within its
+        // collection: for the account's own that is the ARN resource path
+        // (`<stateless|stateful>-rulegroup/<name>`), since a name there is unique
+        // only within its type; for the published catalog it is the published
+        // name (see `crate::state::managed_rule_groups::catalog`).
+        let entries: Vec<(String, RuleGroupMetadata)> = if filter.selects_published() {
+            crate::state::managed_rule_groups::catalog(&region, &filter)
+        } else {
+            let mut own: Vec<(String, RuleGroupMetadata)> = state
+                .rule_groups
+                .iter()
+                .filter(|(_, record)| filter.matches(record))
+                .map(|(key, record)| (key.clone(), record.to_metadata()))
+                .collect();
+            own.sort_by(|left, right| left.0.cmp(&right.0));
+            own
+        };
 
         let page = crate::state::paginate(
             entries,

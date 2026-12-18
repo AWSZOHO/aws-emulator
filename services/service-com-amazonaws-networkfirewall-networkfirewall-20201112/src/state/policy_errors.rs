@@ -78,8 +78,10 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
     /// Its stateful rule groups are REFERENCED
     /// (`FirewallPolicy$StatefulRuleGroupReferences`), so what each of them
     /// matches is read from the rule group's own stored document; a reference
-    /// this service holds no rule group for says nothing, the same way it
-    /// reserves no capacity.
+    /// whose rule group this service holds no DOCUMENT for — one it does not
+    /// hold at all, or one Amazon Web Services publishes, whose rules are
+    /// published rather than stored here — says nothing, since there is no
+    /// document to read the matching off.
     pub fn firewall_policy_errors(
         &self,
         policy: &FirewallPolicy,

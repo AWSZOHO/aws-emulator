@@ -22,6 +22,7 @@ pub mod application_criteria;
 pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
 pub mod log_destinations;
+pub mod managed_rule_groups;
 pub mod packet_inspection;
 pub mod policy_errors;
 pub mod stateful_rules;
@@ -497,6 +498,17 @@ fn standard_action_token(action: &str) -> String {
 /// which is also the member name its refusals name and the input path they
 /// report as their context.
 pub const STATEFUL_DEFAULT_ACTIONS_MEMBER: &str = "StatefulDefaultActions";
+
+/// The member a firewall policy document's stateful rule-group references arrive
+/// on (`FirewallPolicy$StatefulRuleGroupReferences`), which is the first segment
+/// of the input path a refusal about one of those references reports as its
+/// context.
+pub const STATEFUL_RULE_GROUP_REFERENCES_MEMBER: &str = "StatefulRuleGroupReferences";
+
+/// The member one rule-group reference carries the referenced rule group's ARN
+/// on (`StatefulRuleGroupReference$ResourceArn`), which is both what a refusal
+/// about that ARN names and the last segment of the input path it reports.
+pub const REFERENCE_RESOURCE_ARN_MEMBER: &str = "ResourceArn";
 
 /// The rule order a stateful default action is valid under: "The stateful default
 /// action is optional, and is only valid when using the strict rule order"
@@ -2882,12 +2894,69 @@ impl RuleGroupRecord {
     ///
     /// `VendorName` is "the name of the Amazon Web Services Marketplace seller
     /// that provides this rule group", so it stays absent for a rule group
-    /// created through this API: that rule group has no seller.
+    /// created through this API: that rule group has no seller. The rule groups
+    /// that DO report one are the published ones
+    /// ([`managed_rule_groups::ManagedRuleGroup::metadata`]).
     pub fn to_metadata(&self) -> RuleGroupMetadata {
         RuleGroupMetadata {
             name: Some(self.rule_group_name.clone()),
             arn: Some(self.rule_group_arn.clone()),
             ..RuleGroupMetadata::default()
+        }
+    }
+
+    /// The `RuleOrder` this rule group's rules are written for:
+    /// `StatefulRuleOptions$RuleOrder`, or [`DEFAULT_RULE_ORDER`] when the
+    /// document names none — "`DEFAULT_ACTION_ORDER` is the default behavior"
+    /// (`StatefulRuleOptions$RuleOrder`), the same default the policy's own
+    /// engine options carry ([`effective_rule_order`]).
+    pub fn rule_order(&self) -> &str {
+        self.rule_group
+            .stateful_rule_options
+            .as_ref()
+            .and_then(|options| options.rule_order.as_deref())
+            .unwrap_or(DEFAULT_RULE_ORDER)
+    }
+}
+
+/// The rule group one firewall-policy reference names: one the account created,
+/// or one Amazon Web Services publishes.
+///
+/// A reference is resolved against both collections
+/// ([`ComAmazonawsNetworkfirewallNetworkfirewall20201112State::referenced_rule_group`]),
+/// and every question a policy asks of the rule group it references — which kind
+/// it is, which rule order it runs under, how much capacity it reserves — is
+/// answered the same way for both.
+#[derive(Debug, Clone, Copy)]
+pub enum ReferencedRuleGroup<'a> {
+    /// A rule group this account created, as stored.
+    Account(&'a RuleGroupRecord),
+    /// A rule group Amazon Web Services publishes, as the catalog holds it.
+    Published(&'static managed_rule_groups::ManagedRuleGroup),
+}
+
+impl ReferencedRuleGroup<'_> {
+    /// Whether it holds STATEFUL rules, the kind
+    /// `FirewallPolicy$StatefulRuleGroupReferences` is for.
+    ///
+    /// Every `RuleGroupType` other than `STATELESS` is a stateful rule group,
+    /// which is the same split the account store's keys are built on; every
+    /// published rule group holds stateful rules
+    /// ([`managed_rule_groups::PUBLISHED_RULE_GROUP_TYPE`]).
+    pub fn is_stateful(&self) -> bool {
+        match self {
+            Self::Account(record) => record.rule_group_type != RULE_GROUP_STATELESS,
+            Self::Published(_) => managed_rule_groups::PUBLISHED_RULE_GROUP_TYPE
+                != RULE_GROUP_STATELESS,
+        }
+    }
+
+    /// Whether its rules run under `rule_order`, the order the referencing
+    /// policy is evaluated under.
+    pub fn runs_under(&self, rule_order: &str) -> bool {
+        match self {
+            Self::Account(record) => record.rule_order() == rule_order,
+            Self::Published(entry) => entry.runs_under(rule_order),
         }
     }
 }
@@ -2899,22 +2968,21 @@ impl RuleGroupRecord {
 /// `ACCOUNT` or a setting of `NULL` returns all of the rule groups in your
 /// account. A setting of `MANAGED` returns all available managed rule groups."
 ///
-/// `Type` narrows the account's own rule groups by the `RuleGroupType` each was
-/// created with. The other two members describe a MANAGED rule group only —
+/// `Type` narrows either collection by the `RuleGroupType` its rule groups hold
+/// rules for. The other two members describe a MANAGED rule group only —
 /// `ManagedType` is "the general category of the Amazon Web Services managed
 /// rule group" and `SubscriptionStatus` filters "the results to show only rule
 /// groups with the specified subscription status" — so a request that sets
 /// either, like one asking for the `MANAGED` scope, selects published rule
-/// groups rather than the account's own. This service holds no published
-/// catalog, since nothing creates a managed rule group (`CreateRuleGroup` makes
-/// an account one), so such a request is answered with an empty listing rather
-/// than an invented catalog.
+/// groups rather than the account's own, which is the catalog
+/// [`managed_rule_groups`] holds.
 ///
 /// INFERRED, not stated by the model: how an explicit `Scope: ACCOUNT` combines
 /// with a managed-only member. `ManagedType` and `SubscriptionStatus` each name
-/// a property only a published rule group has, so no rule group this account
-/// created can satisfy one and the listing stays empty whatever the scope says.
-/// Revisit this case if a managed catalog is ever modelled here.
+/// a property only a published rule group has, while the scope the request
+/// states is explicit about which collection it asks for — so an account-scoped
+/// request narrowed by one of them lists nothing: no rule group this account
+/// created carries a published category or a subscription.
 #[derive(Debug, Clone, Default)]
 pub struct RuleGroupFilter {
     /// `ListRuleGroups$Scope`, a `ResourceManagedStatus` member.
@@ -2929,11 +2997,29 @@ pub struct RuleGroupFilter {
 
 impl RuleGroupFilter {
     /// Whether the request asks only for rule groups Amazon Web Services or one
-    /// of its partners publishes, of which this service holds none.
+    /// of its partners publishes, so none of the account's own is listed.
     pub fn selects_managed_only(&self) -> bool {
         self.scope.as_deref() == Some(SCOPE_MANAGED)
             || self.managed_type.is_some()
             || self.subscription_status.is_some()
+    }
+
+    /// Whether the request asks for the PUBLISHED collection — the catalog
+    /// [`managed_rule_groups`] holds — rather than for the account's own rule
+    /// groups.
+    ///
+    /// "A setting of `MANAGED` returns all available managed rule groups"
+    /// (`ListRuleGroups$Scope`), and a request that states no scope but narrows
+    /// the listing by a property only a published rule group has is asking for
+    /// the same collection. A request that states `ACCOUNT` has said which
+    /// collection it wants, so it is answered from the account's own whatever
+    /// else it narrows by.
+    pub fn selects_published(&self) -> bool {
+        match self.scope.as_deref() {
+            Some(SCOPE_MANAGED) => true,
+            Some(_) => false,
+            None => self.managed_type.is_some() || self.subscription_status.is_some(),
+        }
     }
 
     /// Whether `record` — a rule group this account created — is in the narrowed
@@ -3207,24 +3293,55 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
         .map_err(RuleGroupLookupError::Resolve)
     }
 
+    /// The rule group a policy reference names, whichever collection publishes
+    /// it, or `None` when it names none.
+    ///
+    /// A reference is a rule group's ARN, and a firewall policy may reference an
+    /// Amazon Web Services published rule group as readily as one the account
+    /// created ("a setting of `MANAGED` returns all available managed rule
+    /// groups", `ListRuleGroups$Scope`) — so both collections are consulted
+    /// wherever a reference is resolved, and the ARN itself is what says which
+    /// collection it belongs to.
+    pub fn referenced_rule_group(&self, arn: &str) -> Option<ReferencedRuleGroup<'_>> {
+        if let Some(record) = self
+            .rule_group_arn_index
+            .get(arn)
+            .and_then(|key| self.rule_groups.get(key))
+        {
+            return Some(ReferencedRuleGroup::Account(record));
+        }
+        managed_rule_groups::published(arn).map(ReferencedRuleGroup::Published)
+    }
+
     /// Why a `FirewallPolicy` document's rule-group references cannot be served,
     /// as a message naming the first offending reference, or `None` when every
     /// one of them resolves.
     ///
-    /// Two documented rules, both of them `InvalidRequestException`'s ("Your
+    /// Three documented rules, all of them `InvalidRequestException`'s ("Your
     /// request references an ARN that is malformed, or corresponds to a resource
     /// that isn't valid in the context of the request"):
     ///
     /// * a reference names a rule group that EXISTS — the reference is that rule
     ///   group's ARN (`StatelessRuleGroupReference$ResourceArn` is "the Amazon
-    ///   Resource Name (ARN) of the stateless rule group"), so an ARN no stored
-    ///   rule group carries names no resource at all; and
+    ///   Resource Name (ARN) of the stateless rule group"), in either collection
+    ///   ([`Self::referenced_rule_group`]), so an ARN neither the account's rule
+    ///   groups nor the published catalog carries names no resource at all;
     /// * it names one of the KIND its list is for: `StatelessRuleGroupReferences`
     ///   are "references to the stateless rule groups that are used in the
     ///   policy" and a `StatefulRuleGroupReference$ResourceArn` is "the ARN of
     ///   the stateful rule group", so a stateless reference naming a stateful
     ///   rule group (or the reverse) is a resource that is not valid in the
-    ///   context of the request.
+    ///   context of the request; and
+    /// * a STATEFUL reference names a rule group whose rules run under the rule
+    ///   order this policy is evaluated under. A rule group's rules are written
+    ///   for one order — `StatefulRuleOptions$RuleOrder` "indicates how to manage
+    ///   the order of the rule evaluation for the rule group", the counterpart of
+    ///   the policy's own `StatefulEngineOptions$RuleOrder` — so a rule group
+    ///   written for the other order is, again, not valid in the context of this
+    ///   policy. It is judged per reference, after that reference is known to
+    ///   name an existing stateful rule group: a caller told its ARN does not
+    ///   exist would change the ARN, where this caller has to change the policy's
+    ///   rule order or reference the form published for it.
     ///
     /// This reads the store, so a caller runs it in the same critical section it
     /// inserts the policy in: a reference cannot be resolved and then go stale
@@ -3234,19 +3351,18 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
             .stateless_rule_group_references
             .iter()
             .flatten()
-            .map(|reference| (&reference.resource_arn, false));
+            .enumerate()
+            .map(|(index, reference)| (index, &reference.resource_arn, false));
         let stateful = policy
             .stateful_rule_group_references
             .iter()
             .flatten()
-            .map(|reference| (&reference.resource_arn, true));
+            .enumerate()
+            .map(|(index, reference)| (index, &reference.resource_arn, true));
+        let rule_order = effective_rule_order(policy);
 
-        for (arn, wants_stateful) in stateless.chain(stateful) {
-            let Some(record) = self
-                .rule_group_arn_index
-                .get(arn)
-                .and_then(|key| self.rule_groups.get(key))
-            else {
+        for (index, arn, wants_stateful) in stateless.chain(stateful) {
+            let Some(referenced) = self.referenced_rule_group(arn) else {
                 // The message is built from the request, so it takes the
                 // service's one request-derived shape: a fixed stem naming the
                 // referenced KIND and the defect, then the offending ARN in
@@ -3254,10 +3370,7 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
                 // is not part of it.
                 return Some(missing_arn_message(REFERENCED_RULE_GROUP, arn));
             };
-            // Every type other than STATELESS is a stateful rule group, which is
-            // the same split the store's keys are built on.
-            let is_stateful = record.rule_group_type != RULE_GROUP_STATELESS;
-            if is_stateful != wants_stateful {
+            if referenced.is_stateful() != wants_stateful {
                 // Same shape as the miss above: a fixed stem plus the ARN in
                 // parameter brackets, naming the kind the reference list is for
                 // rather than the list's member name.
@@ -3271,6 +3384,23 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
                         }
                     ),
                     arn,
+                ));
+            }
+            if wants_stateful && !referenced.runs_under(rule_order) {
+                // The one check here that looks at WHERE in the submitted
+                // document the offending value sits, so it takes the built shape
+                // with a context ([`parameter_context_message`]): the stem names
+                // the member the ARN arrived on and the rule-order defect, the
+                // brackets carry that ARN, and the context is the input path of
+                // the offending entry — which is what tells a caller WHICH
+                // reference of the list to change.
+                return Some(parameter_context_message(
+                    &format!("{REFERENCE_RESOURCE_ARN_MEMBER} has invalid rule order"),
+                    arn,
+                    &format!(
+                        "{STATEFUL_RULE_GROUP_REFERENCES_MEMBER}[{index}].\
+                         {REFERENCE_RESOURCE_ARN_MEMBER}"
+                    ),
                 ));
             }
         }
@@ -3403,12 +3533,15 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
     pub fn consumed_policy_capacity(&self, policy: &FirewallPolicy) -> ConsumedPolicyCapacity {
         let mut consumed = ConsumedPolicyCapacity::default();
         for arn in policy_rule_group_references(policy) {
-            let Some(record) = self
-                .rule_group_arn_index
-                .get(arn)
-                .and_then(|key| self.rule_groups.get(key))
-            else {
-                continue;
+            let record = match self.referenced_rule_group(arn) {
+                Some(ReferencedRuleGroup::Account(record)) => record,
+                // A published rule group holds stateful rules and reserves the
+                // capacity Amazon Web Services published it with.
+                Some(ReferencedRuleGroup::Published(entry)) => {
+                    consumed.stateful = consumed.stateful.saturating_add(entry.capacity());
+                    continue;
+                }
+                None => continue,
             };
             match record.rule_group_type.as_str() {
                 // Reserved: the declared capacity.

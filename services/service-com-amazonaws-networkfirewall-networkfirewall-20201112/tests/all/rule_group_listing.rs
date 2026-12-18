@@ -40,17 +40,18 @@ const SUBSCRIPTION_STATUSES: [&str; 2] = ["NOT_SUBSCRIBED", "SUBSCRIBED"];
 
 /// One page walk of `ListRuleGroups`.
 #[derive(Debug)]
-struct Listing {
+pub struct Listing {
     /// The `(Name, Arn)` pairs the pages carried, in page order.
-    entries: Vec<(String, String)>,
+    pub entries: Vec<(String, String)>,
     /// How many requests the walk took.
-    pages: usize,
+    pub pages: usize,
 }
 
 /// Walk every page of `ListRuleGroups` for `request`, asserting that a page
 /// never exceeds `MaxResults`, that no entry is carried twice, and that an
-/// account rule group reports no Marketplace seller.
-async fn list_every_page(harness: &Harness, request: &Value, label: &str) -> Listing {
+/// entry's `VendorName` names a seller exactly when the rule group is one Amazon
+/// Web Services publishes.
+pub async fn list_every_page(harness: &Harness, request: &Value, label: &str) -> Listing {
     let max_results = request
         .get("MaxResults")
         .and_then(Value::as_u64)
@@ -74,15 +75,21 @@ async fn list_every_page(harness: &Harness, request: &Value, label: &str) -> Lis
             "case {label}: a page may not exceed MaxResults={max_results}, got {page:?}"
         );
         for entry in &page {
-            assert!(
-                entry.get("VendorName").is_none(),
-                "case {label}: a rule group this account created has no Marketplace seller, \
-                 got {entry:?}"
+            let arn = string_at(entry, &["Arn"]).to_string();
+            // "The name of the Amazon Web Services Marketplace seller that
+            // provides this rule group" (`RuleGroupMetadata$VendorName`): a rule
+            // group this account created has no seller, while one Amazon Web
+            // Services publishes — the ARNs in its own `aws-managed` account
+            // namespace — names Amazon Web Services itself.
+            let published = arn.contains(":aws-managed:");
+            let vendor = entry.get("VendorName").and_then(Value::as_str);
+            assert_eq!(
+                vendor,
+                published.then_some("AWS"),
+                "case {label}: expected VendorName {:?} for {arn}, got {entry:?}",
+                published.then_some("AWS")
             );
-            let pair = (
-                string_at(entry, &["Name"]).to_string(),
-                string_at(entry, &["Arn"]).to_string(),
-            );
+            let pair = (string_at(entry, &["Name"]).to_string(), arn);
             assert!(
                 !entries.contains(&pair),
                 "case {label}: {pair:?} appeared on two pages, already seen {entries:?}"
@@ -229,12 +236,18 @@ async fn listing_filters_by_rule_group_type() {
     }
 }
 
-/// RULE: the managed-rule-group members (`Scope: MANAGED`, `ManagedType`,
-/// `SubscriptionStatus`) select rule groups Amazon Web Services or a partner
-/// publishes, of which this service holds none, so they list nothing; the
-/// account scope — stated as `ACCOUNT` or left out — lists the account's own.
+/// RULE: the two collections `Scope` names are DISJOINT — "the default setting
+/// of `ACCOUNT` or a setting of `NULL` returns all of the rule groups in your
+/// account. A setting of `MANAGED` returns all available managed rule groups"
+/// (`ListRuleGroups$Scope`) — so a request that selects the managed collection
+/// (that scope, or a managed-only member with no scope stated) reports none of
+/// the account's own rule groups, and one that selects the account's own reports
+/// none of the published ones.
+///
+/// What the managed collection itself holds is asserted in
+/// `crate::managed_rule_groups`.
 #[tokio::test]
-async fn a_managed_only_filter_lists_nothing_and_the_account_scope_lists_everything() {
+async fn the_managed_and_the_account_collections_are_disjoint() {
     let groups: [(&str, &str); 3] = [
         ("scope-stateless", "STATELESS"),
         ("scope-stateful", "STATEFUL"),
@@ -245,25 +258,50 @@ async fn a_managed_only_filter_lists_nothing_and_the_account_scope_lists_everyth
     create_rule_groups(&harness, &groups).await;
     let every_name = vec!["scope-domain", "scope-stateful", "scope-stateless"];
 
-    // (the members the row sets, the names the listing must then report)
-    let mut cases: Vec<(Value, Vec<&str>)> = vec![
-        (json!({}), every_name.clone()),
-        (json!({ "Scope": "ACCOUNT" }), every_name.clone()),
+    // (the members the row sets, the account rule groups it must report, whether
+    // it must report published rule groups)
+    let mut cases: Vec<(Value, Vec<&str>, bool)> = vec![
+        (json!({}), every_name.clone(), false),
+        (json!({ "Scope": "ACCOUNT" }), every_name.clone(), false),
         (
             json!({ "Scope": "ACCOUNT", "Type": "STATEFUL" }),
             vec!["scope-stateful"],
+            false,
         ),
-        (json!({ "Scope": "MANAGED" }), vec![]),
-        (json!({ "Scope": "MANAGED", "Type": "STATELESS" }), vec![]),
+        (json!({ "Scope": "MANAGED" }), vec![], true),
+        // Every published rule group holds stateful rules, so the stateless half
+        // of the managed collection is empty.
+        (
+            json!({ "Scope": "MANAGED", "Type": "STATELESS" }),
+            vec![],
+            false,
+        ),
+        // An account-scoped request has said which collection it wants: no rule
+        // group this account created carries a published category.
         (
             json!({ "Scope": "ACCOUNT", "ManagedType": "PARTNER_MANAGED" }),
             vec![],
+            false,
         ),
     ];
-    cases.extend(MANAGED_TYPES.map(|managed| (json!({ "ManagedType": managed }), vec![])));
-    cases.extend(SUBSCRIPTION_STATUSES.map(|status| (json!({ "SubscriptionStatus": status }), vec![])));
+    // A managed-only member with no scope selects the published collection; the
+    // partner category is one this emulator publishes no rule group in.
+    cases.extend(MANAGED_TYPES.map(|managed| {
+        (
+            json!({ "ManagedType": managed }),
+            vec![],
+            managed != "PARTNER_MANAGED",
+        )
+    }));
+    cases.extend(SUBSCRIPTION_STATUSES.map(|status| {
+        (
+            json!({ "SubscriptionStatus": status }),
+            vec![],
+            status == "SUBSCRIBED",
+        )
+    }));
 
-    for (members, expected) in &cases {
+    for (members, expected, expect_published) in &cases {
         let mut request = json!({ "MaxResults": 100 });
         for (member, value) in members.as_object().expect("a row sets JSON members") {
             request[member] = value.clone();
@@ -273,13 +311,23 @@ async fn a_managed_only_filter_lists_nothing_and_the_account_scope_lists_everyth
         let mut names: Vec<String> = listing
             .entries
             .iter()
+            .filter(|(_, arn)| !arn.contains(":aws-managed:"))
             .map(|(name, _)| name.clone())
             .collect();
         names.sort();
         let expected: Vec<String> = expected.iter().map(|name| (*name).to_string()).collect();
         assert_eq!(
             names, expected,
-            "case {label}: expected exactly those rule groups, got {:?}",
+            "case {label}: expected exactly those account rule groups, got {:?}",
+            listing.entries
+        );
+        let published = listing
+            .entries
+            .iter()
+            .any(|(_, arn)| arn.contains(":aws-managed:"));
+        assert_eq!(
+            published, *expect_published,
+            "case {label}: expected published rule groups present={expect_published}, got {:?}",
             listing.entries
         );
     }
