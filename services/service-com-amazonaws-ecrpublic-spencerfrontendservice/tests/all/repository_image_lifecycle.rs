@@ -103,6 +103,27 @@ pub(crate) async fn call_signed_for(
     body: Value,
     region: &str,
 ) -> (u16, Value) {
+    let (status, payload) = call_text(router, operation, body, region).await;
+    let parsed = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&payload).unwrap_or_else(|_| json!({ "__unparsed": payload }))
+    };
+    (status, parsed)
+}
+
+/// One `awsJson1_1` call, returning the HTTP status and the response body EXACTLY as it
+/// was serialized onto the wire.
+///
+/// `pub(crate)` so a suite about the RENDERING of a member — the text a client's parser
+/// actually reads, which parsing to a `Value` and printing it back cannot stand in for —
+/// reads the bytes this service wrote rather than building a second request for them.
+pub(crate) async fn call_text(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+    region: &str,
+) -> (u16, String) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -123,13 +144,7 @@ pub(crate) async fn call_signed_for(
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let payload = response.into_body();
-    let parsed = if payload.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&payload)
-            .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
-    };
-    (status, parsed)
+    (status, String::from_utf8_lossy(&payload).into_owned())
 }
 
 /// One `awsJson1_1` call that must answer 200, carrying the `Host` field and the request-URI

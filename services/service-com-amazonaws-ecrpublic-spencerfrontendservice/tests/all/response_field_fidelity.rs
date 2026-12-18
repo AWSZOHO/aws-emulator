@@ -22,21 +22,35 @@
 //!    no tag, and `RepositoryCatalogData$marketplaceCertified`, which nothing a caller can
 //!    do makes the service state — rather than writing a zero value, so "no statement"
 //!    stays distinguishable from "an empty list" and from "false".
+//! 4. Every INSTANT a response states is stated to the resolution of one millisecond, so
+//!    the epoch-seconds number on the wire carries at most three fractional digits — never
+//!    the sub-millisecond part of whatever clock the instant was read from. Source: the
+//!    timestamp members' own docs, via `smithy_query(query="shape", shape="Repository")`
+//!    and `shape="ImageDetail,ImageTagDetail,AuthorizationData"` — "the date and time, in
+//!    JavaScript date format, when the repository was created", "the date and time,
+//!    expressed in standard JavaScript date format, that the current image was pushed to
+//!    the repository at" and "the Unix time in seconds and milliseconds when the
+//!    authorization token expires".
 //!
 //! Each case names itself and the actual value in its assertion, and every table row
 //! differs along what its rule generalises over: the number and size of layers, the
 //! ordering and resolvability of a manifest list's children, the number of tags on a
-//! deleted image and the way the request names it, and which catalog members a create
-//! supplies.
+//! deleted image and the way the request names it, which catalog members a create
+//! supplies, and — for the instants — the operation that states one, the shape it is
+//! stated on and the sub-millisecond part of the instant itself.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, SystemTime};
 
+use aws_smithy_types::date_time::Format;
 use serde_json::{json, Value};
-use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::MAX_MANIFEST_LIST_ENTRIES;
+use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{
+    as_timestamp, API_REGION, MAX_MANIFEST_LIST_ENTRIES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{descriptor, given_manifest_blobs, image_manifest, manifest_list};
-use crate::repository_image_lifecycle::{call, digest_of, ok, service};
+use crate::repository_image_lifecycle::{call, call_text, digest_of, ok, service};
 
 /// Create one repository, named for the case.
 async fn repository(router: &MultiServiceRouter, name: &str) {
@@ -916,5 +930,336 @@ async fn an_image_reports_the_subject_its_own_manifest_refers_to() {
              no subject, got {detail}",
             case.case
         );
+    }
+}
+
+/// Every member of this service's shapes that states an INSTANT, as the awsJson1_1 wire
+/// spells it.
+///
+/// Source: the modelled shapes, via `smithy_query(query="shape",
+/// shape="Repository,ImageDetail,ImageTagDetail,AuthorizationData")` —
+/// `Repository$createdAt` and `ImageTagDetail$createdAt` (both `CreationTimestamp`),
+/// `ImageDetail$imagePushedAt`, which `ReferencedImageDetail` carries under the same
+/// name (`PushTimestamp`), `AuthorizationData$expiresAt` (`ExpirationTimestamp`) and
+/// `ImageDetail$scheduledDeletionAt` (`Timestamp`). No member of the list carries a
+/// `@timestampFormat` override, so on this protocol each is an epoch-seconds number.
+const TIMESTAMP_MEMBERS: [&str; 4] = [
+    "createdAt",
+    "imagePushedAt",
+    "expiresAt",
+    "scheduledDeletionAt",
+];
+
+/// How far a reported instant may sit from the test's own reading of the clock and still
+/// be this call's instant: generous, because what is under test is the RENDERING and not
+/// how fast the host runs.
+const CLOCK_WINDOW: Duration = Duration::from_secs(600);
+
+/// Every epoch-seconds number `body` states for `member`, as the TEXT the wire carries.
+///
+/// The text is what a client's parser reads, and parsing it into a number and printing
+/// that back cannot stand in for it: the fractional digits are exactly what is asserted.
+fn rendered_instants(body: &str, member: &str) -> Vec<String> {
+    let needle = format!("\"{member}\":");
+    let mut rendered = Vec::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(&needle) {
+        let after = &rest[at + needle.len()..];
+        let end = after.find([',', '}', ']']).unwrap_or(after.len());
+        rendered.push(after[..end].trim().to_string());
+        rest = &after[end..];
+    }
+    rendered
+}
+
+/// The epoch-seconds rendering of one instant, in whole milliseconds.
+fn assert_millisecond_rendering(rendered: &str, member: &str, case: &str) {
+    let (whole, fraction) = match rendered.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (rendered, None),
+    };
+    assert!(
+        !whole.is_empty() && whole.bytes().all(|byte| byte.is_ascii_digit()),
+        "case {case:?}: expected {member} to be an epoch-seconds number, got {rendered:?}"
+    );
+    if let Some(fraction) = fraction {
+        assert!(
+            !fraction.is_empty()
+                && fraction.len() <= 3
+                && fraction.bytes().all(|byte| byte.is_ascii_digit()),
+            "case {case:?}: expected {member} to state an instant to millisecond \
+             resolution, so at most three fractional digits, got {rendered:?}"
+        );
+    }
+}
+
+/// Seconds since the Unix epoch, as a floating-point reading of the test's own clock.
+fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("the clock is after the Unix epoch")
+        .as_secs_f64()
+}
+
+/// One response that states at least one instant.
+struct InstantRow {
+    case: &'static str,
+    operation: &'static str,
+    body: Value,
+    member: &'static str,
+    least: usize,
+}
+
+#[tokio::test]
+async fn every_reported_instant_is_rendered_to_millisecond_resolution() {
+    let router = service();
+    let images = "instants/images";
+    repository(&router, images).await;
+    // Four pushes and three creates, so the rows below render several INDEPENDENT clock
+    // readings rather than one: the sub-millisecond part of a reading is whatever the
+    // host clock happened to carry, and no answer may state it.
+    for index in 0..4 {
+        let manifest = image_manifest(&format!("instant-{index}"), 7, &[i64::from(index) + 1]);
+        push(&router, images, &manifest, Some(&format!("v{index}")), "pushes").await;
+    }
+    repository(&router, "instants/second").await;
+    repository(&router, "instants/doomed").await;
+
+    // Each row is a different operation, shape and member stating an instant.
+    let rows = vec![
+        InstantRow {
+            case: "the create that mints a repository",
+            operation: "CreateRepository",
+            body: json!({"repositoryName": "instants/created-now"}),
+            member: "createdAt",
+            least: 1,
+        },
+        InstantRow {
+            case: "every element of a page of repositories",
+            operation: "DescribeRepositories",
+            body: json!({}),
+            member: "createdAt",
+            least: 4,
+        },
+        InstantRow {
+            case: "every element of a page of images",
+            operation: "DescribeImages",
+            body: json!({"repositoryName": images}),
+            member: "imagePushedAt",
+            least: 4,
+        },
+        InstantRow {
+            case: "every tag entry of a page of image tags",
+            operation: "DescribeImageTags",
+            body: json!({"repositoryName": images}),
+            member: "createdAt",
+            least: 4,
+        },
+        InstantRow {
+            case: "the image a tag entry describes, nested in the tag detail",
+            operation: "DescribeImageTags",
+            body: json!({"repositoryName": images}),
+            member: "imagePushedAt",
+            least: 4,
+        },
+        InstantRow {
+            case: "a freshly minted authorization token",
+            operation: "GetAuthorizationToken",
+            body: json!({}),
+            member: "expiresAt",
+            least: 1,
+        },
+        InstantRow {
+            case: "the repository a delete reports back",
+            operation: "DeleteRepository",
+            body: json!({"repositoryName": "instants/doomed"}),
+            member: "createdAt",
+            least: 1,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let (status, body) = call_text(&router, row.operation, row.body.clone(), API_REGION).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {} to answer 200, got {status} with {body:?}",
+            row.operation
+        );
+        let rendered = rendered_instants(&body, row.member);
+        assert!(
+            rendered.len() >= row.least,
+            "case {case:?}: expected at least {} {} values in the response, got \
+             {rendered:?} in {body:?}",
+            row.least,
+            row.member
+        );
+        // The member the row is about, and every other member of the response that
+        // states an instant: one rule covers all of them.
+        for member in TIMESTAMP_MEMBERS {
+            for value in rendered_instants(&body, member) {
+                assert_millisecond_rendering(&value, member, case);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reported_instant_is_this_registry_s_own_clock_reading() {
+    let router = service();
+    let before = unix_now();
+    let created = ok(
+        &router,
+        "CreateRepository",
+        json!({"repositoryName": "instants/clock"}),
+        "the clock reading a create states",
+    )
+    .await;
+    let after = unix_now();
+
+    let reported = created["repository"]["createdAt"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("expected a createdAt number, got {created}"));
+    assert!(
+        reported >= before - CLOCK_WINDOW.as_secs_f64()
+            && reported <= after + CLOCK_WINDOW.as_secs_f64(),
+        "case {:?}: expected createdAt to be this call's instant, between {before} and \
+         {after}, got {reported}",
+        "the clock reading a create states"
+    );
+}
+
+#[tokio::test]
+async fn one_repository_states_one_created_instant_on_every_path() {
+    let router = service();
+    let name = "instants/stable";
+    let (_, created_body) = call_text(
+        &router,
+        "CreateRepository",
+        json!({"repositoryName": name}),
+        API_REGION,
+    )
+    .await;
+    let created = rendered_instants(&created_body, "createdAt");
+    let case = "the instant a create states, read back";
+    assert_eq!(
+        created.len(),
+        1,
+        "case {case:?}: expected one createdAt in the create's answer, got \
+         {created:?} in {created_body:?}"
+    );
+
+    // Every later read of the same repository states the same instant, in the same text:
+    // the stamp is a label the record carries, not a value recomputed per answer.
+    for (reader, body) in [
+        ("DescribeRepositories", json!({})),
+        (
+            "DescribeRepositories",
+            json!({"repositoryNames": [name]}),
+        ),
+        ("DeleteRepository", json!({"repositoryName": name})),
+    ] {
+        let (status, answered) = call_text(&router, reader, body.clone(), API_REGION).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {reader} to answer 200, got {status} with {answered:?}"
+        );
+        let read_back = rendered_instants(&answered, "createdAt");
+        assert!(
+            read_back.contains(&created[0]),
+            "case {case:?}: expected {reader} to state the created instant {:?}, got \
+             {read_back:?} in {answered:?}",
+            created[0]
+        );
+    }
+}
+
+/// One stored instant and the instant this service REPORTS for it.
+struct TruncationCase {
+    case: &'static str,
+    since_epoch: Duration,
+    expected_millis: i64,
+}
+
+#[test]
+fn a_reported_instant_drops_the_sub_millisecond_part_of_the_clock() {
+    // A host clock reads nanoseconds; this API states milliseconds. The rows differ
+    // along the sub-millisecond part of the reading and the magnitude of the instant,
+    // including the epoch itself and an instant past the range a 32-bit second count
+    // covers.
+    let base = Duration::from_secs(1_700_000_000);
+    let cases = [
+        TruncationCase {
+            case: "the epoch itself",
+            since_epoch: Duration::ZERO,
+            expected_millis: 0,
+        },
+        TruncationCase {
+            case: "a whole second",
+            since_epoch: base,
+            expected_millis: 1_700_000_000_000,
+        },
+        TruncationCase {
+            case: "one nanosecond past a whole second",
+            since_epoch: base + Duration::from_nanos(1),
+            expected_millis: 1_700_000_000_000,
+        },
+        TruncationCase {
+            case: "one nanosecond short of the first whole millisecond",
+            since_epoch: base + Duration::from_nanos(999_999),
+            expected_millis: 1_700_000_000_000,
+        },
+        TruncationCase {
+            case: "a whole millisecond",
+            since_epoch: base + Duration::from_millis(652),
+            expected_millis: 1_700_000_000_652,
+        },
+        TruncationCase {
+            case: "a millisecond and a half",
+            since_epoch: base + Duration::from_micros(652_500),
+            expected_millis: 1_700_000_000_652,
+        },
+        TruncationCase {
+            case: "the microsecond-precision reading of the reported divergence",
+            since_epoch: base + Duration::from_nanos(652_068_900),
+            expected_millis: 1_700_000_000_652,
+        },
+        TruncationCase {
+            case: "one nanosecond short of the next second",
+            since_epoch: base + Duration::new(0, 999_999_999),
+            expected_millis: 1_700_000_000_999,
+        },
+        TruncationCase {
+            case: "an instant past the range a 32-bit second count covers",
+            since_epoch: Duration::from_secs(4_294_967_296) + Duration::from_nanos(123_456_789),
+            expected_millis: 4_294_967_296_123,
+        },
+    ];
+
+    for TruncationCase {
+        case,
+        since_epoch,
+        expected_millis,
+    } in cases
+    {
+        let reported = as_timestamp(SystemTime::UNIX_EPOCH + since_epoch);
+        let reported_millis =
+            reported.secs() * 1_000 + i64::from(reported.subsec_nanos() / 1_000_000);
+        assert_eq!(
+            reported.subsec_nanos() % 1_000_000,
+            0,
+            "case {case:?}: expected a whole number of milliseconds, got \
+             {reported_millis} ms and {} ns over",
+            reported.subsec_nanos() % 1_000_000
+        );
+        assert_eq!(
+            reported_millis, expected_millis,
+            "case {case:?}: expected the instant {expected_millis} ms after the epoch, \
+             got {reported_millis}"
+        );
+        let rendered = reported
+            .fmt(Format::EpochSeconds)
+            .unwrap_or_else(|error| panic!("case {case:?}: the instant renders ({error})"));
+        assert_millisecond_rendering(&rendered, "an epoch-seconds timestamp", case);
     }
 }

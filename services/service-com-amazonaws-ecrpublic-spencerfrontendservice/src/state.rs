@@ -1775,12 +1775,28 @@ pub fn manifest_subject_digest(document: &serde_json::Value) -> Option<String> {
         .map(canonical_layer_digest)
 }
 
-/// A `SystemTime` as a modelled timestamp.
+/// A `SystemTime` as a modelled timestamp: the same instant, stated to the resolution of
+/// one whole millisecond.
+///
+/// The instants this service reports are stated to a resolution of one millisecond:
+/// `Repository$createdAt` and `ImageDetail$imagePushedAt` are "the date and time, in
+/// JavaScript date format" / "expressed in standard JavaScript date format", whose
+/// resolution is the millisecond, and `AuthorizationData$expiresAt` is "the Unix time in
+/// seconds and milliseconds when the authorization token expires". A `SystemTime` read
+/// from the host clock carries nanoseconds, so the sub-millisecond part is dropped here,
+/// in the ONE place a stored instant becomes a reported one — every timestamp member of
+/// every response this service serves goes through it, so no answer states an instant more
+/// precisely than this API does, whatever the clock it was read from offers.
+///
+/// The private-registry service states the same rule for its own instants
+/// (`service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`'s
+/// `state::reported_instant`).
 pub fn as_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
+    let millis_since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+        .unwrap_or_default()
+        .as_millis();
+    ::aws_smithy_types::DateTime::from_millis(i64::try_from(millis_since_epoch).unwrap_or(i64::MAX))
 }
 
 /// The catalog record a repository ends up with, given the `RepositoryCatalogDataInput` a
