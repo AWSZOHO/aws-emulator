@@ -47,7 +47,10 @@
 //! ([`a_token_presented_again_earns_the_same_answer_however_far_the_chain_has_moved_on`]):
 //! the successor each answer hands back is the token the next poll SHOULD present, while the
 //! token that asked keeps describing the state it described, so presenting it again inside
-//! its lifetime earns that same answer.
+//! its lifetime earns that same answer. Which state that is belongs to the token too
+//! ([`a_replayed_token_is_served_the_configuration_of_the_session_it_names`]): a token names
+//! the session it was minted for, so a replay is answered from that session's own resolution
+//! however many other sessions are alive and whatever order the replays come in.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1773,6 +1776,263 @@ async fn overlapping_polls_of_one_token_are_all_served_the_same_answer() {
         );
         rotated.push(successor);
     }
+}
+
+/// One configuration the control plane holds, as a session's triple names it: the
+/// environment and the configuration profile a deployment has put it into, under the one
+/// application each row creates.
+struct Binding {
+    environment: &'static str,
+    profile: &'static str,
+    content: &'static [u8],
+    content_type: &'static str,
+    version_label: Option<&'static str>,
+}
+
+/// Several sessions alive at once, each over the binding its own triple names, with every
+/// session's INITIAL token presented again once all of them have polled.
+///
+/// The rows differ along what the rule generalises over: how many sessions are alive, which
+/// level of the triple tells them apart (the configuration profile, the environment, or
+/// nothing at all — two sessions over one and the same triple), the form, size and content
+/// type of what each session is bound to, and the order the tokens are replayed in, repeats
+/// included.
+struct ScopedReuseCase {
+    name: &'static str,
+    /// The configurations deployed before any session is started. No two entries name the
+    /// same (environment, configuration profile) pair, so each is a binding of its own.
+    bindings: &'static [Binding],
+    /// One session per entry, naming by index the binding it is started over.
+    sessions: &'static [usize],
+    /// The order the sessions' initial tokens are presented again in, by index into
+    /// `sessions`.
+    replays: &'static [usize],
+}
+
+const SCOPED_REUSE_CASES: &[ScopedReuseCase] = &[
+    ScopedReuseCase {
+        name: "two configuration profiles of one environment, replayed in reverse order",
+        bindings: &[
+            Binding {
+                environment: "Prod",
+                profile: "Alpha",
+                content: br#"{"profile":"alpha","flag":false}"#,
+                content_type: "application/json",
+                version_label: Some("alpha-1"),
+            },
+            Binding {
+                environment: "Prod",
+                profile: "Bravo",
+                content: br#"{"profile":"bravo","flag":true}"#,
+                content_type: "application/json",
+                version_label: Some("bravo-1"),
+            },
+        ],
+        sessions: &[0, 1],
+        replays: &[1, 0],
+    },
+    ScopedReuseCase {
+        name: "three configuration profiles, replayed out of order with repeats",
+        bindings: &[
+            Binding {
+                environment: "Prod",
+                profile: "Alpha",
+                content: b"alpha",
+                content_type: "text/plain",
+                version_label: None,
+            },
+            Binding {
+                environment: "Prod",
+                profile: "Bravo",
+                content: &[0x00, 0x9f, 0x92, 0x96, 0xff],
+                content_type: "application/octet-stream",
+                version_label: Some("bravo-binary"),
+            },
+            Binding {
+                environment: "Prod",
+                profile: "Charlie",
+                content: b"tier: charlie\n",
+                content_type: "application/x-yaml",
+                version_label: Some("charlie-1"),
+            },
+        ],
+        sessions: &[0, 1, 2],
+        replays: &[2, 0, 1, 0, 2],
+    },
+    ScopedReuseCase {
+        name: "sibling environments of one configuration profile, replayed in reverse order",
+        bindings: &[
+            Binding {
+                environment: "Prod",
+                profile: "Shared",
+                content: br#"{"environment":"prod"}"#,
+                content_type: "application/json",
+                version_label: Some("prod-1"),
+            },
+            Binding {
+                environment: "Staging",
+                profile: "Shared",
+                content: br#"{"environment":"staging"}"#,
+                content_type: "application/json",
+                version_label: Some("staging-1"),
+            },
+        ],
+        sessions: &[0, 1],
+        replays: &[1, 0],
+    },
+    ScopedReuseCase {
+        name: "two sessions over one and the same triple, each replayed twice",
+        bindings: &[Binding {
+            environment: "Prod",
+            profile: "Shared",
+            content: b"1",
+            content_type: "text/plain",
+            version_label: None,
+        }],
+        sessions: &[0, 0],
+        replays: &[1, 0, 1, 0],
+    },
+];
+
+/// THE RULE over sessions alive at once: a configuration token names the session it was
+/// minted for, so presenting it again inside its own lifetime is served that session's own
+/// configuration — the one the triple it was started over resolved to — however many other
+/// sessions have polled in between and whatever order the replays come in. Each replay still
+/// rotates a successor of its own.
+#[tokio::test]
+async fn a_replayed_token_is_served_the_configuration_of_the_session_it_names() {
+    for case in SCOPED_REUSE_CASES {
+        let name = case.name;
+        let emulator = Emulator::new();
+        let hierarchies = deploy_the_bindings(&emulator, case).await;
+
+        // One session per entry, every one of them alive at once, and what each owes the
+        // poll that presents a token of it: the configuration ITS triple resolved to.
+        let mut tokens: Vec<String> = Vec::new();
+        let mut expected: Vec<Answer> = Vec::new();
+        for binding in case.sessions {
+            let hierarchy = &hierarchies[*binding];
+            tokens.push(
+                emulator
+                    .session_token(
+                        &hierarchy.application_id,
+                        &hierarchy.environment_id,
+                        &hierarchy.profile_id,
+                    )
+                    .await,
+            );
+            expected.push(expected_answer(&case.bindings[*binding]));
+        }
+
+        // Every session polls once, in the order they were started.
+        let mut successors: Vec<String> = Vec::new();
+        for (session, token) in tokens.iter().enumerate() {
+            let served = emulator.get_latest_configuration(token).await;
+            let answered = Answer::of(&served);
+            assert_eq!(
+                answered, expected[session],
+                "case {name}: the first poll of session {session} expected {:?}, got {answered:?}",
+                expected[session]
+            );
+            successors.push(served.next_token());
+        }
+
+        // And every session's initial token, presented again in the row's order, is served
+        // its own session's answer: the binding lives in the token, so no replay is answered
+        // from a sibling session's resolution and none is refused.
+        for (attempt, session) in case.replays.iter().enumerate() {
+            let again = emulator.get_latest_configuration(&tokens[*session]).await;
+            let answered = Answer::of(&again);
+            assert_eq!(
+                answered, expected[*session],
+                "case {name}: replay {attempt} of session {session}'s initial token expected \
+                 {:?}, got {answered:?}",
+                expected[*session]
+            );
+            let rotated = again.next_token();
+            assert!(
+                !successors.contains(&rotated) && !tokens.contains(&rotated),
+                "case {name}: replay {attempt} of session {session} must rotate a successor of \
+                 its own, got {rotated} back"
+            );
+            successors.push(rotated);
+        }
+    }
+}
+
+/// The whole answer a poll of a session bound to `binding` owes, as that binding describes
+/// it: the deployed bytes, their content type and version label, and the session's poll
+/// interval.
+fn expected_answer(binding: &Binding) -> Answer {
+    Answer {
+        status: 200,
+        body: binding.content.to_vec(),
+        content_type: Some(binding.content_type.to_string()),
+        version_label: binding.version_label.map(str::to_string),
+        poll_interval: Some(DEFAULT_POLL_INTERVAL_IN_SECONDS.to_string()),
+    }
+}
+
+/// Create one application holding every environment and configuration profile the case's
+/// bindings name, deploy each binding's configuration into its own pair, and answer the
+/// triple each binding is addressed by.
+async fn deploy_the_bindings(emulator: &Emulator, case: &ScopedReuseCase) -> Vec<Hierarchy> {
+    let first = &case.bindings[0];
+    let base = emulator
+        .create_hierarchy("ScopedReuseApp", first.environment, first.profile)
+        .await;
+    let mut environments: Vec<(&str, String)> =
+        vec![(first.environment, base.environment_id.clone())];
+    let mut profiles: Vec<(&str, String)> = vec![(first.profile, base.profile_id.clone())];
+
+    let mut hierarchies: Vec<Hierarchy> = Vec::new();
+    for binding in case.bindings {
+        // An environment and a configuration profile are both children of the application,
+        // so each name is created once however many bindings address it.
+        if !environments
+            .iter()
+            .any(|(named, _)| *named == binding.environment)
+        {
+            let created = emulator
+                .create_environment(&base.application_id, binding.environment)
+                .await;
+            environments.push((binding.environment, created));
+        }
+        if !profiles.iter().any(|(named, _)| *named == binding.profile) {
+            let created = emulator
+                .create_profile(&base.application_id, binding.profile)
+                .await;
+            profiles.push((binding.profile, created));
+        }
+        let hierarchy = Hierarchy {
+            environment_id: identifier_of(&environments, binding.environment),
+            environment_name: binding.environment.to_string(),
+            profile_id: identifier_of(&profiles, binding.profile),
+            profile_name: binding.profile.to_string(),
+            ..base.clone()
+        };
+        emulator
+            .deploy(
+                &hierarchy,
+                &hierarchy.profile_id,
+                binding.content,
+                binding.content_type,
+                binding.version_label,
+            )
+            .await;
+        hierarchies.push(hierarchy);
+    }
+    hierarchies
+}
+
+/// The id the control plane minted for the record called `name`, which the caller has just
+/// made sure is there.
+fn identifier_of(created: &[(&str, String)], name: &str) -> String {
+    created
+        .iter()
+        .find(|(named, _)| *named == name)
+        .map(|(_, id)| id.clone())
+        .unwrap_or_else(|| panic!("the record called {name} was created before it was addressed"))
 }
 
 /// Start a session over `hierarchy` and walk its poll chain `depth` served polls forward,
