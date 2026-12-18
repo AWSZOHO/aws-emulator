@@ -415,7 +415,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         Ok(StartGameSessionPlacementOutput {
-            game_session_placement: Some(stored.to_modelled(None)),
+            game_session_placement: Some(stored.to_modelled(None, None)),
         })
     }
 }

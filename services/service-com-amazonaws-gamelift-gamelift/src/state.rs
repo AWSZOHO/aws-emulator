@@ -1615,8 +1615,11 @@ impl GameSessionRecord {
             || self.status == GAME_SESSION_STATUS_TERMINATING
     }
 
-    /// This game session as the modelled `GameSession`.
-    pub fn to_modelled(&self) -> GameSession {
+    /// This game session as the modelled `GameSession`, reporting player gateway as
+    /// available where the fleet location hosting it has it available — the reading
+    /// [`ComAmazonawsGameliftGameliftState::session_player_gateway_status`] owns, which
+    /// [`ComAmazonawsGameliftGameliftState::game_session_view`] passes in.
+    pub fn to_modelled(&self, player_gateway_status: &str) -> GameSession {
         GameSession {
             game_session_id: Some(self.game_session_id.clone()),
             name: self.name.clone(),
@@ -1640,7 +1643,9 @@ impl GameSessionRecord {
             location: Some(self.location.clone()),
             // The compute a session runs on is reported by the compute slice.
             compute_name: None,
-            player_gateway_status: None,
+            // "The current status of player gateway for the game session": whether player
+            // gateway is available in the fleet location this session is hosted in.
+            player_gateway_status: Some(player_gateway_status.to_string()),
         }
     }
 }
@@ -2893,8 +2898,14 @@ pub struct GameSessionPlacementRecord {
 impl GameSessionPlacementRecord {
     /// This placement as the modelled `GameSessionPlacement`, with the connection
     /// information read from the game session it placed — so the placement and that
-    /// session can only agree.
-    pub fn to_modelled(&self, session: Option<&GameSessionRecord>) -> GameSessionPlacement {
+    /// session can only agree. `player_gateway_status` is that session's player-gateway
+    /// availability ([`ComAmazonawsGameliftGameliftState::session_player_gateway_status`]),
+    /// which a caller with no session to read has none of.
+    pub fn to_modelled(
+        &self,
+        session: Option<&GameSessionRecord>,
+        player_gateway_status: Option<&str>,
+    ) -> GameSessionPlacement {
         let fulfilled = self.status == PLACEMENT_STATUS_FULFILLED;
         let session = session.filter(|_| fulfilled);
         GameSessionPlacement {
@@ -2920,9 +2931,12 @@ impl GameSessionPlacementRecord {
             // by a match.
             matchmaker_data: None,
             priority_configuration_override: self.priority_configuration_override.clone(),
-            // `PlayerGatewayStatus` is reported by the player-gateway slice, which no
-            // fleet in this emulator enables.
-            player_gateway_status: None,
+            // `PlayerGatewayStatus` is "the current status of player gateway for the game
+            // session placement", which is the availability in the fleet location hosting
+            // the session the placement started — so it is reported alongside that
+            // session's connection information and not before there is one.
+            player_gateway_status: session
+                .and_then(|_| player_gateway_status.map(ToString::to_string)),
         }
     }
 }
@@ -3791,6 +3805,41 @@ impl ComAmazonawsGameliftGameliftState {
     /// not reached a terminal status — so how many of the ports the fleet opens are held.
     pub fn live_game_sessions_on(&self, fleet_id: &str) -> usize {
         self.live_game_sessions(fleet_id, None)
+    }
+
+    /// Whether player gateway is available to a game session hosted on `fleet_id` in
+    /// `location`.
+    ///
+    /// The availability is a property of the fleet LOCATION the session is hosted in —
+    /// "even if a fleet has PlayerGatewayMode configured as ENABLED, player gateway might
+    /// not be available in a specific location" — so every report of it reads the status
+    /// that location's own state carries ([`FleetLocation::player_gateway_status`]), and
+    /// the three modelled readings of one session (the session, the placement that started
+    /// it, the matchmaking ticket whose match runs in it) can only agree. A session hosted
+    /// by no fleet this service holds has player gateway available nowhere: "`DISABLED` --
+    /// Player gateway is not available for this game session".
+    pub fn session_player_gateway_status(&self, fleet_id: &str, location: &str) -> String {
+        self.fleets
+            .get(fleet_id)
+            .and_then(|fleet| {
+                fleet
+                    .locations
+                    .iter()
+                    .find(|held| held.location == location)
+            })
+            .map_or_else(
+                || PLAYER_GATEWAY_STATUS_DISABLED.to_string(),
+                |held| held.player_gateway_status.clone(),
+            )
+    }
+
+    /// `session` as the modelled `GameSession`, carrying the player-gateway availability of
+    /// the fleet location it is hosted in ([`Self::session_player_gateway_status`]).
+    pub fn game_session_view(&self, session: &GameSessionRecord) -> GameSession {
+        session.to_modelled(&self.session_player_gateway_status(
+            &session.fleet_id,
+            &session.location,
+        ))
     }
 
     /// The live game sessions of a fleet, optionally narrowed to one of its locations.

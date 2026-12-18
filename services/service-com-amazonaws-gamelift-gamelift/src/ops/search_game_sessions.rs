@@ -351,7 +351,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let selected: Vec<GameSession> = selected
             .into_iter()
-            .map(crate::state::GameSessionRecord::to_modelled)
+            .map(|session| state.game_session_view(session))
             .collect();
 
         // "The maximum number of results returned is 20, even if this value is not set or is

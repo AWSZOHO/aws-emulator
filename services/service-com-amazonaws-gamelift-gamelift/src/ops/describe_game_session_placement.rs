@@ -184,8 +184,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .game_session_id
             .as_ref()
             .and_then(|game_session_id| state.game_sessions.get(game_session_id));
+        let player_gateway_status = session.map(|session| {
+            state.session_player_gateway_status(&session.fleet_id, &session.location)
+        });
         Ok(DescribeGameSessionPlacementOutput {
-            game_session_placement: Some(placement.to_modelled(session)),
+            game_session_placement: Some(
+                placement.to_modelled(session, player_gateway_status.as_deref()),
+            ),
         })
     }
 }

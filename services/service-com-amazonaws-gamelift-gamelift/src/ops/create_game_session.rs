@@ -437,7 +437,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     );
                 }
                 return Ok(CreateGameSessionOutput {
-                    game_session: Some(existing.to_modelled()),
+                    game_session: Some(state.game_session_view(existing)),
                 });
             }
         }
@@ -545,7 +545,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         Ok(CreateGameSessionOutput {
-            game_session: Some(stored.to_modelled()),
+            game_session: Some(state.game_session_view(stored)),
         })
     }
 }

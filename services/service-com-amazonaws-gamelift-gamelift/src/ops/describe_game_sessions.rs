@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .game_sessions_in_order()
                     .into_iter()
                     .filter(|session| session.fleet_id == fleet_id)
-                    .map(crate::state::GameSessionRecord::to_modelled)
+                    .map(|session| state.game_session_view(session))
                     .collect(),
                 None => Vec::new(),
             }
@@ -299,7 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &game_session_id,
                 )));
             };
-            vec![session.to_modelled()]
+            vec![state.game_session_view(session)]
         };
 
         // "provide a fleet or alias ID and a location name" narrows the set to one of the

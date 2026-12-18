@@ -259,18 +259,10 @@ impl ComAmazonawsGameliftGameliftState {
         // might not be available in a specific location": the status is the one the fleet
         // location hosting the session carries, and a session this service is hosting none
         // of has player gateway available nowhere.
-        let player_gateway_status = session
-            .and_then(|session| {
-                let fleet = self.fleets.get(&session.fleet_id)?;
-                fleet
-                    .locations
-                    .iter()
-                    .find(|location| location.location == session.location)
-            })
-            .map_or_else(
-                || PLAYER_GATEWAY_STATUS_DISABLED.to_string(),
-                |location| location.player_gateway_status.clone(),
-            );
+        let player_gateway_status = session.map_or_else(
+            || PLAYER_GATEWAY_STATUS_DISABLED.to_string(),
+            |session| self.session_player_gateway_status(&session.fleet_id, &session.location),
+        );
         Some(ticket.to_modelled(session, &player_gateway_status))
     }
 

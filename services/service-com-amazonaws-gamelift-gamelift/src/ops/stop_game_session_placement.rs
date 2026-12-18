@@ -234,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // only agree. A canceled placement started no game session, so it carries none of
         // the connection information a fulfilled one reads off its session.
         Ok(StopGameSessionPlacementOutput {
-            game_session_placement: Some(placement.to_modelled(None)),
+            game_session_placement: Some(placement.to_modelled(None, None)),
         })
     }
 }

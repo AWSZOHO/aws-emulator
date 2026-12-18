@@ -261,11 +261,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         session.active_at = None;
         session.terminate_at = Some(now + WORKFLOW_DELAY);
+        let fleet_id = session.fleet_id.clone();
+        let location = session.location.clone();
 
         // Report the STORED record, so this response and every later read of the same
         // session can only agree.
+        let player_gateway_status = state.session_player_gateway_status(&fleet_id, &location);
+        let Some(stored) = state.game_sessions.get(&input.game_session_id) else {
+            return Err(TerminateGameSessionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some(
+                        "the terminating game session could not be read back".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
         Ok(TerminateGameSessionOutput {
-            game_session: Some(session.to_modelled()),
+            game_session: Some(stored.to_modelled(&player_gateway_status)),
         })
     }
 }
