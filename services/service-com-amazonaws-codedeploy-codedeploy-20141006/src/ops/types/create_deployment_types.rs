@@ -27,6 +27,7 @@ pub struct CreateDeploymentInput {
     pub deployment_mode: Option<String>,
     pub override_alarm_configuration: Option<AlarmConfiguration>,
     pub ec2_deployment_options: Option<EC2DeploymentOptions>,
+    pub priority: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#CreateDeploymentOutput")]

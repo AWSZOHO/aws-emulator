@@ -35,6 +35,7 @@ fn group(platform: &str) -> DeploymentGroup {
         on_premises_tag_set: None,
         ecs_services: Vec::new(),
         ec2_deployment_options: None,
+        deployment_queue: None,
         termination_hook_enabled: false,
         tags: Vec::new(),
         create_time_ms: 0,

@@ -847,6 +847,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 on_premises_tag_set: input.on_premises_tag_set,
                 ecs_services: input.ecs_services.unwrap_or_default(),
                 ec2_deployment_options: input.ec2_deployment_options,
+                deployment_queue: input.deployment_queue,
                 termination_hook_enabled: input.termination_hook_enabled.unwrap_or(false),
                 tags: input.tags.unwrap_or_default(),
                 create_time_ms: crate::state::now_ms(),

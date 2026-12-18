@@ -33,6 +33,7 @@ pub struct CreateDeploymentGroupInput {
     pub on_premises_tag_set: Option<OnPremisesTagSet>,
     pub tags: Option<Vec<Tag>>,
     pub ec2_deployment_options: Option<EC2DeploymentOptions>,
+    pub deployment_queue: Option<DeploymentQueue>,
     pub termination_hook_enabled: Option<bool>,
 }
 

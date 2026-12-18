@@ -29,18 +29,20 @@ serializer. The same mechanism is used by
   sentinel `NONE` for a group that has none. Both are reported whatever the group
   was created with, so a client can read the number and dereference the structure
   instead of telling an absent member from an unconfigured one.
-- **What the snapshot declares**: `DeploymentGroupInfo` with the twenty-four
-  members from `applicationName` to `terminationHookEnabled`, and no member for
-  either; nor does it declare a `ManagedHookConfig` shape at all.
+- **What the snapshot declares**: `DeploymentGroupInfo` with the members from
+  `applicationName` to `terminationHookEnabled`, and no member for either; nor
+  does it declare a `ManagedHookConfig` shape at all.
 - **Where it is declared**: `src/ops/types/deployment_group_info_types.rs`,
   generated from `local-additions.json`, which restates `DeploymentGroupInfo`
-  with those two members beside the twenty-four the snapshot declares, each
-  against the snapshot's own target, so every length, pattern and default trait is
-  captured exactly as the snapshot spells it. `src/ops/types/shared_types.rs` —
-  which is rendered from the snapshot — therefore declares every other
-  multi-operation shape but not this one, and `types/mod.rs` re-exports the local
-  declaration like any other, so `DeploymentGroupInfo` resolves unchanged wherever
-  it is named.
+  with those two members beside the ones the snapshot declares, each against the
+  snapshot's own target, so every length, pattern and default trait is captured
+  exactly as the snapshot spells it. That module's `mod` line lives in
+  `src/ops/types_local/mod.rs`, reached as `crate::service::types_local`, rather
+  than in the `@generated` `types/mod.rs`, which a model update rewrites listing
+  only the modules the generator rendered. `src/ops/types/shared_types.rs` — which
+  is rendered from the snapshot — re-exports the two types in place of a
+  declaration of its own, so `DeploymentGroupInfo` resolves unchanged wherever it
+  is named.
 - **What the members carry**: `crate::state::bake_and_managed_hook`, read where a
   stored group is projected (`crate::state::deployment_group_info`) — the one
   projection both operations answer from, so a group never describes itself
@@ -63,5 +65,18 @@ wire, over a set of deployment groups, and holds the overlay to the snapshot:
 every restated member, shape, value set and constraint is compared with the
 snapshot's own. If the snapshot is ever refreshed WITH these members on
 `DeploymentGroupInfo`, the local declaration should give way to the modelled shape:
-delete `deployment_group_info_types.rs` and its overlay entries and let
-`shared_types.rs` declare the shape again — the test fails until that is done.
+delete `deployment_group_info_types.rs` with its `mod` line in
+`src/ops/types_local/mod.rs` and its overlay entries, and let `shared_types.rs`
+declare the shape again — the test fails until that is done.
+
+## After a model refresh
+
+The module's `mod` line is out of the generator's reach, so the crate keeps
+building through it. What a refresh DOES rewrite is `src/ops/types/shared_types.rs`,
+into which the generator renders a `DeploymentGroupInfo` of its own — which the
+compiler rejects, because that module loads the snapshot alone and the snapshot
+declares neither added member. Drop the rendered declarations of
+`DeploymentGroupInfo` and `ManagedHookConfig`, leave the re-export of the local
+ones in their place, and restate in `local-additions.json` whatever members the
+refreshed snapshot added to the shape — which is what the overlay test above asks
+for, and what the refresh that added `deploymentQueue` needed.

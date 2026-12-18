@@ -158,11 +158,15 @@ pub struct ApplicationInfo {
     pub compute_platform: Option<String>,
 }
 
-// `DeploymentGroupInfo` and the `ManagedHookConfig` it carries are declared in
-// `deployment_group_info_types.rs` from the overlay model
-// `smithy-model/local-additions.json`: AWS reports two members on that shape
-// that the published snapshot this module is rendered from does not declare, and
-// the snapshot is kept exactly as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
+// `DeploymentGroupInfo` and the `ManagedHookConfig` it carries are NOT rendered
+// here: a group read answers with two members the snapshot does not declare, so
+// both types are generated from this crate's overlay model in
+// `crate::service::types_local::deployment_group_info_types` (see
+// `smithy-model/LOCAL-ADDITIONS.md`). Re-exported so `use super::types::*`
+// resolves them exactly as it resolves a rendered shape.
+pub use crate::service::types_local::deployment_group_info_types::{
+    DeploymentGroupInfo, ManagedHookConfig,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#EC2TagFilter")]
 #[derive(Debug, Clone, Default)]
@@ -320,6 +324,12 @@ pub struct EC2DeploymentOptions {
     pub auto_scaling_group_processes_to_suspend: Option<Vec<String>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#DeploymentQueue")]
+#[derive(Debug, Clone, Default)]
+pub struct DeploymentQueue {
+    pub status: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#DeploymentConfigDoesNotExistException")]
 #[derive(Debug, Clone, Default)]
 pub struct DeploymentConfigDoesNotExistException {
@@ -433,6 +443,8 @@ pub struct DeploymentInfo {
     pub related_deployments: Option<RelatedDeployments>,
     pub override_alarm_configuration: Option<AlarmConfiguration>,
     pub ec2_deployment_options: Option<EC2DeploymentOptions>,
+    pub wait_info: Option<DeploymentWaitInfo>,
+    pub priority: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#ErrorInformation")]
@@ -474,6 +486,13 @@ pub struct TargetInstances {
 pub struct RelatedDeployments {
     pub auto_update_outdated_instances_root_deployment_id: Option<String>,
     pub auto_update_outdated_instances_deployment_ids: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#DeploymentWaitInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct DeploymentWaitInfo {
+    pub reason: String,
+    pub waiting_behind_deployment_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#DeploymentTarget")]
@@ -933,6 +952,14 @@ pub const DEPLOYMENT_MODE_VALUES: &[&str] = &["RESTART", "STANDARD"];
 pub const DEPLOYMENT_OPTION_VALUES: &[&str] = &["WITHOUT_TRAFFIC_CONTROL", "WITH_TRAFFIC_CONTROL"];
 
 
+/// The values `DeploymentPriority` accepts on the wire.
+pub const DEPLOYMENT_PRIORITY_VALUES: &[&str] = &["EXPEDITED", "NORMAL"];
+
+
+/// The values `DeploymentQueueStatus` accepts on the wire.
+pub const DEPLOYMENT_QUEUE_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
 /// The values `DeploymentReadyAction` accepts on the wire.
 pub const DEPLOYMENT_READY_ACTION_VALUES: &[&str] = &["CONTINUE_DEPLOYMENT", "STOP_DEPLOYMENT"];
 
@@ -949,6 +976,10 @@ pub const DEPLOYMENT_TARGET_TYPE_VALUES: &[&str] = &["CloudFormationTarget", "EC
 pub const DEPLOYMENT_TYPE_VALUES: &[&str] = &["BLUE_GREEN", "IN_PLACE"];
 
 
+/// The values `DeploymentWaitReason` accepts on the wire.
+pub const DEPLOYMENT_WAIT_REASON_VALUES: &[&str] = &["TARGET_BUSY"];
+
+
 /// The values `DeploymentWaitType` accepts on the wire.
 pub const DEPLOYMENT_WAIT_TYPE_VALUES: &[&str] = &["READY_WAIT", "TERMINATION_WAIT"];
 
@@ -958,7 +989,7 @@ pub const E_C2_TAG_FILTER_TYPE_VALUES: &[&str] = &["KEY_AND_VALUE", "KEY_ONLY", 
 
 
 /// The values `ErrorCode` accepts on the wire.
-pub const ERROR_CODE_VALUES: &[&str] = &["AGENT_ISSUE", "ALARM_ACTIVE", "APPLICATION_MISSING", "AUTOSCALING_VALIDATION_ERROR", "AUTO_SCALING_CONFIGURATION", "AUTO_SCALING_IAM_ROLE_PERMISSIONS", "CLOUDFORMATION_STACK_FAILURE", "CODEDEPLOY_RESOURCE_CANNOT_BE_FOUND", "CUSTOMER_APPLICATION_UNHEALTHY", "DEPLOYMENT_GROUP_MISSING", "ECS_UPDATE_ERROR", "ELASTIC_LOAD_BALANCING_INVALID", "ELB_INVALID_INSTANCE", "HEALTH_CONSTRAINTS", "HEALTH_CONSTRAINTS_INVALID", "HOOK_EXECUTION_FAILURE", "IAM_ROLE_MISSING", "IAM_ROLE_PERMISSIONS", "INTERNAL_ERROR", "INVALID_ECS_SERVICE", "INVALID_LAMBDA_CONFIGURATION", "INVALID_LAMBDA_FUNCTION", "INVALID_REVISION", "MANUAL_STOP", "MISSING_BLUE_GREEN_DEPLOYMENT_CONFIGURATION", "MISSING_ELB_INFORMATION", "MISSING_GITHUB_TOKEN", "NO_EC2_SUBSCRIPTION", "NO_INSTANCES", "OVER_MAX_INSTANCES", "RESOURCE_LIMIT_EXCEEDED", "REVISION_MISSING", "THROTTLED", "TIMEOUT"];
+pub const ERROR_CODE_VALUES: &[&str] = &["AGENT_ISSUE", "ALARM_ACTIVE", "APPLICATION_MISSING", "AUTOSCALING_VALIDATION_ERROR", "AUTO_SCALING_CONFIGURATION", "AUTO_SCALING_IAM_ROLE_PERMISSIONS", "CLOUDFORMATION_STACK_FAILURE", "CODEDEPLOY_RESOURCE_CANNOT_BE_FOUND", "CUSTOMER_APPLICATION_UNHEALTHY", "DEPLOYMENT_GROUP_MISSING", "DEPLOYMENT_PREEMPTED", "ECS_UPDATE_ERROR", "ELASTIC_LOAD_BALANCING_INVALID", "ELB_INVALID_INSTANCE", "HEALTH_CONSTRAINTS", "HEALTH_CONSTRAINTS_INVALID", "HOOK_EXECUTION_FAILURE", "IAM_ROLE_MISSING", "IAM_ROLE_PERMISSIONS", "INTERNAL_ERROR", "INVALID_ECS_SERVICE", "INVALID_LAMBDA_CONFIGURATION", "INVALID_LAMBDA_FUNCTION", "INVALID_REVISION", "MANUAL_STOP", "MISSING_BLUE_GREEN_DEPLOYMENT_CONFIGURATION", "MISSING_ELB_INFORMATION", "MISSING_GITHUB_TOKEN", "NO_EC2_SUBSCRIPTION", "NO_INSTANCES", "OVER_MAX_INSTANCES", "RESOURCE_LIMIT_EXCEEDED", "REVISION_MISSING", "THROTTLED", "TIMEOUT"];
 
 
 /// The values `FileExistsBehavior` accepts on the wire.

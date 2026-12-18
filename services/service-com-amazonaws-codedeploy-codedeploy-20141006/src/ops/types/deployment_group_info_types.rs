@@ -18,6 +18,13 @@
 //!   carrying `executionRoleArn`. The snapshot declares neither the member nor a
 //!   `ManagedHookConfig` shape.
 //!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a
+//! model update rewrites it listing exactly the modules the generator rendered
+//! and would drop a `mod` line for this one; `shared_types.rs` re-exports the
+//! two types, so every module rendered against the snapshot resolves them
+//! through `types/mod.rs` as before.
+//!
 //! So the type is generated, like every other modelled shape of this crate, from
 //! a model file — the small overlay `smithy-model/local-additions.json`, which
 //! restates the members the snapshot declares against the snapshot's own targets,
@@ -34,7 +41,16 @@
 //! own member list.
 #![allow(unused_imports)]
 
-use super::*;
+// The nested shapes this declaration's members carry, each rendered from the
+// snapshot in `types/shared_types.rs`. Named from the module that DECLARES them
+// rather than through `types/mod.rs`'s glob, because this file is declared from
+// `types_local` and `super` is therefore not `types`.
+use crate::ops::types::shared_types::{
+    AlarmConfiguration, AutoRollbackConfiguration, AutoScalingGroup,
+    BlueGreenDeploymentConfiguration, DeploymentQueue, DeploymentStyle, EC2DeploymentOptions,
+    EC2TagFilter, EC2TagSet, ECSService, LastDeploymentInfo, LoadBalancerInfo, OnPremisesTagSet,
+    RevisionLocation, TagFilter, TriggerConfig,
+};
 
 smithy_macros::smithy_model!("smithy-model/local-additions.json");
 
@@ -76,6 +92,7 @@ pub struct DeploymentGroupInfo {
     pub compute_platform: Option<String>,
     pub ecs_services: Option<Vec<ECSService>>,
     pub ec2_deployment_options: Option<EC2DeploymentOptions>,
+    pub deployment_queue: Option<DeploymentQueue>,
     pub termination_hook_enabled: bool,
     /// The minutes the group's deployments bake for. Carries the snapshot's own
     /// `Duration` default, so every answer reports a number.

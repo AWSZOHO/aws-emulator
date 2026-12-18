@@ -636,6 +636,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 target_instances: input.target_instances,
                 override_alarm_configuration: input.override_alarm_configuration,
                 ec2_deployment_options: input.ec2_deployment_options,
+                // The priority this request asked the deployment to run at, or
+                // the one the service records for a request that named none
+                // (`crate::state::DEPLOYMENT_PRIORITY_NORMAL`), so every
+                // deployment a caller creates reports the priority it was
+                // created with.
+                priority: Some(
+                    input
+                        .priority
+                        .unwrap_or_else(|| crate::state::DEPLOYMENT_PRIORITY_NORMAL.to_string()),
+                ),
                 deployment_style: group_style,
                 compute_platform,
                 external_id: None,

@@ -883,6 +883,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(options) = input.ec2_deployment_options {
                 group.ec2_deployment_options = Some(options);
             }
+            if let Some(queue) = input.deployment_queue {
+                group.deployment_queue = Some(queue);
+            }
             if let Some(enabled) = input.termination_hook_enabled {
                 group.termination_hook_enabled = enabled;
             }

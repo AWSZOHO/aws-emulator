@@ -339,6 +339,7 @@ const MODELLED_GROUP_MEMBERS: &[&str] = &[
     "computePlatform",
     "ecsServices",
     "ec2DeploymentOptions",
+    "deploymentQueue",
     "terminationHookEnabled",
 ];
 

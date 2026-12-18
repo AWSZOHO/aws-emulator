@@ -65,6 +65,11 @@ pub mod application_precedence;
 /// records say it may do, and the sentence a refusal is worded with.
 pub mod caller_authorization;
 
+/// The `mod` lines of this crate's HAND-WRITTEN type modules, which a model
+/// update must not be able to drop. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The answer for a member the request did not give: the modelled error's code,
 /// and the fixed sentence that error carries.
 type AbsentAnswer = Option<(&'static str, &'static str)>;

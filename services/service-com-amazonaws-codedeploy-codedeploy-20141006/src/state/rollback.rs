@@ -328,6 +328,11 @@ pub fn record_rollback(
             target_instances: None,
             override_alarm_configuration: None,
             ec2_deployment_options: None,
+            // No `CreateDeployment` request made this deployment, and the model
+            // states the priority "isn't set for rollbacks"
+            // (`smithy_query(query="doc",shape="DeploymentInfo",member="priority")`),
+            // so the rollback records none.
+            priority: None,
             deployment_style,
             compute_platform,
             external_id: None,

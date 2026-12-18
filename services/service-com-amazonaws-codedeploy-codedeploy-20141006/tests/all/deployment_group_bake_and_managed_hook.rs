@@ -88,6 +88,7 @@ const TYPE_ONLY_SHAPES: &[&str] = &[
     "com.amazonaws.codedeploy#EC2TagSet",
     "com.amazonaws.codedeploy#OnPremisesTagSet",
     "com.amazonaws.codedeploy#EC2DeploymentOptions",
+    "com.amazonaws.codedeploy#DeploymentQueue",
 ];
 
 /// A model document's `shapes` object.

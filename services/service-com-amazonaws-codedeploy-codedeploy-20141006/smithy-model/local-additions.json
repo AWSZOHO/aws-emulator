@@ -27,6 +27,7 @@
         "computePlatform": { "target": "com.amazonaws.codedeploy#ComputePlatform" },
         "ecsServices": { "target": "com.amazonaws.codedeploy#ECSServiceList" },
         "ec2DeploymentOptions": { "target": "com.amazonaws.codedeploy#EC2DeploymentOptions" },
+        "deploymentQueue": { "target": "com.amazonaws.codedeploy#DeploymentQueue" },
         "terminationHookEnabled": {
           "target": "com.amazonaws.codedeploy#Boolean",
           "traits": { "smithy.api#default": false }
@@ -175,6 +176,10 @@
       "members": {}
     },
     "com.amazonaws.codedeploy#EC2DeploymentOptions": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#DeploymentQueue": {
       "type": "structure",
       "members": {}
     }
