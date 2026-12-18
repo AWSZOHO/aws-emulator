@@ -373,24 +373,27 @@ async fn the_low_sample_policy_is_read_off_each_alarm_rather_than_off_the_series
             .cloned()
             .unwrap_or_default();
         assert_eq!(
-            evaluated.len(),
-            1,
-            "case {case:?}: one breaching datapoint is what this verdict needed, got {document}"
-        );
-        let entry = &evaluated[0];
-        assert_eq!(
-            entry.get("sampleCount").and_then(Value::as_f64),
-            Some(row.series.samples),
-            "case {case:?}: expected the observations this series holds per period ({}), got \
+            i64::try_from(evaluated.len()).ok(),
+            Some(row.evaluation_periods),
+            "case {case:?}: the document names one entry per period this alarm graded ({}), got \
              {document}",
-            row.series.samples
+            row.evaluation_periods
         );
-        assert_eq!(
-            entry.get("value").and_then(Value::as_f64),
-            Some(BREACHING_VALUE),
-            "case {case:?}: expected the percentile the window folded to ({BREACHING_VALUE}), \
-             got {document}"
-        );
+        for entry in &evaluated {
+            assert_eq!(
+                entry.get("sampleCount").and_then(Value::as_f64),
+                Some(row.series.samples),
+                "case {case:?}: expected the observations this series holds per period ({}), got \
+                 {document}",
+                row.series.samples
+            );
+            assert_eq!(
+                entry.get("value").and_then(Value::as_f64),
+                Some(BREACHING_VALUE),
+                "case {case:?}: expected the percentile the window folded to \
+                 ({BREACHING_VALUE}), got {document}"
+            );
+        }
     }
 }
 

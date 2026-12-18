@@ -86,9 +86,9 @@ struct Verdict {
     /// The values the evaluation had, OLDEST first — `recentDatapoints`, "the values the
     /// evaluation really had".
     recent: &'static [f64],
-    /// The values the verdict RESTS ON, newest first — `evaluatedDatapoints`, the datapoints
-    /// that satisfied the direction the state was decided in, as many as that direction
-    /// needed.
+    /// The values the SENTENCE cites, the ones the verdict rests on: the datapoints that
+    /// satisfied the direction the state was decided in, as many as that direction needed. The
+    /// decision document names the whole window it graded instead ([`Verdict::recent`]).
     rests_on: &'static [f64],
 }
 
@@ -503,7 +503,7 @@ fn numbers(document: &Value, member: &str) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// The values the datapoints a verdict rests on carry, as its document records them.
+/// The values the periods a decision document names carry, as it records them.
 fn evaluated_values(document: &Value) -> Vec<f64> {
     document
         .get("evaluatedDatapoints")
@@ -585,11 +585,13 @@ fn assert_verdict(case: &str, stage: &str, alarm: &Value, verdict: &Verdict) {
         "case {case:?}: expected {stage} to report recentDatapoints {:?}, got {document}",
         verdict.recent
     );
+    // The decision document names every period the evaluation graded, in the order the window of
+    // values beside it is written in, so the values its entries carry are that window's own.
     assert_eq!(
         evaluated_values(&document),
-        verdict.rests_on.to_vec(),
-        "case {case:?}: expected {stage} to rest on the graded values {:?}, got {document}",
-        verdict.rests_on
+        verdict.recent.to_vec(),
+        "case {case:?}: expected {stage} to name the graded periods {:?}, got {document}",
+        verdict.recent
     );
 }
 

@@ -2406,7 +2406,6 @@ impl State {
                 predicate.fixed_threshold(),
                 now_secs,
                 &evaluated,
-                verdict,
             ),
         })
     }
@@ -3136,16 +3135,14 @@ fn document_seconds(secs: f64) -> Value {
 }
 
 /// The `StateReasonData` an evaluated state reports: the query the evaluation made, the values
-/// of the window it graded, and the periods the verdict RESTS ON — the ones that satisfied the
-/// direction the state was decided in, as many as that direction needed, each named by the
+/// of the window it graded, and EVERY period of that window — one entry per period the
+/// evaluation graded, oldest first like the window of values beside it, each named by the
 /// instant of the period it stands for, with the value the statistic took over it and how many
 /// observations that period held.
 ///
 /// A period the missing-data treatment substituted a datapoint for is named by its own instant
 /// too, and carries NO value and no sample count: the entry stands for a period of the
 /// look-back the series held nothing over, and nothing was measured over it to report.
-/// A state NO datapoint decided — insufficient data — names the periods it had no value for
-/// instead, each entry carrying that period's instant and nothing else.
 /// "An explanation for the alarm state, in JSON format." (`MetricAlarm$StateReasonData`),
 /// bounded by [`MAX_STATE_REASON_DATA_LEN`] — a document is JSON, so it can never be
 /// truncated to fit: the datapoint list is dropped instead when an alarm evaluates more
@@ -3179,7 +3176,7 @@ fn document_seconds(secs: f64) -> Value {
 /// The members are stated in the order a decision record of this service states them — the
 /// version, the query the evaluation made, the unit it selected the series by, the statistic,
 /// the width of a period, the window of
-/// values, the threshold, and last the datapoints the verdict rests on — because a document is
+/// values, the threshold, and last the periods it graded — because a document is
 /// read as the text it is: a consumer that diffs two records, or a schema that round-trips one,
 /// sees the order the members were written in.
 fn state_reason_data(
@@ -3189,7 +3186,6 @@ fn state_reason_data(
     threshold: Option<f64>,
     now_secs: f64,
     evaluated: &[Evaluated],
-    verdict: Option<Verdict>,
 ) -> String {
     let GradedWindows { grid, period, .. } = windows;
     let mut document = Map::new();
@@ -3234,8 +3230,7 @@ fn state_reason_data(
     // The values the evaluation really had, oldest first — the order they were observed in.
     // `evaluated` is newest first and holds a slot for every period the alarm evaluates, so
     // the slots a missing-data treatment filled contribute no value here: this list reports
-    // the window the state was decided over, and `evaluatedDatapoints` below reports the
-    // datapoints the verdict rests on.
+    // the values the window HELD, and `evaluatedDatapoints` below reports every period of it.
     let recent: Vec<Value> = evaluated
         .iter()
         .rev()
@@ -3250,66 +3245,39 @@ fn state_reason_data(
         document.insert("threshold".to_string(), Value::from(threshold));
     }
     let mut datapoints: Vec<Value> = Vec::new();
-    if let Some(verdict) = verdict {
-        for slot in evaluated
-            .iter()
-            .filter(|slot| slot.datapoint == verdict.satisfying)
-            .take(verdict.minimum)
+    // EVERY period of the window the evaluation graded, OLDEST FIRST — the order the periods were
+    // observed in, which is the order the window of values above is written in, so position `i`
+    // of each list describes the same period and a reader joins a value to the period it was
+    // measured over by position. The list reports the periods the evaluation EVALUATED rather
+    // than a subset chosen by the verdict, so a window graded under an "M out of N" alarm names
+    // all N of its periods, including the ones that read against the direction the state was
+    // decided in — the sentence beside the document is where the deciding ones alone are cited
+    // ([`cited_datapoints`]).
+    for slot in evaluated.iter().rev() {
+        let mut entry = Map::new();
+        // WHICH period the entry stands for, named by that period's own start on the grid
+        // the evaluation graded: the one thing every entry carries, whether a datapoint was
+        // measured over the period or a missing-data arm stood in for it.
+        if let Some(at) = super::document_instant(grid.window_start(now_secs, slot.period, period))
         {
-            let mut entry = Map::new();
-            // WHICH period the entry stands for, named by that period's own start on the grid
-            // the evaluation graded: the one thing every entry carries, whether a datapoint was
-            // measured over the period or a missing-data arm stood in for it.
-            if let Some(at) =
-                super::document_instant(grid.window_start(now_secs, slot.period, period))
-            {
-                entry.insert("timestamp".to_string(), Value::from(at));
-            }
-            // What was MEASURED over that period, for a period that held a datapoint: nothing
-            // was measured over a period the treatment substituted a datapoint for, so its
-            // entry names the period and reports no measurement of it.
-            if let Some(count) = slot.sample_count {
-                entry.insert("sampleCount".to_string(), Value::from(count));
-            }
-            if let Some(value) = slot.value {
-                entry.insert("value".to_string(), Value::from(value));
-            }
-            // The threshold THIS datapoint was compared against, for an alarm whose threshold
-            // moves with the series: a band bound belongs to the period it was drawn for, so a
-            // reader recovers the comparison the verdict rests on from the datapoint itself.
-            if let Some(threshold) = slot.threshold {
-                entry.insert("threshold".to_string(), Value::from(threshold));
-            }
-            datapoints.push(Value::Object(entry));
+            entry.insert("timestamp".to_string(), Value::from(at));
         }
-    } else {
-        // A state decided with too few datapoints to grade rests on NO datapoint: what its
-        // record names is the periods the evaluation had no value for — the ones its sentence
-        // counts as unknown — one entry per unknown period, carrying that period's own instant
-        // on the grid the evaluation graded and NOTHING else, because nothing was measured over
-        // it. A period that really held a datapoint is named by `recentDatapoints` above and is
-        // not one of these.
-        let graded: Vec<usize> = evaluated
-            .iter()
-            .filter(|slot| slot.measured())
-            .map(|slot| slot.period)
-            .collect();
-        let unknown = evaluated
-            .len()
-            .saturating_sub(evaluated.iter().filter(|slot| slot.measured()).count());
-        for index in 0..evaluated.len() {
-            if datapoints.len() >= unknown {
-                break;
-            }
-            if graded.contains(&index) {
-                continue;
-            }
-            let mut entry = Map::new();
-            if let Some(at) = super::document_instant(grid.window_start(now_secs, index, period)) {
-                entry.insert("timestamp".to_string(), Value::from(at));
-            }
-            datapoints.push(Value::Object(entry));
+        // What was MEASURED over that period, for a period that held a datapoint: nothing
+        // was measured over a period the treatment substituted a datapoint for, so its
+        // entry names the period and reports no measurement of it.
+        if let Some(count) = slot.sample_count {
+            entry.insert("sampleCount".to_string(), Value::from(count));
         }
+        if let Some(value) = slot.value {
+            entry.insert("value".to_string(), Value::from(value));
+        }
+        // The threshold THIS datapoint was compared against, for an alarm whose threshold
+        // moves with the series: a band bound belongs to the period it was drawn for, so a
+        // reader recovers the comparison the verdict rests on from the datapoint itself.
+        if let Some(threshold) = slot.threshold {
+            entry.insert("threshold".to_string(), Value::from(threshold));
+        }
+        datapoints.push(Value::Object(entry));
     }
     let mut full = document.clone();
     full.insert("evaluatedDatapoints".to_string(), Value::Array(datapoints));

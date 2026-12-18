@@ -96,10 +96,10 @@ struct Row {
     /// state the alarm already reports changes nothing, so a window that decides nothing leaves
     /// a newly created alarm exactly as its creation left it.
     writes_record: bool,
-    /// How many datapoints `StateReasonData.evaluatedDatapoints` must name: the ones the verdict
-    /// RESTS ON, which is the minimum of the direction the state was decided in — M for `ALARM`
-    /// and `EvaluationPeriods - DatapointsToAlarm + 1` for `OK`.
-    verdict_datapoints: usize,
+    /// How many datapoints `StateReasonData.evaluatedDatapoints` must name: ONE per period the
+    /// evaluation graded, which is the alarm's `EvaluationPeriods` — the record reports the
+    /// window it evaluated, not the subset the verdict rests on, which the sentence cites.
+    graded_datapoints: usize,
     /// Whether those datapoints are REAL and consecutive, so each one names the instant of its
     /// own `Period`-second bucket and the buckets are exactly one period apart.
     named_instants: bool,
@@ -137,7 +137,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 3,
         writes_record: true,
-        verdict_datapoints: 3,
+        graded_datapoints: 3,
         named_instants: true,
     },
     Row {
@@ -155,7 +155,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[CREATION_REASON],
         recent_datapoints: 0,
         writes_record: false,
-        verdict_datapoints: 0,
+        graded_datapoints: 0,
         named_instants: false,
     },
     Row {
@@ -179,7 +179,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        verdict_datapoints: 3,
+        graded_datapoints: 5,
         named_instants: true,
     },
     Row {
@@ -203,7 +203,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        verdict_datapoints: 3,
+        graded_datapoints: 5,
         named_instants: true,
     },
     Row {
@@ -227,7 +227,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        verdict_datapoints: 1,
+        graded_datapoints: 5,
         named_instants: true,
     },
     Row {
@@ -245,7 +245,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 2,
         writes_record: true,
-        verdict_datapoints: 1,
+        graded_datapoints: 2,
         named_instants: true,
     },
     Row {
@@ -268,7 +268,7 @@ const ROWS: &[Row] = &[
         reason_fragments: &[],
         recent_datapoints: 4,
         writes_record: true,
-        verdict_datapoints: 2,
+        graded_datapoints: 4,
         named_instants: true,
     },
     Row {
@@ -290,10 +290,10 @@ const ROWS: &[Row] = &[
         ],
         recent_datapoints: 1,
         writes_record: true,
-        // The verdict rests on the two datapoints the arm substituted: the record names the two
-        // periods they stand for, and reports no measurement of either, because nothing was
-        // measured over them.
-        verdict_datapoints: 2,
+        // The record names every period of the look-back: the one a clean datapoint was measured
+        // over and the two the arm substituted a datapoint for, which report no measurement at
+        // all because nothing was measured over them.
+        graded_datapoints: 3,
         named_instants: false,
     },
 ];
@@ -499,24 +499,24 @@ async fn an_alarm_is_decided_by_the_minimum_of_the_direction_it_reports() {
             .unwrap_or_default();
         assert_eq!(
             evaluated.len(),
-            row.verdict_datapoints,
-            "case {case:?}: the record must name the {} datapoints the verdict rests on, got \
+            row.graded_datapoints,
+            "case {case:?}: the record must name the {} periods the evaluation graded, got \
              {record}",
-            row.verdict_datapoints
+            row.graded_datapoints
         );
         if !row.named_instants {
             continue;
         }
 
         // Real, consecutive datapoints: the record names the instant of each one's own
-        // `Period`-second bucket, newest first, beside the value and the sample count of the
+        // `Period`-second bucket, oldest first, beside the value and the sample count of the
         // period it was aggregated out of.
         let instants: Vec<f64> = evaluated
             .iter()
             .map(|entry| record_instant(case, &entry["timestamp"]))
             .collect();
         for pair in instants.windows(2) {
-            let [newer, older] = pair else {
+            let [older, newer] = pair else {
                 continue;
             };
             assert!(
@@ -578,7 +578,7 @@ async fn a_window_short_of_both_minima_stops_deciding_an_alarm_that_had_crossed(
         reason_fragments: &[],
         recent_datapoints: 2,
         writes_record: true,
-        verdict_datapoints: 3,
+        graded_datapoints: 3,
         named_instants: false,
     };
     let mut names: Vec<String> = Vec::with_capacity(rows.len());
@@ -652,7 +652,7 @@ async fn an_m_of_n_alarm_holds_ok_one_datapoint_short_of_m_and_crosses_at_m() {
         reason_fragments: &[],
         recent_datapoints: 5,
         writes_record: true,
-        verdict_datapoints: 3,
+        graded_datapoints: 5,
         named_instants: true,
     };
 

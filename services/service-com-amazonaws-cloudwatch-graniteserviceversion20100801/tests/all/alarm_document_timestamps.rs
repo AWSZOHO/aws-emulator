@@ -98,9 +98,10 @@ struct Row {
     data: &'static [Placed],
     /// The state the evaluation must put the alarm in.
     state: &'static str,
-    /// How many entries the graded-datapoint list must carry an instant for: every entry stands
-    /// for a period of the look-back, and names that period's own instant whether a datapoint
-    /// was measured over it or a missing-data arm stood in for it.
+    /// How many entries the graded-datapoint list must carry an instant for: ONE per period of
+    /// the look-back the evaluation graded — the alarm's `EvaluationPeriods` — each naming that
+    /// period's own instant whether a datapoint was measured over it or a missing-data arm stood
+    /// in for it.
     instant_bearing_datapoints: usize,
 }
 
@@ -169,8 +170,9 @@ const ROWS: &[Row] = &[
         instant_bearing_datapoints: 1,
     },
     Row {
-        // Gaps inside the window: three of five buckets hold a datapoint, so the graded entries
-        // are two periods apart rather than consecutive.
+        // Gaps inside the window: three of five buckets hold a datapoint, and the record names
+        // every period of the look-back — the three that were measured and the two the arm stood
+        // in for — so all five periods carry their own instant.
         case: "three breaching 10-second buckets of five, with gaps",
         period: 10,
         statistic: Some("Maximum"),
@@ -182,7 +184,7 @@ const ROWS: &[Row] = &[
         treat_missing_data: Some("missing"),
         data: &[placed(99.0, 4), placed(99.0, 2), placed(99.0, 0)],
         state: "ALARM",
-        instant_bearing_datapoints: 3,
+        instant_bearing_datapoints: 5,
     },
     Row {
         // A window NOTHING was published into, decided by the missing-data arm alone: the

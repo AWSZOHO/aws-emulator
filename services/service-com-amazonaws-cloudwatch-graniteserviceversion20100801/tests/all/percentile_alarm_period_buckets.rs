@@ -412,8 +412,8 @@ fn reason_data(case: &str, alarm: &Value) -> Value {
         .unwrap_or_else(|_| panic!("case {case:?}: StateReasonData must be JSON, got {text:?}"))
 }
 
-/// The datapoints the verdict rests on, as the record reports them: the instant of the bucket
-/// each stands for, the value the statistic took over it, and how many observations it held.
+/// The periods the record names, as it reports them: the instant of the bucket each stands for,
+/// the value the statistic took over it, and how many observations it held.
 fn cited_datapoints(case: &str, record: &Value) -> Vec<(f64, f64, f64)> {
     record
         .get("evaluatedDatapoints")
@@ -523,17 +523,11 @@ async fn recorded_states(router: &MultiServiceRouter, name: &str) -> Vec<String>
     states
 }
 
-/// How many datapoints the verdict of `row` rests on: `DatapointsToAlarm` breaching ones for an
-/// `ALARM`, and the complement of that minimum over the same look-back —
-/// `EvaluationPeriods - DatapointsToAlarm + 1` — for an `OK`.
+/// How many periods the record of `row` names: one per period the evaluation graded, which is
+/// the alarm's own `EvaluationPeriods` — the document reports the window it evaluated, while the
+/// sentence beside it cites the subset the verdict rests on.
 fn cited_count(row: &Row) -> usize {
-    let to_alarm = row.datapoints_to_alarm.unwrap_or(row.evaluation_periods);
-    let minimum = if row.state == ALARM {
-        to_alarm
-    } else {
-        row.evaluation_periods - to_alarm + 1
-    };
-    usize::try_from(minimum).unwrap_or(0)
+    usize::try_from(row.evaluation_periods).unwrap_or(0)
 }
 
 #[tokio::test]
@@ -582,12 +576,12 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
             "case {case:?}: the record must report one value per evaluation period, got {record}"
         );
 
-        // The datapoints the verdict rests on: as many as the direction it went needs.
+        // The periods the record names: one per period the evaluation graded.
         let cited = cited_datapoints(case, &record);
         assert_eq!(
             cited.len(),
             cited_count(row),
-            "case {case:?}: expected the verdict to rest on {} datapoints, got {record}",
+            "case {case:?}: expected the record to name {} graded periods, got {record}",
             cited_count(row)
         );
 
@@ -629,34 +623,15 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
         for (at, value, counted) in &cited {
             assert!(
                 at.rem_euclid(period) == 0.0,
-                "case {case:?}: a cited bucket must begin on a {period}-second boundary, got \
+                "case {case:?}: a named bucket must begin on a {period}-second boundary, got \
                  {at} in {record}"
             );
-            // THE RULE's comparison, per cited bucket: an ALARM rests on buckets whose
-            // statistic breaches, and an OK on buckets whose statistic does not.
-            if row.state == ALARM {
-                assert!(
-                    *value > row.threshold,
-                    "case {case:?}: an ALARM must rest on buckets whose {} breaches {}, got \
-                     {value} for the bucket at {at}",
-                    row.percentile,
-                    row.threshold
-                );
-            } else {
-                assert!(
-                    *value <= row.threshold,
-                    "case {case:?}: an OK must rest on buckets whose {} does not breach {}, got \
-                     {value} for the bucket at {at}",
-                    row.percentile,
-                    row.threshold
-                );
-            }
             // And the corollary: that bucket really holds those observations in the data the
             // metric reader serves.
             let served = bucket_value(case, row.percentile, &percentiles, *at);
             assert!(
                 (served - value).abs() < VALUE_TOLERANCE,
-                "case {case:?}: the bucket at {at} must carry the same {} the verdict rests on \
+                "case {case:?}: the bucket at {at} must carry the same {} the record names \
                  ({value}) in the data behind the alarm, got {served}",
                 row.percentile
             );
@@ -665,6 +640,37 @@ async fn a_percentile_alarms_state_rests_on_its_period_wide_buckets() {
                 (served_count - counted).abs() < VALUE_TOLERANCE && (counted - samples).abs() < VALUE_TOLERANCE,
                 "case {case:?}: the bucket at {at} holds {samples} observations, so the record \
                  ({counted}) and the reader ({served_count}) must both count them"
+            );
+        }
+        // THE RULE's comparison over the named buckets: the state rests on the minimum of its own
+        // direction, so an ALARM's window holds at least `DatapointsToAlarm` buckets whose
+        // statistic breaches, and an OK's holds at least the complement of that minimum in
+        // buckets whose statistic does not.
+        let to_alarm = usize::try_from(row.datapoints_to_alarm.unwrap_or(row.evaluation_periods))
+            .unwrap_or(0);
+        let breaching = cited
+            .iter()
+            .filter(|(_, value, _)| *value > row.threshold)
+            .count();
+        if row.state == ALARM {
+            assert!(
+                breaching >= to_alarm,
+                "case {case:?}: an ALARM rests on at least {to_alarm} buckets whose {} breaches \
+                 {}, got {breaching} of {} in {record}",
+                row.percentile,
+                row.threshold,
+                cited.len()
+            );
+        } else {
+            let clean = cited.len() - breaching;
+            let to_ok = cited.len().saturating_sub(to_alarm) + 1;
+            assert!(
+                clean >= to_ok,
+                "case {case:?}: an OK rests on at least {to_ok} buckets whose {} does not breach \
+                 {}, got {clean} of {} in {record}",
+                row.percentile,
+                row.threshold,
+                cited.len()
             );
         }
 
