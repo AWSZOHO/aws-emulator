@@ -34,7 +34,25 @@
 //! The owning store holds one account's AppConfig resources without partitioning them by
 //! Region, so the Region a request was signed for selects nothing here. It is still taken by
 //! each method, because the trait states the Region every resolution happens in and a store
-//! that later partitions must not need these signatures changed.
+//! that later partitions must not need these signatures changed. What the Region DOES decide is
+//! the ARN of a key an identifier names by a bare id, which is built for the Region the request
+//! was signed for (`appconfig::configuration_key::key_arn`).
+//!
+//! ## The customer managed key a profile names
+//!
+//! A configuration profile records the key it names and the ARN of what that identifier names,
+//! which the owning service resolves from the identifier itself where the identifier is written —
+//! no call on the key is made to settle it — so a profile created or patched here carries the
+//! same `KmsKeyIdentifier` and `KmsKeyArn` pair as one created through that service's own API,
+//! and its own `GetConfigurationProfile` reports it.
+//!
+//! A hosted configuration VERSION is a different matter: the configuration data of a version
+//! written into such a profile is encrypted under a data key DRAWN from that key, which is a
+//! cryptographic call the owning service's own API makes while serving the caller and this path —
+//! applying the work under the store's guard, with no caller to make a call for — does not. A
+//! version created here therefore holds no wrapped data key at all, which is the record that
+//! service keeps for a version no key service answered the write of: it reports no `KmsKeyArn` of
+//! its own, and serving its bytes opens nothing.
 
 use ::std::collections::{BTreeMap, HashMap};
 use ::std::time::SystemTime;
@@ -140,8 +158,9 @@ const PROFILE_TYPE: &str = "Type";
 const KMS_KEY_IDENTIFIER: &str = "KmsKeyIdentifier";
 
 /// The ARN of that key (`KmsKeyArn`), which the schema declares read-only and the owning
-/// service resolves from the identifier when it is written ([`profile_key_arn`]); a model
-/// supplying it is a model supplying a read-only property.
+/// service resolves from the identifier when it is written ([`profile_key_arn`]): reported by
+/// every read of a profile here, and carried by a model only with the ARN that profile already
+/// answers to.
 const KMS_KEY_ARN: &str = "KmsKeyArn";
 
 /// EVERY property `AWS::AppConfig::ConfigurationProfile`'s registry schema declares; see
@@ -280,7 +299,9 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
     ) -> Result<Value, NativeRefusal> {
         let _ = at;
         let [application_id, profile_id] = segments(identifier).ok_or(NativeRefusal::NotFound)?;
-        let desired = DesiredProfile::read(&profile_id, properties)?;
+        // Nothing is held under this identifier yet, so a model carrying the `KmsKeyArn` the
+        // owning service computes carries a value no profile answers to.
+        let desired = DesiredProfile::read(&profile_id, properties, None)?;
         // The ARN of the key the model named, resolved where the identifier is written, as
         // the owning service's own create resolves it.
         let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
@@ -331,14 +352,22 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
     ) -> Result<Value, NativeRefusal> {
         let _ = at;
         let [application_id, profile_id] = segments(identifier).ok_or(NativeRefusal::NotFound)?;
-        let desired = DesiredProfile::read(&profile_id, properties)?;
-        // The ARN follows the identifier the patch writes, so the two cannot disagree about
-        // which key the profile names.
-        let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
         let mut store = self.state.lock();
         let resolved = store
             .resolve_application_id(&application_id)
             .ok_or(NativeRefusal::NotFound)?;
+        // The ARN the profile already reports, which is the value a model assembled from a read
+        // of it carries back at that read-only property.
+        let held_key_arn = store
+            .resolve_configuration_profile(&resolved, &profile_id)
+            .ok_or(NativeRefusal::NotFound)?
+            .kms_key_arn
+            .clone();
+        let desired = DesiredProfile::read(&profile_id, properties, held_key_arn.as_deref())?;
+        // The ARN follows the identifier the patch writes, so the two cannot disagree about
+        // which key the profile names: a model that re-points the profile reports that key's
+        // ARN and one that names none reports no ARN.
+        let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
         let profile = store
             .resolve_configuration_profile_mut(&resolved, &profile_id)
             .ok_or(NativeRefusal::NotFound)?;
@@ -1061,6 +1090,11 @@ fn profile_model(application_id: &str, profile: &appconfig::ConfigurationProfile
     if let Some(key) = &profile.kms_key_identifier {
         model.insert(KMS_KEY_IDENTIFIER.to_string(), Value::from(key.clone()));
     }
+    // The ARN of what that identifier names, which the type's schema declares read-only: the
+    // owning service computed it when the identifier was written, so every read reports it.
+    if let Some(arn) = &profile.kms_key_arn {
+        model.insert(KMS_KEY_ARN.to_string(), Value::from(arn.clone()));
+    }
     if !profile.tags.is_empty() {
         model.insert(TAGS.to_string(), tag_list(&profile.tags));
     }
@@ -1098,7 +1132,15 @@ struct DesiredProfile {
 impl DesiredProfile {
     /// Read `properties` as the model of the profile the pair of ids addresses; see
     /// [`DesiredEnvironment::read`] for why the application half is not compared.
-    fn read(profile_id: &str, properties: &Value) -> Result<Self, NativeRefusal> {
+    ///
+    /// `held` is the `KmsKeyArn` the profile already reports, where one is held: that property
+    /// is the owning service's to compute, so a model may CARRY it — every read reports it —
+    /// with the ARN the profile already answers to and nothing else.
+    fn read(
+        profile_id: &str,
+        properties: &Value,
+        held: Option<&str>,
+    ) -> Result<Self, NativeRefusal> {
         let model = object(CONFIGURATION_PROFILE_TYPE_NAME, properties)?;
         let mut desired = Self {
             name: String::new(),
@@ -1126,9 +1168,14 @@ impl DesiredProfile {
                 PROFILE_TYPE => desired.profile_type = Some(text(property, value)?),
                 KMS_KEY_IDENTIFIER => desired.kms_key_identifier = Some(text(property, value)?),
                 TAGS => desired.tags = super::tag_set(value)?,
+                // The ARN of the key `KmsKeyIdentifier` names, which the owning service computes
+                // from that identifier; see this reader's `held`.
+                KMS_KEY_ARN => {
+                    super::require_held(CONFIGURATION_PROFILE_TYPE_NAME, property, value, held)?;
+                }
                 // Properties of the type the OWNING service keeps as records of its own,
                 // which this path does not write.
-                VALIDATORS | KMS_KEY_ARN => {
+                VALIDATORS => {
                     return Err(super::unsupported(CONFIGURATION_PROFILE_TYPE_NAME, property));
                 }
                 other => return Err(undeclared(CONFIGURATION_PROFILE_TYPE_NAME, other)),
