@@ -7,8 +7,9 @@
 //!
 //! NOT administrator-gated. A resource-level tagging call names its target by
 //! the model's generic `ResourceArn` and nothing else, so it is answered from
-//! that ARN alone: the ARN's FORM first (a string that is not an ARN is a 400
-//! `ValidationException`), then the ARN's RESOLUTION against the resources this
+//! that ARN alone: the ARN's FORM first (a string that is not an ARN is the
+//! modelled 400 `InvalidInputException`, the client-input error this operation's
+//! own union declares), then the ARN's RESOLUTION against the resources this
 //! service stores (an ARN naming none of them is the modelled
 //! `ResourceNotFoundException`), and otherwise the named keys are dropped from
 //! the resource's persisted tag set while every other key it carries is left
@@ -167,9 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN's FORM FIRST: a string that is not an ARN at all is a caller
         // programming error, refused before anything is looked up or written.
         // The modelled `ResourceArn` pattern cannot express this, so the service
-        // check does — as a 400 `ValidationException`, never a 501.
-        if let Some(reason) = crate::state::arn_format_error(&input.resource_arn) {
-            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        // check does — with the modelled `InvalidInputException` this operation
+        // declares, never a shape the model declares for no operation and never
+        // a 501.
+        if let Some(refusal) = crate::state::arn_format_refusal(&input.resource_arn) {
+            return Err(UntagResourceErrorModeled::InvalidInputException(refusal).into());
         }
 
         // A well-formed ARN that names no stored resource is not-found, and the

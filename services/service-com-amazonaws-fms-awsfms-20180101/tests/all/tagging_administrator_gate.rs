@@ -6,11 +6,11 @@
 //! The rule asserted here, in one sentence: a Firewall Manager resource-level
 //! tagging operation names its target by the model's generic `ResourceArn` and
 //! nothing else, so it is answered from that ARN alone — the ARN's FORM first (a
-//! string that is not an ARN is HTTP 400 `ValidationException`, whose message is
-//! built from the request and names the offending value), then the ARN's
-//! RESOLUTION against the resources this service stores (an ARN naming none of
-//! them is the modelled HTTP 400 `ResourceNotFoundException`), otherwise the tag
-//! set is reported or written — and that answer does not depend on whether the
+//! string that is not an ARN is the modelled HTTP 400 `InvalidInputException`,
+//! whose message is built from the request and names the offending value), then
+//! the ARN's RESOLUTION against the resources this service stores (an ARN naming
+//! none of them is the modelled HTTP 400 `ResourceNotFoundException`), otherwise
+//! the tag set is reported or written — and that answer does not depend on whether the
 //! organisation holds a Firewall Manager default-administrator association.
 //!
 //! Which operations: the three whose only resource identifier is that generic
@@ -82,8 +82,8 @@ const TAGGING_OPERATIONS: [&str; 3] = ["ListTagsForResource", "TagResource", "Un
 enum Expect {
     /// The ARN names a stored resource: the call is answered.
     Answered,
-    /// The string is not an ARN at all: HTTP 400 `ValidationException`, whose
-    /// message names the offending value.
+    /// The string is not an ARN at all: the modelled HTTP 400
+    /// `InvalidInputException`, whose message names the offending value.
     Malformed,
     /// The ARN is well formed and names no stored resource: the modelled HTTP
     /// 400 `ResourceNotFoundException`.
@@ -223,7 +223,7 @@ async fn assert_arn_decides(
         Expect::Malformed => {
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (400, "ValidationException"),
+                (400, "InvalidInputException"),
                 "case {case:?}: a value that is not an ARN is refused on its form, got {status} \
                  with {body}"
             );

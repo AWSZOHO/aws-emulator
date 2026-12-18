@@ -37,7 +37,8 @@ pub use third_party_firewall_policy_page::*;
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
     ComplianceViolator,
-    DiscoveredResource, EvaluationResult, InvalidOperationException, OrganizationalUnitScope,
+    DiscoveredResource, EvaluationResult, InvalidInputException, InvalidOperationException,
+    OrganizationalUnitScope,
     Policy, PolicyComplianceDetail, PolicyComplianceStatus,
     PolicySummary, PolicyTypeScope, ProtocolsListData, ProtocolsListDataSummary, RegionScope,
     ResourceNotFoundException, ResourceSet, ResourceSetSummary, ResourceViolation, Tag,
@@ -2864,9 +2865,11 @@ pub fn duplicate_tag_key_message(tag_list: &[Tag]) -> Option<String> {
 /// Firewall Manager checks the FORM of a `ResourceArn` before it looks anything
 /// up, and the modelled `ResourceArn` pattern cannot express it (that pattern
 /// accepts any string of letters, digits and punctuation), so this check lives
-/// here and answers a 400 `ValidationException` — a malformed ARN is a caller
-/// programming error, distinct from an ARN that is well formed but names
-/// nothing.
+/// here — a malformed ARN is a caller programming error, distinct from an ARN
+/// that is well formed but names nothing. It answers only the WORDING; which
+/// error shape carries it is the calling operation's own
+/// ([`arn_format_refusal`] for an operation whose model declares a client-input
+/// error).
 ///
 /// The form itself is NOT restated here: it is the one [`parse_arn_form`]
 /// applies, so a string these operations call an ARN and a string the
@@ -2874,6 +2877,24 @@ pub fn duplicate_tag_key_message(tag_list: &[Tag]) -> Option<String> {
 /// this function only words the defect that single parse reports.
 pub fn arn_format_error(arn: &str) -> Option<String> {
     parse_arn_form(arn).err().map(|defect| defect.message(arn))
+}
+
+/// The modelled refusal of a caller-supplied value that is not an Amazon
+/// Resource Name at all, or `None` when it is shaped like one.
+///
+/// A caller programming error is reported with the client-input error the
+/// operation's OWN model declares — `InvalidInputException`, "The parameters of
+/// the request were invalid" — so a client matching on that operation's
+/// generated error union sees the refusal instead of falling through to a code
+/// the model declares for no operation. Every operation that declares it and
+/// checks the form of a caller-supplied ARN refuses from here; one whose union
+/// carries no client-input error words the same defect through
+/// [`arn_format_error`], so the two cannot disagree about which strings are ARNs
+/// or about how the defect reads.
+pub fn arn_format_refusal(arn: &str) -> Option<InvalidInputException> {
+    arn_format_error(arn).map(|message| InvalidInputException {
+        message: Some(message),
+    })
 }
 
 /// Whether `value` is an `AWSAccountId` as this service's model declares it

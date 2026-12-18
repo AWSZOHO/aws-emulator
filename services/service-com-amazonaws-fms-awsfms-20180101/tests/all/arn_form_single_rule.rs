@@ -14,8 +14,9 @@
 //! global and account-less resources leave them so), and that single reading is
 //! what BOTH the tagging operations' `ResourceArn` form check and the resource-set
 //! membership classifier answer from: the tagging operations refuse a 400
-//! `ValidationException` naming the one condition that failed for exactly the
-//! strings the batch operations report as `NOT_VALID_ARN`, and for no others.
+//! `InvalidInputException` — the client-input error their own models declare —
+//! naming the one condition that failed for exactly the strings the batch
+//! operations report as `NOT_VALID_ARN`, and for no others.
 //!
 //! The table in [`cases`] is the class the rule ranges over: the rows differ in
 //! which condition of the form they break (no prefix, another prefix, the prefix
@@ -256,10 +257,10 @@ async fn associate_every_row(router: &MultiServiceRouter) -> BTreeMap<String, St
 }
 
 /// Every operation that checks the FORM of a `ResourceArn` refuses exactly the
-/// values that are not ARNs, with 400 `ValidationException` naming the one
-/// condition that failed — and answers a value that IS an ARN from the store
-/// instead, which for an ARN naming no Firewall Manager resource is the modelled
-/// `ResourceNotFoundException`.
+/// values that are not ARNs, with the 400 `InvalidInputException` its own model
+/// declares naming the one condition that failed — and answers a value that IS an
+/// ARN from the store instead, which for an ARN naming no Firewall Manager
+/// resource is the modelled `ResourceNotFoundException`.
 #[tokio::test]
 async fn tagging_operations_refuse_exactly_the_values_that_are_not_arns() {
     let router = emulator();
@@ -271,9 +272,9 @@ async fn tagging_operations_refuse_exactly_the_values_that_are_not_arns() {
                 Some(defect) => {
                     assert_eq!(
                         (status, error_code(&answered).as_str()),
-                        (400, "ValidationException"),
+                        (400, "InvalidInputException"),
                         "case {label:?}: expected {operation}({:?}) to answer 400 \
-                         ValidationException, got {status} with {answered:?}",
+                         InvalidInputException, got {status} with {answered:?}",
                         case.value
                     );
                     let message = error_message(&answered);
@@ -359,7 +360,7 @@ async fn the_form_check_and_the_classifier_agree_on_every_value() {
             &json!({ "ResourceArn": &case.value }),
         )
         .await;
-        if error_code(&answered) == "ValidationException" {
+        if error_code(&answered) == "InvalidInputException" {
             refused_on_form.push(case.value.clone());
         }
         if reported.get(&case.value).map(String::as_str) == Some(NOT_VALID_ARN) {

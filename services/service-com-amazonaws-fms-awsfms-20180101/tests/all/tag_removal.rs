@@ -19,11 +19,11 @@
 //! to one kind.
 //!
 //! The refusal rows are the same class on the other side: a `ResourceArn` that is
-//! not an ARN at all is a `ValidationException`, a well-formed ARN naming no
-//! stored resource is the modelled `ResourceNotFoundException`, and either
-//! refusal leaves every stored tag set exactly as it was. Both are decided by
-//! the `ResourceArn` alone, which is what the removal needs no Firewall Manager
-//! administrator association for.
+//! not an ARN at all is the modelled `InvalidInputException`, a well-formed ARN
+//! naming no stored resource is the modelled `ResourceNotFoundException`, and
+//! either refusal leaves every stored tag set exactly as it was. Both are
+//! decided by the `ResourceArn` alone, which is what the removal needs no
+//! Firewall Manager administrator association for.
 //!
 //! The wire harness ([`crate::policy_lifecycle`]), the tag helpers
 //! ([`crate::tagging_and_managing_admins`]) and the per-kind resource seeding
@@ -326,9 +326,9 @@ async fn untag_resource_removes_exactly_the_keys_the_request_names() {
     }
 }
 
-/// A `ResourceArn` that is not an ARN at all is refused with 400
-/// `ValidationException`, and a well-formed ARN naming no stored resource of any
-/// taggable kind is the modelled 400 `ResourceNotFoundException` — and either
+/// A `ResourceArn` that is not an ARN at all is refused with the modelled 400
+/// `InvalidInputException`, and a well-formed ARN naming no stored resource of
+/// any taggable kind is the modelled 400 `ResourceNotFoundException` — and either
 /// refusal leaves the tag sets of the resources that DO exist untouched and
 /// creates nothing for the ARN it refused.
 #[tokio::test]
@@ -378,8 +378,8 @@ async fn untag_resource_refuses_an_arn_that_names_no_stored_resource() {
         .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: expected UntagResource({arn:?}) to answer 400 ValidationException, \
+            (400, "InvalidInputException"),
+            "case {case:?}: expected UntagResource({arn:?}) to answer 400 InvalidInputException, \
              got {status} with {body:?}"
         );
     }
@@ -460,7 +460,7 @@ async fn untag_resource_refuses_an_arn_that_names_no_stored_resource() {
 /// `UntagResource` names its resource by the model's generic `ResourceArn` and
 /// is answered from that ARN alone, so it needs NO Firewall Manager
 /// administrator association: with nothing associated a malformed ARN is still
-/// the `ValidationException`, an ARN naming nothing still the modelled
+/// the modelled `InvalidInputException`, an ARN naming nothing still the modelled
 /// `ResourceNotFoundException`, and a stored resource still has exactly the keys
 /// the request names removed — and associating an administrator changes none of
 /// those answers. (The suite `tagging_administrator_gate` asserts the same rule
@@ -511,7 +511,7 @@ async fn untag_resource_needs_no_administrator_association() {
                 "a string that is not an ARN",
                 json!({ "ResourceArn": malformed, "TagKeys": keys(&["stage"]) }),
                 400,
-                "ValidationException",
+                "InvalidInputException",
             ),
             (
                 "an ARN naming no policy",
@@ -545,7 +545,7 @@ async fn untag_resource_needs_no_administrator_association() {
                 "case {case:?} in {region}: the ARN decides the answer with no administrator \
                  association, got {status} with {answered}"
             );
-            if *expected_code == "ValidationException" {
+            if *expected_code == "InvalidInputException" {
                 let message = error_message(&answered);
                 assert!(
                     message.contains(malformed),

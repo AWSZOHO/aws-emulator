@@ -9,8 +9,8 @@
 //!
 //! The rules asserted here, each over a TABLE rather than one recorded request:
 //!
-//! * a `ResourceArn` that is not an ARN at all is refused with 400
-//!   `ValidationException` before any state is read or written;
+//! * a `ResourceArn` that is not an ARN at all is refused with the modelled 400
+//!   `InvalidInputException` before any state is read or written;
 //! * a well-formed ARN naming no stored Firewall Manager resource is the
 //!   modelled 400 `ResourceNotFoundException`, and a refused tag write leaves no
 //!   tag state behind;
@@ -395,11 +395,11 @@ fn unknown_arns() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// A `ResourceArn` that is not an ARN at all is refused with 400
-/// `ValidationException` — on the read and on the write alike — and the write
+/// A `ResourceArn` that is not an ARN at all is refused with the modelled 400
+/// `InvalidInputException` — on the read and on the write alike — and the write
 /// leaves the tags of the resources that DO exist untouched.
 #[tokio::test]
-async fn a_resource_arn_that_is_not_an_arn_is_refused_as_a_validation_error() {
+async fn a_resource_arn_that_is_not_an_arn_is_refused_as_invalid_input() {
     let router = emulator();
     associate_admin(&router).await;
     let held = tag_list(&[("stage", "test")]);
@@ -415,9 +415,9 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_as_a_validation_error() {
         let code = error_code(&body);
         assert_eq!(
             (status, code.as_str()),
-            (400, "ValidationException"),
+            (400, "InvalidInputException"),
             "case {case:?}: expected ListTagsForResource({malformed:?}) to answer 400 \
-             ValidationException, got {status} / {code:?} with {body:?}"
+             InvalidInputException, got {status} / {code:?} with {body:?}"
         );
 
         let (status, body) = call(
@@ -429,9 +429,9 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_as_a_validation_error() {
         let code = error_code(&body);
         assert_eq!(
             (status, code.as_str()),
-            (400, "ValidationException"),
+            (400, "InvalidInputException"),
             "case {case:?}: expected TagResource({malformed:?}) to answer 400 \
-             ValidationException, got {status} / {code:?} with {body:?}"
+             InvalidInputException, got {status} / {code:?} with {body:?}"
         );
 
         let (_, _, tags) = list_tags(&router, &arn).await;

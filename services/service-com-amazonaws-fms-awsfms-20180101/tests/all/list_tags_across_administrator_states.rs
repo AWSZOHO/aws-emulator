@@ -6,11 +6,12 @@
 //!
 //! The rule asserted here, in one sentence: a Firewall Manager call whose only
 //! resource identifier is the model's generic `ResourceArn` is answered from
-//! that ARN alone — the ARN's FORM first (a string that is not an ARN is HTTP
-//! 400 `ValidationException`, whose message names the offending value), then its
-//! RESOLUTION against the resources this service stores (an ARN naming none of
-//! them is the modelled HTTP 400 `ResourceNotFoundException`), otherwise the tag
-//! set the named resource persists — so its answer does not move with the state
+//! that ARN alone — the ARN's FORM first (a string that is not an ARN is the
+//! modelled HTTP 400 `InvalidInputException`, whose message names the offending
+//! value), then its RESOLUTION against the resources this service stores (an ARN
+//! naming none of them is the modelled HTTP 400 `ResourceNotFoundException`),
+//! otherwise the tag set the named resource persists — so its answer does not
+//! move with the state
 //! of the organisation's default-administrator association, while the
 //! organisation-scoped operations, which name no resource of their own, are
 //! exactly the ones whose answer does.
@@ -352,7 +353,7 @@ async fn assert_arn_decides(
             .await;
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (400, "ValidationException"),
+                (400, "InvalidInputException"),
                 "case {case:?}: a value that is not an ARN is refused on its form, got {status} \
                  with {body}"
             );
