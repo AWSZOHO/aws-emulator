@@ -11,6 +11,36 @@ Issue-Commit: 6c7b2d6cadf009d0ca24feb12d969c3b79a4d143
 
 > _Note: this issue was identified against the code base at commit `6c7b2d6cadf009d0ca24feb12d969c3b79a4d143`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _RESOLUTION: the capability this report names for the data plane is implemented and tested — a
+> custom domain name carrying `MutualTlsAuthentication` now ASKS every client on its own address
+> for a certificate, reads the truststore object `TruststoreUri` addresses through the emulator's
+> own Amazon S3 per connection, validates the presented chain against the certificate authorities
+> in it, serves the stage the record's api mapping names for a client it trusts — reporting the
+> presented leaf to that stage's integration as the `clientCert` of the call's request context
+> (`subjectDN`, `issuerDN`, the decimal `serialNumber`, `clientCertPem`, `validity`) — refuses a
+> client whose chain validates against no authority there with `403 {"message":"Forbidden"}`, and
+> ends a connection that presents no certificate at the TLS layer with no HTTP answer. The rule and
+> its span are held by
+> `services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/custom_domain_mutual_tls_front_door.rs`
+> and by the unit tests of
+> `services/service-com-amazonaws-apigatewayv2-apigatewayv2/src/service/invoke/client_certificate.rs`._
+>
+> _Still open, and NOT this cause: the recorded check keeps ending at the harness's 60 s cap in its
+> dial-and-retry loop, because no connection from that client ever reaches the socket the record is
+> served on. A client dials the published `ApiGatewayDomainName` on the port an `https` host is
+> dialled at, while a core-owned resource listener answers on a port the core assigns
+> (`vendor/server/src/listeners.rs`), and a request carrying the custom domain as its `Host` at the
+> emulator's own endpoint is refused by the core's own `Host` allowlist before any service sees it
+> (`host_allowed`, same file). That addressing cause is filed on its own in
+> `issues/things-that-do-not-work/20261213T161958Z-acm-apigatewayv2-lambda-route53-s3-an-mtls-http.md`,
+> `issues/things-that-do-not-work/20261209T133912Z-acm-apigatewayv2-the-custom-domain-s-published-apigatewaydomainname.md`,
+> `issues/things-that-do-not-work/20261209T020246Z-apigatewayv2-getdomainname-publishes-apigatewaydomainname-as-an-unserved-localhost.md`
+> and `issues/things-that-do-not-work/20261217T015435Z-apigatewayv2-cloudfront-getdomainname-publishes-apigatewaydomainname-as-a-host.md`
+> (which requires the same member to be a port-free DNS name), and every custom-domain data-plane
+> check of the corpus waits on it. The beats this leaves ungraded — the 200 carrying the clientCert
+> context, the 403 for an untrusted authority and the TLS-layer refusal of a certificate-less client
+> — must be re-replayed rather than assumed to pass._
+
 ## Operation
 GetDomainName
 

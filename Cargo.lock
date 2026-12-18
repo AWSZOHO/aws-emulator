@@ -11498,6 +11498,8 @@ dependencies = [
  "httparse",
  "hyper",
  "hyper-util",
+ "num-bigint 0.4.8",
+ "pem",
  "percent-encoding",
  "proptest",
  "quick-xml",

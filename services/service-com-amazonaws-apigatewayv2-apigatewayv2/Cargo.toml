@@ -105,9 +105,19 @@ tokio-rustls = "0.26"
 # (`src/state/mutual_tls_truststore.rs`): `MutualTlsAuthentication$TruststoreWarnings` reports
 # the certificates of the staged bundle API Gateway will not trust, which is a property of the
 # bundle's bytes — `rustls-pemfile` unwraps the PEM blocks and `x509-cert` decodes the DER in
-# one, so what is weighed is certificates a parser produced.
+# one, so what is weighed is certificates a parser produced. The same two readers read the
+# CLIENT certificate such a front door was presented
+# (`src/service/invoke/client_certificate.rs`).
 rustls-pemfile = "2"
 x509-cert = "0.2"
+# Writes the PEM container the client certificate a mutual-TLS call presented is reported in
+# (`clientCertPem`). The maintained coder for the format, because the line ending is part of
+# the reported value and rcgen's own encoder picks one from the HOST.
+pem = "3"
+# Renders that certificate's SERIAL NUMBER in decimal: a serial is a DER integer of up to
+# twenty octets, far past what a machine integer holds, so the maintained big-integer library
+# converts it rather than an accumulator written here.
+num-bigint = "0.4"
 # Matches the header-value GLOB of a custom domain name's routing rule
 # (`RoutingRuleMatchHeaderValue$ValueGlob`) against the field a request carries, which is how a
 # routing rule conditions the api stage that serves the request: globset is the pure-Rust glob

@@ -549,6 +549,7 @@ mod tests {
             authorizer_principal: None,
             admitted_jwt: None,
             iam_caller: None,
+            client_certificate: None,
         };
         (request, invocation)
     }

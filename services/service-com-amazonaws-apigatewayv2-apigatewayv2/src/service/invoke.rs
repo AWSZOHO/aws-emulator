@@ -187,6 +187,11 @@ mod dispatch;
 /// mapping selects. `pub(super)` so the socket a domain name publishes and this plane can be
 /// read as the one front door they are.
 pub(super) mod custom_domain_arrival;
+/// The CLIENT CERTIFICATE one call arrived under — the statement the socket that ran a
+/// mutual-TLS handshake makes to this plane, and what the invocation reports about it.
+/// `pub(super)` because the two ends of that hop are this plane and the socket a custom domain
+/// name is reached on (`crate::service::domain_name_socket`), so the hop has one reading.
+pub(super) mod client_certificate;
 /// What an `HTTP_PROXY` route ANSWERS: the message the gateway FORWARDS to the upstream its
 /// integration resolved, and the redirect that sends the caller there instead for an upstream
 /// this emulator serves nothing at.
@@ -2662,6 +2667,11 @@ fn dispatch(
             authorizer_principal: None,
             admitted_jwt,
             iam_caller,
+            // The CLIENT CERTIFICATE this call's own connection presented, as the front door
+            // that ran the handshake stated it ([`client_certificate`]): a fact of the
+            // connection, so it is read off the request this plane was handed rather than
+            // decided here, and a call on a connection that presented none reports none.
+            client_certificate: client_certificate::presented_by(req),
         },
         integration,
         authorizer,
@@ -2688,8 +2698,16 @@ fn route_throttle(stage: &Stage, route_key: &str) -> Option<crate::state::route_
 /// Every header of the request, by lowercased name, with ONE ENTRY PER FIELD LINE it
 /// carried — the reading [`super::data_plane::header_field_values`] owns, so this plane and
 /// the WebSocket one state a repeated field the same way.
+///
+/// The one header LEFT OUT is the statement this emulator's own mutual-TLS front door makes
+/// about the certificate the connection presented ([`client_certificate`]): it is this
+/// process's own hop, not a field of the client's request, so no event, log record, mapping
+/// or backend sees it. What the call reports about that certificate is the object the
+/// invocation carries.
 fn request_headers(req: &RtRequest) -> FieldValues {
-    super::data_plane::header_field_values(req.headers().iter())
+    let mut headers = super::data_plane::header_field_values(req.headers().iter());
+    headers.retain(|name, _| !client_certificate::states_the_presented_certificate(name));
+    headers
 }
 
 /// The request as the BACKEND sees it: every header the client sent ([`request_headers`]),

@@ -156,6 +156,9 @@ impl NativeHandler for PortalSocket {
                 // plane, so a request here is read for the browser-set fields a core HTTP
                 // listener reads it for.
                 super::websocket::endpoint_http::Arrival::WhateverIsAddressed,
+                // A portal's address asks for no client certificate, so no connection of it
+                // presented one.
+                None,
             )
             .await;
         })

@@ -991,6 +991,7 @@ mod tests {
                 authorizer_principal: None,
                 admitted_jwt: None,
                 iam_caller: None,
+                client_certificate: None,
             },
             integration: Some(Integration {
                 integration_type: crate::state::HTTP_PROXY_INTEGRATION_TYPE.to_string(),

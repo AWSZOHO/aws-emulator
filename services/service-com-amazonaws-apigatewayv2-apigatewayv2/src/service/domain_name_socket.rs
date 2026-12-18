@@ -39,6 +39,9 @@
 //!    presented follows the name the `ClientHello` asks for (RFC 6066 §3), through the one
 //!    selection every presenting service of this tree shares
 //!    ([`::service_common::acm_certificate_termination`]);
+//!
+//!    and a record that carries `MutualTlsAuthentication` ASKS the client for a certificate
+//!    while it is at it — see the contract below;
 //! 2. the request is read, bounded and handed on by the one HTTP endpoint both core-owned
 //!    sockets of this service share ([`super::websocket::endpoint_http`]);
 //! 3. before it is handed on, it is RE-ADDRESSED: an invoke is addressed at this emulator's own
@@ -57,6 +60,33 @@
 //! after the connection was opened decides the next request on it; and the domain name is read
 //! by the KEY its record is stored under, which never changes, so the socket always serves the
 //! record a client dialled the address of.
+//!
+//! # The mutual-TLS contract
+//!
+//! `DomainName$MutualTlsAuthentication` is "the mutual TLS authentication configuration for a
+//! custom domain name. If specified, API Gateway performs two-way authentication between the
+//! client and the server. Clients must present a trusted certificate to access your API." The
+//! three outcomes that follows from are served here, per connection:
+//!
+//! * a client that presents NO certificate is refused at the TLS LAYER — the client
+//!   certificate is mandatory, so the handshake ends in a `certificate_required` alert and no
+//!   HTTP response is ever written; a client that sent its request in the clear presents none
+//!   either, and is refused the way the untrusted certificate below is;
+//! * a client whose certificate the truststore does not TRUST completes the handshake and is
+//!   refused in HTTP — `403` with the body every refusal of this service's data planes carries
+//!   — because the trust decision is about the certificate, not about the transport;
+//! * a client whose certificate chains to a CA of the truststore is served the stage the
+//!   record's own statement names, and the LEAF it presented is stated to that stage, which
+//!   reports it to the call as the `clientCert` of its request context
+//!   ([`super::invoke::client_certificate`]) — the certificate is a fact of this handshake, and
+//!   this socket is the only thing in the process that sees it.
+//!
+//! The truststore is the Amazon S3 object `MutualTlsAuthentication$TruststoreUri` addresses, at
+//! the `TruststoreVersion` the record names, read PER CONNECTION through the emulator's own
+//! object store ([`::service_common::s3_object_read`]) so a truststore a caller re-staged takes
+//! effect on the next connection. The CA certificates in it are the trust anchors a presented
+//! chain is validated against, by the TLS library's own path validation — so trust is a
+//! property of the certificate the client presented, never of anything this emulator stored.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -70,6 +100,17 @@ use ::service_common::in_band_tls::{Prefixed, TLS_RECORD_FIRST_BYTE};
 use ::smithy_server_runtime::EmbeddedEmulator;
 use ::tokio::io::AsyncReadExt as _;
 
+// The two `rustls` modules whose names warn that implementing their traits REPLACES a
+// verification the library would otherwise do, imported under names that say which side of
+// the handshake each belongs to. What is implemented from them here decides that a CLIENT
+// certificate was PRESENTED at all; whether it is TRUSTED is decided after the handshake,
+// against the record's own truststore ([`trust_verdict`]). No verification of a peer is
+// turned off, and nothing here verifies a SERVER certificate, because this code is the
+// server.
+use ::rustls::client::{danger as handshake_signatures};
+use ::rustls::server::{danger as client_certificates};
+
+use super::invoke::client_certificate;
 use super::websocket::endpoint_http::{Addressed, Readdress};
 use crate::state::ComAmazonawsApigatewayv2Apigatewayv2State as ServiceStore;
 
@@ -251,10 +292,44 @@ impl NativeHandler for DomainNameSocket {
         let key_material = self.key_material.clone();
         let plane = self.plane.clone();
         Box::pin(async move {
-            let Some(mut conn) = negotiated(conn, &state, &domain_name, key_material.as_ref(), upgrader).await
+            let Some(Accepted {
+                mut conn,
+                verdict,
+                presented,
+            }) = accepted(
+                conn,
+                &state,
+                &domain_name,
+                &callback,
+                key_material.as_ref(),
+                upgrader,
+            )
+            .await
             else {
                 return;
             };
+            // A client whose certificate the record's truststore does NOT trust reaches no api
+            // of the account — "clients must present a trusted certificate to access your API"
+            // (`DomainName$MutualTlsAuthentication`) — so every request on such a connection is
+            // answered the refusal this front door turns a request away with, in HTTP: the
+            // handshake completed, and the trust decision is about the certificate rather than
+            // about the transport. A client that presented NO certificate never reaches here at
+            // all: its handshake is refused at the TLS layer ([`accepted`]), with no HTTP
+            // response ever written.
+            if verdict == ClientVerdict::Untrusted {
+                let refused: Readdress = Arc::new(|_parts: &::http::request::Parts| {
+                    Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE)
+                });
+                super::websocket::endpoint_http::serve_readdressed(
+                    callback,
+                    conn,
+                    Some(refused),
+                    super::websocket::endpoint_http::Arrival::ApiDataPlane,
+                    None,
+                )
+                .await;
+                return;
+            }
             // WHICH of this address's two halves serves the connection, which only the request
             // head says: an RFC 6455 OPENING HANDSHAKE switches the connection to another
             // protocol and then carries frames both ways, and a request re-addressed at this
@@ -290,6 +365,14 @@ impl NativeHandler for DomainNameSocket {
             let readdress: Readdress = Arc::new(move |parts: &::http::request::Parts| {
                 invoke_target(&state, &domain_name, parts)
             });
+            // The CERTIFICATE this connection's handshake presented, stated to the plane that
+            // serves the request as the token it is held under: the call reports it as the
+            // `clientCert` of its own request context ([`client_certificate`]). The HOLD lives
+            // as long as this connection does — it is dropped with this future — so the token
+            // resolves to nothing once the connection is gone.
+            let stated = presented
+                .as_ref()
+                .map(|presenting| presenting.token().to_string());
             super::websocket::endpoint_http::serve_readdressed(
                 callback,
                 conn,
@@ -301,8 +384,10 @@ impl NativeHandler for DomainNameSocket {
                 // having been, and the api's own `CorsConfiguration` decides the decoration of
                 // the answer.
                 super::websocket::endpoint_http::Arrival::ApiDataPlane,
+                stated,
             )
             .await;
+            drop(presented);
         })
     }
 }
@@ -347,26 +432,59 @@ fn websocket_stage(
         .then(|| (served.api_id.to_string(), served.stage.to_string()))
 }
 
-/// The connection with encryption negotiated: terminated HERE under the certificate the
-/// record's addressed endpoint names, handed to the core's own TLS server when this address
-/// holds no material for any certificate the record names, and read as it stands when the
-/// client sent its request in the clear.
+/// What the mutual-TLS configuration of a custom domain name made of the client on ONE
+/// connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientVerdict {
+    /// The record enforces no mutual TLS, so no client certificate was asked for.
+    NotEnforced,
+    /// The client presented a certificate that chains to a CA of the record's truststore.
+    Trusted,
+    /// The client presented NO certificate the record's truststore trusts: one the truststore
+    /// does not trust, none at all on a connection in the clear, and every certificate where
+    /// no CA could be read out of the truststore at all.
+    Untrusted,
+}
+
+/// What ACCEPTING one connection on this address settled: the stream the request is read
+/// from, what the record's mutual TLS made of the client, and the certificate the handshake
+/// observed.
+struct Accepted {
+    /// The stream this connection's requests are read from — the TLS stream for a connection
+    /// terminated here, and the client's own bytes for one sent in the clear.
+    conn: ListenerConn,
+    /// What the record's mutual TLS made of the client ([`ClientVerdict`]).
+    verdict: ClientVerdict,
+    /// The CLIENT CERTIFICATE this handshake presented, HELD for as long as the connection
+    /// lasts and stated on every request it carries by the token it is held under
+    /// ([`client_certificate::presenting`]): the leaf a mutual-TLS record asked for and its
+    /// truststore trusted, and `None` for every connection that presented none. Observed
+    /// ONCE, where the handshake ran; dropping it withdraws the certificate.
+    presented: Option<client_certificate::Presenting>,
+}
+
+/// The connection with encryption negotiated and the record's mutual TLS applied: terminated
+/// HERE under the certificate the record's addressed endpoint names, handed to the core's own
+/// TLS server when this address holds no material for any certificate the record names, and
+/// read as it stands when the client sent its request in the clear.
 ///
 /// `None` when there is nothing to serve on the connection: a client that sent nothing, a TLS
-/// handshake that was not completed, and a TLS connection on an emulator with no certificate
-/// to present and no TLS server of its own prepared.
+/// handshake that was not completed — which is what a client presenting NO certificate to a
+/// record that requires one gets, with no HTTP response ever written — and a TLS connection on
+/// an emulator with no certificate to present and no TLS server of its own prepared.
 ///
 /// The protocol versions are the library's defaults, TLS 1.2 and TLS 1.3. `SecurityPolicy` is
 /// a MINIMUM — the service serves a domain name under
 /// [`crate::state::ENFORCED_SECURITY_POLICY`] only, and every version negotiated here is at
 /// or above it — so no record's policy admits a version this address would refuse.
-async fn negotiated(
+async fn accepted(
     mut conn: ListenerConn,
     state: &::engine::ServiceState<ServiceStore>,
     domain_name: &str,
+    callback: &EmbeddedEmulator,
     key_material: Option<&::engine::ServiceState<CertificateKeyMaterialDirectory>>,
     upgrader: Option<TlsUpgrader>,
-) -> Option<ListenerConn> {
+) -> Option<Accepted> {
     // ONE deadline over the whole pre-request phase, taken before the first read: a client
     // that completes TCP and then sends nothing — or stalls part way through the handshake —
     // cannot hold the connection permit the core issued for it for longer than this. The
@@ -381,13 +499,39 @@ async fn negotiated(
         _ => return None,
     }
     let prefixed: ListenerConn = Box::new(Prefixed::new(first.to_vec(), conn));
+    // WHERE the record's mutual-TLS truststore is, read off the record itself: a client
+    // certificate is asked for exactly when the record names one, and what the certificate is
+    // validated against is the object that address holds.
+    let truststore = mutual_tls_truststore(state, domain_name);
     if first[0] != TLS_RECORD_FIRST_BYTE {
-        return Some(prefixed);
+        // A request in the clear presents no certificate at all, so a record that enforces
+        // mutual TLS has none of its truststore's to trust: such a connection reaches no api
+        // of the account. Only a record that enforces none is served the other half of this
+        // address.
+        let verdict = match truststore.is_some() {
+            true => ClientVerdict::Untrusted,
+            false => ClientVerdict::NotEnforced,
+        };
+        return Some(Accepted {
+            conn: prefixed,
+            verdict,
+            presented: None,
+        });
     }
+    // The TRUST ANCHORS of that truststore, read before the handshake, through the emulator's
+    // own object store — so a truststore a caller re-staged takes effect on the next
+    // connection, and nothing of this service's store is held while the object is read.
+    let anchors = match truststore.as_ref() {
+        Some(truststore) => Some(trust_anchors(callback, truststore).await),
+        None => None,
+    };
+    let mutual_tls = anchors.is_some();
     let certificates = presented_certificates(state, domain_name, key_material);
-    let Some(config) =
-        ::service_common::acm_certificate_termination::server_config(&certificates, &[], None)
-    else {
+    let Some(config) = ::service_common::acm_certificate_termination::server_config(
+        &certificates,
+        &[],
+        client_certificate_verifier(mutual_tls),
+    ) else {
         // No certificate of the account's to present: the connection is served by the core's
         // own TLS server, under the emulator's own certificate. Nothing is invented for it.
         let upgrader = upgrader?;
@@ -395,7 +539,17 @@ async fn negotiated(
         // is HTTP/1.1 either way. Under the SAME deadline, so a handshake the core's server
         // drives is bounded exactly like one this address drives itself.
         return match ::tokio::time::timeout_at(deadline, upgrader.accept(prefixed, None)).await {
-            Ok(Ok((upgraded, _negotiated))) => Some(upgraded),
+            Ok(Ok((upgraded, _negotiated))) => Some(Accepted {
+                conn: upgraded,
+                // That server asks for no client certificate, so this connection presented
+                // none: a record that enforces mutual TLS has nothing of its truststore's to
+                // trust on it.
+                verdict: match mutual_tls {
+                    true => ClientVerdict::Untrusted,
+                    false => ClientVerdict::NotEnforced,
+                },
+                presented: None,
+            }),
             Ok(Err(error)) => {
                 ::tracing::debug!(
                     %error,
@@ -408,16 +562,250 @@ async fn negotiated(
         };
     };
     let acceptor = ::tokio_rustls::TlsAcceptor::from(config);
-    match ::tokio::time::timeout_at(deadline, acceptor.accept(prefixed)).await {
-        Ok(Ok(stream)) => Some(Box::new(stream) as ListenerConn),
+    let stream = match ::tokio::time::timeout_at(deadline, acceptor.accept(prefixed)).await {
+        Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
+            // A client that presented no certificate where one is required ends HERE, with no
+            // HTTP response ever written — which is what a mutual-TLS front door answers such
+            // a client.
             ::tracing::debug!(
                 %error,
                 "a TLS handshake on a custom domain name's own address was not completed"
             );
-            None
+            return None;
         }
-        Err(_timed_out) => None,
+        Err(_timed_out) => return None,
+    };
+    let (verdict, presented) = match anchors {
+        None => (ClientVerdict::NotEnforced, None),
+        Some(anchors) => {
+            let chain: Vec<::rustls::pki_types::CertificateDer<'static>> = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .map(|presented| {
+                    presented
+                        .iter()
+                        .map(|der| der.clone().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let verdict = trust_verdict(&anchors, &chain);
+            // The LEAF of the chain the client presented, held for this connection and stated
+            // to the plane that serves its requests ([`client_certificate`]) — only where the
+            // truststore TRUSTED it, because a client it did not trust reaches no api of the
+            // account at all.
+            let held = (verdict == ClientVerdict::Trusted)
+                .then(|| chain.first())
+                .flatten()
+                .map(|leaf| client_certificate::presenting(leaf.as_ref()));
+            (verdict, held)
+        }
+    };
+    Some(Accepted {
+        conn: Box::new(stream) as ListenerConn,
+        verdict,
+        presented,
+    })
+}
+
+/// WHERE the mutual-TLS truststore of the record `domain_name` is, for a record that enforces
+/// mutual TLS, or `None` for one that enforces none and for a record this store no longer
+/// holds.
+///
+/// The address is the `s3://bucket/key` of `MutualTlsAuthentication$TruststoreUri` — read
+/// through the one reading of that form this tree has
+/// ([`::service_common::s3_uri::object_address`]), the same one the control plane processes
+/// the truststore with — at the `TruststoreVersion` the record names, in the Region the record
+/// was created in, which is the Region its object store holds the object in.
+///
+/// Read under the store's lock, which is released before anything else happens: a handshake, a
+/// truststore read and a forwarded request never hold this service's store.
+fn mutual_tls_truststore(
+    state: &::engine::ServiceState<ServiceStore>,
+    domain_name: &str,
+) -> Option<Truststore> {
+    let store = state.lock();
+    let record = store.domain_names.get(domain_name)?;
+    let configuration = &record.mutual_tls_authentication.as_ref()?.configuration;
+    let uri = configuration.truststore_uri.as_deref()?.trim();
+    let (bucket, key) = ::service_common::s3_uri::object_address(uri)?;
+    Some(Truststore {
+        bucket,
+        key,
+        version: configuration.truststore_version.clone(),
+        region: record.region.clone(),
+    })
+}
+
+/// The address of one record's mutual-TLS truststore object; see [`mutual_tls_truststore`].
+struct Truststore {
+    bucket: String,
+    key: String,
+    version: Option<String>,
+    region: String,
+}
+
+/// The CA certificates of the record's truststore: the PEM certificate blocks of the object
+/// `truststore` addresses, read at the version the record names and at the object's current
+/// version when it names none, through the emulator's own Amazon S3.
+///
+/// EMPTY for a truststore nothing could be read from — an object the store holds nothing for
+/// at that address or under that version, one no read is permitted of, one larger than this
+/// service reads ([`crate::state::mutual_tls_truststore::MAX_TRUSTSTORE_BYTES`], the one
+/// ceiling the control plane processes a truststore under) and one holding no certificate — in
+/// which case no client certificate chains to a trusted CA and every client is refused. The
+/// object's own bytes are never logged, and the read is a READ: it changes nothing a later
+/// caller sees.
+async fn trust_anchors(
+    callback: &EmbeddedEmulator,
+    truststore: &Truststore,
+) -> Vec<::rustls::pki_types::CertificateDer<'static>> {
+    let read = ::service_common::s3_object_read::read_object(
+        callback,
+        &truststore.region,
+        &truststore.bucket,
+        &truststore.key,
+        truststore.version.as_deref(),
+        crate::state::mutual_tls_truststore::MAX_TRUSTSTORE_BYTES,
+    )
+    .await;
+    match read {
+        ::service_common::s3_object_read::ObjectRead::Served(body) => {
+            let mut reader = ::std::io::BufReader::new(body.as_slice());
+            ::rustls_pemfile::certs(&mut reader)
+                .filter_map(Result::ok)
+                .collect()
+        }
+        unreadable => {
+            ::tracing::debug!(
+                outcome = ?unreadable,
+                versioned = truststore.version.is_some(),
+                "a custom domain name's mutual-TLS truststore could not be read, so no client \
+                 certificate is trusted"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// What the truststore `anchors` make of the chain `presented`: `Trusted` when the leaf chains
+/// to one of the anchors by the TLS library's own path validation, and `Untrusted` otherwise —
+/// which is every chain when the truststore yielded no anchor at all.
+///
+/// Trust is therefore a property of the certificate the client presented, never of anything
+/// this emulator stored.
+fn trust_verdict(
+    anchors: &[::rustls::pki_types::CertificateDer<'static>],
+    presented: &[::rustls::pki_types::CertificateDer<'static>],
+) -> ClientVerdict {
+    let Some((leaf, intermediates)) = presented.split_first() else {
+        return ClientVerdict::Untrusted;
+    };
+    let mut roots = ::rustls::RootCertStore::empty();
+    for anchor in anchors {
+        let _ = roots.add(anchor.clone());
+    }
+    let built = ::rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        ::service_common::acm_certificate_termination::provider(),
+    )
+    .build();
+    let Ok(verifier) = built else {
+        return ClientVerdict::Untrusted;
+    };
+    match verifier.verify_client_cert(leaf, intermediates, ::rustls::pki_types::UnixTime::now()) {
+        Ok(_verified) => ClientVerdict::Trusted,
+        Err(error) => {
+            ::tracing::debug!(
+                %error,
+                "a client certificate presented to a custom domain name does not chain to its \
+                 truststore"
+            );
+            ClientVerdict::Untrusted
+        }
+    }
+}
+
+/// The client-certificate verifier this address answers a handshake with: one for a record
+/// that enforces mutual TLS, and `None` — asking for no client certificate — for a record that
+/// enforces none.
+fn client_certificate_verifier(
+    mutual_tls: bool,
+) -> Option<Arc<dyn client_certificates::ClientCertVerifier>> {
+    mutual_tls.then(|| {
+        Arc::new(RequiresAClientCertificate(
+            ::service_common::acm_certificate_termination::provider(),
+        )) as Arc<dyn client_certificates::ClientCertVerifier>
+    })
+}
+
+/// The client-certificate verifier of a mutual-TLS address: a certificate is MANDATORY, and
+/// any certificate completes the handshake.
+///
+/// That split is the contract this front door serves: a client presenting NO certificate is
+/// refused at the TLS layer with no HTTP response, while one presenting a certificate the
+/// truststore does not trust is answered `403` — an HTTP answer, so its handshake completed.
+/// The trust decision therefore happens after the handshake, against the truststore's own
+/// anchors ([`trust_verdict`]), and this verifier decides only that a certificate was
+/// presented at all.
+#[derive(Debug)]
+struct RequiresAClientCertificate(Arc<::rustls::crypto::CryptoProvider>);
+
+impl client_certificates::ClientCertVerifier for RequiresAClientCertificate {
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    /// No CA names are advertised: this service's model carries no member saying a truststore's
+    /// CA names are advertised, so a client chooses which certificate to present on its own.
+    fn root_hint_subjects(&self) -> &[::rustls::DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        _end_entity: &::rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[::rustls::pki_types::CertificateDer<'_>],
+        _now: ::rustls::pki_types::UnixTime,
+    ) -> Result<client_certificates::ClientCertVerified, ::rustls::Error> {
+        Ok(client_certificates::ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &::rustls::pki_types::CertificateDer<'_>,
+        dss: &::rustls::DigitallySignedStruct,
+    ) -> Result<handshake_signatures::HandshakeSignatureValid, ::rustls::Error> {
+        ::rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &::rustls::pki_types::CertificateDer<'_>,
+        dss: &::rustls::DigitallySignedStruct,
+    ) -> Result<handshake_signatures::HandshakeSignatureValid, ::rustls::Error> {
+        ::rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<::rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
 

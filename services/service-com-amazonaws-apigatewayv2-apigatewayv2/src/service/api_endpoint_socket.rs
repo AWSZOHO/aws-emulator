@@ -223,6 +223,9 @@ impl NativeHandler for ApiOwnEndpoint {
                 // another site is served here and recorded as having been, and the api's own
                 // `CorsConfiguration` decides the decoration of the answer.
                 super::websocket::endpoint_http::Arrival::ApiDataPlane,
+                // An api's own endpoint asks for no client certificate: mutual TLS is a
+                // CUSTOM DOMAIN NAME's configuration, so no connection here presented one.
+                None,
             )
             .await;
         })

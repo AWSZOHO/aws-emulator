@@ -305,6 +305,12 @@ pub struct Invocation {
     /// ([`CallerIdentity`]), and `None` for every route whose `AuthorizationType` identifies
     /// no caller by credential.
     pub iam_caller: Option<CallerIdentity>,
+    /// The CLIENT CERTIFICATE the connection this call arrived on presented, as the
+    /// `clientCert` object an event reports it
+    /// (`crate::service::invoke::client_certificate`), and `None` for a call that presented
+    /// none — every call on an api's own endpoint, and every call on a custom domain name
+    /// that enforces no mutual TLS.
+    pub client_certificate: Option<Value>,
 }
 
 /// WHO a request is made as: the principal the SigV4 credential it presented speaks for, as
@@ -445,6 +451,16 @@ fn request_context_2_0(request: &ProxyRequest, invocation: &Invocation) -> Value
     context.insert("apiId".to_string(), json!(request.api_id));
     if let Some(authorizer) = authorizer_2_0(invocation) {
         context.insert("authorizer".to_string(), authorizer);
+    }
+    // What the connection AUTHENTICATED with, for a call that arrived under a client
+    // certificate: `authentication.clientCert` is the member an HTTP api's request context
+    // reports the presented certificate under, and a call that presented none carries no
+    // `authentication` member at all.
+    if let Some(client_certificate) = invocation.client_certificate.clone() {
+        context.insert(
+            "authentication".to_string(),
+            json!({ "clientCert": client_certificate }),
+        );
     }
     context.insert("domainName".to_string(), json!(request.domain_name));
     context.insert(
@@ -632,6 +648,14 @@ fn identity_1_0(request: &ProxyRequest, invocation: &Invocation) -> Value {
         identity.insert("caller".to_string(), json!(caller.principal_id));
         identity.insert("user".to_string(), json!(caller.principal_id));
         identity.insert("userArn".to_string(), json!(caller.user_arn));
+    }
+    // The CLIENT CERTIFICATE the connection presented, for a call that arrived under one:
+    // this format is the REST proxy event, which reports it as `identity.clientCert` — the
+    // member a `2.0` event reports under `authentication.clientCert`
+    // ([`request_context_2_0`]) — and a call that presented none carries no `clientCert`
+    // member at all.
+    if let Some(client_certificate) = invocation.client_certificate.clone() {
+        identity.insert("clientCert".to_string(), client_certificate);
     }
     Value::Object(identity)
 }
@@ -940,6 +964,7 @@ mod tests {
             authorizer_principal: None,
             admitted_jwt: None,
             iam_caller: None,
+            client_certificate: None,
         }
     }
 

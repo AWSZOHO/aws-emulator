@@ -342,15 +342,43 @@ async fn tls_exchange(
 /// front door presents, and a client that refused an unexpected one would report a handshake
 /// failure instead of naming the certificate it got.
 pub(crate) fn client_config() -> Arc<rustls::ClientConfig> {
+    client_config_presenting(None)
+}
+
+/// [`client_config`] PRESENTING a client certificate: the `(leaf DER, private key PEM)` of
+/// the identity a client of a mutual-TLS address offers, and `None` for a client that
+/// presents none.
+///
+/// `pub(crate)` beside [`client_config`] so the sibling suite that drives a MUTUAL-TLS custom
+/// domain name (`custom_domain_mutual_tls_front_door`) dials with this one client rather than
+/// a second copy of it: a suite that verified a server certificate differently, or presented
+/// a client one differently, would be testing its own client instead of this front door.
+pub(crate) fn client_config_presenting(
+    identity: Option<&(Vec<u8>, String)>,
+) -> Arc<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    Arc::new(
-        rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-            .with_safe_default_protocol_versions()
-            .expect("the provider supports the default protocol versions")
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AssertedAfterwards(provider)))
-            .with_no_client_auth(),
-    )
+    let verified = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports the default protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AssertedAfterwards(provider)));
+    Arc::new(match identity {
+        None => verified.with_no_client_auth(),
+        Some((certificate_der, private_key_pem)) => {
+            let mut reader = std::io::BufReader::new(private_key_pem.as_bytes());
+            let key = rustls_pemfile::private_key(&mut reader)
+                .expect("the client key reads as PEM")
+                .expect("the client key is one PEM private-key block");
+            verified
+                .with_client_auth_cert(
+                    vec![rustls::pki_types::CertificateDer::from(
+                        certificate_der.clone(),
+                    )],
+                    key,
+                )
+                .expect("the client key matches its certificate")
+        }
+    })
 }
 
 /// See [`client_config`].

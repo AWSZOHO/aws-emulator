@@ -165,6 +165,9 @@ impl NativeHandler for ApiDataPlaneAddress {
                 // recorded as having been, and the api's own `CorsConfiguration` decides the
                 // decoration of the answer.
                 super::websocket::endpoint_http::Arrival::ApiDataPlane,
+                // The published invoke plane asks for no client certificate: mutual TLS is a
+                // CUSTOM DOMAIN NAME's configuration, so no connection here presented one.
+                None,
             )
             .await;
         })

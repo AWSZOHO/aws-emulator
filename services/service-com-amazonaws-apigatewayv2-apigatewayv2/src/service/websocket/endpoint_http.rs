@@ -129,7 +129,7 @@ pub(crate) enum Arrival {
 /// client that opens a connection and dribbles a request line cannot hold the connection
 /// permit the core issued for it.
 pub async fn serve(callback: EmbeddedEmulator, conn: ListenerConn) {
-    serve_readdressed(callback, conn, None, Arrival::WhateverIsAddressed).await;
+    serve_readdressed(callback, conn, None, Arrival::WhateverIsAddressed, None).await;
 }
 
 /// Where one request this endpoint accepted is handed to the router.
@@ -151,18 +151,29 @@ pub(crate) enum Addressed {
 /// request, so a record written after the connection was opened still decides it.
 pub(crate) type Readdress = Arc<dyn Fn(&::http::request::Parts) -> Addressed + Send + Sync>;
 
-/// [`serve`], with each request re-addressed by `readdress` before the router is asked, and
-/// `arrival` saying what the socket being served stands for.
+/// [`serve`], with each request re-addressed by `readdress` before the router is asked,
+/// `arrival` saying what the socket being served stands for, and `presented` the statement
+/// this CONNECTION owes about the client certificate it presented.
+///
+/// `presented` is the token the certificate the connection's own handshake presented is held
+/// under (`crate::service::invoke::client_certificate`), for a connection that presented one
+/// a mutual-TLS record's truststore trusted, and `None` for every other connection. It is a
+/// fact of the connection rather than of a request, so it is stated here once and carried onto
+/// every request read off it — and whatever a CLIENT wrote under that name is dropped, on
+/// every address served here, so the only statement about a connection's client certificate is
+/// the one the front door that ran its handshake makes.
 pub(crate) async fn serve_readdressed(
     callback: EmbeddedEmulator,
     conn: ListenerConn,
     readdress: Option<Readdress>,
     arrival: Arrival,
+    presented: Option<String>,
 ) {
     let io = ::hyper_util::rt::TokioIo::new(conn);
     let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
         let callback = callback.clone();
         let readdress = readdress.clone();
+        let presented = presented.clone();
         async move {
             // A panic anywhere behind this address — in the dispatch machinery or in the
             // handler of whichever service claims the request — is CONTAINED here and
@@ -174,7 +185,7 @@ pub(crate) async fn serve_readdressed(
             Ok::<_, ::std::convert::Infallible>(
                 ::emulator_server::contain_panics(
                     facts,
-                    answer(callback, readdress, arrival, request),
+                    answer(callback, readdress, arrival, presented, request),
                 )
                 .await,
             )
@@ -240,9 +251,28 @@ async fn answer(
     callback: EmbeddedEmulator,
     readdress: Option<Readdress>,
     arrival: Arrival,
+    presented: Option<String>,
     request: ::http::Request<::hyper::body::Incoming>,
 ) -> ::http::Response<Full<Bytes>> {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
+    // The CLIENT CERTIFICATE statement is the CONNECTION's, never the request's: whatever the
+    // client wrote under that name is dropped and the front door's own statement — for a
+    // connection whose handshake presented a certificate — is what the request carries from
+    // here on (`crate::service::invoke::client_certificate`).
+    parts.headers.remove(
+        crate::service::invoke::client_certificate::PRESENTED_CLIENT_CERTIFICATE_HEADER,
+    );
+    if let Some(stated) = presented
+        .as_deref()
+        .and_then(|token| ::http::header::HeaderValue::from_str(token).ok())
+    {
+        parts.headers.insert(
+            ::http::header::HeaderName::from_static(
+                crate::service::invoke::client_certificate::PRESENTED_CLIENT_CERTIFICATE_HEADER,
+            ),
+            stated,
+        );
+    }
     // WHERE this request goes, decided from its own head before a byte of its body is read:
     // a socket that stands for something the target does not name re-addresses it, and a
     // request that socket answers for nothing at all is refused here.

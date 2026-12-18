@@ -185,6 +185,9 @@ impl Connection {
             // `requestContext.identity` ([`Connection::identity`]), which is the member this
             // plane's own event defines for it.
             iam_caller: None,
+            // A WEBSOCKET connection is not reached through a mutual-TLS front door of this
+            // service, so no call of one arrived under a client certificate.
+            client_certificate: None,
         }
     }
 }
