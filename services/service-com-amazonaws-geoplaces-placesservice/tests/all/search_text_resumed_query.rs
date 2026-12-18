@@ -7,11 +7,13 @@
 //! `Filter.BoundingBox`, or `Filter.Circle`" (`SearchTextRequest$BiasPosition`):
 //! the three are alternative ways to say where, and SearchText requires exactly one
 //! of them of a request that says it. The rule is about the group, not about how the
-//! query was named: a request that names its query by a `QueryId` says where the
-//! same way any other does, and the area the id retained places the query only where
-//! the request names no member of the group itself
-//! ([`crate::suggest_query_id_retained_context`]) — over the whole catalog when the
-//! Suggest request that minted the id named no area either.
+//! query was named: a request that names its query by a `QueryId` says where with the
+//! members of the group an id admits — the box and the circle, the `BiasPosition`
+//! being one of the members no request may set beside an id
+//! ([`crate::search_text_query_id_conflicting_members`]) — and the area the id
+//! retained places the query only where the request names no member of the group
+//! itself ([`crate::suggest_query_id_retained_context`]) — over the whole catalog
+//! when the Suggest request that minted the id named no area either.
 //!
 //! Each test is a TABLE whose rows differ along what its rule generalises over —
 //! which members of the area group the request sets, how the query is NAMED (by its
@@ -236,12 +238,20 @@ async fn the_search_area_group_is_required_of_a_request_that_names_its_query_by_
     }
 }
 
-/// A request that names its query by an id is held to the area group's own rule and
-/// to no other: one member of the group is ANSWERED — the query running inside the
-/// area that member names, exactly as it does for a request that names its query by
-/// text — more than one is refused naming the members the request set, and none is
-/// answered too, because the id carries the area the query it stands for was placed
-/// by.
+/// The refusal a `BiasPosition` beside a `QueryId` carries: the position the results
+/// are to be close to is one of the members an id does not admit beside it
+/// ([`crate::search_text_query_id_conflicting_members`]), so a request that sets it
+/// is refused on that pair before any rule about the group is read.
+const BIAS_BESIDE_AN_ID: &str = "Only one of the following fields may be set: 'QueryId', \
+                                 'BiasPosition'.";
+
+/// A request that names its query by an id is held to the area group's own rule for
+/// the members of the group the id ADMITS: one of them is ANSWERED — the query
+/// running inside the area that member names, exactly as it does for a request that
+/// names its query by text — more than one is refused naming the members the request
+/// set, and none is answered too, because the id carries the area the query it stands
+/// for was placed by. A `BiasPosition` is refused beside the id itself, on that pair
+/// and whatever else the request says about where to search.
 ///
 /// The rows are every combination of the group a request can carry, so no row's
 /// outcome can come from matching one request's shape.
@@ -256,6 +266,16 @@ async fn a_request_that_names_its_query_by_an_id_is_held_to_the_area_group_like_
         let body = with_area(&json!({"QueryId": query_id}), &area);
         let call = emulator.post(SEARCH_TEXT, &body).await;
         let present = present(&row);
+        if row.set[0] {
+            assert_refusal(
+                &case,
+                &call,
+                REASON_FIELD_VALIDATION_FAILED,
+                BIAS_BESIDE_AN_ID,
+                &[("BiasPosition".to_string(), BIAS_BESIDE_AN_ID.to_string())],
+            );
+            continue;
+        }
         if present.len() > 1 {
             let fields: Vec<(String, String)> = present
                 .iter()

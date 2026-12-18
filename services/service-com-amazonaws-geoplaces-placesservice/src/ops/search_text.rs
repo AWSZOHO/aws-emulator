@@ -168,21 +168,33 @@ const QUERY_GROUP: [&str; 2] = ["QueryId", "QueryText"];
 
 /// The members a request may not set BESIDE a `QueryId`.
 ///
-/// The model states ONE exclusivity about an id — "exactly one of the following
-/// fields must be set: `QueryText` or `QueryId`" (`SearchTextRequest$QueryId`) —
-/// so the other way of naming the query is the one member an id does not admit
-/// beside it. EVERY other member of `SearchTextRequest` keeps the meaning its own
+/// An id stands for a query another call already asked and already SHAPED, so a
+/// resuming request states neither the query itself nor the shape it was asked in
+/// again. Three members of `SearchTextRequest` say one of those things, and none of
+/// the three is admitted beside an id:
+///
+/// * `QueryText`, the other way of naming the query — the one exclusivity the model
+///   spells out, "exactly one of the following fields must be set: `QueryText` or
+///   `QueryId`" (`SearchTextRequest$QueryId`);
+/// * `MaxResults`, the size of the page the answer is cut to;
+/// * `BiasPosition`, the position "the results should be close to"
+///   (`SearchTextRequest$BiasPosition`), which is how a request of this service
+///   places a query by a point rather than by an area.
+///
+/// EVERY other member of `SearchTextRequest` keeps the meaning its own
 /// documentation gives it, whichever member named the query: what the request
 /// sends governs, and the context the id retained stands in only where the request
 /// sends no member of its own. An id "retains context from the original Suggest
 /// request" (`SuggestQueryResult$QueryId`) — which places the query admits, whose
-/// attribution they carry, which language they are rendered in — and nothing about
-/// the response the resuming call asks for, so a member that shapes THAT (the page
-/// size, the extra features, the area this call searches) has nothing inside an id
-/// to say again.
-const QUERY_ID_CONFLICTS: [&str; 1] = ["QueryText"];
+/// attribution they carry, which language they are rendered in — so a member that
+/// only says how a result is RENDERED, priced or ranked, or which page of the
+/// answer to carry on from, says nothing the id says and is answered beside it.
+///
+/// The members are listed in the order `SearchTextRequest` declares them, which is
+/// the order a refusal reports them in.
+const QUERY_ID_CONFLICTS: [&str; 3] = ["QueryText", "MaxResults", "BiasPosition"];
 
-/// The refusal of a request that set the member the id it names its query by does
+/// The refusal of a request that set a member the id it names its query by does
 /// not admit beside it, and of the id itself when this service never issued the
 /// one it was handed.
 ///
@@ -191,8 +203,7 @@ const QUERY_ID_CONFLICTS: [&str; 1] = ["QueryText"];
 /// not refused for its company: the `FieldList` carries ONE entry per such member,
 /// each naming the pair it breaks (the id and that member), because each one is a
 /// field the caller has to change, and the top-level `Message` is the first of
-/// those pairs. Today that list declares one member, so a refused request earns one
-/// such entry. `invalid_id` adds the entry for `QueryId` itself, for an id this
+/// those pairs. `invalid_id` adds the entry for `QueryId` itself, for an id this
 /// service never issued: such a request is refused on both counts at once when
 /// both hold.
 fn query_id_exception(first: &str, rest: &[&str], invalid_id: bool) -> ValidationException {
@@ -322,7 +333,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // beside that refusal when this service never issued it.
                 let conflicting = crate::state::members_present(
                     &QUERY_ID_CONFLICTS,
-                    &[input.query_text.is_some()],
+                    &[
+                        input.query_text.is_some(),
+                        input.max_results.is_some(),
+                        input.bias_position.is_some(),
+                    ],
                 );
                 if let Some((first, rest)) = conflicting.split_first() {
                     return Err(SearchTextErrorModeled::ValidationException(
@@ -367,10 +382,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`SearchTextRequest$BiasPosition`): the three are alternative ways to say
         // WHERE, so the group is exclusive — and for SearchText it is REQUIRED as
         // well — of the request that says where to search. A request that names its
-        // query by an id says where the same way any other does, and the area its id
-        // retained places the query only where the request names no member of the
-        // group itself — over the whole catalog when the Suggest request that minted
-        // the id named none either.
+        // query by an id reaches this at all only with the members of the group an
+        // id admits ([`QUERY_ID_CONFLICTS`] refuses a `BiasPosition` beside one,
+        // above, and this branch never re-admits it), and the area its id retained
+        // places the query only where the request names no member of the group
+        // itself — over the whole catalog when the Suggest request that minted the
+        // id named none either.
         let area = match (present_areas.as_slice(), retained) {
             (&[_], _) => {
                 // A bias that is not a WGS 84 two-element position is refused, not

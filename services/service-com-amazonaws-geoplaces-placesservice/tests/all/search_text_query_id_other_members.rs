@@ -3,15 +3,15 @@
 //! What a SearchText request that names its query by a `QueryId` may carry BESIDE
 //! the id.
 //!
-//! An id stands for a query another call already asked and shaped, so the other
-//! way of naming that query may not accompany it — which is what
-//! [`crate::search_text_query_id_conflicting_members`] covers. EVERY other member
-//! of `SearchTextRequest` keeps the meaning its own documentation gives it: the
-//! page it resumes (`SearchTextRequest$NextToken`), the countries results must be
-//! in (`SearchTextFilter$IncludeCountries`), the extra per-result values it asks
-//! for (`SearchTextRequest$AdditionalFeatures`), the language results are rendered
-//! in, the political view they are attributed under, the tier the call is charged
-//! in and the travel mode that shapes relevance.
+//! An id stands for a query another call already asked and shaped, so neither the
+//! other way of naming that query nor the shape it was asked in may accompany it —
+//! which is what [`crate::search_text_query_id_conflicting_members`] covers. EVERY
+//! other member of `SearchTextRequest` keeps the meaning its own documentation gives
+//! it: the page it resumes (`SearchTextRequest$NextToken`), the countries results
+//! must be in (`SearchTextFilter$IncludeCountries`), the extra per-result values it
+//! asks for (`SearchTextRequest$AdditionalFeatures`), the language results are
+//! rendered in, the political view they are attributed under, the tier the call is
+//! charged in and the travel mode that shapes relevance.
 //!
 //! Each test is a TABLE whose rows differ along WHICH member accompanies the id —
 //! and, for each, along what that member does to the answer — rather than along one
@@ -99,10 +99,10 @@ pub(crate) fn country(item: &Value) -> String {
 /// `Filter.IncludeCountries`, `AdditionalFeatures`, `Language`, `PoliticalView`,
 /// `IntendedUse`, `TravelMode` and `Key`.
 ///
-/// The one member an id does not admit beside it — `QueryText`, the other way of
-/// naming the query — is covered by
-/// [`crate::search_text_query_id_conflicting_members`], which also covers the page
-/// size and the search-area group an id DOES admit; `Key` is bound
+/// The members an id does not admit beside it — `QueryText`, the other way of naming
+/// the query, the page size and the bias position — are covered by
+/// [`crate::search_text_query_id_conflicting_members`], which also covers the
+/// members of the search-area group an id DOES admit; `Key` is bound
 /// to the query string (`@httpQuery("key")`) and carries authorization rather than
 /// any part of the query, so it is no member of a request body. `NextToken` resumes
 /// a page of an answer that does not fit one, which the paging suites cover for the
@@ -353,16 +353,22 @@ const SUGGEST: &str = "/v2/suggest";
 
 /// `NextToken` is "a unique pagination token for each page"
 /// (`SearchTextRequest$NextToken`), and a page belongs to the QUERY it was issued
-/// for: a token the resumed query issued resumes that same query at the page the
-/// token names, and a token issued for ANOTHER query — the free-form search of the
-/// term the id stands for, which is a query of no declared kind and so selects
-/// other places ([`crate::search_text_resumed_query_kind`]) — names no page of it
-/// and is refused.
+/// for: a token issued for ANOTHER query — the free-form search of the term the id
+/// stands for, which is a query of no declared kind and so selects other places
+/// ([`crate::search_text_resumed_query_kind`]) — names no page of the resumed query
+/// and is refused, whichever page of that other query it names.
 ///
-/// The rows differ along the page the token names (the first page, and the one
-/// after it).
+/// A resuming request names no page size of its own — `MaxResults` is one of the
+/// members an id does not admit beside it
+/// ([`crate::search_text_query_id_conflicting_members`]) — so the answer it is
+/// served is bounded by the documented default of 20, and a resumed query the
+/// catalog answers with fewer places than that is served whole, with no cursor to
+/// carry on from.
+///
+/// The rows differ along the page of the foreign query the refused token names (the
+/// first, and the one after it).
 #[tokio::test]
-async fn a_resumed_query_resumes_the_page_a_next_token_names() {
+async fn a_token_another_query_issued_names_no_page_of_a_resumed_query() {
     let emulator = Emulator::new();
     let area = world_area();
 
@@ -382,7 +388,8 @@ async fn a_resumed_query_resumes_the_page_a_next_token_names() {
         .unwrap_or_else(|| panic!("case mint: expected {query_id:?} to be an id this service issued"))
         .term;
 
-    // The whole answer of the resumed query: the pages below are read against it.
+    // The whole answer of the resumed query: it is served inside the documented
+    // default page, because a resuming request names no size of its own.
     let whole = emulator
         .post_ok("whole-answer", SEARCH_TEXT, &json!({"QueryId": query_id}))
         .await;
@@ -392,85 +399,63 @@ async fn a_resumed_query_resumes_the_page_a_next_token_names() {
         "case whole-answer: expected the resumed query {term:?} to answer with several places, \
          got {all:?}"
     );
+    assert!(
+        all.len() <= 20 && whole.get("NextToken").is_none(),
+        "case whole-answer: expected the {} places of the resumed query to be served whole \
+         inside the documented default page, with no cursor to carry on from, got {whole}",
+        all.len()
+    );
 
-    // The RESUMED query itself, paged one place at a time: each page hands out the
-    // token for the next one, and those tokens belong to this query.
-    let by_id = |size: i64| merged(&json!({"QueryId": query_id}), &json!({"MaxResults": size}));
-    let first = emulator.post_ok("first-page", SEARCH_TEXT, &by_id(1)).await;
+    // The same query named by its TEXT, paged one place at a time: it is a query of
+    // its own, and the tokens it hands out are tokens of THAT query.
+    let by_text = |size: i64| {
+        merged(
+            &merged(&json!({"QueryText": term.clone()}), &area),
+            &json!({"MaxResults": size}),
+        )
+    };
+    let first = emulator
+        .post_ok("another-query-first-page", SEARCH_TEXT, &by_text(1))
+        .await;
     let after_first = text(&first, "NextToken");
     assert!(
         !after_first.is_empty(),
-        "case first-page: expected a NextToken after a page of one out of {} places, got {first}",
-        all.len()
+        "case another-query-first-page: expected the free-form search of {term:?} to hand out a \
+         token of its own, got {first}"
     );
     let second = emulator
         .post_ok(
-            "second-page",
+            "another-query-second-page",
             SEARCH_TEXT,
-            &merged(&by_id(1), &json!({"NextToken": after_first.clone()})),
+            &merged(&by_text(1), &json!({"NextToken": after_first.clone()})),
         )
         .await;
     let after_second = text(&second, "NextToken");
     assert!(
         !after_second.is_empty(),
-        "case second-page: expected a NextToken after the second of {} places, got {second}",
-        all.len()
+        "case another-query-second-page: expected a NextToken after the second place of the \
+         free-form search of {term:?}, got {second}"
     );
 
-    // The resumed query, handed each of those tokens: it answers with the places
-    // from that page on, the token naming WHERE in the answer to carry on from.
-    for (case, token, skipped) in [
-        ("after-the-first", after_first, 1),
-        ("after-the-second", after_second, 2),
+    // Neither of those tokens names a page of the resumed query: the cursor belongs
+    // to the query that issued it, so the resuming request is refused on it rather
+    // than carried on at that offset.
+    for (case, foreign) in [
+        ("after-the-first", after_first),
+        ("after-the-second", after_second),
     ] {
-        let resumed = emulator
-            .post_ok(
-                case,
+        let refused = emulator
+            .post(
                 SEARCH_TEXT,
-                &json!({"QueryId": query_id, "NextToken": token}),
+                &json!({"QueryId": query_id, "NextToken": foreign}),
             )
             .await;
-        let expected: Vec<String> = all.iter().skip(skipped).cloned().collect();
-        assert_eq!(
-            place_ids(&resumed),
-            expected,
-            "case {case}: expected the resumed query to carry on after {skipped} of {} places, \
-             expected {expected:?}, got {:?}",
-            all.len(),
-            place_ids(&resumed)
+        assert_member_refusal(
+            case,
+            &refused,
+            "NextToken",
+            "'NextToken' must be a valid token.",
         );
     }
-
-    // A token ANOTHER query issued names no page of this one: the free-form search
-    // of the term the id stands for is a query of no declared kind, so its cursor is
-    // refused rather than read as a page of the resumed query.
-    let text_page = emulator
-        .post_ok(
-            "another-query",
-            SEARCH_TEXT,
-            &merged(
-                &merged(&json!({"QueryText": term.clone()}), &area),
-                &json!({"MaxResults": 1}),
-            ),
-        )
-        .await;
-    let foreign = text(&text_page, "NextToken");
-    assert!(
-        !foreign.is_empty(),
-        "case another-query: expected the free-form search of {term:?} to hand out a token of \
-         its own, got {text_page}"
-    );
-    let refused = emulator
-        .post(
-            SEARCH_TEXT,
-            &json!({"QueryId": query_id, "NextToken": foreign}),
-        )
-        .await;
-    assert_member_refusal(
-        "another-query",
-        &refused,
-        "NextToken",
-        "'NextToken' must be a valid token.",
-    );
 }
 

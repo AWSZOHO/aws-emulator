@@ -1969,21 +1969,22 @@ struct QueryIdRow {
     fields: Vec<(String, String)>,
 }
 
-/// A request that names its query BOTH ways is refused on the one exclusivity the
-/// model states about an id ("exactly one of the following fields must be set:
-/// `QueryText` or `QueryId`", `SearchTextRequest$QueryId`), with a single
-/// `FieldList` entry naming the query text and the pair it breaks; the id itself is
-/// reported beside it when this service never issued it. No OTHER member the
-/// request carries adds an entry, because the model states no exclusivity between
-/// an id and any of them.
+/// A request that names its query BOTH ways is refused on the exclusivity the model
+/// states about an id ("exactly one of the following fields must be set: `QueryText`
+/// or `QueryId`", `SearchTextRequest$QueryId`), with a `FieldList` entry naming the
+/// query text and the pair it breaks, and the query text as the top-level message
+/// because it is the first member an id does not admit that the request set; a
+/// further entry follows for every OTHER such member the request carried, and the id
+/// itself is reported last when this service never issued it. A member an id DOES
+/// admit adds no entry.
 ///
 /// The rows differ along which other members accompany the two, how MANY of them do
-/// (none, one, two), and along whether the id is one this service minted. What a
-/// `QueryId` request may carry beside the id is the subject of
-/// `search_text_resumed_query` and
+/// (none, one, two), whether those members are ones an id admits, and along whether
+/// the id is one this service minted. What a `QueryId` request may carry beside the
+/// id is the subject of `search_text_resumed_query` and
 /// `search_text_query_id_conflicting_members`.
 #[tokio::test]
-async fn a_query_named_both_ways_is_refused_on_that_pair_alone() {
+async fn a_query_named_both_ways_is_refused_on_that_pair() {
     let emulator = Emulator::new();
 
     // A `QueryId` the service really issued, so the rows below are refused on the
@@ -1999,10 +2000,21 @@ async fn a_query_named_both_ways_is_refused_on_that_pair_alone() {
 
     let pair = "Only one of the following fields may be set: 'QueryId', 'QueryText'.".to_string();
     let invalid_id = "'QueryId' must be a valid ID.".to_string();
-    // The only entry a request that names its query both ways earns, as the service
-    // words a group of two
+    // The entry a request that names its query both ways earns for the query text,
+    // as the service words a group of two
     // ([`crate::search_text_query_id_conflicting_members::only_one_of`]).
     let named_twice = vec![("QueryText".to_string(), pair.clone())];
+    // The entries the page size and the bias position add: they are members an id
+    // does not admit either, so each one the request set is reported too, in the
+    // order `SearchTextRequest` declares them.
+    let page_size = (
+        "MaxResults".to_string(),
+        "Only one of the following fields may be set: 'QueryId', 'MaxResults'.".to_string(),
+    );
+    let bias = (
+        "BiasPosition".to_string(),
+        "Only one of the following fields may be set: 'QueryId', 'BiasPosition'.".to_string(),
+    );
     let rows: Vec<QueryIdRow> = vec![
         QueryIdRow {
             case: "query-id-and-query-text",
@@ -2016,7 +2028,7 @@ async fn a_query_named_both_ways_is_refused_on_that_pair_alone() {
                 "QueryText": "coffee",
                 "BiasPosition": [-122.3493, 47.6205],
             }),
-            fields: named_twice.clone(),
+            fields: vec![named_twice[0].clone(), bias.clone()],
         },
         QueryIdRow {
             case: "query-id-and-query-text-with-a-box",
@@ -2039,12 +2051,11 @@ async fn a_query_named_both_ways_is_refused_on_that_pair_alone() {
         QueryIdRow {
             case: "query-id-and-query-text-with-a-page-size",
             body: json!({"QueryId": minted, "QueryText": "coffee", "MaxResults": 5}),
-            fields: named_twice.clone(),
+            fields: vec![named_twice[0].clone(), page_size.clone()],
         },
         QueryIdRow {
-            // Two more members at once: neither is a member the model makes
-            // exclusive with the id, so the refusal still names the query text
-            // alone.
+            // Two more members an id does not admit, at once: the refusal carries an
+            // entry for each of the three fields the caller has to change.
             case: "query-id-and-query-text-with-a-page-size-and-a-bias",
             body: json!({
                 "QueryId": minted,
@@ -2052,7 +2063,7 @@ async fn a_query_named_both_ways_is_refused_on_that_pair_alone() {
                 "MaxResults": 5,
                 "BiasPosition": [-122.3493, 47.6205],
             }),
-            fields: named_twice.clone(),
+            fields: vec![named_twice[0].clone(), page_size.clone(), bias.clone()],
         },
         QueryIdRow {
             // An id this service never issued, reported BESIDE the conflict: the
