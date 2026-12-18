@@ -180,7 +180,12 @@ impl Answered {
     }
 
     /// One response header's value, or `None` when the answer carries none under that name.
-    fn header(&self, name: &str) -> Option<&str> {
+    ///
+    /// `pub(crate)` so a suite that reads a header BESIDE the status this policy decides —
+    /// [`crate::cleartext_dial_of_the_published_name`] reads the `Server-Timing` the attached
+    /// response headers policy asks for — reads it off this one answer rather than parsing a
+    /// second HTTP response of its own.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(held, _)| held == name)
