@@ -129,6 +129,7 @@
 //! request ([`management_events`] mounts it).
 
 pub mod management_events;
+mod audited_resources;
 mod element_clauses;
 #[cfg(test)]
 mod quoted_submitted_values;

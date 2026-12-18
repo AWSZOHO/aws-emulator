@@ -2471,6 +2471,27 @@ pub fn parse_policy_arn(arn: &str) -> Option<PolicyArn> {
     })
 }
 
+/// The resource `arn` names when it is an IAM resource's ARN: the ARN's own resource TYPE
+/// word (`role`, `user`, `group`, `policy`, `instance-profile`, `server-certificate`,
+/// `mfa`, `saml-provider`, `oidc-provider`) and the BODY that follows it — the resource's
+/// path and friendly name, or, for the two provider types, the provider's whole name.
+///
+/// `None` for a value that is not an IAM ARN at all, and for one that carries no resource
+/// body: such a value names no resource of this service, so a reader of it reports none
+/// rather than one built from a value IAM does not recognise.
+///
+/// The TYPE-agnostic half of the readings above ([`parse_entity_arn`],
+/// [`parse_policy_arn`], [`parse_saml_provider_arn`]), through the same [`iam_arn_parts`]
+/// envelope: it answers WHICH type an ARN carries instead of being told, which is what a
+/// caller holding an ARN of any kind needs. Splitting the body into a path and a name is
+/// the per-type question those readings answer, since a provider's name carries the `/` a
+/// path segment is separated by.
+pub fn iam_arn_resource(arn: &str) -> Option<(&str, &str)> {
+    let (_account, resource) = iam_arn_parts(arn)?;
+    let (resource_type, body) = resource.split_once('/')?;
+    (!resource_type.is_empty() && !body.is_empty()).then_some((resource_type, body))
+}
+
 /// The parts of a delegation request's ARN that an operation taking one reads.
 #[derive(Debug, Clone)]
 pub struct DelegationRequestArn {

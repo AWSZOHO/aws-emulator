@@ -14,6 +14,8 @@
 //! * the Region its records are filed in ([`EVENT_REGION`]) and the account the call was
 //!   served for;
 //! * the members whose values its records WITHHOLD, and how ([`OMITTED_MEMBERS`]);
+//! * the resources a call addressed, read off the identifiers its request carried
+//!   ([`super::audited_resources`]);
 //! * which of its refusals are decided BEFORE the operation runs, whose records carry no
 //!   request parameters at all ([`AuditedService::stopped_at_authorization`]); and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
@@ -169,10 +171,19 @@ impl<Eng: Send + Sync + 'static> AuditedService for IamAudit<Eng> {
         ::engine::emulator_account_id().to_string()
     }
 
-    // `resources` is the shared recorder's default: none. The pairs CloudTrail reports in
-    // an event's `Resources` are not this fix's to invent — a record naming a resource
-    // nothing measured would be reported to a lookup by `ResourceName` as fact — so an IAM
-    // record carries the call, its parameters and its outcome, and no resource list.
+    fn resources(
+        &self,
+        operation: &str,
+        request_parameters: &serde_json::Value,
+        region: &str,
+    ) -> Vec<::service_common::management_events::AuditedResource> {
+        // The resources the call addressed, read off the identifiers its request carried
+        // ([`super::audited_resources`]). Nothing of the Region enters into it: this service
+        // is global, and an IAM resource is named by its friendly name rather than by a
+        // regional identifier.
+        let _ = region;
+        super::audited_resources::addressed_resources(operation, request_parameters)
+    }
 
     fn sensitive_members(&self) -> &'static [&'static str] {
         // Nothing is redacted to the placeholder literal: what this service withholds, it
