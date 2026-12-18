@@ -46,6 +46,11 @@
 //! space) and named as an operation of this service by [`Service::override_operation`], which
 //! the router authenticates like any other. See [`attachment_plane`].
 //!
+//! A SECOND data plane is not mounted here at all, because it is not served through the front
+//! door: a chat's own WebSocket is a socket of its own, which the core lends this service and
+//! `crate::state::chat_socket` owns the lifetime of. The connection accepted on it is served
+//! by [`chat_websocket`].
+//!
 //! Two refusals are worded here rather than left to the framework: a
 //! `CreateParticipantConnection` that asks for no connection type
 //! ([`connection_type_refusal`]), and a `ClientToken` longer than the member's modelled
@@ -62,6 +67,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 mod attachment_plane;
+pub mod chat_websocket;
 mod client_token_refusal;
 mod connection_type_refusal;
 mod wire;

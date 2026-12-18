@@ -180,11 +180,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = store.lock();
 
         // A connection token that authenticates nobody is this service's one denial,
-        // worded so it tells a caller nothing about which credential failed.
+        // worded so it tells a caller nothing about which credential failed — except where
+        // the value presented is a participant token, which the identity policy in front of
+        // this endpoint denies (`crate::state::…::connection_token_denial`).
+        let denial = state.connection_token_denial(&input.connection_token);
         let Some(chat) = state.session_for_connection_token(&input.connection_token, now) else {
             return Err(GetAuthenticationUrlErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    message: denial.to_string(),
                 },
             )
             .into());

@@ -19,7 +19,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "sync"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -30,6 +30,15 @@ hex = { workspace = true }
 # URL composition for the Cognito sign-in URL `GetAuthenticationUrl` reports, so its query
 # string is percent-encoded by a parser rather than pasted together.
 url = "2"
+# The RFC 6455 WebSocket protocol, server side: a chat's own data plane completes the
+# opening handshake and frames every delivered chat item with this maintained implementation
+# over the core-owned socket (`src/service/chat_websocket.rs`) rather than with anything
+# hand-written. `handshake` only — this crate serves the SERVER half and opens no connection
+# of its own, and the core owns TLS.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The `Stream`/`Sink` halves of that socket, so a frame arriving and a frame pushed to the
+# connection are awaited together.
+futures-util = { version = "0.3", default-features = false }
 # The digest a `ClientToken` idempotency key reduces a request's `Content` to.
 sha2 = { workspace = true }
 # `aws-sdk-lambda`: a chat running in-flight message processing hands every message to the
@@ -42,8 +51,17 @@ aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-toki
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod` declares one module
+# per `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The client half of the chat WebSocket suite: a case dials the published chat socket over
+# TCP (`tokio/net`) in this process, as a chat client handed that URL does, and waits a
+# bounded time for a frame (`tokio/time`).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false }
 
 [lints]
 workspace = true

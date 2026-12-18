@@ -405,9 +405,15 @@ async fn a_sent_message_comes_back_from_the_transcript_that_stored_it() {
     let url = body["Websocket"]["Url"]
         .as_str()
         .unwrap_or_else(|| panic!("no Websocket.Url: {body:?}"));
+    // The URL names the socket the chat data plane is SERVED on — this emulator's own
+    // listener, not an AWS host nothing here answers for — and carries the connection token
+    // the handshake authenticates with. The `chat_websocket_plane` suite drives a real
+    // handshake against it.
     assert!(
-        url.starts_with(&format!("wss://{HOST}/")),
-        "case websocket: expected a wss:// URL on {HOST}, got {url:?}"
+        url.starts_with("wss://")
+            && url.contains("/participant/websocket?connectionToken=")
+            && !url.contains(HOST),
+        "case websocket: expected a wss:// URL on this emulator's own chat socket, got {url:?}"
     );
     let connection_expiry = body["Websocket"]["ConnectionExpiry"]
         .as_str()

@@ -17,13 +17,13 @@
 //!
 //! Two choices this slice makes, stated:
 //!
-//! * The `WEBSOCKET` URL is reported, derived from the connection token and the host the
-//!   request reached, because the model's `Websocket` member and this operation's
-//!   documentation make it the chat transport's control-plane answer. No websocket
-//!   listener is mounted for it in this slice, so a client cannot subscribe to
-//!   `aws/chat` yet; the websocket data plane (and the `StartContactStreaming`
-//!   alternative the docs mention) is its own gap, not something this slice invents a
-//!   listener for. `ConnectionExpiry` is the documented 100 s connect window.
+//! * The `WEBSOCKET` URL is reported, derived from the connection token and the address
+//!   the chat data plane's own socket is served on (`crate::state::chat_socket`), because
+//!   the model's `Websocket` member and this operation's documentation make it the chat
+//!   transport's control-plane answer. That socket completes the RFC 6455 handshake, takes
+//!   the `aws/chat` subscription and is pushed every item of the chat
+//!   (`crate::service::chat_websocket`), so the URL this reports is one a chat client can
+//!   dial. `ConnectionExpiry` is the documented 100 s connect window.
 //! * A request with `Type` absent asks for no connection information: this operation's
 //!   documentation says "If you need CONNECTION_CREDENTIALS along with marking
 //!   participant as connected, pass CONNECTION_CREDENTIALS in Type", so marking the
@@ -249,32 +249,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // The websocket URL names the socket the chat data plane is SERVED on, so the value
+        // this call reports is an address a chat client can complete an RFC 6455 handshake
+        // against. Opened before the store is locked, because binding is awaited; the first
+        // one opened serves every chat of this emulator and never moves.
+        let wants_websocket = requested
+            .iter()
+            .any(|value| value == crate::state::CONNECTION_TYPE_WEBSOCKET);
+        let websocket_host = if wants_websocket {
+            let reached = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+                ctx.parts(),
+            );
+            match crate::state::ensure_chat_socket(&*self.engine, reached.as_deref()).await {
+                Some(authority) => Some(authority),
+                // Nothing is reported for a socket that could not be opened: a URL nothing
+                // serves is worse than the failure that could not serve it.
+                None => {
+                    return Err(
+                        CreateParticipantConnectionErrorModeled::InternalServerException(
+                            InternalServerException {
+                                message: "the chat data plane's socket is unavailable"
+                                    .to_string(),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            }
+        } else {
+            None
+        };
         let mut state = store.lock();
         // Reclaim what the clock has already retired before anything new is minted.
         state.prune_expired(now);
 
-        let wants_websocket = requested
-            .iter()
-            .any(|value| value == crate::state::CONNECTION_TYPE_WEBSOCKET);
         let wants_credentials = requested
             .iter()
             .any(|value| value == crate::state::CONNECTION_TYPE_CONNECTION_CREDENTIALS);
-
-        // The websocket URL names the host the caller actually reached; nothing invents
-        // an endpoint the caller cannot address, so a `WEBSOCKET` request on a hostless
-        // request is refused rather than answered with `wss:///...`.
-        let websocket_host = match (wants_websocket, request_host(ctx)) {
-            (false, _) => None,
-            (true, Some(host)) => Some(host),
-            (true, None) => {
-                // A request that asks for a websocket but names no host it could be
-                // reported on is a request this service cannot act on, so it carries the
-                // one fixed sentence those are refused with.
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
-                ))
-            }
-        };
 
         // A participant token identifies one participant of one contact for the lifetime
         // of that participant, so calling again with the same token connects to the
@@ -376,16 +387,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The member a connection type outside the modelled set is refused under, as this
 /// operation's input names it (`CreateParticipantConnectionRequest$Type`).
 const TYPE_FIELD: &str = "Type";
-
-/// The host the websocket URL is reported on: this emulator's own endpoint, read off the
-/// request, so the URL names the host the caller reached. `None` when the request names
-/// no host at all — nothing is invented in its place.
-fn request_host(ctx: &smithy_server_runtime::OperationContext<'_>) -> Option<String> {
-    ctx.parts()
-        .headers
-        .get(http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| ctx.parts().uri.host())
-        .filter(|host| !host.is_empty())
-        .map(str::to_string)
-}

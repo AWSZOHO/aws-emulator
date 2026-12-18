@@ -156,12 +156,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reclaim what the clock has already retired.
         state.prune_expired(now);
 
+        let denial = state.connection_token_denial(&input.connection_token);
         let Some(session) =
             state.session_for_connection_token_mut(&input.connection_token, now)
         else {
             return Err(DisconnectParticipantErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    message: denial.to_string(),
                 },
             )
             .into());

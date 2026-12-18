@@ -267,7 +267,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
 
         // Every rule the model cannot state is checked before anything is minted or
         // stored, so a refused request leaves no chat and no identifier behind.
@@ -307,6 +306,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let rehydration = rehydration_type(input.persistent_chat.as_ref())?;
+
+        // The websocket URL this call may report names the socket the CHAT DATA PLANE is
+        // served on, which the participant service owns and opens on first use. It is opened
+        // after every rule the model cannot state has been checked — so a refused request
+        // binds nothing — and before either store is locked, because binding is awaited; the
+        // address never moves once opened, so a URL already handed out keeps working.
+        let chat_socket = if wanted.websocket {
+            let reached =
+                ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+                    ctx.parts(),
+                );
+            match participant::state::ensure_chat_socket(&*self.engine, reached.as_deref()).await
+            {
+                Some(authority) => Some(authority),
+                // Nothing is reported for a socket that could not be opened: a URL nothing
+                // serves is worse than the failure that could not serve it.
+                None => return Err(unavailable_store("the chat data plane's socket")),
+            }
+        } else {
+            None
+        };
 
         let Some(contacts) = crate::state::service_state(&*self.engine) else {
             return Err(unavailable_store("the Amazon Connect store"));
@@ -355,7 +375,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|token| instance.chat_contact_started_with_token(token))
             .cloned()
         {
-            return answer(&started, &mut sessions, wanted, &region, ctx, now);
+            return answer(&started, &mut sessions, wanted, chat_socket.as_deref(), now);
         }
 
         // A persistent chat continues a past chat of this instance. `FROM_SEGMENT`
@@ -489,7 +509,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         sessions.register_session(participant_token, session);
 
-        answer(&record, &mut sessions, wanted, &region, ctx, now)
+        answer(&record, &mut sessions, wanted, chat_socket.as_deref(), now)
     }
 }
 
@@ -616,8 +636,7 @@ fn answer(
     record: &crate::state::ChatContactRecord,
     sessions: &mut participant::state::ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState,
     wanted: WantedConnectionInformation,
-    region: &str,
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    chat_socket: Option<&str>,
     now: ::std::time::SystemTime,
 ) -> Result<StartChatContactOutput, StartChatContactError> {
     let mut output = StartChatContactOutput {
@@ -659,20 +678,12 @@ fn answer(
             expiry: Some(participant::state::format_instant(expiry)),
         });
     }
-    if wanted.websocket {
-        // The URL names the host the caller actually reached, so it addresses an endpoint
-        // the caller can already talk to rather than one this emulator does not serve.
-        let host = ::service_common::data_plane_addressing::reached_endpoint_host(
-            &ctx.parts().uri.to_string(),
-            ctx.parts()
-                .headers
-                .get(::http::header::HOST)
-                .and_then(|value| value.to_str().ok()),
-            PARTICIPANT_ENDPOINT_PREFIX,
-            region,
-        );
+    if let Some(host) = chat_socket.filter(|_| wanted.websocket) {
+        // The URL names the socket the chat data plane is SERVED on, so it addresses an
+        // endpoint a chat client can complete an RFC 6455 handshake against rather than one
+        // this emulator does not serve.
         output.websocket = Some(Websocket {
-            url: Some(participant::state::websocket_url(&host, &connection_token)),
+            url: Some(participant::state::websocket_url(host, &connection_token)),
             connection_expiry: Some(participant::state::format_instant(
                 now + participant::state::WEBSOCKET_CONNECT_TTL,
             )),
@@ -680,10 +691,6 @@ fn answer(
     }
     Ok(output)
 }
-
-/// The endpoint prefix of the Connect Participant Service, which the websocket URL names
-/// when the request itself named no host to report it on.
-const PARTICIPANT_ENDPOINT_PREFIX: &str = "participant.connect";
 
 /// Refuse the request: one or more of its parameters are not valid.
 fn invalid_parameter(message: impl Into<String>) -> StartChatContactError {

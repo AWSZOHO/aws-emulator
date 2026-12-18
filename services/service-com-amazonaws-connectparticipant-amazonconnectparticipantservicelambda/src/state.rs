@@ -31,6 +31,9 @@ pub use attachments::*;
 mod authentication;
 pub use authentication::*;
 
+mod chat_socket;
+pub use chat_socket::*;
+
 mod message_processing;
 pub use message_processing::*;
 
@@ -637,6 +640,14 @@ pub struct ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaSt
     /// [`attachment_idempotency_key`] -> the id of the attachment that request answered
     /// for. Gains an entry only alongside an attachment, so the attachment bound bounds it.
     pub attachment_idempotency: HashMap<String, String>,
+    /// The socket every chat's own data plane is carried on, once a websocket URL has been
+    /// reported for any chat of this store ([`ensure_chat_socket`]). Held here because the
+    /// store OWNS it: dropping it closes the port every URL handed out names.
+    pub chat_socket: Option<ChatSocketEndpoint>,
+    /// The sockets each chat currently holds open on that listener, and the queues its
+    /// items are pushed to ([`ChatSockets`]). Beside the sessions under the same lock, so a
+    /// chat and the sockets carrying it cannot drift apart.
+    pub chat_sockets: ChatSockets,
 }
 
 impl ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState {
@@ -723,6 +734,60 @@ impl ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState {
         let attachments = &self.attachments;
         self.attachment_idempotency
             .retain(|_, attachment_id| attachments.contains_key(attachment_id));
+        // The sockets that were carrying a reclaimed chat are dropped with it, which ends
+        // the task writing each one and closes the connection.
+        self.chat_sockets.retain_sessions(&self.sessions);
+    }
+
+    /// The `AccessDeniedException$Message` a bearer value that authenticates no chat is
+    /// refused with, on an operation whose credential is a CONNECTION token.
+    ///
+    /// Two refusals, told apart by what the value IS rather than by which operation refused
+    /// it. A value this store holds as a PARTICIPANT token is a credential for exchanging a
+    /// connection ([`ChatSession`] is registered under it, and
+    /// `CreateParticipantConnection` is the one call that takes it), so presenting it where
+    /// a connection token is required is denied by the identity policy in front of the
+    /// participant endpoint and carries that denial's own sentence
+    /// ([`PARTICIPANT_TOKEN_DENIED_MESSAGE`]). A value that is no token of this service's at
+    /// all — one never issued, one whose window the clock has closed, one whose chat has
+    /// ended — is refused with this service's own [`ACCESS_DENIED_MESSAGE`] instead.
+    ///
+    /// Both sentences are fixed: neither carries the token, the chat, or whether either
+    /// exists.
+    #[must_use]
+    pub fn connection_token_denial(&self, presented: &str) -> &'static str {
+        if self.participant_tokens.contains_key(presented) {
+            PARTICIPANT_TOKEN_DENIED_MESSAGE
+        } else {
+            ACCESS_DENIED_MESSAGE
+        }
+    }
+
+    /// Deliver the transcript item `item_id` of `contact_id`'s chat to every socket of that
+    /// chat subscribed to the chat topic, and answer how many were delivered.
+    ///
+    /// Every item appended to a chat's transcript goes through here, because a chat client
+    /// is DELIVERED the conversation rather than polling for it: the frame carries the item
+    /// exactly as the transcript reports it ([`chat_item_frame`]), with its attachments
+    /// resolved from this store. Writes nothing and awaits nothing — a socket that has
+    /// stopped reading simply does not get the frame.
+    pub fn publish_chat_item(&self, contact_id: &str, item_id: &str) -> usize {
+        let Some(session) = self.sessions.get(contact_id) else {
+            return 0;
+        };
+        let Some(item) = session.item(item_id) else {
+            return 0;
+        };
+        let attachments: Vec<&Attachment> = item
+            .attachments
+            .iter()
+            .filter_map(|id| self.attachments.get(id))
+            .collect();
+        self.chat_sockets.publish(
+            contact_id,
+            CHAT_TOPIC,
+            &chat_item_frame(&session.initial_contact_id, item, &attachments),
+        )
     }
 
     /// Drop every connection token that reaches `contact_id`: a disconnected
@@ -749,6 +814,10 @@ impl ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState {
             session.connected = false;
         }
         self.drop_connections(contact_id);
+        // The sockets carrying the chat go with it: a chat's data plane cannot outlive the
+        // chat, so each socket's queue is dropped and the task writing it closes its
+        // connection.
+        self.chat_sockets.forget(contact_id);
     }
 
     /// Register `session` as the session `participant_token` reaches.
@@ -887,10 +956,13 @@ fn millisecond_precision(rendered: &str) -> String {
 /// `StartChatContact` — both of which mint a connection token and report the URL for
 /// it, so the form lives here and neither spells it itself.
 ///
-/// `host` is the endpoint the URL names; the token travels in the query string, which is
-/// how a client that can only open a URL carries it.
+/// `host` is the `host:port` the chat data plane's own socket is reached at
+/// ([`ensure_chat_socket`]), so the URL addresses the socket that completes the handshake
+/// and carries the chat's frames; the token travels in the query string
+/// ([`CONNECTION_TOKEN_PARAMETER`]), which is how a client that can only open a URL carries
+/// it, and is what the handshake authenticates the chat by.
 pub fn websocket_url(host: &str, connection_token: &str) -> String {
-    format!("wss://{host}/participant/websocket?connectionToken={connection_token}")
+    format!("wss://{host}{CHAT_SOCKET_PATH}?{CONNECTION_TOKEN_PARAMETER}={connection_token}")
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

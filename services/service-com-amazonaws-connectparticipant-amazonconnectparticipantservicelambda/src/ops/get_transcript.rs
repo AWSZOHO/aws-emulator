@@ -189,10 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let state = store.lock();
 
+        // The refusal a value that authenticates nobody carries, read before the lookup so
+        // it is the same sentence whichever operation refuses (and so nothing borrows the
+        // store across it): `&'static str`, the two fixed sentences this service denies with.
+        let denial = state.connection_token_denial(&input.connection_token);
         let Some(session) = state.session_for_connection_token(&input.connection_token, now)
         else {
             return Err(GetTranscriptErrorModeled::AccessDeniedException(AccessDeniedException {
-                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                message: denial.to_string(),
             })
             .into());
         };

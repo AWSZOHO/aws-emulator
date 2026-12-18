@@ -180,11 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Reclaim what the clock has already retired before anything is confirmed.
             state.prune_expired(now);
 
+            let denial = state.connection_token_denial(&input.connection_token);
             let Some(session) = state.session_for_connection_token(&input.connection_token, now)
             else {
                 return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
                     AccessDeniedException {
-                        message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                        message: denial.to_string(),
                     },
                 )
                 .into());
@@ -310,8 +311,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // attachments", which it reports as the `Attachments` of an `ATTACHMENT` item — the
         // status included, which is how a client is told a file the scanner turned away is not
         // one to offer.
-        if let Some(session) = state.sessions.get_mut(&contact_id) {
-            session.append_attachment(attachment_id.clone(), content_type, now);
+        if let Some(appended) = state
+            .sessions
+            .get_mut(&contact_id)
+            .map(|session| session.append_attachment(attachment_id.clone(), content_type, now))
+        {
+            // The chat is DELIVERED its items: the attachment's own item is pushed to every
+            // socket of this chat subscribed to the chat topic, exactly as a message is.
+            state.publish_chat_item(&contact_id, &appended);
         }
         state.record_attachment_idempotency(key, attachment_id);
 

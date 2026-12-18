@@ -172,10 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A read of the store, apart from the window this call announces (recorded below).
         let mut state = store.lock();
 
+        let denial = state.connection_token_denial(&input.connection_token);
         let Some(session) = state.session_for_connection_token(&input.connection_token, now) else {
             return Err(GetAttachmentErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    message: denial.to_string(),
                 },
             )
             .into());

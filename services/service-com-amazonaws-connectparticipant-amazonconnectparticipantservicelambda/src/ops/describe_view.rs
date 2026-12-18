@@ -168,21 +168,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both tokens are credentials, and neither names a resource a caller may ask
         // about without holding it: a connection token that authenticates nobody, and a
         // view token that names no view of that participant's own chat, are the same
-        // refusal, worded so it tells a caller nothing about which of them failed.
-        let denied = || {
+        // refusal, worded so it tells a caller nothing about which of them failed — except
+        // where the VALUE presented is a participant token, which is denied by the identity
+        // policy in front of this endpoint before any view is looked at
+        // (`crate::state::…::connection_token_denial`).
+        let denied = |message: &str| {
             DescribeViewError::from(DescribeViewErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    message: message.to_string(),
                 },
             ))
         };
 
+        let denial = state.connection_token_denial(&input.connection_token);
         let Some(session) = state.session_for_connection_token(&input.connection_token, now)
         else {
-            return Err(denied());
+            return Err(denied(denial));
         };
         let Some(view) = state.view_for_token(&input.view_token, &session.contact_id) else {
-            return Err(denied());
+            return Err(denied(crate::state::ACCESS_DENIED_MESSAGE));
         };
 
         Ok(DescribeViewOutput {

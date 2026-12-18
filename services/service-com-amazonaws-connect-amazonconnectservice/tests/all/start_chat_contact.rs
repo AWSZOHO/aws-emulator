@@ -42,8 +42,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{connect_managed, looks_like_a_uuid};
 
-/// The endpoint host every request addresses, and so the host a reported websocket URL
-/// names.
+/// The endpoint host every request addresses. A reported websocket URL does NOT name it:
+/// the chat data plane is served on a socket of its own.
 const HOST: &str = "connect.us-east-1.amazonaws.com";
 
 /// The Region the credential scope names, which is also the Region the handlers mint in.
@@ -460,10 +460,15 @@ async fn connection_information_is_reported_only_for_the_types_requested() {
             answer.body
         );
         if let Some(url) = url {
+            // The URL names the socket the CHAT DATA PLANE is served on — this emulator's
+            // own listener, not an AWS host nothing here answers for — and carries the
+            // connection token the handshake authenticates with.
             assert!(
-                url.starts_with(&format!("wss://{HOST}/participant/")),
-                "case {case:?}: expected a websocket URL on the host the request reached, got \
-                 {url:?}"
+                url.starts_with("wss://")
+                    && url.contains("/participant/websocket?connectionToken=")
+                    && !url.contains(HOST),
+                "case {case:?}: expected a websocket URL on the chat data plane's own socket, \
+                 got {url:?}"
             );
         }
         if let Some(token) = token {
