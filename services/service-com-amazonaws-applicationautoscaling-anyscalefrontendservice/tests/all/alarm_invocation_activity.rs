@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the activity log holds for the INVOCATION an alarm raises on a scaling policy, end to end
-//! over the wire.
+//! What the activity log holds for the capacity change an alarm-raised policy invocation ISSUES,
+//! end to end over the wire.
 //!
-//! The rule under test: an invocation of a scaling policy that ISSUES a capacity change is
-//! recorded as an activity of its own — described by the fixed text that names the trigger rather
-//! than a capacity, caused by the alarm that moved into `ALARM` and the policy its action list
-//! named, and TERMINAL from the instant the change is issued (`StatusCode` `Successful` with an
-//! `EndTime`) — beside the record of the movement itself, which names the capacity it set and
-//! reaches its own terminal status only once the service that OWNS the scaled resource has that
-//! capacity in effect. Issuing a capacity change and that capacity being realised are two
-//! different things, and the log reports both: the first is this service's own work and is
-//! finished when it is done, so a client polling `DescribeScalingActivities` for a terminal status
-//! after a policy has moved capacity finds one — even on an estate whose owning service can never
-//! realise the capacity, where the movement's own record stays in flight.
+//! The rule under test: an invocation of a scaling policy that ISSUES a capacity change records
+//! exactly ONE activity — the movement itself, described by the capacity it set (`Setting <scaling
+//! property> to <N>.`), caused by the alarm that moved into `ALARM` and the policy its action list
+//! named, and reaching its terminal status once the service that OWNS the scaled resource has that
+//! capacity in effect. The fixed text that names the trigger instead of a capacity goes on no
+//! record of such a change: it is the `Description` of a decision that moved NOTHING, the record
+//! carrying `NotScaledReasons` (`crate::not_scaled_activities`). So a client counting scaling
+//! events counts one per capacity change, and the record it reads to learn what the target did
+//! always names a capacity — even on an estate whose owning service can never realise it, where
+//! that one record stays in flight.
 //!
 //! The rows span what the rule generalises over rather than one recorded call: the POLICY TYPE
 //! whose invocation issues the change (a step scaling policy driven by a customer alarm, and a
@@ -32,8 +31,8 @@
 //!   ended")
 //!   (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#ScalingActivity")`).
 //! * `DescribeScalingActivitiesRequest$IncludeNotScaledActivities`, whose `NotScaledReasons` are
-//!   "only available when IncludeNotScaledActivities is set to true" — the member an invocation
-//!   that issued a change carries none of, so its record is reported in the default view.
+//!   "only available when IncludeNotScaledActivities is set to true" — the member a change that
+//!   was ISSUED carries none of, so its record is reported in the default view.
 //! * `PutMetricAlarmInput$AlarmActions`: "The actions to execute when this alarm transitions to
 //!   the ALARM state from any other state", which is what wires each row's alarm to its policy.
 
@@ -42,11 +41,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, is_invocation_record, resource_id_for, Emulator, PolicyAlarm,
-    NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, describes_the_trigger, resource_id_for, Emulator, PolicyAlarm,
 };
 
-/// The terminal status the invocation's own record carries.
+/// The terminal status the movement reaches once the owning service has its capacity in effect.
 const SUCCESSFUL: &str = "Successful";
 /// The status a movement carries until the owning service has its capacity in effect.
 const IN_PROGRESS: &str = "InProgress";
@@ -107,8 +105,8 @@ struct Row {
     dimension: &'static str,
     /// Whether the estate the resource lives on can RUN what the capacity asks for — for `ecs`,
     /// whether its cluster has a container instance to place the tasks on. A row whose cluster has
-    /// none is short of the tasks its count asks for for ever, so its MOVEMENT never ends, which
-    /// is the estate the invocation's own record has to be terminal on all the same.
+    /// none is short of the tasks its count asks for for ever, so its movement never ends, which
+    /// is the estate the one record has to go on naming its capacity on all the same.
     runs_work: bool,
     /// What drives the invocation.
     invoked: Invoked,
@@ -141,8 +139,8 @@ const CATALOG: &[Row] = &[
         property: "desired count",
     },
     // The estate of the recorded scenario: a cluster with no container instance, where the EC2
-    // launch type has nowhere to run a task, so the movement never ends — and the invocation's
-    // own record is `Successful` regardless.
+    // launch type has nowhere to run a task, so the movement never ends — and goes on naming the
+    // capacity it set regardless.
     Row {
         case: "a step scale out on an ECS cluster with no container instance",
         dimension: "ecs:service:DesiredCount",
@@ -170,8 +168,8 @@ const CATALOG: &[Row] = &[
         landed: 3,
         property: "desired count",
     },
-    // Another namespace, whose activities name another property: the rule is about the
-    // invocation and not about what was scaled.
+    // Another namespace, whose activities name another property: the rule is about the change
+    // that was issued and not about what was scaled.
     Row {
         case: "a step scale out of a DynamoDB table's read capacity",
         dimension: "dynamodb:table:ReadCapacityUnits",
@@ -212,7 +210,7 @@ const CATALOG: &[Row] = &[
 ];
 
 #[tokio::test]
-async fn an_invocation_that_issued_a_capacity_change_records_a_successful_activity() {
+async fn an_invocation_that_issued_a_capacity_change_records_one_activity_naming_it() {
     for row in CATALOG {
         drive(row).await;
     }
@@ -241,30 +239,20 @@ async fn drive(row: &Row) {
         activities(&emulator, &target, case).await
     );
 
-    // The log a client reads by default — without asking for not-scaled activities — holds the
-    // pair the invocation left: the movement's own record, newest, and the record of the
-    // invocation that performed it.
-    let listed = awaited_activities(&emulator, &target, 2, case).await;
+    // The log a client reads by default — without asking for not-scaled activities — holds the ONE
+    // record the issued change left, and nothing describing the trigger beside it.
+    let listed = awaited_activities(&emulator, &target, 1, case).await;
     let movements: Vec<&Value> = listed
         .iter()
-        .filter(|activity| !is_invocation_record(activity))
-        .collect();
-    let invocations: Vec<&Value> = listed
-        .iter()
-        .filter(|activity| is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .collect();
     assert_eq!(
-        (movements.len(), invocations.len()),
+        (movements.len(), listed.len()),
         (1, 1),
-        "case {case:?}: expected the one movement and the one invocation that performed it, got \
-         {listed:?}"
-    );
-    assert_eq!(
-        listed[0]["ActivityId"], movements[0]["ActivityId"],
-        "case {case:?}: expected the movement to be the newest record of the pair, got {listed:?}"
+        "case {case:?}: expected the issued change to leave the one movement alone, got {listed:?}"
     );
 
-    // The movement names the capacity it set.
+    // And that record names the capacity it set.
     let expected_description = format!("Setting {} to {}.", row.property, row.landed);
     assert_eq!(
         movements[0]["Description"],
@@ -272,66 +260,37 @@ async fn drive(row: &Row) {
         "case {case:?}: expected the movement's Description {expected_description:?}, got {:?}",
         movements[0]
     );
-
-    // The invocation's own record names the trigger instead, and is TERMINAL: `Successful`, with
-    // an `EndTime` at or after the instant it started, and no `NotScaledReasons` — so it is a
-    // record of the default view rather than one a caller has to ask for.
-    let invocation = invocations[0];
     assert_eq!(
-        invocation["Description"],
-        json!(NOT_SCALED_DESCRIPTION),
-        "case {case:?}: expected the invocation to be described by the trigger, got {invocation:?}"
-    );
-    assert_eq!(
-        invocation["StatusCode"],
-        json!(SUCCESSFUL),
-        "case {case:?}: expected the invocation that issued the change to report {SUCCESSFUL}, \
-         got {invocation:?}"
-    );
-    let started = invocation["StartTime"].as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: expected the invocation to carry a StartTime, got {invocation:?}")
-    });
-    let ended = invocation["EndTime"].as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: expected the invocation to carry an EndTime, got {invocation:?}")
-    });
-    assert!(
-        ended >= started,
-        "case {case:?}: expected EndTime {ended} at or after StartTime {started}, got \
-         {invocation:?}"
-    );
-    assert_eq!(
-        invocation["NotScaledReasons"],
+        movements[0]["NotScaledReasons"],
         Value::Null,
-        "case {case:?}: expected an invocation that issued a change to carry no NotScaledReasons, \
-         got {invocation:?}"
+        "case {case:?}: expected a change that was issued to carry no NotScaledReasons, got {:?}",
+        movements[0]
     );
 
-    // Both records name the alarm that fired and the policy it invoked, which is what attributes
-    // the pair to one trigger.
-    let cause = invocation["Cause"].as_str().unwrap_or_default().to_string();
+    // It names the alarm that fired and the policy it invoked, which is what attributes the
+    // change to its trigger.
+    let cause = movements[0]["Cause"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     match &alarm {
         Some(alarm_name) => assert_eq!(
             cause,
             alarm_triggered_cause(alarm_name, STEP_POLICY),
-            "case {case:?}: expected the invocation's Cause to name the alarm and the policy, \
+            "case {case:?}: expected the movement's Cause to name the alarm and the policy, \
              got {cause:?}"
         ),
         None => assert!(
             cause.contains("TargetTracking") && cause.contains(TRACKING_POLICY),
-            "case {case:?}: expected the invocation's Cause to name the policy's own alarm and \
+            "case {case:?}: expected the movement's Cause to name the policy's own alarm and \
              the policy, got {cause:?}"
         ),
     }
-    assert_eq!(
-        movements[0]["Cause"], invocation["Cause"],
-        "case {case:?}: expected both records of one invocation to carry its cause, got {listed:?}"
-    );
 
     if !row.runs_work {
         // The estate has nowhere to run what the new capacity asks for, so the owning service
-        // never realises it and the MOVEMENT is still in flight with no `EndTime` — while the
-        // invocation that issued the change is terminal all the same, which is the answer a
-        // client polling for a terminal status gets.
+        // never realises it and the movement is still in flight with no `EndTime` — and goes on
+        // naming the capacity it set rather than being joined by a second, settled record.
         assert_eq!(
             movements[0]["StatusCode"],
             json!(IN_PROGRESS),
@@ -345,16 +304,59 @@ async fn drive(row: &Row) {
             "case {case:?}: expected a movement that has not ended to carry no EndTime, got {:?}",
             movements[0]
         );
+        return;
     }
-    let successful = listed
-        .iter()
-        .filter(|activity| activity["StatusCode"] == json!(SUCCESSFUL))
-        .count();
-    assert!(
-        successful >= 1,
-        "case {case:?}: expected the log of a policy that moved capacity to hold a {SUCCESSFUL} \
-         activity, got {listed:?}"
+
+    // On an estate that CAN run the work, that same one record settles: the owning service has the
+    // capacity in effect, so the movement reports its terminal status with the instant it ended.
+    let settled = awaited_settled_movement(&emulator, &target, case).await;
+    assert_eq!(
+        settled["ActivityId"], movements[0]["ActivityId"],
+        "case {case:?}: expected the movement itself to settle, not a second record, got \
+         {settled:?}"
     );
+    assert_eq!(
+        settled["Description"],
+        json!(expected_description),
+        "case {case:?}: expected the settled record to go on naming the capacity it set, got \
+         {settled:?}"
+    );
+    let started = settled["StartTime"].as_f64().unwrap_or_else(|| {
+        panic!("case {case:?}: expected the movement to carry a StartTime, got {settled:?}")
+    });
+    let ended = settled["EndTime"].as_f64().unwrap_or_else(|| {
+        panic!("case {case:?}: expected the settled movement to carry an EndTime, got {settled:?}")
+    });
+    assert!(
+        ended >= started,
+        "case {case:?}: expected EndTime {ended} at or after StartTime {started}, got {settled:?}"
+    );
+}
+
+/// Poll until the one movement of `target` has reached [`SUCCESSFUL`], and answer it.
+///
+/// The wait is on that CONDITION — the owning service realises the capacity on a clock of its own
+/// and nothing in the emulator sleeps for it — bounded by [`POLL_FOR`] so a failure is a failure
+/// rather than a hang.
+async fn awaited_settled_movement(emulator: &Emulator, target: &Value, case: &str) -> Value {
+    let deadline = Instant::now() + POLL_FOR;
+    loop {
+        let listed = activities(emulator, target, case).await;
+        let settled = listed
+            .iter()
+            .find(|activity| {
+                !describes_the_trigger(activity) && activity["StatusCode"] == json!(SUCCESSFUL)
+            })
+            .cloned();
+        if let Some(settled) = settled {
+            return settled;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the movement to reach {SUCCESSFUL}, the log holds {listed:?}"
+        );
+        tokio::time::sleep(POLL_EVERY).await;
+    }
 }
 
 /// The namespace a dimension's resource lives in.

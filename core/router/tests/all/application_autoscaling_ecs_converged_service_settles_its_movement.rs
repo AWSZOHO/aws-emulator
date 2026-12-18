@@ -993,9 +993,8 @@ pub(crate) async fn a_converged_service_settles_its_movement(row: &Row) {
     );
 
     // And the ONE movement the policy made is the one terminal MOVEMENT a client filtering the
-    // log on that status finds, in the view that holds the not-scaled activities too — beside the
-    // record of the invocation that performed it, which was terminal from the instant the change
-    // was issued.
+    // log on that status finds, in the view that holds the not-scaled activities too — with no
+    // record describing the trigger beside it.
     let whole_log = activities_including_not_scaled(&router, case).await;
     let terminal: Vec<&Value> = whole_log
         .iter()

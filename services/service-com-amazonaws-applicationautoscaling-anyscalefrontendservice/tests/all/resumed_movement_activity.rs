@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_kind, alarm_triggered_cause, is_invocation_record, Emulator};
+use crate::emulator::{alarm_kind, alarm_triggered_cause, describes_the_trigger, Emulator};
 
 /// How long a poll that waits for a clock keeps looking, and how long it sleeps between looks.
 ///
@@ -292,9 +292,9 @@ async fn a_resumed_movement_records_one_activity(row: &Row) {
         "case {case:?}: expected Description {expected_description:?}, got {delivered:?}"
     );
     assert!(
-        !is_invocation_record(&delivered),
+        !describes_the_trigger(&delivered),
         "case {case:?}: expected the delivered movement to name the capacity it set rather than \
-         carry the wording of the invocation that performed it, got {delivered:?}"
+         the trigger that asked for it, got {delivered:?}"
     );
     let expected_cause = alarm_triggered_cause(&alarm_name, POLICY);
     assert_eq!(
@@ -318,7 +318,7 @@ async fn a_resumed_movement_records_one_activity(row: &Row) {
     let scaled: Vec<Value> = activities(&emulator, &target, false)
         .await
         .into_iter()
-        .filter(|activity| !is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .collect();
     assert_eq!(
         scaled.len(),
@@ -330,7 +330,7 @@ async fn a_resumed_movement_records_one_activity(row: &Row) {
     for activity in activities(&emulator, &target, true).await {
         let withheld = activity["NotScaledReasons"].is_array();
         assert!(
-            !withheld || is_invocation_record(&activity),
+            !withheld || describes_the_trigger(&activity),
             "case {case:?}: expected a record carrying NotScaledReasons to be described by the \
              trigger, got {activity:?}"
         );
@@ -554,7 +554,7 @@ async fn await_settled_activity(emulator: &Emulator, target: &Value, case: &str)
         let listed = activities(emulator, target, false).await;
         let newest = listed
             .iter()
-            .find(|activity| !is_invocation_record(activity))
+            .find(|activity| !describes_the_trigger(activity))
             .cloned();
         if newest
             .as_ref()

@@ -36,7 +36,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
-use crate::emulator::{is_invocation_record, resource_id_for, Emulator, PolicyAlarm};
+use crate::emulator::{describes_the_trigger, resource_id_for, Emulator, PolicyAlarm};
 
 /// How long a case waits before expecting a movement to have reached its terminal status: the
 /// span the service gives a capacity movement, plus room for the request that reads it.
@@ -508,7 +508,7 @@ async fn a_clamped_step_scaling_breach_reports_the_capacity_it_landed_on() {
         let listed = activities(&emulator, target.clone(), case).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),
@@ -531,7 +531,7 @@ async fn a_clamped_step_scaling_breach_reports_the_capacity_it_landed_on() {
             let listed = activities(&emulator, target.clone(), case).await;
             let newest = listed
                 .iter()
-                .find(|activity| !is_invocation_record(activity))
+                .find(|activity| !describes_the_trigger(activity))
                 .cloned()
                 .unwrap_or(Value::Null);
             if newest["StatusCode"] == json!(SUCCESSFUL) || std::time::Instant::now() >= deadline {

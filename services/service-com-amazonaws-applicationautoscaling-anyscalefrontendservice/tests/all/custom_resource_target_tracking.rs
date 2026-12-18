@@ -34,7 +34,7 @@ use super::custom_resource_endpoint_targets::{
     application_auto_scaling, dynamodb, given_capacity_table, given_endpoint, given_item, router,
     CAPACITY_TABLE, DEPLOYED_STAGE, DIMENSION, DIMENSION_PATH,
 };
-use super::emulator::{is_invocation_record, REGION};
+use super::emulator::{describes_the_trigger, REGION};
 
 /// The metric namespace the rows publish their load into. A customer namespace, so every
 /// datapoint goes over the wire exactly as a client's does.
@@ -498,9 +498,9 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
              with {last_body:?}"
         );
 
-        // And the decision is recorded as the ONE movement record it leaves: the record naming the
-        // capacity it set, caused by the alarm and the policy that asked for it, with the record
-        // of the invocation that performed it beside it.
+        // And the decision is recorded as the ONE activity it leaves: the record naming the
+        // capacity it set, caused by the alarm and the policy that asked for it, with nothing
+        // describing the trigger beside it.
         let deadline = SystemTime::now() + POLL_FOR;
         let mut listed = activities(&router, &resource_id).await;
         while !listed
@@ -513,12 +513,18 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
         }
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),
             1,
             "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
+        );
+        assert_eq!(
+            listed.len(),
+            1,
+            "case {case:?}: expected that movement to be the only record of the decision, got \
+             {listed:?}"
         );
         let cause = format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy}");
         let expected = json!({

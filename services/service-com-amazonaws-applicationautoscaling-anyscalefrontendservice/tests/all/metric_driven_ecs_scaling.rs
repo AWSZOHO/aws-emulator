@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{is_invocation_record, Emulator, REGION};
+use crate::emulator::{describes_the_trigger, Emulator, REGION};
 
 /// The cluster the capacity is launched into, and the service that runs on it.
 const CLUSTER: &str = "metricdriven";
@@ -429,7 +429,7 @@ async fn a_metric_driven_policy_scales_an_ecs_service_running_on_launched_ec2_ca
         let listed = activities(&emulator, &resource_id).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),

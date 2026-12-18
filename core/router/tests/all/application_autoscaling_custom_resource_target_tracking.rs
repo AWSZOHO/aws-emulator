@@ -57,10 +57,10 @@ const SCALABLE_DIMENSION: &str = "custom-resource:ResourceType:Property";
 /// The table the endpoint's one item lives in.
 const CAPACITY_TABLE: &str = "endpoint_capacity";
 
-/// The `Description` of the record an alarm-raised policy INVOCATION leaves: the fixed text that
+/// The `Description` of the record a decision that moved NO capacity leaves: the fixed text that
 /// names the trigger rather than a capacity, which is what a count of capacity MOVEMENTS leaves
 /// out.
-const INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
 /// The capacity the endpoint starts at, and the floor every row registers.
 const STARTING_CAPACITY: i64 = 1;
@@ -857,12 +857,18 @@ async fn drives_the_endpoint(
     }
     let movements: Vec<&Value> = listed
         .iter()
-        .filter(|activity| activity["Description"] != json!(INVOCATION_DESCRIPTION))
+        .filter(|activity| activity["Description"] != json!(NOT_SCALED_DESCRIPTION))
         .collect();
     assert_eq!(
         movements.len(),
         1,
         "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
+    );
+    assert_eq!(
+        listed.len(),
+        1,
+        "case {case:?}: expected that movement to be the only record of the decision, got \
+         {listed:?}"
     );
     let cause = format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy}");
     let expected = json!({

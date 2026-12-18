@@ -59,7 +59,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_kind, alarm_kinds, is_invocation_record, Emulator};
+use crate::emulator::{alarm_kind, alarm_kinds, describes_the_trigger, Emulator};
 
 /// How long a poll that waits for a clock keeps looking, and how long it sleeps between
 /// looks. Generous: both the alarm clock and the scaling clock wake up several times inside
@@ -545,7 +545,7 @@ async fn a_breach_moves_the_capacity_the_target_value_asks_for() {
         let listed = activities(&emulator, &target, case).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),
@@ -630,7 +630,7 @@ async fn a_suspended_scale_out_is_dropped_rather_than_replayed_when_the_suspensi
     let control_activities = activities(&emulator, &control_target, case).await;
     let control_movements = control_activities
         .iter()
-        .filter(|activity| !is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .count();
     assert_eq!(
         control_movements, 1,
@@ -912,7 +912,7 @@ async fn a_managed_alarm_is_graded_with_no_cloudwatch_request_at_all() {
         let listed = activities(&emulator, &target, case).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),
@@ -1461,7 +1461,7 @@ async fn a_reading_past_the_target_moves_once_to_the_capacity_it_asks_for() {
             let listed = activities(&emulator, &target, case).await;
             let movements = listed
                 .iter()
-                .filter(|activity| !is_invocation_record(activity))
+                .filter(|activity| !describes_the_trigger(activity))
                 .count();
             assert_eq!(
                 movements, 1,

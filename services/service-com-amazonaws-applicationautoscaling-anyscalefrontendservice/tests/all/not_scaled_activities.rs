@@ -35,12 +35,12 @@
 //! ([`resuming_a_scale_in_moved_by_another_direction_replays_no_withheld_breach`] and the rows
 //! beside it).
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
 use super::emulator::{
-    alarm_triggered_cause, is_invocation_record, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, describes_the_trigger, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// How long a case polls for what the clock performs: well past the quarter-second the
@@ -49,6 +49,13 @@ const POLL_FOR: Duration = Duration::from_secs(25);
 
 /// How long a poll sleeps between reads.
 const POLL_EVERY: Duration = Duration::from_millis(200);
+
+/// How long a case keeps WATCHING the log of a breach that goes on breaching, so an entry a later
+/// pass of the clock writes is caught rather than missed by a single read.
+const CONTINUING_BREACH_WATCH: Duration = Duration::from_secs(2);
+
+/// How long such a watch sleeps between reads.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
 
 /// The metric the suite's alarms watch. Nothing is published for it: the alarm is driven into
 /// `ALARM` directly, which is how a client breaches one without a datapoint.
@@ -203,20 +210,29 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
             row.live
         );
 
-        // The default view hides it, and the continuing breach adds nothing to either view.
+        // The default view hides it, and the continuing breach adds nothing to either view: the
+        // log is WATCHED rather than read once, so an entry a later pass of the clock writes is
+        // caught instead of missed.
         let default_view = activities(&emulator, &target, false).await;
         assert!(
             default_view.is_empty(),
             "case {case:?}: expected the default view to hide a not-scaled activity, got \
              {default_view:?}"
         );
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let again = activities(&emulator, &target, true).await;
-        assert_eq!(
-            again.len(),
-            1,
-            "case {case:?}: expected the continuing breach to add no further entry, got {again:?}"
-        );
+        let watch_until = Instant::now() + CONTINUING_BREACH_WATCH;
+        loop {
+            let again = activities(&emulator, &target, true).await;
+            assert_eq!(
+                again.len(),
+                1,
+                "case {case:?}: expected the continuing breach to add no further entry, got \
+                 {again:?}"
+            );
+            if Instant::now() >= watch_until {
+                break;
+            }
+            tokio::time::sleep(WATCH_EVERY).await;
+        }
         let count = emulator.ecs_desired_count(cluster, service).await;
         assert_eq!(
             count, row.live,
@@ -235,7 +251,7 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
         let listed = activities(&emulator, &target, true).await;
         let scaled: Vec<Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .cloned()
             .collect();
         assert_eq!(
@@ -255,7 +271,7 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
             scaled[0]
         );
         assert!(
-            !is_invocation_record(&scaled[0]),
+            !describes_the_trigger(&scaled[0]),
             "case {case:?}: expected no delivered movement to carry the wording of a decision \
              that moved nothing, got {:?}",
             scaled[0]
@@ -534,7 +550,7 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_repla
         let listed = activities(&emulator, &target, true).await;
         let descriptions: Vec<String> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .map(|activity| {
                 activity["Description"]
                     .as_str()
@@ -949,9 +965,9 @@ async fn drive_maintenance_window(row: &MaintenanceRow) {
     let listed = activities(&emulator, &target, true).await;
     assert_eq!(
         listed.len(),
-        before + 2,
-        "case {case:?}: expected that transition to add the one movement it asked for and the \
-         record of the invocation that performed it, got {listed:?}"
+        before + 1,
+        "case {case:?}: expected that transition to add the one movement it asked for and nothing \
+         beside it, got {listed:?}"
     );
     let newest = &listed[0];
     assert_eq!(

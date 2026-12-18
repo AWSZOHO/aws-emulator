@@ -622,8 +622,8 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
     /// decision the target's policies settled, and neither takes an earlier movement over.
     ///
     /// The capacity a decision DID move is recorded by [`Self::record_capacity_change`]
-    /// instead; an alarm-raised invocation that moved capacity also records the invocation
-    /// itself here, beside that movement (`policy_execution::record_invocation`).
+    /// instead, and that movement is the ONE activity such a decision leaves: a decision that
+    /// moved capacity records nothing here.
     ///
     /// The status is the one the entry states, and it is terminal from the instant the
     /// activity was recorded: what it reports was decided by this service alone, so there

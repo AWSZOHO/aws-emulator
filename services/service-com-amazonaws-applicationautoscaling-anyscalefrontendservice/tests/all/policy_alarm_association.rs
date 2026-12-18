@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::emulator::{is_invocation_record, Emulator, ACCOUNT, REGION};
+use super::emulator::{describes_the_trigger, Emulator, ACCOUNT, REGION};
 
 /// The namespace and dimension every row scales.
 const NAMESPACE: &str = "ecs";
@@ -724,13 +724,13 @@ async fn two_policies_triggered_together_move_the_target_once_by_the_largest_cap
         let by_winner = attributable(winner);
         assert_eq!(
             by_winner.len(),
-            2,
-            "case {case:?}: expected the one movement {winner:?} issued and the record of the \
-             invocation that performed it, got {by_winner:?}"
+            1,
+            "case {case:?}: expected the one movement {winner:?} issued and nothing beside it, \
+             got {by_winner:?}"
         );
         let movements: Vec<&Value> = by_winner
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),

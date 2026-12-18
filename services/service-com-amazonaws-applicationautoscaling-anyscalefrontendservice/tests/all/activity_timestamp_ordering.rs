@@ -38,7 +38,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, is_invocation_record, is_not_scaled_record, resource_id_for, Emulator,
+    alarm_triggered_cause, describes_the_trigger, is_not_scaled_record, resource_id_for, Emulator,
     PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
@@ -285,12 +285,11 @@ async fn the_newest_record_carrying_an_end_time_is_the_movement_that_named_a_cap
     // target already sits at withholds, which is recorded as the not-scaled activity.
     emulator.set_alarm_state(ALARM, "OK").await;
     emulator.set_alarm_state(ALARM, "ALARM").await;
-    let held = poll_for_activities(&emulator, &target, 3, case).await;
+    let held = poll_for_activities(&emulator, &target, 2, case).await;
     assert_eq!(
         held.len(),
-        3,
-        "case {case:?}: expected the movement, the invocation that performed it and the withheld \
-         decision beside them, got {held:?}"
+        2,
+        "case {case:?}: expected the movement and the withheld decision beside it, got {held:?}"
     );
 
     // The withheld decision never started, so it has no `EndTime` to report however new it is …
@@ -339,13 +338,13 @@ async fn the_newest_record_carrying_an_end_time_is_the_movement_that_named_a_cap
         "case {case:?}: expected that record to be the movement's own, got {ended:?}"
     );
 
-    // And the default view of the log holds the movement and the invocation that performed it:
-    // the withheld decision is reported "only when IncludeNotScaledActivities is set to true".
+    // And the default view of the log holds the movement alone: the withheld decision is reported
+    // "only when IncludeNotScaledActivities is set to true".
     let default_view = activities(&emulator, &target, false, case).await;
     assert_eq!(
         default_view.len(),
-        2,
-        "case {case:?}: expected the default view to hold the movement and its invocation, got \
+        1,
+        "case {case:?}: expected the default view to hold the movement alone, got \
          {default_view:?}"
     );
     assert_eq!(
@@ -466,7 +465,7 @@ async fn poll_until_ended(emulator: &Emulator, target: &Value, case: &str) -> Va
         let listed = activities(emulator, target, true, case).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert!(
             movements.len() <= 1,
@@ -514,7 +513,7 @@ async fn sole_activity(emulator: &Emulator, target: &Value, case: &str) -> Value
     let listed = activities(emulator, target, true, case).await;
     let movements: Vec<&Value> = listed
         .iter()
-        .filter(|activity| !is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .collect();
     assert_eq!(
         movements.len(),

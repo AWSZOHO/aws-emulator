@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_triggered_cause, is_invocation_record, Emulator};
+use crate::emulator::{alarm_triggered_cause, describes_the_trigger, Emulator};
 
 /// The namespace and dimension of the scalable target the policies scale: "ecs:service:
 /// DesiredCount - The task count of an ECS service"
@@ -566,7 +566,7 @@ async fn drive_repair(row: &RepairRow) {
         let listed = activities(&emulator, &resource_id, case).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         let named = movements
             .iter()

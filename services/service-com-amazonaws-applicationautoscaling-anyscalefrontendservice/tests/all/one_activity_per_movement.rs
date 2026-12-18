@@ -9,10 +9,10 @@
 //! phrasing of the scalable dimension and the capacity actually set (the policy's adjustment
 //! clamped into the target's registered window) — while the alarm and the policy that caused it
 //! are carried by `ScalingActivity$Cause`, "a simple description of what caused the scaling
-//! activity to happen". The fixed text that names the trigger instead of a capacity belongs to the
-//! record of the INVOCATION beside it, which for a decision that moved NOTHING carries its
-//! `NotScaledReasons`, "only available when IncludeNotScaledActivities is set to true"
-//! (`crate::not_scaled_activities` pins that half).
+//! activity to happen". The fixed text that names the trigger instead of a capacity belongs to a
+//! decision that moved NOTHING, the record carrying its `NotScaledReasons`, "only available when
+//! IncludeNotScaledActivities is set to true" (`crate::not_scaled_activities` pins that half), so a
+//! delivered movement never carries it and leaves no second record beside its own.
 //!
 //! The rows differ along what the rule generalises over: the scalable DIMENSION, and so the
 //! property phrasing its activities use and whether this emulator owns the service holding the
@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use super::emulator::{
-    alarm_triggered_cause, is_invocation_record, resource_id_for, Emulator, PolicyAlarm,
+    alarm_triggered_cause, describes_the_trigger, resource_id_for, Emulator, PolicyAlarm,
 };
 
 /// How long a row polls for what the clock performs: well past the quarter-second the in-process
@@ -145,17 +145,23 @@ async fn a_delivered_movement_records_one_activity(row: &Row) {
     given_breaching_policy(&emulator, row, &target).await;
 
     // The movement the breach asked for, as the log reports it once the clock has performed it:
-    // the newest record, with the invocation that performed it beside it.
+    // the ONE record the decision left, with nothing describing the trigger beside it.
     let expected_description = format!("Setting {} to {}.", row.property, row.scaled);
-    let listed = poll_for_activities(&emulator, &target, 2).await;
+    let listed = poll_for_activities(&emulator, &target, 1).await;
     let movements: Vec<&Value> = listed
         .iter()
-        .filter(|activity| !is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .collect();
     assert_eq!(
         movements.len(),
         1,
         "case {case:?}: expected the one movement the delivered change records, got {listed:?}"
+    );
+    assert_eq!(
+        listed.len(),
+        1,
+        "case {case:?}: expected the delivered movement to be the only record of the decision, \
+         got {listed:?}"
     );
     let activity = movements[0];
     assert_eq!(
@@ -164,9 +170,9 @@ async fn a_delivered_movement_records_one_activity(row: &Row) {
         "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
     );
     assert!(
-        !is_invocation_record(activity),
+        !describes_the_trigger(activity),
         "case {case:?}: expected the delivered movement to name the capacity it set rather than \
-         carry the wording of the invocation that performed it, got {activity:?}"
+         the trigger that asked for it, got {activity:?}"
     );
     let expected_cause = alarm_triggered_cause(ALARM, POLICY);
     assert_eq!(
@@ -190,12 +196,18 @@ async fn a_delivered_movement_records_one_activity(row: &Row) {
             let held = activities(&emulator, &target, include_not_scaled).await;
             let moved: Vec<&Value> = held
                 .iter()
-                .filter(|activity| !is_invocation_record(activity))
+                .filter(|activity| !describes_the_trigger(activity))
                 .collect();
             assert_eq!(
                 moved.len(),
                 1,
                 "case {case:?}: expected the one movement to stay the only one with \
+                 IncludeNotScaledActivities {include_not_scaled}, got {held:?}"
+            );
+            assert_eq!(
+                held.len(),
+                1,
+                "case {case:?}: expected no record beside it with \
                  IncludeNotScaledActivities {include_not_scaled}, got {held:?}"
             );
             assert_eq!(

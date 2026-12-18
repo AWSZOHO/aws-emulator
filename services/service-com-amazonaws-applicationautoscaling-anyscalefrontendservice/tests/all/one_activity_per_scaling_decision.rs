@@ -3,14 +3,13 @@
 //! End-to-end tests for HOW MANY scaling activities one scaling decision leaves, and what each
 //! of them is described as.
 //!
-//! The RULE under test: one scaling decision an alarm breach raises leaves exactly ONE record of a
-//! capacity MOVEMENT in the activity log `DescribeScalingActivities` reports — the capacity
-//! movement it issued, described by the capacity it set ("Setting desired count to 5.") — beside
-//! the record of the invocation that performed it, which is described by the fixed text naming the
-//! trigger. A decision that moved nothing leaves that invocation record alone, carrying
-//! `StatusCode` `Failed` and a `NotScaledReasons` entry. So the count of movements a client reads
-//! is the count of capacity changes made, and the `Description` of each names the capacity that
-//! change set.
+//! The RULE under test: one scaling decision an alarm breach raises leaves exactly ONE record in
+//! the activity log `DescribeScalingActivities` reports — the capacity movement it issued,
+//! described by the capacity it set ("Setting desired count to 5."), or, for a decision that moved
+//! nothing, the not-scaled record described by the fixed text naming the trigger, carrying
+//! `StatusCode` `Failed` and a `NotScaledReasons` entry. So the count of records a client reads is
+//! the count of decisions taken, and the `Description` of each delivered one names the capacity
+//! that change set.
 //!
 //! The rows span the class the rule generalises over rather than one recorded call: the resource
 //! kind and so the capacity NOUN the movement is described by, the DIRECTION the capacity moves
@@ -24,7 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, is_invocation_record, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, describes_the_trigger, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// How long a case polls for what the clock performs: well past the quarter-second the
@@ -347,14 +346,12 @@ async fn one_decision_leaves_one_activity_named_by_the_capacity_it_set() {
         );
 
         // ONE record of the one decision, whichever way it went: the movement it issued, or the
-        // invocation record alone for a decision that moved nothing.
+        // not-scaled record of a decision that moved nothing.
         let listed = awaited_activities(&emulator, row, &resource_id).await;
-        let expected_records = if row.withheld() { 1 } else { 2 };
         assert_eq!(
             listed.len(),
-            expected_records,
-            "case {case:?}: expected the one decision to leave {expected_records} record(s), got \
-             {listed:?}"
+            1,
+            "case {case:?}: expected the one decision to leave 1 record, got {listed:?}"
         );
         let activity = &listed[0];
         let expected_cause = alarm_triggered_cause(&alarm_name, POLICY_NAME);
@@ -397,7 +394,7 @@ async fn one_decision_leaves_one_activity_named_by_the_capacity_it_set() {
             "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
         );
         assert!(
-            !is_invocation_record(activity),
+            !describes_the_trigger(activity),
             "case {case:?}: expected the movement to be described by the capacity it set rather \
              than by the trigger, got {activity:?}"
         );
@@ -444,7 +441,7 @@ async fn the_default_view_of_a_performed_decision_holds_that_one_movement() {
             .clone();
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),

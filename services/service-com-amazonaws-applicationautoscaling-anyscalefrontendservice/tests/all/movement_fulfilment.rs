@@ -61,7 +61,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
-use crate::emulator::{is_invocation_record, resource_id_for, Emulator};
+use crate::emulator::{describes_the_trigger, resource_id_for, Emulator};
 
 /// The status a movement carries until the owning service has the capacity it set in effect.
 const IN_PROGRESS: &str = "InProgress";
@@ -936,33 +936,20 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
         if !row.runs_tasks {
             // The loop's movement landed on an estate with nowhere to run what the count asks
             // for, so Amazon ECS never realises it: the movement's activity is still in flight
-            // with no `EndTime`, and no MOVEMENT of this target has succeeded — what the ledger
-            // does report as having succeeded is the INVOCATION that issued the change, which
-            // this service finished the instant it issued it.
+            // with no `EndTime`, and nothing of this target has succeeded.
             let stalled =
                 watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
             assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
             let listed = activities(&emulator, &target, case).await;
             let successful: Vec<&Value> = listed
                 .iter()
-                .filter(|entry| !is_invocation_record(entry))
+                .filter(|entry| !describes_the_trigger(entry))
                 .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
                 .collect();
             assert!(
                 successful.is_empty(),
                 "case {case:?}: expected no movement to be {SUCCESSFUL} for a count Amazon ECS \
                  cannot realise, got {listed:?}"
-            );
-            let invocations: Vec<&Value> = listed
-                .iter()
-                .filter(|entry| is_invocation_record(entry))
-                .collect();
-            assert!(
-                invocations
-                    .iter()
-                    .all(|entry| field(entry, "StatusCode") == SUCCESSFUL),
-                "case {case:?}: expected the invocation that issued the change to be \
-                 {SUCCESSFUL}, got {listed:?}"
             );
             continue;
         }
@@ -986,7 +973,7 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
         let listed = activities(&emulator, &target, case).await;
         let successful: Vec<&Value> = listed
             .iter()
-            .filter(|entry| !is_invocation_record(entry))
+            .filter(|entry| !describes_the_trigger(entry))
             .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
             .collect();
         assert_eq!(
@@ -996,7 +983,7 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
              the ledger, got {listed:?}"
         );
         assert!(
-            !is_invocation_record(successful[0]),
+            !describes_the_trigger(successful[0]),
             "case {case:?}: expected that activity to be described by the capacity it set, \
              got {listed:?}"
         );
@@ -1299,13 +1286,13 @@ async fn given_invoked_policy(
     Some(alarm_name)
 }
 
-/// The ONE capacity MOVEMENT the invocation left for `target`: a movement records one such
-/// record, beside the record of the invocation that performed it.
+/// The ONE capacity MOVEMENT the invocation left for `target`: one decision that moved capacity
+/// records exactly one such record.
 async fn sole_activity(emulator: &Emulator, target: &Value, case: &str) -> Value {
     let listed = activities(emulator, target, case).await;
     let movements: Vec<&Value> = listed
         .iter()
-        .filter(|activity| !is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .collect();
     assert_eq!(
         movements.len(),

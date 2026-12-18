@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_triggered_cause, is_invocation_record, Emulator};
+use crate::emulator::{alarm_triggered_cause, describes_the_trigger, Emulator};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -369,7 +369,7 @@ async fn movements(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<Va
     listed.reverse();
     listed
         .into_iter()
-        .filter(|activity| !is_invocation_record(activity))
+        .filter(|activity| !describes_the_trigger(activity))
         .filter(|activity| activity["NotScaledReasons"] == Value::Null)
         .collect()
 }

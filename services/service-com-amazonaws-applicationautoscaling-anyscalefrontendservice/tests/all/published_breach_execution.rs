@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{is_invocation_record, Emulator};
+use crate::emulator::{describes_the_trigger, Emulator};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -487,7 +487,7 @@ async fn a_published_breach_executes_the_policy_the_alarm_names() {
         let listed = activities(&emulator, &resource_id, case).await;
         let movements: Vec<&Value> = listed
             .iter()
-            .filter(|activity| !is_invocation_record(activity))
+            .filter(|activity| !describes_the_trigger(activity))
             .collect();
         assert_eq!(
             movements.len(),
