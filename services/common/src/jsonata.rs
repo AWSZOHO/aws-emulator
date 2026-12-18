@@ -30,10 +30,16 @@
 //!
 //! SUPPLIED HERE, because that binding set is INCOMPLETE: a few of the functions the
 //! language defines have no binding in this engine at all, so an expression calling one
-//! throws instead of computing ([`library`]). Each of them is added on the engine's own
-//! extension seam, computes from the arguments it is handed exactly as the language
-//! defines that function, and opens no primitive the engine does not already open — the
-//! language's `eval` is deliberately not among them.
+//! throws instead of computing ([`library`]), and a few more are bound to something other
+//! than what the language defines, so an expression calling one computes the wrong value
+//! ([`shadowed`], [`patterns`]). Each is added on the engine's own extension seam or, where
+//! the engine replaces a registration of its own name, through the language's own binding
+//! form; each computes from the arguments it is handed exactly as the language defines that
+//! function; and none opens a primitive the engine does not already open — the language's
+//! `eval` is deliberately not among them. A calling service whose own API documents
+//! functions BESIDE that library asks for them where it evaluates
+//! ([`Expression::provided`], [`provided`]), so an expression reads the library its own
+//! service documents and no other.
 //!
 //! ENFORCED HERE, because the engine does not bound them:
 //!
@@ -53,10 +59,11 @@
 //!   ceilings admit, because a parser stack overflow ABORTS the process instead of
 //!   unwinding into a refusal, so this bound may not depend on the cheap scan above
 //!   having read a caller's text correctly;
-//! * the CONSTRUCTS whose single interpreter step has no bound the engine can
-//!   interrupt ([`UNBOUNDED_CONSTRUCT_NODES`]), refused on the engine's own parse
-//!   before anything is evaluated, and the WIDTH one such step is sized by
-//!   ([`unboundable_pad`]);
+//! * the WIDTH the one step whose cost the expression NAMES is sized by, read off the
+//!   engine's own parse before anything is evaluated ([`unboundable_pad`]);
+//! * the STEPS one match of a caller-written pattern may take ([`patterns`]), because
+//!   the matcher behind this engine's own regular-expression value backtracks with no
+//!   budget of its own;
 //! * the DEPTH and the WALL CLOCK of the evaluation ([`MAX_EVALUATION_DEPTH`], the
 //!   caller's own millisecond allowance), and the MEMORY its values take
 //!   ([`MAX_EVALUATION_ARENA_BYTES`], installed on the arena so `bumpalo` refuses an
@@ -80,8 +87,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value;
 
 mod clock;
+mod decimal_picture;
+mod instant_picture;
+mod integer_picture;
 mod library;
 mod member_order;
+mod patterns;
+mod provided;
 mod shadowed;
 mod signature;
 
@@ -171,29 +183,13 @@ compile_error!(
      panic = \"unwind\" (the default)"
 );
 
-/// The constructs this module will not evaluate, as the node each appears under in the
-/// engine's parsed expression, with the name a refusal gives it.
-///
-/// Each is ONE interpreter step with no bound that can be placed ahead of it: the
-/// engine checks its wall clock BETWEEN steps and its memory clamp is on the arena, so
-/// a step that cannot be bounded cannot be interrupted either. The reasons, measured
-/// against this pinned version of the engine:
-///
-/// * a regular-expression literal is the only way an expression can obtain a regex,
-///   and the matcher behind it backtracks with no step budget, so one match of a
-///   caller-written pattern can run for an unbounded time inside a single step
-///   (`$match`, and `$split`/`$contains`/`$replace` given a PATTERN, all need a
-///   literal, so this covers them while the same functions over plain strings are
-///   evaluated);
-/// * `$distinct` compares each member against the ones before it, so its one step is
-///   QUADRATIC in a member count the arena ceiling alone does not bound.
-///
-/// `$pad` is NOT on the list: it builds its result on the GLOBAL heap, sized by the
-/// WIDTH it is given rather than by any value it was given, so neither the arena's
-/// limit nor the answer ceiling precedes it — but that width is read off the same parse
-/// and held to what the evaluation may build ([`unboundable_pad`]), which is a bound
-/// ahead of the step, so a `$pad` whose width is inside it is evaluated and one whose
-/// width is larger, or is not written in the expression at all, is refused.
+/// `$pad` is the one function whose single interpreter step this module bounds by
+/// reading the expression's own parse: it builds its result on the GLOBAL heap, sized by
+/// the WIDTH it is given rather than by any value it was given, so neither the arena's
+/// limit nor the answer ceiling precedes it — but that width is read off the parse and
+/// held to what the evaluation may build ([`unboundable_pad`]), which is a bound ahead of
+/// the step, so a `$pad` whose width is inside it is evaluated and one whose width is
+/// larger, or is not written in the expression at all, is refused.
 ///
 /// EVERYTHING ELSE IS EVALUATED: the growth of every other function is charged to the
 /// arena, which refuses an over-ceiling layout before asking the system for it, and
@@ -201,23 +197,24 @@ compile_error!(
 /// own clock can interrupt. The functions this module BINDS itself are outside that
 /// argument — a native function is one step, and a walk inside one that allocates
 /// nothing is charged to neither the arena nor the clock — so each of them carries a
-/// node budget of its own, ahead of the step ([`library`]).
+/// node budget of its own, ahead of the step ([`library`]). The two whose one step this
+/// engine leaves unbounded are REPLACED rather than refused, each by a binding that
+/// carries its own budget: a MATCH of a caller-written pattern, which this engine's
+/// backtracking matcher runs with no step budget at all, is made by a matcher given an
+/// explicit one ([`patterns`]), and `$distinct`, whose binding here compares every member
+/// against the ones before it, by a reading that visits each member once
+/// ([`shadowed::distinct`]).
 ///
 /// The decision is read off the ENGINE's own parse, never off the expression's text:
-/// whether a `/` opens a regular expression or divides, and whether `$pad` is the
-/// function or part of a longer name, are questions only the engine's lexer can
-/// answer. Its `Debug` rendering escapes the quotes inside a string literal, so an
-/// expression carrying this text in a literal is evaluated normally, while a literal
-/// holding the quote-free opening and an expression whose own variable is NAMED after
-/// a refused function are over-refused — the safe direction.
-const UNBOUNDED_CONSTRUCT_NODES: &[(&str, &str)] = &[
-    ("Regex(", "a regular-expression literal"),
-    (r#"Var("distinct")"#, "$distinct"),
-];
-
-/// How one `$pad` CALL opens in the engine's own parse ([`unboundable_pad`]): the node a
-/// call is written as, the member its function's name sits in, and that name TERMINATED
-/// by the closing quote of the rendered string.
+/// whether `$pad` is the function or part of a longer name is a question only the
+/// engine's lexer can answer. Its `Debug` rendering escapes the quotes inside a string
+/// literal, so an expression carrying this text in a literal is evaluated normally, while
+/// a literal holding the quote-free opening and an expression whose own variable is NAMED
+/// after the function are over-refused — the safe direction.
+///
+/// How one `$pad` CALL opens in that parse ([`unboundable_pad`]): the node a call is
+/// written as, the member its function's name sits in, and that name TERMINATED by the
+/// closing quote of the rendered string.
 ///
 /// The quote is what makes this a WHOLE-name match: a call of a longer name that merely
 /// begins with it (`$padded`, `$padx`, a binding a caller named after the function)
@@ -491,6 +488,14 @@ pub struct Expression<'a> {
     /// supplies the instant that run stands at, so an expression of it measures the
     /// spans the run was charged ([`clock`]).
     pub clock: Option<::std::time::SystemTime>,
+    /// Whether the functions the AMAZON STATES LANGUAGE's JSONata mode adds to the
+    /// language's own library are bound for this expression ([`provided`]).
+    ///
+    /// They are not functions of JSONata: they are documented by the service whose API
+    /// carries the expression, so only a caller whose own API documents them asks for
+    /// them, and an expression of a service that documents none calls them as unbound
+    /// names exactly as it does on that service.
+    pub provided: bool,
 }
 
 /// Evaluate `expression`, and report the value it produced beside the bytes that value
@@ -502,7 +507,7 @@ pub struct Expression<'a> {
 ///
 /// Every ceiling the module header lists is applied here, each before the work it
 /// bounds: the text, the groupings, the live-evaluation count and the thread's stack
-/// before the parse; the refused constructs on the parse; the depth, the clock and the
+/// before the parse; the one step the parse itself bounds; the depth, the clock and the
 /// arena during the evaluation; and the size of the value before its JSON text exists.
 pub fn evaluate(expression: &Expression<'_>) -> Result<Option<(Value, usize)>, Refused> {
     if expression.text.len() > MAX_EXPRESSION_BYTES {
@@ -723,7 +728,7 @@ fn contained(
     // this module's own and not a caller's, so the ceilings already applied to the
     // caller's text still bound what is parsed here. Every diagnosis quotes the
     // expression the CALLER wrote.
-    let composed = shadowed::binding_block(text, expression.clock);
+    let composed = shadowed::binding_block(text, expression.clock, expression.provided);
     let handed = composed.as_str();
     // Nothing a previous evaluation on this thread worded is this evaluation's to report
     // ([`worded`]).
@@ -737,21 +742,23 @@ fn contained(
             .chain(expression.variables.iter().map(|(_, value)| *value)),
     );
     let evaluated = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        // The instant this evaluation may run until, which is also the one a MATCH of a
+        // caller-written pattern is held to: the engine checks the clock between its own
+        // steps, and a native function is one step, so the one place inside a step where a
+        // caller's own text decides how much work is left reads it too ([`patterns`]).
+        patterns::until(
+            ::std::time::Instant::now()
+                + ::std::time::Duration::from_millis(expression.allowed_ms as u64),
+        );
         let arena = ::bumpalo::Bump::new();
         arena.set_allocation_limit(Some(MAX_EVALUATION_ARENA_BYTES));
         let parsed = ::jsonata_rs::JsonAta::new(handed, &arena).map_err(|why| {
             Refused::NotEvaluated(format!("'{text}' is not a valid JSONata expression: {why}"))
         })?;
-        // Read off the ENGINE's own parse, before anything is evaluated: a step this
-        // emulator cannot bound cannot be interrupted either.
-        if let Some(construct) = unbounded_construct(&parsed.ast()) {
-            return Err(Refused::NotEvaluated(format!(
-                "'{text}' uses {construct}, whose cost this emulator cannot bound, so it was not \
-                 evaluated"
-            )));
-        }
-        // And the one step whose cost is a WIDTH the expression names: read off that
-        // same parse and held to what this evaluation may build at all.
+        // Read off the ENGINE's own parse, before anything is evaluated: the one step
+        // whose cost is a WIDTH the expression names, held to what this evaluation may
+        // build at all, since a step this emulator cannot bound cannot be interrupted
+        // either.
         if let Some(width) = unboundable_pad(&format!("{:?}", parsed.ast()), expression.allowance) {
             return Err(Refused::NotEvaluated(format!(
                 "'{text}' uses $pad with {width}, which this emulator cannot bound against the {} \
@@ -768,6 +775,11 @@ fn contained(
         // library the language defines rather than throwing on a function that is not
         // there ([`library`]).
         library::bind(&parsed);
+        // The functions the calling service's own API documents on top of that library,
+        // where the caller asks for them ([`provided`]).
+        if expression.provided {
+            provided::bind(&parsed);
+        }
         // And the replacements for the functions this engine binds to something other
         // than what the language defines, under the names this crate binds them by: the
         // block above is what puts each under the name the language calls it by
@@ -852,17 +864,6 @@ impl Drop for LiveEvaluation {
     fn drop(&mut self) {
         LIVE_EVALUATIONS.fetch_sub(1, Ordering::AcqRel);
     }
-}
-
-/// The construct in a PARSED expression whose one interpreter step this emulator
-/// cannot bound, named for the refusal, or `None` when the expression uses none. The
-/// list, and why each entry is on it, is [`UNBOUNDED_CONSTRUCT_NODES`].
-fn unbounded_construct(parsed: &impl ::std::fmt::Debug) -> Option<&'static str> {
-    let rendered = format!("{parsed:?}");
-    UNBOUNDED_CONSTRUCT_NODES
-        .iter()
-        .find(|(node, _)| rendered.contains(node))
-        .map(|(_, name)| *name)
 }
 
 /// How one evaluation's own failure reads: the engine's account of it, with the two
@@ -1186,6 +1187,45 @@ fn arena_value<'a>(
     })
 }
 
+/// The seam driven as a calling service drives it, for the tests of the modules under it.
+///
+/// Every one of them asserts what a SERVICE's own expression computes rather than what one
+/// function answers in isolation, so each drives [`evaluate`] with ceilings of the kind a
+/// caller hands in — which is also what keeps one statement of those ceilings.
+#[cfg(test)]
+mod harness {
+    use super::{evaluate, Expression, Refused, Value};
+
+    /// One expression evaluated over `input`, reading the library the language defines.
+    pub(super) fn over(text: &str, input: &Value) -> Result<Option<Value>, Refused> {
+        evaluated(text, input, false, None)
+    }
+
+    /// The same, reading the functions a calling service's own API documents beside it.
+    pub(super) fn provided(text: &str, input: &Value) -> Result<Option<Value>, Refused> {
+        evaluated(text, input, true, None)
+    }
+
+    /// One evaluation, with the ceilings a caller of this seam hands in.
+    fn evaluated(
+        text: &str,
+        input: &Value,
+        provided: bool,
+        clock: Option<::std::time::SystemTime>,
+    ) -> Result<Option<Value>, Refused> {
+        evaluate(&Expression {
+            text,
+            input,
+            variables: &[],
+            allowed_ms: 250,
+            allowance: 4096,
+            clock,
+            provided,
+        })
+        .map(|produced| produced.map(|(value, _)| value))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,6 +1241,7 @@ mod tests {
             allowed_ms: 250,
             allowance: 1024,
             clock: None,
+            provided: false,
         })
     }
 
@@ -1217,6 +1258,7 @@ mod tests {
             allowed_ms: 250,
             allowance: 1024,
             clock: Some(clock),
+            provided: false,
         })
     }
 
@@ -1284,6 +1326,68 @@ mod tests {
             "case \"no instant supplied\": expected $millis() to report this host's clock, got \
              {host:?}"
         );
+    }
+
+    /// RULE: `$now` FORMATS the instant by the picture the call gives it, and `$millis`
+    /// takes no arguments at all — a call handing one is refused, naming the function.
+    ///
+    /// The rows span the components a picture names and the forms it writes them in, the
+    /// call that gives no picture, and the one that gives a picture of the wrong type.
+    /// Every expected value is the instant supplied, written as the picture describes.
+    #[test]
+    fn the_clock_functions_are_read_as_the_language_declares_them() {
+        // (case, the expression, what it answers for the instant below)
+        let answered: [(&str, &str, &str); 6] = [
+            ("the ISO form a call with no picture answers", "$now()", "2026-11-27T21:43:59.370Z"),
+            ("a picture naming the date alone", "$now('[Y0001]-[M01]-[D01]')", "2026-11-27"),
+            ("a picture naming the year alone", "$now('[Y0001]')", "2026"),
+            (
+                "a picture naming the date the other way round",
+                "$now('[D01]/[M01]/[Y0001]')",
+                "27/11/2026",
+            ),
+            (
+                "a picture naming a time of day",
+                "$now('[H01]:[m01]:[s01]')",
+                "21:43:59",
+            ),
+            (
+                // One instant is used for the whole expression, so the same picture read
+                // twice in it reads one value.
+                "the same picture read twice in one expression",
+                "$now('[Y0001]-[M01]-[D01]') = $now('[Y0001]-[M01]-[D01]') ? 'one' : 'two'",
+                "one",
+            ),
+        ];
+        let input = json!({});
+        let clock = ::std::time::UNIX_EPOCH + ::std::time::Duration::from_millis(1_795_815_839_370);
+        for (case, text, expected) in answered {
+            let produced = over_at(text, &input, clock);
+            assert_eq!(
+                produced
+                    .as_ref()
+                    .ok()
+                    .and_then(Clone::clone)
+                    .map(|(value, _)| value),
+                Some(json!(expected)),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+
+        // And the calls the two signatures do not admit, which are refused rather than
+        // answered for.
+        for (case, text) in [
+            ("a picture that is no string", "$now(42)"),
+            ("a timezone that is no string", "$now('[Y0001]', 42)"),
+            ("an argument handed to $millis", "$millis(1)"),
+            ("a value handed to $millis", "$millis('x')"),
+        ] {
+            let produced = over_at(text, &input, clock);
+            assert!(
+                matches!(produced, Err(Refused::Threw(_))),
+                "case {case:?}: expected {text:?} to be refused, got {produced:?}"
+            );
+        }
     }
 
     /// The name of the class a refusal belongs to, for a test's own message.
@@ -1386,6 +1490,7 @@ mod tests {
             allowed_ms: 250,
             allowance: 1024,
             clock: None,
+            provided: false,
         })
         .expect("the expression is evaluated");
         let (value, bytes) = answered.expect("it produces a value");
@@ -1463,20 +1568,9 @@ mod tests {
                 "NotEvaluated",
             ),
             (
-                "an expression carrying a regular-expression literal",
-                "$match('xxx', /x+/)",
-                json!({}),
-                1024,
-                "NotEvaluated",
-            ),
-            (
-                "an expression carrying $distinct",
-                "$distinct([1,2,2])",
-                json!({}),
-                1024,
-                "NotEvaluated",
-            ),
-            (
+                // The two steps whose cost this engine's own binding leaves unbounded are
+                // REPLACED rather than refused, so an expression using either is evaluated:
+                // what is refused is a `$pad` whose width this reading cannot bound.
                 "an expression carrying a $pad wider than the allowance it was given",
                 "$pad('x', 2048)",
                 json!({}),
@@ -1581,6 +1675,7 @@ mod tests {
                 allowed_ms: 250,
                 allowance,
                 clock: None,
+                provided: false,
             });
             let refused = answered
                 .as_ref()

@@ -36,22 +36,43 @@
 //! text. Nothing of that text is inspected, matched or rewritten: it is the body of the
 //! block, evaluated exactly as written, and the expression a diagnosis quotes stays the
 //! one the caller wrote.
+//!
+//! Only the INSTANT is this module's: what each of the two answers for it is the
+//! language's own — the milliseconds themselves, and the FORMATTING of them the engine's
+//! `$fromMillis` does — so a picture a caller writes is read by the same binding that
+//! reads one anywhere else in the language.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The language's two clock functions bound to `clock`, as the statements of a block
 /// that binds them.
 ///
-/// Each is a function of no arguments, as the language defines both, so an expression
-/// that CALLS one and an expression that merely names it both read the supplied instant.
-/// The statements are written for the block [`super::shadowed::binding_block`] evaluates
-/// the caller's expression as the body of, which is the one place a name is bound around
-/// that expression.
-pub(super) fn bindings(clock: SystemTime) -> String {
+/// `$millis()` is the instant itself and takes no arguments; `$now([picture [, timezone]])`
+/// is "`$fromMillis($millis())`" — the same instant FORMATTED, which is why it is written
+/// as exactly that call rather than as a rendering of its own: the engine's own
+/// `$fromMillis` reads the picture notation the language describes both by, so the picture
+/// a caller gives is honoured by the one binding that already honours it, and a call that
+/// gives none reads the ISO 8601 form that binding answers in.
+///
+/// Both are written for the block [`super::shadowed::binding_block`] evaluates the caller's
+/// expression as the body of, which is the one place a name is bound around that
+/// expression, and each goes behind the same READING of a call every other wrapped
+/// function goes behind (`wrapper`, `reading`): the language declares a signature for both,
+/// and a call those signatures do not admit — an argument handed to `$millis`, a picture
+/// that is not a string — is refused at the position that reading names.
+///
+/// The picture and the timezone are handed on only where the CALL wrote them, because this
+/// engine's `$fromMillis` refuses a value that is not there for either parameter rather
+/// than reading the call as having written nothing there.
+pub(super) fn bindings(clock: SystemTime, wrapper: &str, reading: &str) -> String {
+    let millis = epoch_millis(clock);
     format!(
-        "$now := function(){{\"{}\"}}; $millis := function(){{{}}}; ",
-        rendered(clock),
-        epoch_millis(clock)
+        "${now} := ${wrapper}(function($p, $t){{ $exists($t) ? \
+         $fromMillis({millis}, $p, $t) : ($exists($p) ? $fromMillis({millis}, $p) : \
+         $fromMillis({millis})) }}, \"{now}\", ${reading}); \
+         ${millis_name} := ${wrapper}(function(){{{millis}}}, \"{millis_name}\", ${reading}); ",
+        now = super::shadowed::NOW_NAME,
+        millis_name = super::shadowed::MILLIS_NAME,
     )
 }
 
@@ -65,19 +86,3 @@ fn epoch_millis(time: SystemTime) -> i64 {
             .map_or(i64::MIN, i64::saturating_neg),
     }
 }
-
-/// `time` as the ISO 8601 instant the language words a timestamp as: the UTC calendar
-/// instant with a three-digit fraction and the UTC designator, which is the form
-/// `$now()` answers in and the form `$toMillis` reads back.
-fn rendered(time: SystemTime) -> String {
-    let millis = epoch_millis(time);
-    ::chrono::DateTime::<::chrono::Utc>::from_timestamp_millis(millis)
-        .map(|instant| instant.format(INSTANT_FORMAT).to_string())
-        // An instant outside the calendar the maintained implementation covers is
-        // reported as the epoch milliseconds it was taken at rather than as nothing.
-        .unwrap_or_else(|| millis.to_string())
-}
-
-/// The rendering [`rendered`] writes (`%.3f` writes the millisecond fraction
-/// zero-padded).
-const INSTANT_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3fZ";

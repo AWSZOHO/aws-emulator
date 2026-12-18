@@ -94,14 +94,46 @@ pub(super) const BOOLEAN: &str = "bm";
 pub(super) const FUNCTION: &str = "f";
 pub(super) const ARRAY: &str = "asnblfom";
 pub(super) const JSON: &str = "asnblom";
-pub(super) const ANY: &str = "asnblfom";
+pub(super) const ANY: &str = "asnblfomx";
 /// What `$number` casts from: a number, a string spelling one, or a boolean.
 pub(super) const NUMBER_STRING_OR_BOOLEAN: &str = "nsbm";
-/// What a pattern or a replacement is: a string, or a function the language applies.
-pub(super) const STRING_OR_FUNCTION: &str = "sfm";
+/// What a PATTERN is: the regular expression this engine builds from a literal, or a
+/// function the language applies as one.
+pub(super) const PATTERN: &str = "fxm";
+/// What a pattern or a replacement is where the language takes either: a string, or one of
+/// those.
+pub(super) const STRING_OR_PATTERN: &str = "sfxm";
+/// What an ARRAY of a single kind is, where the language takes nothing else: the array
+/// itself, since a call handing a single value hands no array at all.
+pub(super) const ARRAY_ONLY: &str = "am";
 
 /// The symbol an ARRAY is read under.
 const ARRAY_SYMBOL: char = 'a';
+
+/// The symbol the REGULAR EXPRESSION this engine builds from a literal is read under.
+///
+/// The language makes a FUNCTION of a regular expression, and this engine holds one as a
+/// value of its own instead, so the reading gives it a symbol of its own: every parameter
+/// the language declares a pattern on takes it ([`PATTERN`]), and no other parameter does.
+/// A value of a kind this engine holds that the language names none of is read under it
+/// too, which is the safe direction — such a value reaches only a parameter that takes a
+/// pattern, where what it IS is answered before anything is done with it.
+const REGEX_SYMBOL: char = 'x';
+
+/// The arguments a call WROTE, with the absences a fixed-arity wrapper hands on for the
+/// parameters it wrote nothing for dropped.
+///
+/// A wrapper in front of a function takes a fixed number of parameters, so it hands a value
+/// that is not there for every one the call wrote nothing for. Those trailing absences are
+/// not arguments of the call: dropping them is what makes the reading the one the language
+/// makes of the call as the caller wrote it.
+pub(super) fn written<'a, 'v>(args: &'v [&'a Value<'a>]) -> &'v [&'a Value<'a>] {
+    let mut handed = args;
+    while handed.last().is_some_and(|last| last.is_undefined()) {
+        handed = handed.get(..handed.len() - 1).unwrap_or_default();
+    }
+    handed
+}
 
 /// The arguments of this call, ONE PER PARAMETER of the signature — `None` for a call
 /// that has no value at all, or the language's refusal of a call the signature does not
@@ -172,8 +204,10 @@ fn symbol(value: &Value<'_>) -> char {
         's'
     } else if value.is_array() {
         ARRAY_SYMBOL
-    } else {
+    } else if value.is_object() {
         'o'
+    } else {
+        REGEX_SYMBOL
     }
 }
 

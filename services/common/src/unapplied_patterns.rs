@@ -127,7 +127,11 @@ use crate::validation::{
 /// themselves are MODEL CONSTANTS, never built from a request, and the value was already
 /// held to the collecting walk's own ceiling, so this is the backstop for a model expression
 /// that is not tame: a match that exhausts it leaves the value admitted, never spins.
-const PATTERN_BACKTRACK_LIMIT: usize = 1_000_000;
+///
+/// `pub(crate)`: the ONE statement of how many steps one match this crate makes may buy, so
+/// a second place that matches a pattern under a budget ([`crate::jsonata::patterns`], for
+/// a pattern a caller's own expression wrote) reads it here rather than restating it.
+pub(crate) const PATTERN_BACKTRACK_LIMIT: usize = 1_000_000;
 
 /// The most values ONE request may have evaluated here.
 ///

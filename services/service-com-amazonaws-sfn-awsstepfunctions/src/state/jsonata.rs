@@ -348,6 +348,10 @@ fn evaluate(
         // The execution's own clock, which the language's current-instant functions
         // answer from rather than this host's ([`Bindings::clock`]).
         clock: Some(bindings.clock),
+        // And the functions this service's own API documents on top of the language's
+        // library ($hash, $parse, $partition, $range, and the seeded form of $random),
+        // which an expression of a state machine reads beside that library.
+        provided: true,
     });
     // An expression is a caller's own code running inside the engine, so what it costs
     // the interpretation around it is the span it RAN for: charged whether it produced

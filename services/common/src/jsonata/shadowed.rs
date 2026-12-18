@@ -39,9 +39,10 @@ use std::time::SystemTime;
 use ::jsonata_rs::{ArrayFlags, Error, FunctionContext, JsonAta, Result, Value};
 
 use super::library::{argument, truthy, walked, MAX_WALKED_VALUES};
+use super::patterns::PATTERN_FUNCTIONS;
 use super::signature::{
-    validated, Param, ANY, ARRAY, BOOLEAN, FUNCTION, JSON, NUMBER, NUMBER_STRING_OR_BOOLEAN,
-    STRING, STRING_OR_FUNCTION,
+    validated, written, Param, ANY, ARRAY, BOOLEAN, FUNCTION, JSON, NUMBER,
+    NUMBER_STRING_OR_BOOLEAN, STRING,
 };
 
 /// Bind every replacement this module supplies on `parsed`, before it is evaluated.
@@ -56,16 +57,19 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function(BOUND_UPPERCASE, 1, uppercase);
     parsed.register_function(BOUND_STRING, 2, string_of);
     parsed.register_function(BOUND_SUBSTRING, 3, substring);
+    parsed.register_function(BOUND_DISTINCT, 1, distinct);
     // One MORE argument than the signature declares a parameter for, because the engine
     // refuses a call past the arity a function is registered with before the function
     // itself reads it: a call handing one argument too many is refused HERE, at the
     // position the language's own reading of the signature names ([`validated`]).
     parsed.register_function(BOUND_COUNT, 2, count);
     parsed.register_function(BOUND_EXISTS, 2, exists);
-    // The reading of a call in front of a binding this module does not replace, and the
+    // Each READING of a call in front of a binding this module does not replace, and the
     // call itself: the function's own name, the function, and the arguments the wrapper
-    // hands it ([`GUARDED`]).
+    // hands it ([`WRAPPED`]).
     parsed.register_function(BOUND_GUARD, 2 + GUARDED_ARITY, guard);
+    parsed.register_function(BOUND_PATTERN, 2 + GUARDED_ARITY, super::patterns::call);
+    parsed.register_function(BOUND_TO_MILLIS, 2 + GUARDED_ARITY, to_millis);
 }
 
 /// `text` evaluated with every name below bound to the replacement for it, and — where
@@ -77,11 +81,16 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
 /// it, and then bound to nothing: a name no binding is reached through is the
 /// `undefined` every unbound name is, so the caller's expression reads exactly the
 /// language's own library.
-pub(super) fn binding_block(text: &str, clock: Option<SystemTime>) -> String {
+///
+/// `provided` adds the one name the CALLING SERVICE's own library replaces on top of that
+/// ([`super::provided`]), and nothing else: a service whose API documents none reads the
+/// engine's own binding of it.
+///
+/// Its own nesting is a fixed handful of levels — the statements are a sequence, and the
+/// deepest of them is the wrapper's inner function — so what the thread's stack is sized
+/// against stays the ceilings a caller's own text was held to.
+pub(super) fn binding_block(text: &str, clock: Option<SystemTime>, provided: bool) -> String {
     let mut block = String::from("(");
-    if let Some(clock) = clock {
-        block.push_str(&super::clock::bindings(clock));
-    }
     for (language, bound) in SHADOWED {
         block.push_str(&format!("${language} := ${bound}; "));
     }
@@ -95,16 +104,23 @@ pub(super) fn binding_block(text: &str, clock: Option<SystemTime>) -> String {
         "${WRAPPER} := function($native, $named, $reading){{ function($a,$b,$c,$d){{ \
          $reading($named,$native,$a,$b,$c,$d) }} }}; "
     ));
-    for (language, _) in GUARDED {
+    for (language, reading) in wrapped(provided) {
         block.push_str(&format!(
-            "${language} := ${WRAPPER}(${language}, \"{language}\", ${BOUND_GUARD}); "
+            "${language} := ${WRAPPER}(${language}, \"{language}\", ${reading}); "
         ));
+    }
+    // And the two the calling service's own clock answers, bound AFTER those readings so
+    // the instant it supplied is what they read ([`super::clock`]).
+    if let Some(clock) = clock {
+        block.push_str(&super::clock::bindings(clock, WRAPPER, BOUND_GUARD));
     }
     for (_, bound) in SHADOWED {
         block.push_str(&format!("${bound} := ${UNBOUND}; "));
     }
+    for reading in READINGS {
+        block.push_str(&format!("${reading} := ${UNBOUND}; "));
+    }
     block.push_str(&format!("${WRAPPER} := ${UNBOUND}; "));
-    block.push_str(&format!("${BOUND_GUARD} := ${UNBOUND}; "));
     block.push_str(text);
     block.push(')');
     block
@@ -122,21 +138,58 @@ const SHADOWED: &[(&str, &str)] = &[
     ("substring", BOUND_SUBSTRING),
     ("count", BOUND_COUNT),
     ("exists", BOUND_EXISTS),
+    ("distinct", BOUND_DISTINCT),
 ];
 
-/// Each function whose binding in this engine COMPUTES what the language defines and
-/// reads the CALL against the signature differently: the name the language calls it by,
-/// and the signature the reading holds a call to.
+/// Each function whose binding in this engine is reached THROUGH a reading of the call in
+/// front of it: the name the language calls it by, and the reading.
 ///
-/// The engine's own function stays — what is added is the reading in front of it
-/// ([`guard`]), because a call the signature admits must compute exactly what it computed
-/// before. A call it does NOT admit is refused at the position the language's own reading
-/// names, which for a function whose first parameter may be taken from the expression's
-/// context item is a position the engine's own per-argument check does not reach.
-const GUARDED: &[(&str, &[Param])] = &[("replace", REPLACE_SIGNATURE)];
+/// The engine's own function stays — a call the reading hands on must compute exactly what
+/// it computed before — and what the reading adds is one of two things. For every one of
+/// them it is the language's own reading of the CALL against the function's signature
+/// ([`guard`]), because a call the signature does not admit is refused at the position the
+/// language names, which for a function whose first parameter may be taken from the
+/// expression's context item is a position the engine's own per-argument check does not
+/// reach. For the functions a call may hand a REGULAR EXPRESSION, and for `$toMillis`, the
+/// reading also COMPUTES the calls this engine does not compute as the language defines
+/// them ([`super::patterns`], [`to_millis`]), handing on every other call unchanged.
+///
+/// `provided` adds the one of them the calling service's own library replaces.
+fn wrapped(provided: bool) -> Vec<(&'static str, &'static str)> {
+    let mut wrapped: Vec<(&str, &str)> = PATTERN_FUNCTIONS
+        .iter()
+        .map(|(language, _)| (*language, BOUND_PATTERN))
+        .collect();
+    wrapped.push((TO_MILLIS_NAME, BOUND_TO_MILLIS));
+    wrapped.push((NOW_NAME, BOUND_GUARD));
+    wrapped.push((MILLIS_NAME, BOUND_GUARD));
+    if provided {
+        wrapped.extend(super::provided::wrapped().iter().copied());
+    }
+    wrapped
+}
+
+/// Each function the reading [`guard`] reads a call to against: the name the language
+/// calls it by, and the signature it declares.
+///
+/// Only the ones whose reading is that generic one are here; a reading that computes a
+/// call of its own carries the signature beside what it computes.
+const GUARDED: &[(&str, &[Param])] = &[
+    (NOW_NAME, NOW_SIGNATURE),
+    (MILLIS_NAME, MILLIS_SIGNATURE),
+];
+
+/// Every reading [`binding_block`] may write, which it leaves bound to nothing once each
+/// has been read into the name the language calls its function by.
+const READINGS: &[&str] = &[
+    BOUND_GUARD,
+    BOUND_PATTERN,
+    BOUND_TO_MILLIS,
+    super::provided::BOUND_RANDOM,
+];
 
 /// How many arguments the wrapper [`binding_block`] writes hands a guarded function,
-/// which is the most any signature in [`GUARDED`] declares parameters for.
+/// which is the most any signature read through one declares parameters for.
 const GUARDED_ARITY: usize = 4;
 
 /// The names this crate binds the replacements under, which [`binding_block`] leaves
@@ -153,7 +206,10 @@ const BOUND_STRING: &str = "rbStr";
 const BOUND_SUBSTRING: &str = "rbSub";
 const BOUND_COUNT: &str = "rbCnt";
 const BOUND_EXISTS: &str = "rbExs";
+const BOUND_DISTINCT: &str = "rbDst";
 const BOUND_GUARD: &str = "rbRead";
+const BOUND_PATTERN: &str = "rbPat";
+const BOUND_TO_MILLIS: &str = "rbMls";
 
 /// The name the block binds the wrapper it writes under, which it also leaves bound to
 /// nothing.
@@ -333,7 +389,7 @@ fn round<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result
 /// answered rather than computed with: a double holds no digit that far out, so rounding
 /// to more places than it carries leaves the figure as it is, and rounding to a multiple
 /// larger than any finite figure leaves nothing of it.
-fn rounded(value: f64, places: f64) -> f64 {
+pub(super) fn rounded(value: f64, places: f64) -> f64 {
     let scale = match places == 0.0 {
         true => 1.0,
         false => 10.0_f64.powf(places),
@@ -581,7 +637,8 @@ fn string_of<'a>(
         .get(1)
         .is_some_and(|prettify| prettify.is_bool() && prettify.as_bool());
     let mut left = MAX_WALKED_VALUES;
-    let text = serialized(value, prettify, 0, &mut left)?;
+    let mut bytes = MAX_WRITTEN_BYTES;
+    let text = serialized(value, prettify, 0, &mut left, &mut bytes)?;
     Ok(Value::string(context.arena, &text))
 }
 
@@ -597,7 +654,9 @@ fn string_of<'a>(
 /// than withheld: a value no walk may follow has no order to report.
 pub(super) fn json_text<'a>(value: &'a Value<'a>) -> String {
     let mut left = MAX_WALKED_VALUES;
-    serialized(value, false, 0, &mut left).unwrap_or_else(|_| value.serialize(false))
+    let mut bytes = MAX_WRITTEN_BYTES;
+    serialized(value, false, 0, &mut left, &mut bytes)
+        .unwrap_or_else(|_| value.serialize(false))
 }
 
 /// The JSON text of `value`: `prettified` writes one line per member and indents it by
@@ -620,12 +679,19 @@ pub(super) fn json_text<'a>(value: &'a Value<'a>) -> String {
 /// deterministic order left for it.
 ///
 /// `left` bounds how many values the walk visits, as every walk over a caller's value in
-/// this seam is bounded, and `depth` bounds the recursion.
+/// this seam is bounded, and `depth` bounds the recursion. `bytes` bounds the TEXT it
+/// writes, because that text is built on the GLOBAL heap where the arena's own allocation
+/// limit does not reach: the engine's values form a DAG, so one value aliased into many
+/// places is written once per place while costing the arena a pointer per place, and the
+/// product of the values a walk visits and the text each is written as is one a caller
+/// chooses. Every fragment the result is made of is charged once, so what the budget bounds
+/// is the length of that result.
 fn serialized<'a>(
     value: &'a Value<'a>,
     prettify: bool,
     depth: usize,
     left: &mut usize,
+    bytes: &mut usize,
 ) -> Result<String> {
     walked(left)?;
     if depth > super::MAX_EVALUATION_DEPTH {
@@ -642,34 +708,61 @@ fn serialized<'a>(
         false => "",
     };
     if value.is_array() {
+        charge(bytes, 2)?;
         if value.is_empty() {
             return Ok("[]".to_string());
         }
         let mut written: Vec<String> = Vec::with_capacity(value.len());
         for member in value.members() {
+            charge(bytes, opened.len() + between.len() + line.len())?;
             written.push(format!(
                 "{opened}{}",
-                serialized(member, prettify, depth + 1, left)?
+                serialized(member, prettify, depth + 1, left, bytes)?
             ));
         }
+        charge(bytes, closed.len() + line.len())?;
         return Ok(format!("[{line}{}{line}{closed}]", written.join(between)));
     }
     if value.is_object() {
+        charge(bytes, 2)?;
         let members = ordered_members(value);
         if members.is_empty() {
             return Ok("{}".to_string());
         }
         let mut written: Vec<String> = Vec::with_capacity(members.len());
         for (name, member) in members {
+            let named = ::serde_json::Value::String(name.to_string()).to_string();
+            charge(
+                bytes,
+                opened.len() + named.len() + after_name.len() + between.len() + line.len(),
+            )?;
             written.push(format!(
-                "{opened}{}{after_name}{}",
-                ::serde_json::Value::String(name.to_string()),
-                serialized(member, prettify, depth + 1, left)?
+                "{opened}{named}{after_name}{}",
+                serialized(member, prettify, depth + 1, left, bytes)?
             ));
         }
+        charge(bytes, closed.len() + line.len())?;
         return Ok(format!("{{{line}{}{line}{closed}}}", written.join(between)));
     }
-    Ok(value.serialize(false))
+    let written = value.serialize(false);
+    charge(bytes, written.len())?;
+    Ok(written)
+}
+
+/// Charge `written` bytes to a reading's budget, or report the reading as writing more text
+/// than one of them builds.
+///
+/// The refusal is the engine's own structural-bound failure, the one every other budget of
+/// this seam reports an over-ceiling walk with, so a caller reads one answer for a value too
+/// large to write however the evaluation reached that size.
+fn charge(bytes: &mut usize, written: usize) -> Result<()> {
+    match bytes.checked_sub(written) {
+        Some(left) => {
+            *bytes = left;
+            Ok(())
+        }
+        None => Err(Error::U1001StackOverflow),
+    }
 }
 
 /// The members of the object `value`, in the order the document it was read from writes
@@ -678,7 +771,7 @@ fn serialized<'a>(
 /// By NAME where no document of this evaluation carries exactly those names in one order
 /// ([`super::member_order`]), and by name among any members such an order leaves out, so
 /// the order is total however much of it the documents decided.
-fn ordered_members<'a>(value: &'a Value<'a>) -> Vec<(&'a str, &'a Value<'a>)> {
+pub(super) fn ordered_members<'a>(value: &'a Value<'a>) -> Vec<(&'a str, &'a Value<'a>)> {
     let mut members: Vec<(&str, &Value<'_>)> = value
         .entries()
         .map(|(name, member)| (name.as_str(), *member))
@@ -803,21 +896,193 @@ fn guard<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result
     else {
         return Ok(Value::undefined());
     };
-    let mut handed: &[&'a Value<'a>] = args.get(2..).unwrap_or_default();
-    while handed.last().is_some_and(|last| last.is_undefined()) {
-        handed = handed.get(..handed.len() - 1).unwrap_or_default();
-    }
+    let handed = written(args.get(2..).unwrap_or_default());
     let Some(read) = validated(name.as_ref(), params, &context, handed)? else {
         return Ok(Value::undefined());
     };
     // A parameter the reading matched with nothing and the signature takes no context
     // item for is no argument of the call either, so it is dropped again before the call
     // is made: the function reads how many arguments it was handed.
-    let mut aligned: &[&'a Value<'a>] = &read;
-    while aligned.last().is_some_and(|last| last.is_undefined()) {
-        aligned = aligned.get(..aligned.len() - 1).unwrap_or_default();
+    context.evaluate_function(native, written(&read))
+}
+
+/// `$distinct(array)`: "Returns an array containing all the values from the array
+/// parameter, but with any duplicates removed. Values are tested for deep equality as if
+/// by using the equality operator."
+///
+/// A value that is not an array is its own distinct, which is what the language answers for
+/// one: there is nothing beside it to be equal to.
+///
+/// It is replaced because the binding in this engine compares every member against the ones
+/// BEFORE it, so its one interpreter step is quadratic in a member count no ceiling of the
+/// evaluation bounds — and a native function is one step, which the engine's clock cannot
+/// interrupt. The reading here visits each member ONCE instead, by the text that member
+/// would be written as ([`canonical`]), which is the same equality: two values are deeply
+/// equal exactly when they are written the same way, with the members of an object written
+/// in a fixed order so that two objects differing only in the order their pairs were
+/// written in are one value. No type is coerced to another — a number and the string
+/// spelling it are written differently — which is the equality the operator makes.
+fn distinct<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let Some(handed) = validated(DISTINCT_NAME, DISTINCT_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
+    let value = argument(&handed, 0);
+    if !value.is_array() {
+        return Ok(value);
     }
-    context.evaluate_function(native, aligned)
+    let mut left = MAX_WALKED_VALUES;
+    // What the readings below build on the GLOBAL heap, where the arena's allocation limit
+    // does not reach: the text of each member, and the texts the set retains for as long as
+    // the call runs. Both are charged to one budget, so the BYTES a caller's members cost is
+    // bounded as well as how many values the walk visits.
+    let mut bytes = MAX_WRITTEN_BYTES;
+    let mut seen: ::std::collections::HashSet<String> = ::std::collections::HashSet::new();
+    let kept = Value::array(context.arena, ArrayFlags::empty());
+    for member in value.members() {
+        walked(&mut left)?;
+        if seen.insert(canonical(member, &mut left, &mut bytes)?) {
+            kept.push(member);
+        }
+    }
+    Ok(kept)
+}
+
+/// The most bytes the text ONE of these readings writes may take.
+///
+/// The walks that write TEXT rather than only visiting values — the canonical text
+/// `$distinct` compares members by, and the JSON text `$string` and this seam's own reading
+/// of a produced value build ([`serialized`]) — build it on the global heap: the count of
+/// values a walk visits ([`MAX_WALKED_VALUES`]) bounds how many values it reads and this
+/// bounds how large the text they are written as may grow, which is the product a caller
+/// chooses. Stated as the bytes of the largest document this seam evaluates over, as the
+/// other global-heap ceiling of this seam is ([`super::patterns`]).
+const MAX_WRITTEN_BYTES: usize = super::MAX_INPUT_BYTES;
+
+/// The TEXT `value` is written as, with the members of every object it carries written in
+/// one fixed order.
+///
+/// What makes it an equality: the engine writes each kind of value one way, and the one
+/// reading of a value that is not fixed by the engine is the order an object's pairs come
+/// out of its hash map in — which is no part of the value — so the pairs are written by
+/// NAME here. A value no document of this evaluation carries is written the same way as the
+/// equal value a document does carry, since neither reading consults the order a document
+/// was written in.
+///
+/// The walk is ITERATIVE, over an explicit stack, and every value it visits is charged to
+/// `left`: the engine's values form a DAG, so a value aliased into many places costs the
+/// arena one pointer per place and multiplies what a walk over it visits. Every BYTE it
+/// writes is charged to `bytes`, because the text is built on the global heap where the
+/// arena's own allocation limit does not reach.
+fn canonical<'a>(value: &'a Value<'a>, left: &mut usize, bytes: &mut usize) -> Result<String> {
+    /// One step of the walk: a value to write, or text to write as it stands.
+    enum Step<'v> {
+        Value(&'v Value<'v>),
+        Text(String),
+    }
+
+    let mut written = String::new();
+    let mut pending: Vec<Step<'a>> = vec![Step::Value(value)];
+    while let Some(step) = pending.pop() {
+        walked(left)?;
+        let value = match step {
+            Step::Text(text) => {
+                charge(bytes, text.len())?;
+                written.push_str(&text);
+                continue;
+            }
+            Step::Value(value) => value,
+        };
+        if value.is_array() {
+            charge(bytes, 1)?;
+            written.push('[');
+            pending.push(Step::Text("]".to_string()));
+            for (at, member) in value
+                .members()
+                .enumerate()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                pending.push(Step::Value(member));
+                if at > 0 {
+                    pending.push(Step::Text(",".to_string()));
+                }
+            }
+            continue;
+        }
+        if value.is_object() {
+            let mut members: Vec<(&str, &Value<'_>)> = value
+                .entries()
+                .map(|(name, member)| (name.as_str(), *member))
+                .collect();
+            members.sort_by_key(|(name, _)| *name);
+            charge(bytes, 1)?;
+            written.push('{');
+            pending.push(Step::Text("}".to_string()));
+            for (at, (name, member)) in members.into_iter().enumerate().rev() {
+                pending.push(Step::Value(member));
+                // The name is the caller's own text, so it is written as the JSON string
+                // it is rather than relied on to carry no separator of its own.
+                pending.push(Step::Text(format!(
+                    "{}{}:",
+                    match at {
+                        0 => "",
+                        _ => ",",
+                    },
+                    ::serde_json::Value::String(name.to_string())
+                )));
+            }
+            continue;
+        }
+        let serialized = value.serialize(false);
+        charge(bytes, serialized.len())?;
+        written.push_str(&serialized);
+    }
+    Ok(written)
+}
+
+/// `$toMillis(timestamp [, picture])`: "Convert a timestamp string to the number of
+/// milliseconds since the Unix Epoch (1 January, 1970 UTC) as a number. If picture is not
+/// specified, then the format of the timestamp is assumed to be ISO 8601. […] If the
+/// picture string is specified, then the format is assumed to be described by this
+/// picture string."
+///
+/// The reading this adds is the PICTURE: the engine's own binding reads the ISO 8601 form
+/// and answers nothing at all for a timestamp written any other way, whatever picture the
+/// call gives, so a call that gives one is read here ([`super::instant_picture`]) and a
+/// call that gives none is handed on to that binding unchanged.
+fn to_millis<'a>(
+    context: FunctionContext<'a, '_>,
+    args: &[&'a Value<'a>],
+) -> Result<&'a Value<'a>> {
+    let named = argument(args, 0);
+    let native = argument(args, 1);
+    if !named.is_string() || !native.is_function() {
+        return Ok(Value::undefined());
+    }
+    let handed = written(args.get(2..).unwrap_or_default());
+    let Some(read) = validated(TO_MILLIS_NAME, TO_MILLIS_SIGNATURE, &context, handed)? else {
+        return Ok(Value::undefined());
+    };
+    let timestamp = argument(&read, 0);
+    let picture = argument(&read, 1);
+    if timestamp.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    if picture.is_undefined() {
+        return context.evaluate_function(native, written(&read));
+    }
+    let read = super::instant_picture::epoch_millis(
+        timestamp.as_str().as_ref(),
+        picture.as_str().as_ref(),
+    );
+    match read {
+        Some(millis) => Ok(Value::number(context.arena, millis as f64)),
+        // A timestamp the picture does not describe is one the function reads no instant
+        // from, which is the answer the language gives for it: a field whose expression is
+        // such a call is reported as one that returned nothing.
+        None => Ok(Value::undefined()),
+    }
 }
 
 /// The names the LANGUAGE calls each replaced function by, which is the name its
@@ -831,6 +1096,10 @@ const STRING_NAME: &str = "string";
 const SUBSTRING_NAME: &str = "substring";
 const COUNT_NAME: &str = "count";
 const EXISTS_NAME: &str = "exists";
+const DISTINCT_NAME: &str = "distinct";
+const TO_MILLIS_NAME: &str = "toMillis";
+pub(super) const NOW_NAME: &str = "now";
+pub(super) const MILLIS_NAME: &str = "millis";
 
 /// The signature of each replaced function, as the language declares it.
 ///
@@ -854,16 +1123,21 @@ const SUBSTRING_SIGNATURE: &[Param] = &[
 ];
 const COUNT_SIGNATURE: &[Param] = &[Param::required(ARRAY)];
 const EXISTS_SIGNATURE: &[Param] = &[Param::required(ANY)];
+const DISTINCT_SIGNATURE: &[Param] = &[Param::required(ARRAY)];
 
-/// `$replace(str, pattern, replacement [, limit])`: the string the replacement is made
-/// in, which the call may leave to the expression's context item; the pattern and the
-/// replacement, each a string or a function; and how many replacements at most.
-const REPLACE_SIGNATURE: &[Param] = &[
-    Param::from_context(STRING),
-    Param::required(STRING_OR_FUNCTION),
-    Param::required(STRING_OR_FUNCTION),
-    Param::optional(NUMBER),
-];
+/// `$toMillis(timestamp [, picture])`: the timestamp, and the picture its format is
+/// described by.
+const TO_MILLIS_SIGNATURE: &[Param] = &[Param::required(STRING), Param::optional(STRING)];
+
+/// `$now([picture [, timezone]])`: the picture the instant is formatted with, and the
+/// timezone it is formatted in — the language takes both as strings and a call may give
+/// neither.
+const NOW_SIGNATURE: &[Param] = &[Param::optional(STRING), Param::optional(STRING)];
+
+/// `$millis()`: "Returns the number of milliseconds since the Unix Epoch" — a function of
+/// NO arguments, so a call handing one is refused at the position the language's reading of
+/// the empty signature stops at.
+const MILLIS_SIGNATURE: &[Param] = &[];
 
 #[cfg(test)]
 mod tests {
@@ -963,5 +1237,111 @@ mod tests {
             "expected the surrogate pair to order before the full-width letter, got \
              {words:?}"
         );
+    }
+
+    /// RULE: `$distinct` keeps the FIRST occurrence of each value, comparing values as the
+    /// equality operator does — deeply, and with no type coerced to another — and answers a
+    /// value that is not an array unchanged.
+    ///
+    /// The rows span what deep equality decides: numbers and the strings spelling them,
+    /// objects differing only in the order their pairs are written in, nested arrays, the
+    /// literals, and the arguments that are no array at all.
+    #[test]
+    fn distinct_keeps_the_first_of_each_deeply_equal_value() {
+        // (case, the expression, the value it produces)
+        let rows: [(&str, &str, Option<::serde_json::Value>); 12] = [
+            ("repeated numbers", "$distinct([1, 1, 2])", Some(::serde_json::json!([1, 2]))),
+            (
+                "a number and the string spelling it, which are not equal",
+                "$distinct([1, '1'])",
+                Some(::serde_json::json!([1, "1"])),
+            ),
+            (
+                "a number and the boolean no coercion makes of it",
+                "$distinct([1, true])",
+                Some(::serde_json::json!([1, true])),
+            ),
+            (
+                "the first occurrence kept where a later one repeats it",
+                "$distinct(['b', 'a', 'b'])",
+                Some(::serde_json::json!(["b", "a"])),
+            ),
+            (
+                "objects that are deeply equal",
+                "$distinct([{'a': 1}, {'a': 1}])",
+                Some(::serde_json::json!([{ "a": 1 }])),
+            ),
+            (
+                "objects whose pairs are written in two orders",
+                "$distinct([{'a': 1, 'b': 2}, {'b': 2, 'a': 1}])",
+                Some(::serde_json::json!([{ "a": 1, "b": 2 }])),
+            ),
+            (
+                "objects that differ in one member",
+                "$distinct([{'a': 1}, {'a': 2}])",
+                Some(::serde_json::json!([{ "a": 1 }, { "a": 2 }])),
+            ),
+            (
+                "nested arrays that are deeply equal",
+                "$distinct([[1, [2]], [1, [2]], [1, [3]]])",
+                Some(::serde_json::json!([[1, [2]], [1, [3]]])),
+            ),
+            (
+                "the literals, which are each their own value",
+                "$distinct([null, null, true, false, true])",
+                Some(::serde_json::json!([null, true, false])),
+            ),
+            ("no members at all", "$distinct([])", Some(::serde_json::json!([]))),
+            ("a string, which is no array", "$distinct('banana')", Some(::serde_json::json!("banana"))),
+            ("a number, which is no array", "$distinct(7)", Some(::serde_json::json!(7))),
+        ];
+        let input = ::serde_json::json!({});
+        for (case, text, expected) in rows {
+            let produced = super::super::harness::over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: `$toMillis` reads a timestamp by the PICTURE the call gives, and the ISO 8601
+    /// form where it gives none.
+    #[test]
+    fn to_millis_reads_a_timestamp_by_its_picture() {
+        // (case, the expression, the value it produces)
+        let rows: [(&str, &str, Option<::serde_json::Value>); 5] = [
+            (
+                "a picture the timestamp is written by",
+                "$toMillis('13/04/2020', '[D01]/[M01]/[Y0001]')",
+                Some(::serde_json::json!(1_586_736_000_000_i64)),
+            ),
+            (
+                "a picture naming a time of day as well",
+                "$toMillis('2020-04-13 06:30', '[Y0001]-[M01]-[D01] [H01]:[m01]')",
+                Some(::serde_json::json!(1_586_759_400_000_i64)),
+            ),
+            (
+                "the ISO form a call giving no picture reads",
+                "$toMillis('2020-04-13T00:00:00.000Z')",
+                Some(::serde_json::json!(1_586_736_000_000_i64)),
+            ),
+            (
+                "a timestamp the picture does not describe",
+                "$toMillis('13-04-2020', '[D01]/[M01]/[Y0001]')",
+                None,
+            ),
+            ("a timestamp that is not there", "$toMillis(x.y, '[Y0001]')", None),
+        ];
+        let input = ::serde_json::json!({});
+        for (case, text, expected) in rows {
+            let produced = super::super::harness::over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
     }
 }

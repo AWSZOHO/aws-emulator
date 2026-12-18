@@ -491,19 +491,12 @@ async fn a_runaway_template_is_stopped_by_the_ceilings_on_one_visit() {
         ),
         (
             // An expression whose single step this emulator cannot bound is refused
-            // before it is evaluated: a regular-expression literal and `$distinct` are
-            // the two, beside a `$pad` whose own width is past what the state may
-            // build.
-            "an expression carrying a regular-expression literal",
-            json!("{% $match('xxx', /x+/) %}"),
-            NOT_EVALUATED,
-        ),
-        (
-            "an expression carrying $distinct",
-            json!("{% $distinct([1,2,2,3]) %}"),
-            NOT_EVALUATED,
-        ),
-        (
+            // before it is evaluated: a `$pad` whose own width is past what the state may
+            // build is the one such step left — the two whose step this engine's own
+            // binding leaves unbounded (a match of a caller-written pattern and
+            // `$distinct`) are REPLACED by bindings that carry their own budget, so an
+            // expression using either is evaluated rather than refused
+            // (`jsonata_provided_and_pattern_functions`).
             "an expression whose $pad builds more than a state's document may carry",
             json!("{% $pad('x', 1000000) %}"),
             NOT_EVALUATED,

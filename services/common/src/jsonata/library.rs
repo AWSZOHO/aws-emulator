@@ -26,15 +26,21 @@
 //! * `$spread(object)` — an object split into one single-pair object per key;
 //! * `$sift(object, function)` — the pairs of an object its predicate keeps;
 //! * `$shuffle(array)` — the members of an array in a random order;
+//! * `$formatNumber(number, picture [, options])` — a number written by a decimal picture;
+//! * `$formatBase(number [, radix])` — a number written in another number base;
+//! * `$formatInteger(number, picture)` — a whole number written in the sequence an integer
+//!   picture names;
+//! * `$parseInteger(text, picture)` — the whole number such a text names;
 //! * `$encodeUrlComponent`, `$encodeUrl`, `$decodeUrlComponent`, `$decodeUrl` — the
 //!   percent-escaping of a URL, over the character sets each of the four names.
 //!
-//! NOT bound, because the language defines them by reference to the picture-string
-//! notation of XPath 3.1 rather than by a computation over their arguments:
-//! `$formatNumber`, `$formatInteger` and `$parseInteger`. That notation is a small
-//! language of its own, and a partial reading of one would answer a picture it misread
-//! with a plausible wrong string; an expression using one of the three keeps the
-//! engine's own `T1006`, which says the binding is not there.
+//! The three PICTURE notations the language defines its formatting by — the decimal
+//! picture of `$formatNumber`, the integer picture of `$formatInteger`/`$parseInteger`, and
+//! the instant picture `$toMillis` reads — are each a notation of its own, and each is READ,
+//! in the module that states it ([`super::decimal_picture`], [`super::integer_picture`],
+//! [`super::instant_picture`]). None of them is guessed at: a picture a reading does not
+//! place is REFUSED (`T0410`, with the account the refusal words), because a partial reading
+//! that answered a picture it misread would carry a plausible wrong string into a document.
 //!
 //! Every function below is bounded AHEAD of the step it runs in, because a native
 //! function is ONE interpreter step: the engine checks its clock between steps and
@@ -62,6 +68,10 @@ pub fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function("spread", 1, spread);
     parsed.register_function("sift", 2, sift);
     parsed.register_function("shuffle", 1, shuffle);
+    parsed.register_function("formatNumber", 3, format_number);
+    parsed.register_function("formatBase", 2, format_base);
+    parsed.register_function("formatInteger", 2, format_integer);
+    parsed.register_function("parseInteger", 2, parse_integer);
     parsed.register_function("encodeUrlComponent", 1, encode_url_component);
     parsed.register_function("encodeUrl", 1, encode_url);
     parsed.register_function("decodeUrlComponent", 1, decode_url_component);
@@ -145,6 +155,12 @@ fn average<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resu
 /// to one pair is that pair rather than a one-member array, exactly as every other
 /// sequence-producing function of the library reads.
 ///
+/// The pairs come out in the order the document the object was read from writes them, and
+/// by NAME for an object an expression's own constructor built
+/// ([`super::shadowed::ordered_members`]): the engine's own object is a hash map, which
+/// retains no order at all and answers two different orders for two reads of one document,
+/// so the one order a spread may be answered in is the one that reading gives.
+///
 /// The walk over a nested array is ITERATIVE, over an explicit queue, and every value it
 /// visits or queues is charged to one budget ([`MAX_WALKED_VALUES`]), so neither a
 /// caller's nesting nor a value aliased into many places can drive it past what one
@@ -181,7 +197,7 @@ fn spread_into<'a>(
             continue;
         }
         if value.is_object() {
-            for (key, member) in value.entries() {
+            for (key, member) in super::shadowed::ordered_members(value) {
                 walked(&mut left)?;
                 let pair = Value::object(arena);
                 pair.insert(key, member);
@@ -414,6 +430,305 @@ fn text_argument<'a>(
     Ok(Some(value.as_str().to_string()))
 }
 
+/// `$formatNumber(number, picture [, options])`: "Casts the number to a string and formats
+/// it to a decimal representation as specified by the picture string."
+///
+/// The picture is the DECIMAL notation the language defines this function by, read in the
+/// module that states it ([`super::decimal_picture`]); the options a call may hand in are
+/// the `decimal-format` properties, each of which replaces one of the symbols that reading
+/// is made with.
+///
+/// A picture the notation does not admit is the one call this function refuses rather than
+/// answering for: a string formatted by a picture that was misread is a plausible wrong
+/// answer, and the language refuses such a picture too.
+fn format_number<'a>(
+    context: FunctionContext<'a, '_>,
+    args: &[&'a Value<'a>],
+) -> Result<&'a Value<'a>> {
+    let number = argument(args, 0);
+    let picture = argument(args, 1);
+    let options = argument(args, 2);
+    if number.is_undefined() || picture.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    if !number.is_number() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            FIRST_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    if !picture.is_string() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            SECOND_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    let mut symbols = super::decimal_picture::Symbols::default();
+    if !options.is_undefined() {
+        if !options.is_object() {
+            return Err(Error::T0410ArgumentNotValid(
+                context.char_index,
+                THIRD_ARGUMENT,
+                context.name.to_string(),
+            ));
+        }
+        chosen_symbols(options, &mut symbols);
+    }
+    let written = picture.as_str();
+    match super::decimal_picture::formatted(number.as_f64(), written.as_ref(), &symbols) {
+        Some(written) => Ok(Value::string(context.arena, &written)),
+        None => {
+            super::worded(format!(
+                "the picture {} given to $formatNumber is not a decimal picture this emulator \
+                 writes a number by",
+                ::serde_json::Value::String(written.as_ref().to_string())
+            ));
+            Err(Error::T0410ArgumentNotValid(
+                context.char_index,
+                SECOND_ARGUMENT,
+                context.name.to_string(),
+            ))
+        }
+    }
+}
+
+/// `$formatBase(number [, radix])`: "Casts the number to a string and formats it to an
+/// integer represented in the number base specified by the radix argument. If radix is not
+/// specified, then it defaults to base 10. radix can be between 2 and 36, otherwise an
+/// error is thrown."
+///
+/// The number is ROUNDED to the integer it names first, as the language rounds one
+/// ([`super::shadowed::rounded`]), and the integer is then written with the digits and
+/// lower-case letters that base is written with.
+fn format_base<'a>(
+    context: FunctionContext<'a, '_>,
+    args: &[&'a Value<'a>],
+) -> Result<&'a Value<'a>> {
+    let number = argument(args, 0);
+    let base = argument(args, 1);
+    if number.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    if !number.is_number() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            FIRST_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    if !base.is_undefined() && !base.is_number() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            SECOND_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    let radix = match base.is_undefined() {
+        true => f64::from(DEFAULT_RADIX),
+        false => base.as_f64(),
+    };
+    if !(f64::from(LEAST_RADIX)..=f64::from(MOST_RADIX)).contains(&radix)
+        || radix.fract() != 0.0
+    {
+        super::worded(format!(
+            "D3100: The radix of the formatBase function must be between {LEAST_RADIX} and \
+             {MOST_RADIX}. It was given {}",
+            super::decimal_picture::plain(radix)
+        ));
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            SECOND_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    let written = in_base(
+        super::shadowed::rounded(number.as_f64(), 0.0),
+        radix as u32,
+    );
+    match written {
+        Some(written) => Ok(Value::string(context.arena, &written)),
+        None => {
+            super::worded(format!(
+                "the figure {} given to $formatBase is not a whole number this emulator writes \
+                 in another base",
+                super::decimal_picture::plain(number.as_f64())
+            ));
+            Err(Error::T0410ArgumentNotValid(
+                context.char_index,
+                FIRST_ARGUMENT,
+                context.name.to_string(),
+            ))
+        }
+    }
+}
+
+/// The radix `$formatBase` writes a number in where the call names none, and the bases it
+/// writes one in at all: the digits and the twenty-six letters.
+const DEFAULT_RADIX: u8 = 10;
+const LEAST_RADIX: u8 = 2;
+const MOST_RADIX: u8 = 36;
+
+/// `number` written in `radix`, with the letters of a base past ten in lower case, or `None`
+/// for a figure whose digits this cannot write.
+///
+/// A figure outside the range a whole number is held in is REFUSED rather than written at
+/// the end of that range: the language holds every number as a double, and a double past
+/// that range carries no digits of its own below the ones it is rounded to, so a rendering
+/// of the clamp would be a confidently wrong string.
+fn in_base(number: f64, radix: u32) -> Option<String> {
+    if !number.is_finite() || number.abs() >= u128::MAX as f64 {
+        return None;
+    }
+    let negative = number < 0.0;
+    let mut figure = number.abs() as u128;
+    let mut digits: Vec<char> = Vec::new();
+    while figure > 0 {
+        let digit = u32::try_from(figure % u128::from(radix)).unwrap_or_default();
+        digits.push(::std::char::from_digit(digit, radix).unwrap_or('0'));
+        figure /= u128::from(radix);
+    }
+    if digits.is_empty() {
+        digits.push('0');
+    }
+    if negative {
+        digits.push('-');
+    }
+    Some(digits.iter().rev().collect())
+}
+
+/// `$formatInteger(number, picture)`: "Casts the number to a string and formats it to an
+/// integer representation as specified by the picture string. The picture string parameter
+/// defines how the number is formatted and has the same syntax as fn:format-integer."
+///
+/// The picture is the INTEGER notation the language defines this function by, read in the
+/// module that states it ([`super::integer_picture`]); the number is rounded to the whole
+/// number it names first, as the language rounds one.
+///
+/// A picture that notation does not place is the one call this function refuses rather than
+/// answering for, exactly as a decimal picture it does not admit is ([`format_number`]).
+fn format_integer<'a>(
+    context: FunctionContext<'a, '_>,
+    args: &[&'a Value<'a>],
+) -> Result<&'a Value<'a>> {
+    let number = argument(args, 0);
+    let picture = argument(args, 1);
+    if number.is_undefined() || picture.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    if !number.is_number() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            FIRST_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    if !picture.is_string() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            SECOND_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    let whole = super::shadowed::rounded(number.as_f64(), 0.0);
+    let written = picture.as_str();
+    let placed = i64::try_from(whole as i128)
+        .ok()
+        .and_then(|whole| super::integer_picture::formatted(whole, written.as_ref()));
+    match placed {
+        Some(placed) => Ok(Value::string(context.arena, &placed)),
+        None => {
+            super::worded(format!(
+                "the picture {} given to $formatInteger does not place {} in a sequence this \
+                 emulator writes a whole number in",
+                ::serde_json::Value::String(written.as_ref().to_string()),
+                super::decimal_picture::plain(whole)
+            ));
+            Err(Error::T0410ArgumentNotValid(
+                context.char_index,
+                SECOND_ARGUMENT,
+                context.name.to_string(),
+            ))
+        }
+    }
+}
+
+/// `$parseInteger(string, picture)`: "Parses the contents of the string parameter to an
+/// integer (as a JSON number) using the format specified by the picture string. The picture
+/// string parameter has the same format as $formatInteger."
+///
+/// The reverse of [`format_integer`], over the same notation: a text that names no number
+/// in the sequence the picture names is refused rather than read as some other number.
+fn parse_integer<'a>(
+    context: FunctionContext<'a, '_>,
+    args: &[&'a Value<'a>],
+) -> Result<&'a Value<'a>> {
+    let text = argument(args, 0);
+    let picture = argument(args, 1);
+    if text.is_undefined() || picture.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    if !text.is_string() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            FIRST_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    if !picture.is_string() {
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            SECOND_ARGUMENT,
+            context.name.to_string(),
+        ));
+    }
+    let written = text.as_str();
+    let named = picture.as_str();
+    match super::integer_picture::number(written.as_ref(), named.as_ref()) {
+        Some(read) => Ok(Value::number(context.arena, read as f64)),
+        None => {
+            super::worded(format!(
+                "the text {} names no whole number written as the picture {} describes",
+                ::serde_json::Value::String(written.as_ref().to_string()),
+                ::serde_json::Value::String(named.as_ref().to_string())
+            ));
+            Err(Error::T0410ArgumentNotValid(
+                context.char_index,
+                FIRST_ARGUMENT,
+                context.name.to_string(),
+            ))
+        }
+    }
+}
+
+/// The symbols a call CHOSE, read off the `decimal-format` properties it handed in.
+///
+/// Each property names one character of the notation, so a property whose value is not one
+/// character is no choice at all and the symbol the notation defaults to is kept — which is
+/// what a reading that answered for it would otherwise hide.
+fn chosen_symbols<'a>(options: &'a Value<'a>, symbols: &mut super::decimal_picture::Symbols) {
+    for (named, member) in options.entries() {
+        if !member.is_string() {
+            continue;
+        }
+        let chosen = member.as_str();
+        let written: &str = chosen.as_ref();
+        let one = || written.chars().next().filter(|_| written.chars().count() == 1);
+        match named.as_str() {
+            "decimal-separator" => symbols.decimal = one().unwrap_or(symbols.decimal),
+            "grouping-separator" => symbols.grouping = one().unwrap_or(symbols.grouping),
+            "percent" => symbols.percent = one().unwrap_or(symbols.percent),
+            "per-mille" => symbols.per_mille = one().unwrap_or(symbols.per_mille),
+            "zero-digit" => symbols.zero = one().unwrap_or(symbols.zero),
+            "digit" => symbols.digit = one().unwrap_or(symbols.digit),
+            "pattern-separator" => symbols.pattern = one().unwrap_or(symbols.pattern),
+            "minus-sign" => symbols.minus = one().unwrap_or(symbols.minus),
+            _ => {}
+        }
+    }
+}
+
 /// The argument at `index`, or the language's `undefined` where the call made none —
 /// which is the value every function of the library answers `undefined` for.
 pub(super) fn argument<'a>(args: &[&'a Value<'a>], index: usize) -> &'a Value<'a> {
@@ -510,6 +825,9 @@ const FIRST_ARGUMENT: usize = 1;
 /// The second, for the function a higher-order call is handed.
 const SECOND_ARGUMENT: usize = 2;
 
+/// And the third, for the options a formatting call may hand in.
+const THIRD_ARGUMENT: usize = 3;
+
 /// The characters an encoded URL COMPONENT escapes: everything but the unreserved set —
 /// the letters and digits, and the marks `- _ . ! ~ * ' ( )` — since a component carries
 /// no delimiter of its own.
@@ -588,6 +906,7 @@ mod tests {
             allowed_ms: 250,
             allowance: 4096,
             clock: None,
+            provided: true,
         })
         .map(|produced| produced.map(|(value, _)| value))
     }
@@ -604,7 +923,7 @@ mod tests {
     fn a_function_of_the_library_produces_its_value() {
         // (case, the expression, the value it produces — `None` for the language's
         //  `undefined`)
-        let rows: [(&str, &str, Option<Value>); 32] = [
+        let rows: [(&str, &str, Option<Value>); 34] = [
             // $type: one row per name it answers.
             ("$type of a string", "$type('a')", Some(json!("string"))),
             ("$type of a number", "$type(42)", Some(json!("number"))),
@@ -643,6 +962,23 @@ mod tests {
                 "$spread of an object of two pairs",
                 "$sort($spread({'a': 1, 'b': 2}).$string($))",
                 Some(json!([r#"{"a":1}"#, r#"{"b":2}"#])),
+            ),
+            (
+                // The pairs come out in ONE order, so a spread of the same object reads
+                // the same way twice. The names are ones no document of this evaluation
+                // carries, so what decides the order is the reading's own fallback: by
+                // name.
+                "$spread of an object the expression built, pair by pair",
+                "$spread({'y': 2, 'x': 1}).$string($)",
+                Some(json!([r#"{"x":1}"#, r#"{"y":2}"#])),
+            ),
+            (
+                // And the same spread again, which must read the same way: the engine's own
+                // object retains no order, so what makes two reads one value is this
+                // reading rather than the map.
+                "$spread of that object read a second time",
+                "$string($spread({'y': 2, 'x': 1})) = $string($spread({'y': 2, 'x': 1}))",
+                Some(json!(true)),
             ),
             (
                 "$spread of an object of one pair, a sequence of one",
@@ -724,6 +1060,155 @@ mod tests {
                 produced.as_ref().ok(),
                 Some(&expected),
                 "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: `$formatNumber` writes a number by the decimal picture it is given, and by the
+    /// symbols a call's own options choose.
+    ///
+    /// The rows span what the notation states — the mandatory and the optional digit, the
+    /// grouping, the fraction, the scaling marks, the negative sub-picture — over an
+    /// expression, which is what proves the picture reaches the reading from a call.
+    #[test]
+    fn a_number_is_formatted_by_its_picture() {
+        // (case, the expression, the value it produces)
+        let rows: [(&str, &str, Option<Value>); 7] = [
+            (
+                "a grouped number with two fraction digits",
+                "$formatNumber(1234.5, '#,##0.00')",
+                Some(json!("1,234.50")),
+            ),
+            (
+                "a number shorter than the mandatory digits",
+                "$formatNumber(7, '0000')",
+                Some(json!("0007")),
+            ),
+            (
+                "a percent",
+                "$formatNumber(0.456, '0.0%')",
+                Some(json!("45.6%")),
+            ),
+            (
+                "a negative number with a sub-picture of its own",
+                "$formatNumber(-1234.5, '#,##0.00;(#,##0.00)')",
+                Some(json!("(1,234.50)")),
+            ),
+            (
+                "the separators a call's own options choose",
+                "$formatNumber(1234.5, '#.##0,00', {'decimal-separator': ',', \
+                 'grouping-separator': '.'})",
+                Some(json!("1.234,50")),
+            ),
+            (
+                "an exponent",
+                "$formatNumber(12345.6, '0.00e0')",
+                Some(json!("1.23e4")),
+            ),
+            ("a number that is not there", "$formatNumber(x.y, '0.00')", None),
+        ];
+        let input = json!({});
+        for (case, text, expected) in rows {
+            let produced = over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+
+        // And the calls its own signature does not admit.
+        for (case, text) in [
+            ("a value that is no number", "$formatNumber('x', '0.00')"),
+            ("a picture that is no string", "$formatNumber(1, 42)"),
+            ("a picture the notation does not admit", "$formatNumber(1, 'abc')"),
+        ] {
+            let produced = over(text, &input);
+            assert!(
+                matches!(produced, Err(Refused::Threw(_))),
+                "case {case:?}: expected {text:?} to be refused, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: a number is written in the NOTATION a call names — another number base, or the
+    /// sequence an integer picture names — and read back out of it.
+    ///
+    /// The rows span the notations the two functions write: the bases from the least to the
+    /// most the language admits, the decimal and the ordinal digit patterns, the words, the
+    /// roman numerals and the letters of the alphabet.
+    #[test]
+    fn a_number_is_written_in_the_notation_a_call_names() {
+        // (case, the expression, the value it produces)
+        let rows: [(&str, &str, Option<Value>); 13] = [
+            ("a number written in base sixteen", "$formatBase(255, 16)", Some(json!("ff"))),
+            ("a number written in base two", "$formatBase(5, 2)", Some(json!("101"))),
+            (
+                "a number written in the base a call names none for",
+                "$formatBase(255)",
+                Some(json!("255")),
+            ),
+            (
+                "a number written in the largest base the language admits",
+                "$formatBase(35, 36)",
+                Some(json!("z")),
+            ),
+            (
+                "a number rounded to the integer it names first",
+                "$formatBase(255.4, 16)",
+                Some(json!("ff")),
+            ),
+            ("a number written as the decimal digits", "$formatInteger(12, '1')", Some(json!("12"))),
+            (
+                "a number written as an ordinal",
+                "$formatInteger(12, '1;o')",
+                Some(json!("12th")),
+            ),
+            ("a number written as words", "$formatInteger(12, 'w')", Some(json!("twelve"))),
+            (
+                "a number written as roman numerals",
+                "$formatInteger(1999, 'I')",
+                Some(json!("MCMXCIX")),
+            ),
+            ("the number words name", "$parseInteger('twelve', 'w')", Some(json!(12))),
+            (
+                "the number ordinal words name",
+                "$parseInteger('twelfth', 'w;o')",
+                Some(json!(12)),
+            ),
+            (
+                "the number roman numerals name",
+                "$parseInteger('MCMXCIX', 'I')",
+                Some(json!(1999)),
+            ),
+            (
+                "the number a grouped text names",
+                "$parseInteger('1,234', '#,##0')",
+                Some(json!(1234)),
+            ),
+        ];
+        let input = json!({});
+        for (case, text, expected) in rows {
+            let produced = over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+
+        // And the calls those two signatures do not admit.
+        for (case, text) in [
+            ("a base below the least the language admits", "$formatBase(255, 1)"),
+            ("a base above the most it admits", "$formatBase(255, 37)"),
+            ("a value that is no number", "$formatBase('x', 16)"),
+            ("a picture naming no sequence", "$formatInteger(12, 'x')"),
+            ("a text naming no number in the sequence", "$parseInteger('twelve', 'I')"),
+        ] {
+            let produced = over(text, &input);
+            assert!(
+                matches!(produced, Err(Refused::Threw(_))),
+                "case {case:?}: expected {text:?} to be refused, got {produced:?}"
             );
         }
     }

@@ -240,6 +240,9 @@ pub fn evaluated_text(
         // This service's clock IS this host's: nothing here simulates a span, so the
         // language's own clock functions keep the engine's own bindings.
         clock: None,
+        // And its API documents no function on top of the language's own library, so an
+        // expression here reads exactly that library.
+        provided: false,
     });
     budget.spend(began.elapsed());
     Ok(produced.map_err(refusal)?.map(|(value, _)| as_text(value)))

@@ -307,6 +307,10 @@ aws-credential-types = { workspace = true }
 # default is needed. Pinned EXACTLY: the parse shapes the module reads a refused
 # construct off are this version's.
 jsonata-rs = { version = "=0.3.4", default-features = false }
+# `jsonata`: the English words a number is SPELLED as, which the integer picture notation of
+# that language's `$formatInteger` writes one in (`w`, `W`, `Ww`, and the ordinal forms of
+# each) — from the maintained speller rather than from a word list written here.
+num2words = "1.2"
 # `injected_api_faults`: the per-call draw that decides whether a call falls in the share a
 # fault-injection action affects, taken from the maintained generator rather than from a
 # counter kept across calls.
