@@ -266,6 +266,7 @@ async fn a_create_states_the_type_or_the_environment_decides_it() {
         json!({"type": "MANAGED", "state": "ENABLED", "computeResources": compute_resources("FARGATE")}),
     )
     .await;
+    let service = service_environment(&batch, "se-stated").await;
 
     // Every modelled `JobQueueType` value
     // (`smithy_query(query="shape", shape="JobQueueType")`), then a create that states none,
@@ -278,9 +279,15 @@ async fn a_create_states_the_type_or_the_environment_decides_it() {
     for (index, value) in stated.iter().enumerate() {
         let case = value.unwrap_or("<no jobQueueType stated>");
         let queue = format!("jq-stated-{index}");
-        let mut members = json!({
-            "computeEnvironmentOrder": [{"order": 1, "computeEnvironment": &fargate}],
-        });
+        // Each create carries the order its stated type runs on: a type whose work runs
+        // through service environments is created over the service environment, every
+        // container type and the create that states no type at all over the Fargate one
+        // (`state::validate_job_queue_type_order`).
+        let mut members = if value.is_some_and(state::orders_service_environments) {
+            json!({"serviceEnvironmentOrder": [{"order": 1, "serviceEnvironment": &service}]})
+        } else {
+            json!({"computeEnvironmentOrder": [{"order": 1, "computeEnvironment": &fargate}]})
+        };
         if let Some(value) = value {
             members["jobQueueType"] = json!(value);
         }

@@ -8,7 +8,9 @@
 //! nothing is a `ClientException`, and so is re-creating a queue that already exists. A
 //! `serviceEnvironmentOrder` entry resolves the same way, against the service
 //! environments `CreateServiceEnvironment` stored, and a queue can carry a
-//! compute-environment order OR a service-environment order, never both. A
+//! compute-environment order OR a service-environment order, never both — and a create that
+//! STATES a `jobQueueType` must carry the order that type runs on
+//! ([`crate::state::validate_job_queue_type_order`]). A
 //! `jobStateTimeLimitActions` entry keeps the documented `maxTimeSeconds` bounds
 //! ([`crate::state::validate_job_state_time_limit_actions`]). The queue is returned in the
 //! non-terminal `CREATING` status, which the clock moves to `VALID`.
@@ -252,15 +254,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 batch::client_exception(detail),
             ))
         })?;
-        if requested_order.is_empty() && requested_services.is_empty() {
-            // A queue allocates jobs to environments, so it cannot be created over none.
-            // AWS states this as the missing `computeEnvironmentOrder` — the order a
-            // queue carries unless it is a service queue — inside the frontend envelope.
-            return Err(CreateJobQueueErrorModeled::ClientException(
-                batch::client_exception_enveloped("computeEnvironmentOrder is required."),
-            )
-            .into());
-        }
+        // A queue allocates jobs to environments, so it cannot be created over none — and
+        // a create that STATES its `jobQueueType` must come with the kind of order that
+        // type runs on, since a queue carries one order or the other and only one of them
+        // reaches the environments of its type
+        // ([`batch::validate_job_queue_type_order`]). Both refusals are the frontend's
+        // enveloped sentence, raised before anything is written, so a refused create leaves
+        // no job queue behind.
+        batch::validate_job_queue_type_order(
+            input.job_queue_type.as_deref(),
+            !requested_order.is_empty(),
+            !requested_services.is_empty(),
+        )
+        .map_err(|detail| {
+            CreateJobQueueError::from(CreateJobQueueErrorModeled::ClientException(
+                batch::client_exception_enveloped(detail),
+            ))
+        })?;
 
         let compute_environment_order = state
             .resolve_compute_environment_order(&requested_order)

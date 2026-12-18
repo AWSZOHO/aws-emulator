@@ -29,6 +29,12 @@
 //! queue's environments share one orchestration anyway ("All of the compute environments
 //! must be either Amazon EC2 … or Fargate … Amazon EC2 and Fargate compute environments
 //! can't be mixed").
+//!
+//! A create that STATES the member settles the type itself, so it is the create that must
+//! come with the order that type takes ([`validate_job_queue_type_order`]): a queue whose
+//! work runs through service environments is created over a `serviceEnvironmentOrder` and a
+//! container queue over a `computeEnvironmentOrder`, and a create whose type and order
+//! disagree is refused before any queue is stored.
 
 use super::*;
 
@@ -83,6 +89,83 @@ pub fn job_queue_type_of_compute_environment(environment: &ComputeEnvironment) -
         return JOB_QUEUE_TYPE_ECS_MANAGED_INSTANCES;
     }
     JOB_QUEUE_TYPE_ECS
+}
+
+/// Whether a queue of this `JobQueueType` dispatches its work to SERVICE environments
+/// rather than placing it on compute environments.
+///
+/// `jobQueueType` is "the type of job queue. For service jobs that run on SageMaker
+/// Training, this value is `SAGEMAKER_TRAINING`. For regular container jobs, this value is
+/// `EKS`, `ECS`, or `ECS_FARGATE` depending on the compute environment" — so the types a
+/// SERVICE environment can have (`ServiceEnvironmentType`,
+/// `smithy_query(query="shape", shape="ServiceEnvironmentType")`) are exactly the queue
+/// types whose work runs through a service environment, and every other `JobQueueType`
+/// value is a container type that places work on compute environments.
+pub fn orders_service_environments(job_queue_type: &str) -> bool {
+    crate::ops::types::SERVICE_ENVIRONMENT_TYPE_VALUES.contains(&job_queue_type)
+}
+
+/// How Batch states that a queue does not carry the environment order its TYPE takes: the
+/// type the request stated and the member that order would have arrived on.
+pub fn job_queue_order_required_detail(job_queue_type: &str, order_member: &str) -> String {
+    format!("Job queues of type {job_queue_type} must have {order_member}.")
+}
+
+/// The input member a queue's SERVICE environments arrive on.
+const SERVICE_ENVIRONMENT_ORDER_MEMBER: &str = "serviceEnvironmentOrder";
+
+/// The input member a queue's COMPUTE environments arrive on.
+const COMPUTE_ENVIRONMENT_ORDER_MEMBER: &str = "computeEnvironmentOrder";
+
+/// How Batch states a missing `computeEnvironmentOrder`: the member itself, which is the
+/// order a queue carries unless its work runs through a service environment.
+pub const COMPUTE_ENVIRONMENT_ORDER_REQUIRED: &str = "computeEnvironmentOrder is required.";
+
+/// The detail refusing a job queue whose stated `JobQueueType` does not come with the kind
+/// of environment order that type takes, or `Ok(())` when the two agree.
+///
+/// A queue dispatches the work of its type, and only one of the two orders it can carry
+/// reaches the environments that type runs on ("A job queue can't have both a
+/// `serviceEnvironmentOrder` and a `computeEnvironmentOrder` field"), so the stated type
+/// DECIDES which order must be there: a service type
+/// ([`orders_service_environments`]) takes a `serviceEnvironmentOrder`, every other type a
+/// `computeEnvironmentOrder`, and a create whose stated type and carried order DISAGREE is
+/// told which order its type takes ([`job_queue_order_required_detail`]). A create that
+/// carries NO order at all is told the member a queue carries unless its work runs through
+/// a service environment ([`COMPUTE_ENVIRONMENT_ORDER_REQUIRED`]), except where the type it
+/// stated takes no compute order at all. A create that states no type has its type derived
+/// from whichever order it carries
+/// ([`ComAmazonawsBatchAwsbatchv20160810State::derived_job_queue_type`]), so it needs only
+/// one of the two.
+pub fn validate_job_queue_type_order(
+    job_queue_type: Option<&str>,
+    has_compute_environment_order: bool,
+    has_service_environment_order: bool,
+) -> Result<(), String> {
+    match job_queue_type {
+        Some(queue_type) if orders_service_environments(queue_type) => {
+            if !has_service_environment_order {
+                return Err(job_queue_order_required_detail(
+                    queue_type,
+                    SERVICE_ENVIRONMENT_ORDER_MEMBER,
+                ));
+            }
+        }
+        Some(queue_type) if !has_compute_environment_order => {
+            return Err(if has_service_environment_order {
+                job_queue_order_required_detail(queue_type, COMPUTE_ENVIRONMENT_ORDER_MEMBER)
+            } else {
+                COMPUTE_ENVIRONMENT_ORDER_REQUIRED.to_string()
+            });
+        }
+        Some(_) => {}
+        None => {
+            if !has_compute_environment_order && !has_service_environment_order {
+                return Err(COMPUTE_ENVIRONMENT_ORDER_REQUIRED.to_string());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl ComAmazonawsBatchAwsbatchv20160810State {
