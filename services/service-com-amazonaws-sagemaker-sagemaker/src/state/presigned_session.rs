@@ -42,8 +42,27 @@ pub const PRESIGNED_SESSION_PLANE: &str = "sagemaker";
 /// performs, as AWS's own presigned URLs for these resources spell it.
 pub const PRESIGNED_SESSION_AUTH_SEGMENT: &str = "auth";
 
-/// The query field the grant token travels in, as AWS's presigned URLs name it.
+/// The query field the grant token travels in at a presigned session address of a notebook
+/// instance, a partner AI app or an MLflow surface, as AWS's presigned URLs for those name it
+/// (`…/auth?authToken=<token>`).
 pub const PRESIGNED_SESSION_TOKEN_FIELD: &str = "authToken";
+
+/// The query field the grant token travels in at a Studio DOMAIN's sign-in address, as AWS's
+/// presigned domain URL names it (`…/auth?token=<token>`), which is a different field from the
+/// one the notebook and app URLs carry it in.
+pub const PRESIGNED_DOMAIN_TOKEN_FIELD: &str = "token";
+
+/// The query field the grant token travels in at the session address of `kind`: the field AWS
+/// names in that resource's own URL form. One function for the mint, for the route that serves
+/// the address and for the hand-off between them, so they cannot drift apart.
+#[must_use]
+pub fn presigned_session_token_field(kind: &str) -> &'static str {
+    if kind == USER_PROFILE_ARN_KIND {
+        PRESIGNED_DOMAIN_TOKEN_FIELD
+    } else {
+        PRESIGNED_SESSION_TOKEN_FIELD
+    }
+}
 
 /// The query field a presigned Studio-domain URL carries the landing page in, named after
 /// the modelled `LandingUri` member it is taken from: "The landing page that the user is
@@ -130,14 +149,32 @@ pub fn encoded_url_value(value: &str) -> String {
 }
 
 /// The path the authenticated session of one resource is served at:
-/// `/_aws/sagemaker/<kind>/<resource>/auth`, with the resource's identifier percent-encoded.
+/// `/_aws/sagemaker/<kind>/<resource>/auth`, with the resource's identifier percent-encoded —
+/// and, for the sign-in of a Studio user profile,
+/// `/_aws/sagemaker/domain/<DomainId>/user-profile/<UserProfileName>/auth`.
 ///
-/// One function for the mint and for the route, so the address a URL names and the
-/// address this emulator serves cannot drift apart.
+/// A Studio sign-in address names the domain and the profile it signs in as with SEPARATE
+/// addressable components, the way AWS's own Studio URL does (the domain in the host it is
+/// reached at, the profile the session is opened as): the pair that identifies the profile
+/// ([`user_profile_resource_id`]) is laid out as the domain's own address with the profile
+/// under it, rather than percent-encoded into one opaque segment.
+///
+/// One function for the mint and for the route, so the address a URL names and the address
+/// this emulator serves cannot drift apart.
 pub fn presigned_session_path(kind: &str, resource: &str) -> String {
+    let namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE;
+    if kind == USER_PROFILE_ARN_KIND {
+        if let Some((domain_id, user_profile_name)) = resource.split_once('/') {
+            return format!(
+                "/{namespace}/{PRESIGNED_SESSION_PLANE}/{DOMAIN_ARN_KIND}/{domain}/{kind}/\
+                 {profile}/{PRESIGNED_SESSION_AUTH_SEGMENT}",
+                domain = encoded_url_value(domain_id),
+                profile = encoded_url_value(user_profile_name),
+            );
+        }
+    }
     format!(
         "/{namespace}/{PRESIGNED_SESSION_PLANE}/{kind}/{resource}/{PRESIGNED_SESSION_AUTH_SEGMENT}",
-        namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
         resource = encoded_url_value(resource),
     )
 }
@@ -162,22 +199,20 @@ pub fn presigned_session_url(
         "{endpoint}{path}?{query}",
         endpoint = ctx.endpoint().as_str().trim_end_matches('/'),
         path = presigned_session_path(kind, resource),
-        query = session_query(token, extra),
+        query = session_query(presigned_session_token_field(kind), token, extra),
     )
 }
 
-/// The QUERY a published session address carries: the grant token, then whatever `extra`
+/// The QUERY a published session address carries: the grant token in `field` — the query field
+/// AWS names it in for that URL form ([`presigned_session_token_field`]) — then whatever `extra`
 /// fields the minting operation's URL names, each percent-encoded.
 ///
 /// Stated once, for the mint and for the HAND-OFF that forwards a fetch of such an address to
 /// the web address its resource publishes ([`handed_off_address`]): the hand-off re-states
 /// these fields rather than copying the fetch's own query, so only what this plane published
 /// travels on and no other value a caller appended reaches the next address.
-fn session_query(token: &str, extra: &[(&str, &str)]) -> String {
-    let mut query = format!(
-        "{PRESIGNED_SESSION_TOKEN_FIELD}={}",
-        encoded_url_value(token)
-    );
+fn session_query(field: &str, token: &str, extra: &[(&str, &str)]) -> String {
+    let mut query = format!("{field}={}", encoded_url_value(token));
     for (field, value) in extra {
         query.push_str(&format!(
             "&{}={}",
@@ -188,19 +223,19 @@ fn session_query(token: &str, extra: &[(&str, &str)]) -> String {
     query
 }
 
-/// The address a fetch of a session address is HANDED OFF to: the web address `url` its
-/// resource publishes, carrying the grant `token` the fetch presented and the `extra` session
-/// fields it carried ([`session_query`]), so the session travels on to it.
+/// The address a fetch of a session address of `kind` is HANDED OFF to: the web address `url`
+/// its resource publishes, carrying the grant `token` the fetch presented and the `extra`
+/// session fields it carried ([`session_query`]), so the session travels on to it.
 ///
 /// `url` is read off the resource this service STORED
 /// ([`ComAmazonawsSagemakerSagemakerState::published_session_address`]), which this service
 /// minted itself from the endpoint it is served on — never a value a request carried — so the
 /// hand-off cannot name an address outside the one this emulator publishes.
 #[must_use]
-pub fn handed_off_address(url: &str, token: &str, extra: &[(&str, &str)]) -> String {
+pub fn handed_off_address(kind: &str, url: &str, token: &str, extra: &[(&str, &str)]) -> String {
     format!(
         "{url}?{query}",
-        query = session_query(token, extra)
+        query = session_query(presigned_session_token_field(kind), token, extra)
     )
 }
 

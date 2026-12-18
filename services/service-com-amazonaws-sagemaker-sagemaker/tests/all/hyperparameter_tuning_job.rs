@@ -376,6 +376,182 @@ async fn describe_replays_every_member_the_create_stored() {
     }
 }
 
+/// Every member of `HyperParameterScalingType`, as the model declares them
+/// (`smithy_query(query="shape",shape="HyperParameterScalingType")`), beside the absent
+/// member — the case a request states no scale at all.
+const SCALING_TYPES: [&str; 4] = ["Auto", "Linear", "Logarithmic", "ReverseLogarithmic"];
+
+/// One numeric range of the search space, as a request declares it and as the describe must
+/// report it back.
+struct ScaledRange {
+    /// `ScalingType` the request states, or `None` where it states none.
+    stated: Option<&'static str>,
+    /// The scale the describe must report for it.
+    reported: &'static str,
+}
+
+/// The rows the scale rule is asserted over: each member of [`SCALING_TYPES`], which a request
+/// keeps as stated, and the absent member, which resolves to `Auto`.
+fn scaled_ranges() -> Vec<ScaledRange> {
+    let mut rows: Vec<ScaledRange> = SCALING_TYPES
+        .iter()
+        .map(|scale| ScaledRange {
+            stated: Some(scale),
+            reported: scale,
+        })
+        .collect();
+    // "Auto: SageMaker hyperparameter tuning chooses the best scale for the hyperparameter"
+    // (`IntegerParameterRange$ScalingType`), so a range that states no scale is searched — and
+    // reported — on `Auto`.
+    rows.push(ScaledRange {
+        stated: None,
+        reported: "Auto",
+    });
+    rows
+}
+
+/// One integer range named `name` over `[1, 9]`, stating `stated` when the row states a scale.
+fn integer_range(name: &str, stated: Option<&str>) -> Value {
+    let mut range = json!({ "Name": name, "MinValue": "1", "MaxValue": "9" });
+    if let Some(scale) = stated {
+        range["ScalingType"] = json!(scale);
+    }
+    range
+}
+
+/// One continuous range named `name` over `[0.1, 0.9]`, stating `stated` the same way.
+fn continuous_range(name: &str, stated: Option<&str>) -> Value {
+    let mut range = json!({ "Name": name, "MinValue": "0.1", "MaxValue": "0.9" });
+    if let Some(scale) = stated {
+        range["ScalingType"] = json!(scale);
+    }
+    range
+}
+
+/// RULE: the describe reports the SCALE every numeric hyperparameter range of the job's search
+/// space is searched on — the scale the create stated, and `Auto` for a range that stated none,
+/// which is the scale the service chooses for it. The rule holds of a search space wherever the
+/// request declared it: on the tuning configuration's own `ParameterRanges` and on a
+/// training-job definition's `HyperParameterRanges` alike.
+///
+/// The rows differ along the scale (every member of the enum and the absent one), the kind of
+/// range that carries it (integer and continuous, beside a categorical range that has no scale
+/// to resolve), how many entries one list holds, and which member of the request declares the
+/// space.
+#[tokio::test]
+async fn describe_reports_the_scale_every_numeric_range_is_searched_on() {
+    let emulator = Emulator::new();
+    let rows = scaled_ranges();
+
+    // Every row in ONE search space, so a list of several entries is covered as well as a
+    // single one: each range is named for the scale it was declared with.
+    let integers: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| integer_range(&format!("int-{index}"), row.stated))
+        .collect();
+    let continuous: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| continuous_range(&format!("cont-{index}"), row.stated))
+        .collect();
+    let expected_integers: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            json!({ "Name": format!("int-{index}"), "ScalingType": row.reported })
+        })
+        .collect();
+    let expected_continuous: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            json!({ "Name": format!("cont-{index}"), "ScalingType": row.reported })
+        })
+        .collect();
+
+    // Case 1: the tuning configuration declares the space.
+    let mut on_config = valid_body("ranges-on-the-config");
+    on_config["HyperParameterTuningJobConfig"]["ParameterRanges"] = json!({
+        "IntegerParameterRanges": integers,
+        "ContinuousParameterRanges": continuous,
+        // A categorical range carries no scale at all, so it must come back exactly as sent.
+        "CategoricalParameterRanges": [{ "Name": "booster", "Values": ["gbtree", "dart"] }],
+    });
+
+    // Case 2: a training-job definition declares it instead, with no `ParameterRanges` on the
+    // configuration at all.
+    let mut on_definition = valid_body("ranges-on-the-definition");
+    on_definition["HyperParameterTuningJobConfig"]
+        .as_object_mut()
+        .expect("an object config")
+        .remove("ParameterRanges");
+    on_definition["TrainingJobDefinition"]["HyperParameterRanges"] = json!({
+        "IntegerParameterRanges": integers,
+        "ContinuousParameterRanges": continuous,
+    });
+
+    let cases: [(&str, Value, &str); 2] = [
+        (
+            "the tuning configuration's own ranges",
+            on_config,
+            "$.HyperParameterTuningJobConfig.ParameterRanges",
+        ),
+        (
+            "a training job definition's ranges",
+            on_definition,
+            "$.TrainingJobDefinition.HyperParameterRanges",
+        ),
+    ];
+    for (case, body, path) in cases {
+        let name = str_field(&body, "HyperParameterTuningJobName");
+        let (status, created) = emulator
+            .call_in("us-east-1", "CreateHyperParameterTuningJob", &body)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create must succeed, got {status} with {created}"
+        );
+        let described = emulator
+            .ok(
+                "DescribeHyperParameterTuningJob",
+                &json!({ "HyperParameterTuningJobName": name }),
+            )
+            .await;
+        let reported = path
+            .split('.')
+            .skip(1)
+            .try_fold(&described, |value, member| value.get(member))
+            .unwrap_or_else(|| panic!("case {case:?}: expected {path} in {described}"));
+        assert_subset(
+            &json!({
+                "IntegerParameterRanges": expected_integers,
+                "ContinuousParameterRanges": expected_continuous,
+            }),
+            reported,
+            case,
+            path,
+        );
+        // The completion details report on a CURRENT job as well as on a completed one: this
+        // one has launched nothing that could have improved on anything yet.
+        assert_subset(
+            &json!({
+                "TuningJobCompletionDetails": {
+                    "NumberOfTrainingJobsObjectiveNotImproving": 0,
+                },
+            }),
+            &described,
+            case,
+            "$",
+        );
+        assert!(
+            described.get("TuningJobCompletionReason").is_none(),
+            "case {case:?}: a job that has not completed carries no completion reason, got \
+             {described}"
+        );
+    }
+}
+
 /// RULE: a tuning job is accepted `InProgress` and reaches its terminal status only once
 /// the clock owes that transition — which is after the training jobs it LAUNCHED are over.
 /// The status it ends in is the one those jobs produced: with no Amazon S3 mounted beside
@@ -438,11 +614,18 @@ async fn a_tuning_job_ends_in_the_status_its_launched_training_jobs_produced() {
         "$",
     );
     assert!(
-        settled.get("BestTrainingJob").is_none()
-            && settled.get("OverallBestTrainingJob").is_none()
-            && settled.get("TuningJobCompletionDetails").is_none(),
-        "case {name:?}: no training job evaluated the objective metric, so no best job or \
-         completion detail may be reported, got {settled}"
+        settled.get("BestTrainingJob").is_none() && settled.get("OverallBestTrainingJob").is_none(),
+        "case {name:?}: no training job evaluated the objective metric, so no best job may be \
+         reported, got {settled}"
+    );
+    // The completion details report on a current job as well as on a completed one: none of
+    // the training jobs this one launched evaluated the objective metric, so none of them
+    // improved on anything and every one of them is counted as not improving.
+    assert_subset(
+        &json!({ "TuningJobCompletionDetails": { "NumberOfTrainingJobsObjectiveNotImproving": 4 } }),
+        &settled,
+        name,
+        "$",
     );
     // The resources the job consumed are reported whatever its children produced: the wall
     // clock it ran for, and the seconds the training jobs it launched are billed for.

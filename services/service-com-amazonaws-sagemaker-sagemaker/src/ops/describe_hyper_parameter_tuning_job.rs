@@ -256,9 +256,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             warm_start_config: job.warm_start_config.clone(),
             autotune: job.autotune.clone(),
             failure_reason: job.failure_reason.clone(),
-            // Completion details report convergence an optimisation run detected; nothing
-            // here detects any.
-            tuning_job_completion_details: None,
+            // "Tuning job completion information returned as the response from a
+            // hyperparameter tuning job": how many of the training jobs the job launched are
+            // not improving model performance, read off the job's own run
+            // (`crate::state::tuning_job_completion_details`).
+            tuning_job_completion_details: Some(crate::state::tuning_job_completion_details(
+                run.as_ref(),
+            )),
             // "The total resources consumed by your hyperparameter tuning job": the wall
             // clock the job has run for (`HyperParameterTuningJob::runtime_in_seconds`). The
             // billable seconds are filled in below, through the member the on-disk model does
@@ -274,6 +278,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let billable_time_in_seconds = run
             .as_ref()
             .map_or(0, crate::state::TuningRunResult::billable_time_in_seconds);
+        // Why the job is over, for one that ran to the end
+        // (`crate::state::tuning_job_completion_reason`): resolved off the status the clock has
+        // settled the job in and the run that status came from.
+        let completion_reason =
+            crate::state::tuning_job_completion_reason(&job.status, run.as_ref());
         let arn = job.arn.clone();
         drop(store);
 
@@ -285,6 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(consumed) = output.consumed_resources.as_mut() {
             consumed.billable_time_in_seconds = Some(billable_time_in_seconds);
         }
+        output.tuning_job_completion_reason = completion_reason;
         for definition in output
             .training_job_definition
             .iter_mut()

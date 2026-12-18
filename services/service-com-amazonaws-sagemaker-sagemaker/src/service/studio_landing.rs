@@ -123,7 +123,7 @@ impl<Eng: Send + Sync + 'static> StudioLandingRoute<Eng> {
         // has closed, or carries one of ANOTHER domain is answered the sign-in reason and
         // nothing else: no status, no configuration, no session, and no transition
         // materialised on a resource it never authenticated for.
-        let signed_in = query_field(req.uri(), crate::state::PRESIGNED_SESSION_TOKEN_FIELD)
+        let signed_in = query_field(req.uri(), crate::state::PRESIGNED_DOMAIN_TOKEN_FIELD)
             .and_then(|token| {
                 let subject = store.domain_session_subject(addressed.domain_id(), &token)?;
                 match store.presigned_session(

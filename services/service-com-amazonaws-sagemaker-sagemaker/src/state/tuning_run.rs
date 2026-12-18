@@ -89,6 +89,20 @@ pub const TUNING_OBJECTIVE_MINIMIZE: &str = "Minimize";
 /// objective metric.
 pub const TUNING_OBJECTIVE_MAXIMIZE: &str = "Maximize";
 
+/// What fraction of the incumbent objective value a training job has to beat it by to count
+/// as an IMPROVEMENT: "training jobs that have failed to improve model performance by 1% or
+/// greater over prior training jobs as evaluated against an objective function"
+/// (`BestObjectiveNotImproving$MaxNumberOfTrainingJobsNotImproving`), i.e. the same 1% the
+/// completion details count against
+/// (`HyperParameterTuningJobCompletionDetails$NumberOfTrainingJobsObjectiveNotImproving`).
+pub const OBJECTIVE_IMPROVEMENT_FRACTION: f32 = 0.01;
+
+/// `HyperParameterScalingType`'s member for a range whose create stated no scale: "Auto:
+/// SageMaker hyperparameter tuning chooses the best scale for the hyperparameter"
+/// (`IntegerParameterRange$ScalingType`), which is therefore the scale the service searches
+/// such a range on and reports back.
+pub const HYPER_PARAMETER_SCALING_TYPE_AUTO: &str = "Auto";
+
 /// What separates the channel a built-in algorithm's metric was measured over from the metric
 /// itself, in the metric names such an algorithm emits (`validation:rmse`).
 const METRIC_CHANNEL_SEPARATOR: char = ':';
@@ -153,6 +167,53 @@ impl TuningRunResult {
     #[must_use]
     pub fn best_training_job(&self) -> Option<HyperParameterTrainingJobSummary> {
         self.children.get(self.best?).cloned()
+    }
+
+    /// How many of the training jobs this run launched are "not improving (1% or less) as
+    /// measured by model performance evaluated against an objective function"
+    /// (`HyperParameterTuningJobCompletionDetails$NumberOfTrainingJobsObjectiveNotImproving`).
+    ///
+    /// Read off the children in LAUNCH order: a child improves when its own objective value
+    /// beats the best value any child launched before it reached by more than
+    /// [`OBJECTIVE_IMPROVEMENT_FRACTION`] of that value, in the direction the objective asks
+    /// for ("whether to minimize or maximize the objective metric"), and every other child —
+    /// including one that evaluated no objective metric at all — is counted here. The first
+    /// child has nothing to improve on, so it is never counted.
+    #[must_use]
+    pub fn objective_not_improving(&self) -> i32 {
+        let mut best: Option<f32> = None;
+        let mut not_improving: usize = 0;
+        for child in &self.children {
+            let evaluated = child
+                .final_hyper_parameter_tuning_job_objective_metric
+                .as_ref();
+            let Some(metric) = evaluated else {
+                not_improving += 1;
+                continue;
+            };
+            let minimize = metric.r#type.as_deref() != Some(TUNING_OBJECTIVE_MAXIMIZE);
+            let value = metric.value;
+            match best {
+                None => best = Some(value),
+                Some(incumbent) => {
+                    let margin = incumbent.abs() * OBJECTIVE_IMPROVEMENT_FRACTION;
+                    let improved = if minimize {
+                        value < incumbent - margin
+                    } else {
+                        value > incumbent + margin
+                    };
+                    if improved {
+                        best = Some(value);
+                    } else {
+                        not_improving += 1;
+                        if (minimize && value < incumbent) || (!minimize && value > incumbent) {
+                            best = Some(value);
+                        }
+                    }
+                }
+            }
+        }
+        i32::try_from(not_improving).unwrap_or(i32::MAX)
     }
 
     /// Why the tuning job failed, when every child it launched failed: the reason the first of
@@ -240,6 +301,9 @@ pub fn materialise_tuning_job_definition(
     definition: &mut HyperParameterTrainingJobDefinition,
     config: &crate::ops::types::HyperParameterTuningJobConfig,
 ) {
+    if let Some(ranges) = definition.hyper_parameter_ranges.as_mut() {
+        materialise_parameter_ranges(ranges);
+    }
     let specification = &mut definition.algorithm_specification;
     if specification.metric_definitions.is_none() {
         specification.metric_definitions = specification
@@ -301,6 +365,96 @@ pub fn objective_status_counters(run: Option<&TuningRunResult>) -> ObjectiveStat
         pending: Some(0),
         failed: Some(run.map_or(0, TuningRunResult::objective_failed)),
     }
+}
+
+/// The SCALE each numeric range of `ranges` is searched on, as the service resolves it when it
+/// accepts the tuning job: the scale the range states, and [`HYPER_PARAMETER_SCALING_TYPE_AUTO`]
+/// for one that states none — "SageMaker hyperparameter tuning chooses the best scale for the
+/// hyperparameter" (`IntegerParameterRange$ScalingType`), so the effective scale of such a range
+/// is `Auto` rather than nothing.
+///
+/// Applied to the integer and the continuous ranges, which are the two kinds that carry a scale
+/// at all; a categorical range has no scale to resolve and an `AutoParameters` entry is a hint
+/// Autotune turns into a range rather than a range of its own.
+pub fn materialise_parameter_ranges(ranges: &mut ParameterRanges) {
+    for range in ranges.integer_parameter_ranges.iter_mut().flatten() {
+        range.scaling_type = Some(
+            range
+                .scaling_type
+                .clone()
+                .unwrap_or_else(|| HYPER_PARAMETER_SCALING_TYPE_AUTO.to_string()),
+        );
+    }
+    for range in ranges.continuous_parameter_ranges.iter_mut().flatten() {
+        range.scaling_type = Some(
+            range
+                .scaling_type
+                .clone()
+                .unwrap_or_else(|| HYPER_PARAMETER_SCALING_TYPE_AUTO.to_string()),
+        );
+    }
+}
+
+/// Fill in what SageMaker itself resolves on a tuning job's CONFIGURATION when it accepts the
+/// job, so the stored configuration is the one the search runs over and every reader replays
+/// one resolution: the scale of every range the configuration searches
+/// ([`materialise_parameter_ranges`]).
+///
+/// The companion of [`materialise_tuning_job_definition`], which resolves the same scales on
+/// the ranges a training-job definition carries, so a search space reports its scales wherever
+/// the request declared it.
+pub fn materialise_tuning_job_config(config: &mut crate::ops::types::HyperParameterTuningJobConfig) {
+    if let Some(ranges) = config.parameter_ranges.as_mut() {
+        materialise_parameter_ranges(ranges);
+    }
+}
+
+/// `HyperParameterTuningJobCompletionDetails` for a tuning job whose REPORTED run is `run`:
+/// "a structure that contains runtime information about both current and completed
+/// hyperparameter tuning jobs", which here is how many of the training jobs the job has
+/// launched are not improving model performance
+/// ([`TuningRunResult::objective_not_improving`]).
+///
+/// Reported for a job in any status, because the structure reports on a CURRENT job as well as
+/// on a completed one: a job whose run the clock has not revealed yet has launched nothing that
+/// could have improved on anything, which is a count of zero.
+///
+/// `ConvergenceDetectedTime` is absent: it is the instant automatic model tuning "detected
+/// model convergence, as defined by a lack of significant improvement over time based on
+/// criteria developed over a wide range of diverse benchmarking tests", and nothing here
+/// detects convergence, so no such instant exists to report.
+#[must_use]
+pub fn tuning_job_completion_details(
+    run: Option<&TuningRunResult>,
+) -> crate::ops::types::HyperParameterTuningJobCompletionDetails {
+    crate::ops::types::HyperParameterTuningJobCompletionDetails {
+        number_of_training_jobs_objective_not_improving: Some(
+            run.map_or(0, TuningRunResult::objective_not_improving),
+        ),
+        convergence_detected_time: None,
+    }
+}
+
+/// Why a tuning job the service ran to the end is OVER, as a read reports it beside the
+/// completion details.
+///
+/// A tuning job's own work is the training jobs it launches, bounded by "the maximum number of
+/// training jobs that a hyperparameter tuning job can launch"
+/// (`ResourceLimits$MaxNumberOfTrainingJobs`), so a job nobody stopped and whose children did
+/// not all fail is over exactly because every training job it was allowed to launch has been
+/// launched and has reported.
+pub const TUNING_COMPLETION_MAX_TRAINING_JOBS_REACHED: &str = "MaxNumberOfTrainingJobsReached";
+
+/// Why the tuning job in `status` completed, when its status is one a completion reason
+/// belongs to.
+///
+/// Only a job that ran to the end has one: a job still in progress is not over, a stopped job
+/// is over because the caller asked for it and a failed job reports its `FailureReason`
+/// instead, so neither carries a completion reason.
+#[must_use]
+pub fn tuning_job_completion_reason(status: &str, run: Option<&TuningRunResult>) -> Option<String> {
+    (status == STATUS_COMPLETED && run.is_some())
+        .then(|| TUNING_COMPLETION_MAX_TRAINING_JOBS_REACHED.to_string())
 }
 
 /// One training job a tuning job is about to launch: the request it is created with and the
@@ -859,5 +1013,229 @@ mod tests {
             None,
             "children that evaluated no objective metric have no best job"
         );
+    }
+
+    /// One summary of a launched child evaluated at `value` in `direction`, for the completion
+    /// details below.
+    fn evaluated(value: Option<f32>, direction: &str) -> HyperParameterTrainingJobSummary {
+        HyperParameterTrainingJobSummary {
+            training_job_definition_name: None,
+            training_job_name: "child".to_string(),
+            training_job_arn: "arn:aws:sagemaker:us-east-1:000000000000:training-job/child"
+                .to_string(),
+            tuning_job_name: Some("tune".to_string()),
+            creation_time: timestamp(SystemTime::UNIX_EPOCH),
+            training_start_time: None,
+            training_end_time: None,
+            training_job_status: TRAINING_STATUS_COMPLETED.to_string(),
+            tuned_hyper_parameters: HashMap::new(),
+            failure_reason: None,
+            final_hyper_parameter_tuning_job_objective_metric: value.map(|value| {
+                FinalHyperParameterTuningJobObjectiveMetric {
+                    r#type: Some(direction.to_string()),
+                    metric_name: "validation:rmse".to_string(),
+                    value,
+                }
+            }),
+            objective_status: None,
+        }
+    }
+
+    /// RULE: the completion details count the launched training jobs that did NOT improve model
+    /// performance by more than 1% over the best value reached before them, in the direction the
+    /// objective asks for; the first child has nothing to improve on and one that evaluated no
+    /// objective metric at all improved nothing.
+    ///
+    /// The rows differ along the objective's direction, the size of the step between children
+    /// (past the 1% margin, exactly at it, and backwards), how many children there are and
+    /// whether they evaluated the metric.
+    #[test]
+    fn the_completion_details_count_the_children_that_did_not_improve() {
+        // (case, direction, the children's objective values, the count expected)
+        let rows: [(&str, &str, Vec<Option<f32>>, i32); 7] = [
+            ("one child has nothing to improve on", TUNING_OBJECTIVE_MINIMIZE, vec![Some(1.0)], 0),
+            (
+                "each child improves by more than 1%",
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(1.0), Some(0.5), Some(0.1)],
+                0,
+            ),
+            (
+                "a step of exactly 1% is not an improvement",
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(1.0), Some(0.99)],
+                1,
+            ),
+            (
+                "a worse child does not improve",
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(1.0), Some(2.0), Some(3.0)],
+                2,
+            ),
+            (
+                "maximize improves upwards",
+                TUNING_OBJECTIVE_MAXIMIZE,
+                vec![Some(1.0), Some(2.0), Some(2.0)],
+                1,
+            ),
+            (
+                "a child that evaluated nothing improves nothing",
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![Some(1.0), None, Some(0.1)],
+                1,
+            ),
+            (
+                "no child evaluated the metric at all",
+                TUNING_OBJECTIVE_MINIMIZE,
+                vec![None, None],
+                2,
+            ),
+        ];
+        for (case, direction, values, expected) in rows {
+            let run = TuningRunResult {
+                children: values
+                    .into_iter()
+                    .map(|value| evaluated(value, direction))
+                    .collect(),
+                best: None,
+                children_end: SystemTime::UNIX_EPOCH,
+            };
+            let counted = run.objective_not_improving();
+            assert_eq!(
+                counted, expected,
+                "case {case:?}: expected {expected} children not improving, got {counted}"
+            );
+            let details = tuning_job_completion_details(Some(&run));
+            assert_eq!(
+                details.number_of_training_jobs_objective_not_improving,
+                Some(expected),
+                "case {case:?}: the details report that count, got {details:?}"
+            );
+        }
+        // A job whose run the clock has not revealed yet has launched nothing that could have
+        // improved on anything.
+        let fresh = tuning_job_completion_details(None);
+        assert_eq!(
+            fresh.number_of_training_jobs_objective_not_improving,
+            Some(0),
+            "a job with no revealed run counts no child, got {fresh:?}"
+        );
+    }
+
+    /// RULE: a tuning job reports WHY it is over only once it ran to the end: the maximum number
+    /// of training jobs it was allowed to launch was reached. A job still running, one the
+    /// caller stopped and one that failed report no completion reason.
+    #[test]
+    fn only_a_job_that_ran_to_the_end_reports_a_completion_reason() {
+        let run = TuningRunResult {
+            children: vec![evaluated(Some(1.0), TUNING_OBJECTIVE_MINIMIZE)],
+            best: Some(0),
+            children_end: SystemTime::UNIX_EPOCH,
+        };
+        // (case, the status the job is in, the run a reader reveals, the reason expected)
+        let rows: [(&str, &str, Option<&TuningRunResult>, Option<&str>); 6] = [
+            (
+                "a completed job names why it is over",
+                STATUS_COMPLETED,
+                Some(&run),
+                Some(TUNING_COMPLETION_MAX_TRAINING_JOBS_REACHED),
+            ),
+            ("a running job is not over", TUNING_STATUS_IN_PROGRESS, None, None),
+            (
+                "a running job whose children reported is not over either",
+                TUNING_STATUS_IN_PROGRESS,
+                Some(&run),
+                None,
+            ),
+            ("a job on its way to stopped", TUNING_STATUS_STOPPING, Some(&run), None),
+            ("a stopped job is over because it was asked to be", TUNING_STATUS_STOPPED, Some(&run), None),
+            ("a failed job reports its failure instead", TUNING_STATUS_FAILED, Some(&run), None),
+        ];
+        for (case, status, revealed, expected) in rows {
+            let reason = tuning_job_completion_reason(status, revealed);
+            assert_eq!(
+                reason.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {reason:?}"
+            );
+        }
+    }
+
+    /// RULE: every numeric range of a search space is reported with the scale it is searched
+    /// on — the one the request stated, and `Auto` where it stated none; a categorical range
+    /// carries no scale to resolve.
+    ///
+    /// The rows differ along the scale stated (each member of `HyperParameterScalingType` and
+    /// the absent one) and the kind of range carrying it.
+    #[test]
+    fn a_range_that_states_no_scale_is_searched_on_auto() {
+        // `HyperParameterScalingType`'s own members
+        // (`smithy_query(query="shape",shape="HyperParameterScalingType")`), beside the absent
+        // member a request may send instead.
+        let stated: [Option<&str>; 5] = [
+            None,
+            Some("Auto"),
+            Some("Linear"),
+            Some("Logarithmic"),
+            Some("ReverseLogarithmic"),
+        ];
+        for case in stated {
+            let mut ranges = ParameterRanges {
+                integer_parameter_ranges: Some(vec![crate::ops::types::IntegerParameterRange {
+                    name: "max_depth".to_string(),
+                    min_value: "1".to_string(),
+                    max_value: "9".to_string(),
+                    scaling_type: case.map(str::to_string),
+                }]),
+                continuous_parameter_ranges: Some(vec![
+                    crate::ops::types::ContinuousParameterRange {
+                        name: "eta".to_string(),
+                        min_value: "0.1".to_string(),
+                        max_value: "0.9".to_string(),
+                        scaling_type: case.map(str::to_string),
+                    },
+                ]),
+                categorical_parameter_ranges: Some(vec![
+                    crate::ops::types::CategoricalParameterRange {
+                        name: "booster".to_string(),
+                        values: vec!["gbtree".to_string()],
+                    },
+                ]),
+                ..ParameterRanges::default()
+            };
+            materialise_parameter_ranges(&mut ranges);
+            let expected = case.unwrap_or(HYPER_PARAMETER_SCALING_TYPE_AUTO);
+            let integer = ranges
+                .integer_parameter_ranges
+                .as_ref()
+                .and_then(|ranges| ranges.first())
+                .and_then(|range| range.scaling_type.clone());
+            assert_eq!(
+                integer.as_deref(),
+                Some(expected),
+                "case {case:?}: the integer range is searched on {expected}, got {integer:?}"
+            );
+            let continuous = ranges
+                .continuous_parameter_ranges
+                .as_ref()
+                .and_then(|ranges| ranges.first())
+                .and_then(|range| range.scaling_type.clone());
+            assert_eq!(
+                continuous.as_deref(),
+                Some(expected),
+                "case {case:?}: the continuous range is searched on {expected}, got \
+                 {continuous:?}"
+            );
+            let categorical = ranges
+                .categorical_parameter_ranges
+                .as_ref()
+                .and_then(|ranges| ranges.first())
+                .map(|range| range.values.clone());
+            assert_eq!(
+                categorical,
+                Some(vec!["gbtree".to_string()]),
+                "case {case:?}: a categorical range is left exactly as sent, got {categorical:?}"
+            );
+        }
     }
 }

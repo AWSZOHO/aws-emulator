@@ -842,22 +842,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // The CONFIGURATION the job searches with: the request's, with what SageMaker itself
+        // resolves on it filled in (`crate::state::materialise_tuning_job_config`) — the scale
+        // of every range it searches — so the stored job is what the search runs over and
+        // every reader replays one resolution rather than defaulting again.
+        let mut config = input.hyper_parameter_tuning_job_config.clone();
+        crate::state::materialise_tuning_job_config(&mut config);
         store.tuning_jobs.insert(
             key.clone(),
             crate::state::HyperParameterTuningJob {
                 name: input.hyper_parameter_tuning_job_name.clone(),
                 arn: arn.clone(),
-                config: input.hyper_parameter_tuning_job_config.clone(),
                 // The definitions the job LAUNCHES FROM: the request's, with what SageMaker
                 // itself resolves on them filled in
                 // (`crate::state::materialise_tuning_job_definition`), so the stored job is
                 // what its children run and every reader replays one resolution.
                 training_job_definition: input.training_job_definition.clone().map(
                     |mut definition| {
-                        crate::state::materialise_tuning_job_definition(
-                            &mut definition,
-                            &input.hyper_parameter_tuning_job_config,
-                        );
+                        crate::state::materialise_tuning_job_definition(&mut definition, &config);
                         definition
                     },
                 ),
@@ -866,12 +868,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .map(|mut definition| {
                             crate::state::materialise_tuning_job_definition(
                                 &mut definition,
-                                &input.hyper_parameter_tuning_job_config,
+                                &config,
                             );
                             definition
                         })
                         .collect()
                 }),
+                config,
                 warm_start_config: input.warm_start_config.clone(),
                 autotune: input.autotune.clone(),
                 // SageMaker sets the status to `InProgress` when it accepts the job; the

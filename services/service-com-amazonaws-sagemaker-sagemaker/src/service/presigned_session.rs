@@ -108,10 +108,15 @@ impl<Eng: Send + Sync + 'static> PresignedSessionRoute<Eng> {
         };
         // The token is the credential this address verifies, so a fetch that presents NONE —
         // no field at all, or an empty one — authenticates nothing and is answered before the
-        // store is touched. It is read DECODED, the way the mint percent-encoded it into the
-        // URL, so the value matched below is the one the grant holds.
-        let token = query_field(req.uri(), crate::state::PRESIGNED_SESSION_TOKEN_FIELD)
-            .filter(|token| !token.is_empty());
+        // store is touched. It travels in the query field AWS names for this resource's own URL
+        // form (`crate::state::presigned_session_token_field`), and is read DECODED, the way the
+        // mint percent-encoded it into the URL, so the value matched below is the one the grant
+        // holds.
+        let token = query_field(
+            req.uri(),
+            crate::state::presigned_session_token_field(&addressed.kind),
+        )
+        .filter(|token| !token.is_empty());
         let Some(token) = token else {
             return answer(403, PLAIN_MEDIA_TYPE, NO_SESSION);
         };
@@ -152,7 +157,10 @@ impl<Eng: Send + Sync + 'static> PresignedSessionRoute<Eng> {
                     })
                     .and_then(|address| {
                         hand_off(&crate::state::handed_off_address(
-                            &address, &token, &landing,
+                            &addressed.kind,
+                            &address,
+                            &token,
+                            &landing,
                         ))
                     });
                 match handed_off {
@@ -234,8 +242,27 @@ fn addressed(method: &str, uri: &str) -> Option<Addressed> {
         return None;
     }
     let segments = decoded_segments(uri);
-    let [namespace, plane, kind, resource, auth] = segments.as_slice() else {
-        return None;
+    let (namespace, plane, kind, resource, auth) = match segments.as_slice() {
+        [namespace, plane, kind, resource, auth] => {
+            (namespace, plane, kind.clone(), resource.clone(), auth)
+        }
+        // The Studio sign-in address of one user profile, which names the domain and the
+        // profile with separate addressable components
+        // (`crate::state::presigned_session_path`): the pair is put back together here as the
+        // identifier the profile's grants are held under.
+        [namespace, plane, domain_kind, domain_id, kind, profile, auth]
+            if domain_kind == crate::state::DOMAIN_ARN_KIND
+                && kind == crate::state::USER_PROFILE_ARN_KIND =>
+        {
+            (
+                namespace,
+                plane,
+                kind.clone(),
+                crate::state::user_profile_resource_id(domain_id, profile),
+                auth,
+            )
+        }
+        _ => return None,
     };
     if namespace != ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
         || plane != crate::state::PRESIGNED_SESSION_PLANE
@@ -253,9 +280,6 @@ fn addressed(method: &str, uri: &str) -> Option<Addressed> {
     if !kinds.contains(&kind.as_str()) {
         return None;
     }
-    Some(Addressed {
-        kind: kind.clone(),
-        resource: resource.clone(),
-    })
+    Some(Addressed { kind, resource })
 }
 

@@ -1375,6 +1375,10 @@ fn feature_group_entity(group: &crate::state::FeatureGroup) -> FeatureGroup {
 fn tuning_job_entity(
     job: &crate::state::HyperParameterTuningJob,
 ) -> HyperParameterTuningJobSearchEntity {
+    // What the job's run produced, as every reader of a tuning job reports it
+    // (`crate::state::HyperParameterTuningJob::reported_run`), so a search record and a
+    // describe of one job cannot disagree about what it launched.
+    let run = job.reported_run();
     HyperParameterTuningJobSearchEntity {
         hyper_parameter_tuning_job_name: Some(job.name.clone()),
         hyper_parameter_tuning_job_arn: Some(job.arn.clone()),
@@ -1385,27 +1389,19 @@ fn tuning_job_entity(
         creation_time: Some(crate::state::timestamp(job.creation_time)),
         hyper_parameter_tuning_end_time: job.end_time.map(crate::state::timestamp),
         last_modified_time: Some(crate::state::timestamp(job.last_modified_time)),
-        // Every counter is zero and there is no best training job: no training job was
-        // launched, so none is in progress, completed, stopped or failed and no objective
-        // metric was evaluated — the same values the describe reports.
-        training_job_status_counters: Some(TrainingJobStatusCounters {
-            completed: Some(0),
-            in_progress: Some(0),
-            retryable_error: Some(0),
-            non_retryable_error: Some(0),
-            stopped: Some(0),
-        }),
-        objective_status_counters: Some(ObjectiveStatusCounters {
-            succeeded: Some(0),
-            pending: Some(0),
-            failed: Some(0),
+        // One counter per status the training jobs this job launched reached, through the
+        // readings the describe answers with.
+        training_job_status_counters: Some(crate::state::training_job_status_counters(run)),
+        objective_status_counters: Some(crate::state::objective_status_counters(run)),
+        best_training_job: run.and_then(crate::state::TuningRunResult::best_training_job),
+        overall_best_training_job: run.and_then(crate::state::TuningRunResult::best_training_job),
+        tuning_job_completion_details: Some(crate::state::tuning_job_completion_details(run)),
+        consumed_resources: Some(crate::ops::types::HyperParameterTuningJobConsumedResources {
+            runtime_in_seconds: Some(job.runtime_in_seconds(::std::time::SystemTime::now())),
         }),
         warm_start_config: job.warm_start_config.clone(),
         failure_reason: job.failure_reason.clone(),
         tags: tag_list(&job.tags),
-        // A best training job, completion details and consumed resources all report on a
-        // run; nothing ran.
-        ..Default::default()
     }
 }
 

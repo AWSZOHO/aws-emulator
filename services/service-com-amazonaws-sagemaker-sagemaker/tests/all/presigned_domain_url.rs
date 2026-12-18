@@ -241,15 +241,16 @@ fn backdate_grants(emulator: &Emulator, domain_id: &str, profile: &str, shift: D
 }
 
 /// The address a session of `resource` is published at: the base this emulator publishes,
-/// the reserved `_aws` namespace, this service's plane, the profile's own identifier with
-/// its one `/` percent-encoded as a path segment must be, and the `auth` segment the URL
-/// signs in at.
+/// the reserved `_aws` namespace, this service's plane, the DOMAIN the sign-in is for and the
+/// user profile it signs in as — each an addressable component of its own, the way AWS's own
+/// Studio URL carries the domain in the host it is reached at — and the `auth` segment the URL
+/// signs in at, with the grant token in the `token` field that URL form names.
 const SESSION_KIND: &str = "user-profile";
 
 /// See [`SESSION_KIND`].
 fn expected_prefix(domain_id: &str, profile: &str) -> String {
     format!(
-        "{}/_aws/sagemaker/{SESSION_KIND}/{domain_id}%2F{profile}/auth?authToken=",
+        "{}/_aws/sagemaker/domain/{domain_id}/{SESSION_KIND}/{profile}/auth?token=",
         smithy_server_runtime::UNSERVED_URL_BASE
     )
 }
@@ -269,11 +270,11 @@ fn address_of(url: &str) -> String {
     url.split('?').next().unwrap_or_default().to_string()
 }
 
-/// The `authToken` a published URL carries, DECODED — the form the grant holds, since the
+/// The `token` a published URL carries, DECODED — the form the grant holds, since the
 /// mint percent-encodes the token into the query.
 fn token_of(url: &str) -> String {
     let encoded = url
-        .split("authToken=")
+        .split("?token=")
         .nth(1)
         .and_then(|rest| rest.split('&').next())
         .unwrap_or_default();
@@ -679,4 +680,87 @@ async fn create_presigned_domain_url_refuses_what_it_cannot_sign_in() {
         held.is_empty(),
         "case refusals: a refused mint must record no grant, got {held:?}"
     );
+}
+
+/// RULE: the URL this operation mints is a Studio SIGN-IN address of the form AWS publishes —
+/// the domain it signs in to and the user profile it signs in as named as separate addressable
+/// components, the `auth` path a sign-in is performed at, and the session material in the
+/// `token` query field that URL form carries it in — addressed on the endpoint the request
+/// arrived on, which is the only origin a client of this emulator can reach.
+///
+/// The rows differ along what the rule generalises over: the Region signed for, the name shapes
+/// of the domain's members, and whether the request named a space and a landing page, each of
+/// which travels beside the token rather than displacing it.
+#[tokio::test]
+async fn the_sign_in_url_names_the_domain_the_profile_and_the_token_as_aws_does() {
+    for row in rows() {
+        let emulator = Emulator::new();
+        let domain_id = domain_id_for(row.case);
+        prepare(&emulator, &row, &domain_id).await;
+        let url = published_url(&emulator, &row, &domain_id).await;
+
+        let (address, query) = url
+            .split_once('?')
+            .unwrap_or_else(|| panic!("case {}: expected a query in {url:?}", row.case));
+        let base = smithy_server_runtime::UNSERVED_URL_BASE;
+        let path = address.strip_prefix(base).unwrap_or_else(|| {
+            panic!(
+                "case {}: expected the URL to address {base:?}, got {url:?}",
+                row.case
+            )
+        });
+        // The address names the domain and the profile as components of their own, so a client
+        // can read either out of the path — never one opaque percent-encoded segment.
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        assert_eq!(
+            segments,
+            vec![
+                "_aws",
+                "sagemaker",
+                "domain",
+                domain_id.as_str(),
+                SESSION_KIND,
+                row.profile,
+                "auth",
+            ],
+            "case {}: expected the domain and the profile as addressable components, got \
+             {url:?}",
+            row.case
+        );
+
+        // The session material travels in the field AWS's Studio sign-in URL names, and in no
+        // other: the field the notebook and app presigned URLs of this service carry theirs in
+        // is not this URL's.
+        let fields: Vec<&str> = query
+            .split('&')
+            .map(|field| field.split('=').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            fields.first().copied(),
+            Some("token"),
+            "case {}: expected the token field first, got {url:?}",
+            row.case
+        );
+        assert!(
+            !fields.contains(&"authToken"),
+            "case {}: the Studio sign-in URL carries no authToken field, got {url:?}",
+            row.case
+        );
+        assert!(
+            !token_of(&url).is_empty(),
+            "case {}: the token field carries the grant, got {url:?}",
+            row.case
+        );
+        // Where the session lands travels beside the token, each only when the request named it.
+        for (member, field) in [("SpaceName", "spaceName"), ("LandingUri", "landingUri")] {
+            let named = row.extra.get(member).and_then(Value::as_str);
+            assert_eq!(
+                fields.contains(&field),
+                named.is_some(),
+                "case {}: {field} must be carried exactly when {member} is named ({named:?}), \
+                 got {url:?}",
+                row.case
+            );
+        }
+    }
 }

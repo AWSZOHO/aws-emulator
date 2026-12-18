@@ -857,6 +857,11 @@ pub struct DescribeHyperParameterTuningJobRecordedOutput {
     pub training_job_definitions: Option<Vec<RecordedHyperParameterTrainingJobDefinition>>,
     /// What the tuning job's own work has consumed.
     pub consumed_resources: Option<RecordedConsumedResources>,
+    /// Why the tuning job is over, when it ran to the end: the member the recorded service
+    /// carries beside the modelled completion details, written from what the reading operation
+    /// resolved off the job's own run
+    /// (`crate::state::tuning_job_completion_reason`).
+    pub tuning_job_completion_reason: Option<String>,
 }
 
 impl DescribeHyperParameterTuningJobRecordedOutput {
@@ -885,6 +890,12 @@ impl DescribeHyperParameterTuningJobRecordedOutput {
         ShapeType::Structure,
         17
     );
+    const M_TUNING_JOB_COMPLETION_REASON: Schema = recorded_member!(
+        "DescribeHyperParameterTuningJobResponse",
+        "TuningJobCompletionReason",
+        ShapeType::String,
+        18
+    );
 
     /// Take the definitions and the consumed resources OUT of the modelled response, so each
     /// is reported through its own wrapper and never twice.
@@ -908,6 +919,8 @@ impl DescribeHyperParameterTuningJobRecordedOutput {
             training_job_definition,
             training_job_definitions,
             consumed_resources,
+            // Written by the reading operation, which resolves it off the job it read.
+            tuning_job_completion_reason: None,
         }
     }
 }
@@ -929,6 +942,9 @@ impl SerializableStruct for DescribeHyperParameterTuningJobRecordedOutput {
         }
         if let Some(consumed) = self.consumed_resources.as_ref() {
             s.write_struct(&Self::M_CONSUMED_RESOURCES, consumed)?;
+        }
+        if let Some(reason) = self.tuning_job_completion_reason.as_ref() {
+            s.write_string(&Self::M_TUNING_JOB_COMPLETION_REASON, reason.as_str())?;
         }
         Ok(())
     }
