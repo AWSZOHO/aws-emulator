@@ -207,6 +207,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A `QueueARN` that is no well-formed queue ARN is refused on its FORM, ahead of every
+        // lookup: the caller built a bad identifier, which is a different answer from a queue
+        // this account and region do not hold, and the member's own expression admits values
+        // that address no queue at all ([`crate::state::queue_arn_form_refusal`]).
+        if let Some(message) = crate::state::queue_arn_form_refusal(&input.queue_arn) {
+            audit(&akid, &region, "refused");
+            return Err(
+                RestoreDeadLetterQueueRecordsErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut successful: Vec<RestoreDeadLetterQueueRecordsResultEntry> = Vec::new();
         let mut failed: Vec<RestoreDeadLetterQueueRecordsErrorEntry> = Vec::new();

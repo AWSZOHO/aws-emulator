@@ -43,6 +43,19 @@
 //! service states that way is the service's, decided where the requirement is stated rather
 //! than service-wide; both renderings stay here, so neither can drift per crate.
 //!
+//! The third rendering of that refusal ECHOES the value: [`parameter_value_refusal`], the
+//! sentence the recordings of that class show, over a requirement clause — one of the two
+//! single-bound ones above, or [`must_be_between_if_provided`] for the services whose
+//! recordings state a `@range` as the interval it is, whose bounds are read off the model
+//! ([`declared_range`]) since a violation carries only the bound the value missed.
+//! [`withheld_parameter_value_refusal`] is that same sentence stated by a layer that does not
+//! hold the value to quote — a front-door validator refusing a request before its input is
+//! built — so one service states both forms of it.
+//! [`batch_entry_count_refusal`] is the sentence of the same family for a BATCH member's own
+//! `@length` maximum, naming the maximum and the number of entries the request sent rather
+//! than quoting the entries, and [`empty_batch_refusal`] the one for a batch naming no entry at
+//! all.
+//!
 //! The rendering rule is framework-level — it belongs in
 //! `vendor/smithy-schema-server/src/constraints.rs`'s `Violation::requirement`, which a fix
 //! may not change from here; once it learns this, delete this module and every
@@ -2069,6 +2082,109 @@ pub fn must_be_at_most(member: &str, bound: &str) -> String {
 #[must_use]
 pub fn must_be_at_least(member: &str, bound: &str) -> String {
     format!("{member} must be greater than or equal to {bound}")
+}
+
+/// The THIRD rendering a refused parameter value is recorded in, beside
+/// [`parameter_value_mismatch`]'s sentence and [`invalid_parameter_value`]'s colon form: the
+/// value the request carried, the parameter it arrived in as the API spells that parameter,
+/// and the requirement the value had to satisfy — `Value <value> for parameter <member> is
+/// invalid. Reason: <requirement>`.
+///
+/// The difference from the other two is the VALUE: those withhold it, because the requirement
+/// is what the parameter admits rather than the one value that missed it, while the recordings
+/// of this class echo it back, so a caller comparing the echo against what it sent sees its own
+/// value. WHICH of its refusals a service states this way is the service's, decided where the
+/// requirement is stated; the sentence stays here, so two services refusing a parameter value
+/// cannot word it differently.
+#[must_use]
+pub fn parameter_value_refusal(member: &str, value: &str, requirement: &str) -> String {
+    format!("Value {value} for parameter {member} is invalid. Reason: {requirement}")
+}
+
+/// [`parameter_value_refusal`] with the value WITHHELD, which is the form the recordings show
+/// where the refusing layer does not HOLD the value — a front-door validator that refuses a
+/// request before building its input quotes nothing of it, while the handler behind that
+/// validator quotes what it was handed, so one service states both forms of one sentence.
+#[must_use]
+pub fn withheld_parameter_value_refusal(member: &str, requirement: &str) -> String {
+    format!("Value for parameter {member} is invalid. Reason: {requirement}")
+}
+
+/// The requirement clause for a value outside an OPTIONAL member's `@range`: both bounds the
+/// member admits, and that they bind a request carrying the member at all — a request that
+/// omits it breaks nothing.
+///
+/// The companion of [`must_be_at_most`] and [`must_be_at_least`] for the services whose
+/// recordings state a range as the INTERVAL rather than as the one bound the value missed, so
+/// a value under the minimum and a value over the maximum earn the same clause.
+#[must_use]
+pub fn must_be_between_if_provided(min: &str, max: &str) -> String {
+    format!("Must be between {min} and {max}, if provided.")
+}
+
+/// The sentence a service states for a BATCH request naming more entries than one request may:
+/// the maximum the batch member's `@length` declares, and how many entries the request sent.
+///
+/// Both numbers are facts of the model and the request — nothing of an entry is echoed, which
+/// is the point of the sentence: a batch member's `@length` is checked before the walk descends
+/// into its elements, so the alternative is a clause quoting every entry the caller sent.
+#[must_use]
+pub fn batch_entry_count_refusal(maximum: usize, sent: usize) -> String {
+    format!("Maximum number of entries per request are {maximum}. You have sent {sent}.")
+}
+
+/// The sentence of the same family for a BATCH request naming NO entry at all: what the request
+/// should have carried at least one of, as the service that states it names an entry — the
+/// operation's own request-entry shape for one service, the bare noun for another.
+#[must_use]
+pub fn empty_batch_refusal(entry: &str) -> String {
+    format!("There should be at least one {entry} in the request.")
+}
+
+/// The `@range` one member of an input shape declares, as a clause states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredRange {
+    /// The member as the API spells it — the model's own member name, which is how a sentence
+    /// naming a parameter names it, rather than the lowerCamel the walk's paths carry.
+    pub member: String,
+    /// The inclusive minimum, rendered as a requirement renders a bound, where one is declared.
+    pub min: Option<String>,
+    /// The inclusive maximum, likewise.
+    pub max: Option<String>,
+}
+
+/// The `@range` the member of `input_schema` at the walk's `path` declares, and `None` for a
+/// path naming no top-level member of that shape or a member declaring no `@range`.
+///
+/// A violation carries only the ONE bound the value missed, while a sentence naming what a
+/// parameter admits states the interval ([`must_be_between_if_provided`]), so the pair is read
+/// off the model: the member's own trait map, which is the map the framework's walk
+/// range-checks a value against (`vendor/smithy-schema-server/src/constraints.rs`), so the
+/// bounds a message reports and the bounds the service enforces are one. `path` is matched
+/// through the framework's own path speller, so no spelling of a member name lives in a caller.
+#[must_use]
+pub fn declared_range(input_schema: &Schema, path: &str) -> Option<DeclaredRange> {
+    let member = member_at(input_schema, path)?;
+    let range = constraint_trait::<RangeTrait>(member.traits()?, &RangeTrait::TRAIT_ID)?;
+    Some(DeclaredRange {
+        member: member.member_name()?.to_owned(),
+        min: range.min.map(rendered_bound),
+        max: range.max.map(rendered_bound),
+    })
+}
+
+/// The member of `input_schema` the walk's `path` names, matched through the framework's own
+/// path speller so no spelling of a member name lives in a caller.
+fn member_at<'schema>(input_schema: &'schema Schema, path: &str) -> Option<&'schema Schema> {
+    input_schema
+        .members()
+        .iter()
+        .find(|member| {
+            member
+                .member_name()
+                .is_some_and(|name| constraints::path::member(name) == path)
+        })
+        .copied()
 }
 
 /// The requirement clause for a value outside an enumerated type's value set: the set the

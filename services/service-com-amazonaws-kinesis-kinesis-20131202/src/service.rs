@@ -135,6 +135,7 @@
 mod authorization;
 mod cbor;
 mod front_door;
+mod queue_parameters;
 mod region_admission;
 mod submitted_batch;
 mod unreadable_values;
@@ -380,6 +381,11 @@ impl<O> StatedPerOperation<O> {
 /// declares ([`submitted_batch`]), so no response is sized by the request: past them the
 /// framework's own summary stands.
 ///
+/// A parameter bound of the QUEUE RECORD surface is answered BEFORE any of that, as the
+/// modelled parameter error those operations declare rather than as a constraint clause
+/// ([`queue_parameters`]): the operations of that surface declare no `ValidationException` at
+/// all, so the envelope below would name an error their callers cannot deserialize.
+///
 /// A violation found on a list ELEMENT is stated at the LIST MEMBER, quoting the whole list
 /// the request carried ([`validation`] rule 6), which no violation carries: that reading is
 /// the tree's own (`service_common::validation::refusing_violations_with_lists`) and is asked
@@ -395,16 +401,32 @@ fn stated_refusal<O: Operation>(
     use ::service_common::validation_message::{
         quoting_the_submitted_collection, quoting_the_whole_submitted_value,
     };
-    let violations: Vec<Violation> =
+    let found =
         ::service_common::validation::refusing_violations_with_declared_and_mapped_echoes_rendering_up_to::<O>(
             protocol,
             req,
             submitted_batch::QUOTED_BATCH_POSITIONS,
             submitted_batch::QUOTED_RENDERING_BYTES,
-        )
+        );
+    // The first restoration alone: the whole value a SCALAR member submitted, which the sentences
+    // below read the queue's ARN from, while a COLLECTION still carries the walk's own `<n>
+    // items` summary, which is where the entry count one of them names comes from. The echoes are
+    // kept beside them for the second restoration.
+    let (violations, echoes): (Vec<Violation>, Vec<_>) = found
         .into_iter()
+        .map(|(violation, echo)| (quoting_the_whole_submitted_value(violation, &echo), echo))
+        .unzip();
+    // A parameter bound the QUEUE RECORD surface states as its own modelled parameter error is
+    // answered ahead of the envelope ([`queue_parameters`]): the operations of that surface
+    // declare no `ValidationException`, so a clause of the envelope would name an error their
+    // callers cannot deserialize.
+    if let Some(stated) = queue_parameters::refusal::<O>(&violations) {
+        return Some((violations, stated));
+    }
+    let violations: Vec<Violation> = violations
+        .into_iter()
+        .zip(echoes)
         .map(|(violation, echo)| {
-            let violation = quoting_the_whole_submitted_value(violation, &echo);
             // A collection the request carried elements in is quoted from those elements; one
             // it carried NONE in has no element to render, so this restoration leaves it as
             // the framework wrote it and its clause is quoted from the walk's own summary

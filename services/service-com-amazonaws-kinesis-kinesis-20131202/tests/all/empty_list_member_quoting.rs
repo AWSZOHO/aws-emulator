@@ -9,7 +9,11 @@
 //! model declares. Which HALF a clause states follows the MEMBER (the few members this front
 //! door withholds a value for state none, and are the contrast rows of
 //! [`crate::constraint_refusal_wording`]), never the element count, the kind of element or
-//! the operation that carried the list.
+//! the operation that carried the list. The one surface that earns no clause at all is the QUEUE
+//! RECORD surface, whose operations declare no `ValidationException` in their own model and
+//! refuse an empty batch as the parameter error they do declare, with AWS's empty-batch sentence
+//! ([`crate::queue_parameter_refusals`]); the rows below carry that distinction so the two
+//! renderings are walked side by side.
 //!
 //! The rows below span EVERY list member of this service that declares a `@length` minimum
 //! and whose clause states a value — the two the report was derived from (a batch of records
@@ -34,6 +38,17 @@ use crate::stream_tags::{error_code, error_message, stream_arn, Emulator, REGION
 
 /// The error code a constraint refusal of this service answers with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The error code the QUEUE RECORD operations answer a broken parameter bound with: their own
+/// model declares no `ValidationException` at all
+/// (`smithy_query(query="operation",operation="AcknowledgeQueueRecords")`), so the batch member's
+/// own `@length` minimum is refused as the parameter error they do declare, with the sentence AWS
+/// states for a batch that named no entry.
+const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
+
+/// The sentence those operations state for an empty batch, from the suite that walks that
+/// surface, so the two cannot drift.
+use crate::queue_parameter_refusals::EMPTY_BATCH_MESSAGE;
 
 /// The `@length` minimum every list member walked here declares
 /// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#<Shape>")` for
@@ -82,6 +97,10 @@ struct Row {
     /// The same request with ONE element in that member, which is the member's declared
     /// minimum.
     at_minimum: Value,
+    /// Whether the operation is one of the QUEUE RECORD operations, which refuse a batch outside
+    /// its entry count as their own modelled parameter error instead of with a clause about the
+    /// member ([`INVALID_ARGUMENT_EXCEPTION`]).
+    queue_record_batch: bool,
 }
 
 /// Every list member of this service that declares a `@length` minimum and whose clause
@@ -106,6 +125,7 @@ fn rows() -> Vec<Row> {
                     "Data": aws_smithy_types::base64::encode(vec![b'x'; 1]),
                 }],
             }),
+            queue_record_batch: false,
         },
         Row {
             // The other recorded case: a list of ENUMERATED values.
@@ -114,6 +134,7 @@ fn rows() -> Vec<Row> {
             empty: json!({ "StreamName": stream, "ShardLevelMetrics": [] }),
             path: "shardLevelMetrics",
             at_minimum: json!({ "StreamName": stream, "ShardLevelMetrics": ["IncomingBytes"] }),
+            queue_record_batch: false,
         },
         Row {
             case: "an empty metric list on the add",
@@ -121,6 +142,7 @@ fn rows() -> Vec<Row> {
             empty: json!({ "StreamName": stream, "ShardLevelMetrics": [] }),
             path: "shardLevelMetrics",
             at_minimum: json!({ "StreamName": stream, "ShardLevelMetrics": ["IncomingRecords"] }),
+            queue_record_batch: false,
         },
         Row {
             // A list of STRINGS.
@@ -129,6 +151,7 @@ fn rows() -> Vec<Row> {
             empty: json!({ "StreamName": stream, "TagKeys": [] }),
             path: "tagKeys",
             at_minimum: json!({ "StreamName": stream, "TagKeys": ["Owner"] }),
+            queue_record_batch: false,
         },
         Row {
             case: "an empty tag-key list on the resource family",
@@ -136,6 +159,7 @@ fn rows() -> Vec<Row> {
             empty: json!({ "ResourceARN": resource.clone(), "TagKeys": [] }),
             path: "tagKeys",
             at_minimum: json!({ "ResourceARN": resource.clone(), "TagKeys": ["Owner"] }),
+            queue_record_batch: false,
         },
         Row {
             case: "an empty queue acknowledgement batch",
@@ -146,6 +170,7 @@ fn rows() -> Vec<Row> {
                 "QueueARN": queue_arn(stream),
                 "Entries": [{ "ReceiptHandle": handle }],
             }),
+            queue_record_batch: true,
         },
         Row {
             case: "an empty dead-letter acknowledgement batch",
@@ -156,6 +181,7 @@ fn rows() -> Vec<Row> {
                 "QueueARN": queue_arn(stream),
                 "Entries": [{ "ReceiptHandle": handle }],
             }),
+            queue_record_batch: true,
         },
         Row {
             case: "an empty queue visibility batch",
@@ -166,6 +192,7 @@ fn rows() -> Vec<Row> {
                 "QueueARN": queue_arn(stream),
                 "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 30 }],
             }),
+            queue_record_batch: true,
         },
         Row {
             case: "an empty dead-letter visibility batch",
@@ -176,6 +203,7 @@ fn rows() -> Vec<Row> {
                 "QueueARN": queue_arn(stream),
                 "Entries": [{ "ReceiptHandle": handle, "VisibilityTimeoutSeconds": 0 }],
             }),
+            queue_record_batch: true,
         },
         Row {
             case: "an empty dead-letter restore batch",
@@ -186,6 +214,7 @@ fn rows() -> Vec<Row> {
                 "QueueARN": queue_arn(stream),
                 "Entries": [{ "ReceiptHandle": handle }],
             }),
+            queue_record_batch: true,
         },
         Row {
             case: "an empty queue stream-configuration list",
@@ -196,6 +225,7 @@ fn rows() -> Vec<Row> {
                 "QueueName": stream,
                 "StreamConfigurationList": [{ "StreamARN": source.clone() }],
             }),
+            queue_record_batch: false,
         },
         Row {
             case: "an empty channel stream-configuration list",
@@ -211,13 +241,16 @@ fn rows() -> Vec<Row> {
                 "ServiceExecutionRoleARN": role_arn("channel-delivery"),
                 "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
             }),
+            queue_record_batch: false,
         },
     ]
 }
 
 /// A list member the request carried NO element in is refused with that empty list QUOTED at
 /// the member's own path, over every list member of this service that declares a `@length`
-/// minimum and states a value.
+/// minimum and states a value — except on the QUEUE RECORD operations, whose own model declares
+/// no `ValidationException` and which therefore answer their own parameter error with AWS's
+/// empty-batch sentence (`crate::queue_parameter_refusals` walks that surface).
 #[tokio::test]
 async fn an_empty_list_member_is_quoted_as_the_empty_list_it_is() {
     let emulator = Emulator::new();
@@ -229,17 +262,27 @@ async fn an_empty_list_member_is_quoted_as_the_empty_list_it_is() {
             "case {}: expected the constraint refusal, got {status} with body {response}",
             row.case
         );
+        let (expected_code, expected_message) = if row.queue_record_batch {
+            (
+                INVALID_ARGUMENT_EXCEPTION,
+                EMPTY_BATCH_MESSAGE.to_string(),
+            )
+        } else {
+            (
+                VALIDATION_EXCEPTION,
+                envelope(&clause("[]", row.path, LIST_MINIMUM)),
+            )
+        };
         let code = error_code(&response);
         assert_eq!(
-            code, VALIDATION_EXCEPTION,
-            "case {}: expected {VALIDATION_EXCEPTION}, got {code:?} in {response}",
+            code, expected_code,
+            "case {}: expected {expected_code}, got {code:?} in {response}",
             row.case
         );
-        let expected = envelope(&clause("[]", row.path, LIST_MINIMUM));
         let message = error_message(&response);
         assert_eq!(
-            message, expected,
-            "case {}: expected the empty list quoted as {expected:?}, got {message:?}",
+            message, expected_message,
+            "case {}: expected {expected_message:?}, got {message:?}",
             row.case
         );
     }

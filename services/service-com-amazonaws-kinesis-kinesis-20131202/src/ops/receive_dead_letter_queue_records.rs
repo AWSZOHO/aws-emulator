@@ -258,6 +258,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A `QueueARN` that is no well-formed queue ARN is refused on its FORM, ahead of every
+        // lookup: the caller built a bad identifier, which is a different answer from a queue
+        // this account and region do not hold, and the member's own expression admits values
+        // that address no queue at all ([`crate::state::queue_arn_form_refusal`]).
+        if let Some(message) = crate::state::queue_arn_form_refusal(&input.queue_arn) {
+            return Err(
+                ReceiveDeadLetterQueueRecordsErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The two receives take the same members with the same documented defaults, so they
         // resolve them the same way ([`crate::state::DEFAULT_RECEIVE_LIMIT`],
         // [`crate::state::DEFAULT_WAIT_TIME_SECONDS`]), and both clamp the caller's count and

@@ -278,6 +278,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A `QueueARN` that is no well-formed queue ARN is refused on its FORM, ahead of every
+        // lookup: the caller built a bad identifier, which is a different answer from a queue
+        // this account and region do not hold, and the member's own expression admits values
+        // that address no queue at all ([`crate::state::queue_arn_form_refusal`]).
+        if let Some(message) = crate::state::queue_arn_form_refusal(&input.queue_arn) {
+            return Err(
+                ReceiveQueueRecordsErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The maximum number of records to return... The default is 10"
         // (`ReceiveQueueRecordsInput$Limit`), whose modelled range of 1..10 the request walk
         // has already enforced; the count is clamped to that ceiling here as well, so no

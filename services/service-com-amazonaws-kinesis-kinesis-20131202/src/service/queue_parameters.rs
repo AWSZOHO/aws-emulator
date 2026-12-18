@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The QUEUE RECORD operations' own parameter bounds: the error class and the sentence this
+//! service refuses a request that breaks one with.
+//!
+//! The queue record surface — the five batch operations carrying an `Entries` list and the two
+//! receives carrying the delivery parameters — declares NO `ValidationException`
+//! (`smithy_query(query="operation",operation="AcknowledgeQueueRecords,AcknowledgeDeadLetterQueueRecords,UpdateQueueRecordsVisibility,UpdateDeadLetterQueueRecordsVisibility,RestoreDeadLetterQueueRecords,ReceiveQueueRecords,ReceiveDeadLetterQueueRecords")`:
+//! each lists `AccessDeniedException`, `InternalFailureException`, `InvalidArgumentException`,
+//! `ResourceNotFoundException` and `ThrottlingException`, the receives adding the KMS family).
+//! A refusal worded in the shared constraint envelope ([`super::validation`]) would therefore
+//! name an error shape a client modelling these operations cannot deserialize into any typed
+//! exception it holds, and the one parameter error they DO declare is
+//! `InvalidArgumentException` — "A specified parameter exceeds its restrictions, is not
+//! supported, or can't be used. For more information, see the returned message."
+//! (`smithy_query(query="shape",shape="InvalidArgumentException")`).
+//!
+//! So the bounds those parameters carry are stated as that error, in AWS's sentence for the
+//! class of parameter, ahead of the envelope. Two classes, each general over the surface rather
+//! than over the operations one report cited:
+//!
+//! * the BATCH SIZE: a request naming more entries than the `Entries` member's own `@length`
+//!   maximum admits is refused with that maximum and the number of entries it named
+//!   (`service_common::validation_message::batch_entry_count_refusal`) — the count sentence
+//!   rather than a clause quoting every entry, which is what a `@length` on a list earns from
+//!   the walk, since that bound is checked on the member before the walk descends into the
+//!   elements — and one naming NO entry is refused with what it should have carried at least
+//!   one of (`service_common::validation_message::empty_batch_refusal`), the other end of the
+//!   same bound and a request about which there is no count to state;
+//! * a RANGED PARAMETER: a value outside the `@range` one of the receive parameters declares is
+//!   refused with the value as submitted, the member as the API spells it, and the interval the
+//!   member admits (`service_common::validation_message::parameter_value_refusal` over
+//!   `must_be_between_if_provided`, whose bounds come off the model through
+//!   `service_common::validation_message::declared_range`, since a violation carries only the
+//!   bound the value missed);
+//! * the QUEUE the request addresses: a `QueueARN` the member's own `@length` or `@pattern` will
+//!   not admit is refused with the part of the queue ARN grammar it breaks
+//!   ([`crate::state::queue_arn_form_refusal`]) — the same sentence a HANDLER states for a
+//!   malformed ARN that expression does admit, since the defect is the same one and which layer
+//!   caught it is not the caller's business.
+//!
+//! What is ENFORCED is still the model's and still the framework's: the violations handed here
+//! are the ones that walk found ([`super::stated_refusal`]), so this cannot refuse a request
+//! the walk admits nor admit one it refuses — only the CLASS and the WORDS of the answer are
+//! this service's. Every operation outside this surface (the queue control plane — `CreateQueue`,
+//! `DeleteQueue`, `DescribeQueue`, `UpdateQueue`, `ListQueues` — which models
+//! `ValidationException` itself) keeps the envelope that module words.
+//!
+//! ONE part of this surface's own input space is not stated here: a bound broken INSIDE a batch
+//! entry (an entry's `VisibilityTimeoutSeconds` or `ReceiptHandle`), whose violation names an
+//! ELEMENT rather than a member of the input. Such a request still answers the shared envelope,
+//! which names an error these operations do not declare — a gap this module does not close because
+//! AWS does not answer it as a refusal at all: an entry's own fault is reported per ENTRY inside a
+//! 200 (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`, "One of ResourceNotFoundException,
+//! InvalidArgumentException, ThrottlingException, or InternalFailureException"), so the change that
+//! closes it is the one that reports those entries, not a second wording of a refusal here.
+
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
+use ::service_common::validation_message::{
+    batch_entry_count_refusal, declared_range, empty_batch_refusal, list_item_count,
+    must_be_between_if_provided, parameter_value_refusal,
+};
+use ::smithy_server_runtime::{Operation, Refused};
+
+/// The parameter error every operation of this surface declares, and the only one of its
+/// client errors that is about a VALUE the request carried.
+const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
+
+/// The member a batch operation of this surface carries its entries in, as the model names it
+/// (`AcknowledgeQueueRecordsInput$Entries` and its four siblings, each `@length 1..10`).
+const ENTRIES: &str = "Entries";
+
+/// What a batch of this surface should carry at least one of, as its empty-batch sentence names
+/// it: the bare noun, so one sentence serves every batch operation of the surface rather than
+/// one per request-entry shape.
+const ENTRY: &str = "entry";
+
+/// The member every operation of this surface addresses its queue by, as the model names it
+/// (`@length 1..2048`, `@pattern ^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`) — the one spelling of
+/// that name, shared with the layer that states the same refusal behind this one
+/// ([`crate::state::QUEUE_ARN_PARAMETER`]).
+const QUEUE_ARN: &str = crate::state::QUEUE_ARN_PARAMETER;
+
+/// The operations whose parameter bounds are stated as [`INVALID_ARGUMENT_EXCEPTION`]: the
+/// QUEUE RECORD surface, which is exactly the set of this service's operations that act on the
+/// records of a queue and whose model declares no `ValidationException` (the header's
+/// `smithy_query`).
+///
+/// Keyed by [`Operation::NAME`], the name the generated routing table is keyed by, and checked
+/// against the MODEL by the tests below, so an operation that joins or leaves this surface is a
+/// test failure rather than a silently wrong error class.
+const QUEUE_RECORD_OPERATIONS: &[&str] = &[
+    "AcknowledgeDeadLetterQueueRecords",
+    "AcknowledgeQueueRecords",
+    "ReceiveDeadLetterQueueRecords",
+    "ReceiveQueueRecords",
+    "RestoreDeadLetterQueueRecords",
+    "UpdateDeadLetterQueueRecordsVisibility",
+    "UpdateQueueRecordsVisibility",
+];
+
+/// This service's answer to the parameter bounds `violations` broke on the operation `O`, or
+/// `None` when `O` is not of this surface and when the refusal is about no bound stated here —
+/// which leaves it to the shared constraint envelope, where every other clause of this service
+/// lives.
+///
+/// The FIRST bound of this surface the walk reported decides the sentence: one sentence names
+/// one parameter, so a request breaking two is answered for the one the walk reached first,
+/// which is the order the input shape declares its members in.
+pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused> {
+    if !QUEUE_RECORD_OPERATIONS.contains(&O::NAME) {
+        return None;
+    }
+    let message = violations
+        .iter()
+        .find_map(|violation| stated(O::INPUT_SCHEMA, violation))?;
+    Some(Refused {
+        code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
+        message,
+    })
+}
+
+/// The sentence `violation` earns on an input shape of this surface, or `None` when it is about
+/// none of the bounds stated here.
+fn stated(input: &Schema, violation: &Violation) -> Option<String> {
+    batch_size(violation)
+        .or_else(|| parameter_range(input, violation))
+        .or_else(|| queue_arn_form(violation))
+}
+
+/// The sentence for a `QueueARN` the member's own `@length` or `@pattern` will not admit: the
+/// parameter it arrived in and the part of the queue ARN grammar the value breaks, with the value
+/// withheld ([`crate::state::queue_arn_form_refusal`]) — the same sentence a HANDLER states for a
+/// malformed ARN that expression does admit, since the defect is the same one and which layer
+/// caught it is not the caller's business.
+fn queue_arn_form(violation: &Violation) -> Option<String> {
+    if violation.path != path::member(QUEUE_ARN) {
+        return None;
+    }
+    if !matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
+    ) {
+        return None;
+    }
+    crate::state::queue_arn_form_refusal(violation.value.as_deref()?)
+}
+
+/// The sentence for a batch outside the `Entries` member's own `@length`: the count sentence for
+/// one carrying too many entries, and the empty-batch sentence for one carrying none.
+///
+/// `None` for every other member's length and for a batch under a minimum ABOVE one, which is a
+/// bound this model declares nowhere (every batch member of the surface is `@length 1..10`) and
+/// so a sentence no recording of this service shows: it keeps the clause the walk reported.
+fn batch_size(violation: &Violation) -> Option<String> {
+    if violation.path != path::member(ENTRIES) {
+        return None;
+    }
+    let carried = list_item_count(violation.value.as_deref()?)?;
+    match &violation.kind {
+        ViolationKind::MaxLength(maximum) => Some(batch_entry_count_refusal(
+            usize::try_from(*maximum).ok()?,
+            carried,
+        )),
+        ViolationKind::MinLength(_) if carried == 0 => Some(empty_batch_refusal(ENTRY)),
+        _ => None,
+    }
+}
+
+/// The sentence for a value outside a ranged parameter of this surface: the value as the request
+/// carried it, the member as the API spells it, and the interval the member declares — both
+/// bounds, read off the input shape, because the violation carries only the one the value
+/// missed.
+///
+/// Holds for a value under the minimum exactly as for one over the maximum, and for every ranged
+/// member of the input rather than the one a report cited. `None` for a member the input shape
+/// declares no `@range` for, and for a value nested inside a collection — whose path names the
+/// element rather than a member of the input — so a bound broken inside an entry keeps the
+/// clause the walk reported it at.
+fn parameter_range(input: &Schema, violation: &Violation) -> Option<String> {
+    if !matches!(
+        violation.kind,
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+    ) {
+        return None;
+    }
+    let range = declared_range(input, &violation.path)?;
+    Some(parameter_value_refusal(
+        &range.member,
+        violation.value.as_deref()?,
+        &must_be_between_if_provided(range.min.as_deref()?, range.max.as_deref()?),
+    ))
+}
+
+#[cfg(test)]
+mod tests;
