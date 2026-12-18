@@ -72,6 +72,9 @@ pub mod rollout;
 /// mirrored by, and the calls that write and remove it.
 pub mod strategy_documents;
 pub mod treatment_assignments;
+/// Whether AppConfig may invoke the Lambda function a configuration profile's `LAMBDA`
+/// validator names, read off that function's own resource-based policy.
+pub mod validator_invocation_grant;
 pub mod validators;
 /// Which resource an ARN a tag operation is given addresses, and the tag map that resource
 /// holds — the one reading of a `ResourceArn` this service's tagging trio shares.

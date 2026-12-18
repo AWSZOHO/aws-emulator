@@ -161,11 +161,12 @@ fn steering_source(answer: &str) -> String {
 }
 
 /// Create the function `name` running `source`, bring the activation Lambda's own clock
-/// owes it forward so no row waits for that window, and answer the function's ARN.
+/// owes it forward so no row waits for that window, and answer the function's ARN — with no
+/// resource-based policy on it, so the account has granted nobody the invocation.
 ///
-/// `pub(crate)` because more than one suite's extension target is a function it has to
-/// create this way.
-pub(crate) async fn given_function(
+/// `pub(crate)` because a suite asserting what AppConfig does with a function it may NOT
+/// invoke needs the function in exactly that state.
+pub(crate) async fn given_ungranted_function(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -197,6 +198,24 @@ pub(crate) async fn given_function(
     created
         .string("FunctionArn")
         .unwrap_or_else(|| panic!("case {case:?}: CreateFunction answered no FunctionArn"))
+}
+
+/// [`given_ungranted_function`], with the invocation granted to AppConfig: the function a
+/// profile or an extension points AppConfig at is one the account has let AppConfig invoke,
+/// because AppConfig reaches it as its own service principal.
+///
+/// `pub(crate)` because more than one suite's extension target is a function it has to
+/// create this way.
+pub(crate) async fn given_function(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    name: &str,
+    source: &str,
+) -> String {
+    let function = given_ungranted_function(router, engine, case, name, source).await;
+    crate::configuration_profile_validators::grant_appconfig_invoke(router, case, &function).await;
+    function
 }
 
 /// An extension binding one action at `AT_DEPLOYMENT_TICK` pointing at `uri`. Answers its

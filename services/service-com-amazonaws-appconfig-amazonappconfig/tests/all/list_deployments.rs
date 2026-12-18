@@ -299,6 +299,9 @@ struct Planned {
     /// The `ConfigurationVersion` to deploy — a version number or a version label, both of
     /// which the model's `ConfigurationVersion` accepts for a hosted configuration.
     version: &'static str,
+    /// The `ConfigurationVersion` the deployment RECORDS: the hosted version's number, which
+    /// is what a label resolves to, whichever spelling [`Planned::version`] used.
+    recorded_version: &'static str,
     description: Option<&'static str>,
     /// Whether the row reverts the deployment after it completes, so the table spans a
     /// terminal `DeploymentState` other than `COMPLETE`.
@@ -321,6 +324,7 @@ const PLAN: [Planned; 5] = [
         case: "the first deployment, by version number",
         pacing: (0, 100.0, "LINEAR", 0),
         version: "1",
+        recorded_version: "1",
         description: None,
         revert: false,
         expected_state: "COMPLETE",
@@ -329,6 +333,7 @@ const PLAN: [Planned; 5] = [
         case: "a deployment named by version label",
         pacing: (0, 100.0, "EXPONENTIAL", 0),
         version: "v2-beta",
+        recorded_version: "2",
         description: Some("the labelled revision"),
         revert: false,
         expected_state: "COMPLETE",
@@ -341,6 +346,7 @@ const PLAN: [Planned; 5] = [
         // hundred spans to wait out, and this row waits for its deployment to be over.
         pacing: (0, 50.0, "LINEAR", 0),
         version: "3",
+        recorded_version: "3",
         description: Some(""),
         revert: false,
         expected_state: "COMPLETE",
@@ -349,6 +355,7 @@ const PLAN: [Planned; 5] = [
         case: "a completed deployment the caller reverted",
         pacing: (0, 100.0, "LINEAR", 0),
         version: "1",
+        recorded_version: "1",
         description: None,
         revert: true,
         expected_state: "REVERTED",
@@ -357,6 +364,7 @@ const PLAN: [Planned; 5] = [
         case: "a deployment still rolling out",
         pacing: (1440, 10.0, "LINEAR", 1440),
         version: "v2-beta",
+        recorded_version: "2",
         description: Some("the long rollout"),
         revert: false,
         expected_state: "DEPLOYING",
@@ -614,8 +622,8 @@ async fn a_summary_reports_the_stored_deployment_as_the_reader_does() {
         );
         assert_eq!(
             member(summary, "ConfigurationVersion").as_str(),
-            Some(row.version),
-            "case {case:?}: the summary reports the version the caller asked to deploy, got {}",
+            Some(row.recorded_version),
+            "case {case:?}: the summary reports the version that was deployed, got {}",
             member(summary, "ConfigurationVersion")
         );
         assert_eq!(

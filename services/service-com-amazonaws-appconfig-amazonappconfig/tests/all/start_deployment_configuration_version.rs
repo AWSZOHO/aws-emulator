@@ -184,9 +184,10 @@ async fn a_version_the_profile_does_not_hold_is_refused_and_deploys_nothing() {
 
     // The version the profile does hold deploys, by its number and by its label, and the
     // environment's deployment numbers start at one: nothing the refusals above consumed.
-    for (case, version) in [
-        ("the version by its number", "1"),
-        ("the same version by its label", "release-one"),
+    // Either spelling names ONE version, so the deployment records that version's number.
+    for (case, version, deployed) in [
+        ("the version by its number", "1", "1"),
+        ("the same version by its label", "release-one", "1"),
     ] {
         let answer =
             start_deployment(&router, &application, &environment, &profile, &strategy, version)
@@ -200,7 +201,7 @@ async fn a_version_the_profile_does_not_hold_is_refused_and_deploys_nothing() {
         );
         assert_eq!(
             answer.json().get("ConfigurationVersion").and_then(Value::as_str),
-            Some(version),
+            Some(deployed),
             "case {case:?}: expected the deployed version reported back, got {}",
             answer.json()
         );
@@ -218,7 +219,8 @@ async fn a_version_the_profile_does_not_hold_is_refused_and_deploys_nothing() {
 }
 
 /// RULE: the listing reports, for each deployment, the configuration version that was
-/// deployed and the `VersionLabel` the hosted version carries — the audit view of what is
+/// deployed — the hosted version's NUMBER, whichever of its two spellings the request named
+/// it by — and the `VersionLabel` the hosted version carries: the audit view of what is
 /// deployed, read off the deployment record.
 #[tokio::test]
 async fn the_listing_reports_the_deployed_version_and_its_label() {
@@ -253,7 +255,7 @@ async fn the_listing_reports_the_deployed_version_and_its_label() {
     // the VersionLabel it reports)
     let rows: [(&str, &str, &str, Option<&str>); 3] = [
         ("the first version by number", "1", "1", Some("first-cut")),
-        ("the first version by label", "first-cut", "first-cut", Some("first-cut")),
+        ("the first version by label", "first-cut", "1", Some("first-cut")),
         ("a version carrying no label", "2", "2", None),
     ];
     for (case, requested, reported, label) in rows {
@@ -349,5 +351,115 @@ async fn a_configuration_stored_elsewhere_has_no_version_to_resolve() {
             "case {case:?}: expected the version as the request named it, got {}",
             answer.json()
         );
+    }
+}
+
+/// `GetDeployment` of one deployment number, the reader a client audits one deployment
+/// through.
+async fn get_deployment(
+    router: &MultiServiceRouter,
+    application: &str,
+    environment: &str,
+    deployment_number: i64,
+) -> Answer {
+    json_call(
+        router,
+        "GET",
+        &format!(
+            "/applications/{application}/environments/{environment}/deployments/\
+             {deployment_number}"
+        ),
+        &Value::Null,
+    )
+    .await
+}
+
+/// RULE: a version LABEL is a handle on one hosted version rather than a version of its own,
+/// so a deployment that names a version by its label is recorded at the version NUMBER the
+/// label resolves to, with the label reported in `VersionLabel` — the same record a
+/// deployment that named the number directly leaves.
+///
+/// The rows differ along what the resolution generalises over: which version of the profile
+/// the label names (the first, a later one, the newest), the FORM of the label (a word, one
+/// carrying punctuation and digits, one that is a single non-digit character — `VersionLabel`
+/// is modelled `[^0-9]`, `smithy_query(query="shape",shape="VersionLabel")`), and the
+/// spelling the request uses (the label, and the number of a version that carries one).
+/// Every row is read back through `GetDeployment`, because what a deployment recorded is what
+/// a reader of it reports.
+#[tokio::test]
+async fn a_deployment_naming_a_version_label_is_recorded_at_the_labelled_number() {
+    let router = router();
+    let application = create_application(&router, "labelled-versions").await;
+    let environment = create_environment(&router, &application, "production").await;
+    let strategy = create_instant_strategy(&router, "labelled-versions").await;
+    let profile = create_profile(&router, &application, "config").await;
+
+    // (case, the label the version is written with) — one hosted version per row, written in
+    // order, so each row's label names a different version number.
+    let labelled: [(&str, &str); 4] = [
+        ("a one-word label", "cleared"),
+        ("a label carrying punctuation and digits", "release-2026.04"),
+        ("a label that is one non-digit character", "x"),
+        ("a label naming the newest version", "candidate"),
+    ];
+    let mut numbers: Vec<(&str, &str, i64)> = Vec::new();
+    for (case, label) in labelled {
+        let number = host_version(
+            &router,
+            &application,
+            &profile,
+            case,
+            format!(r#"{{"label":"{label}"}}"#).as_bytes(),
+            Some(label),
+        )
+        .await;
+        numbers.push((case, label, number));
+    }
+
+    for (case, label, number) in numbers {
+        // Both spellings of the same version: the label, and the number itself — each must
+        // leave a deployment recorded at the number, reporting the version's label.
+        for (spelling, named) in [("by label", label.to_string()), ("by number", number.to_string())]
+        {
+            let case = format!("{case}, {spelling}");
+            let started = start_deployment(
+                &router,
+                &application,
+                &environment,
+                &profile,
+                &strategy,
+                &named,
+            )
+            .await;
+            assert_eq!(
+                started.status,
+                201,
+                "case {case:?}: StartDeployment must answer 201, got {} / {}",
+                started.status,
+                String::from_utf8_lossy(&started.body)
+            );
+            let deployment_number = started
+                .json()
+                .get("DeploymentNumber")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| panic!("case {case:?}: no DeploymentNumber was answered"));
+            let read_back =
+                get_deployment(&router, &application, &environment, deployment_number).await;
+            for (reader, answer) in [("StartDeployment", &started), ("GetDeployment", &read_back)] {
+                assert_eq!(
+                    answer.json().get("ConfigurationVersion").and_then(Value::as_str),
+                    Some(number.to_string().as_str()),
+                    "case {case:?}: {reader} must report the labelled version's number \
+                     {number}, got {}",
+                    answer.json()
+                );
+                assert_eq!(
+                    answer.json().get("VersionLabel").and_then(Value::as_str),
+                    Some(label),
+                    "case {case:?}: {reader} must report the version's label {label:?}, got {}",
+                    answer.json()
+                );
+            }
+        }
     }
 }

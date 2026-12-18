@@ -32,6 +32,19 @@
 //!   service holds and no socket leaves the machine. It is bounded by
 //!   [`LAMBDA_CHECK_BUDGET`], which is what a gated call waits on a function that never
 //!   answers, since the client the invocation is made with disables its own timeouts.
+//!
+//!   AppConfig makes that invocation as its own service principal, so a function it MAY NOT
+//!   invoke is checked for before it is attempted
+//!   ([`super::validator_invocation_grant`]): a `Content` naming no function of this
+//!   account, or one whose resource-based policy grants that principal no
+//!   `lambda:InvokeFunction`, leaves the configuration unchecked and so refuses the call it
+//!   gates.
+//!
+//!   Where the refusal is AppConfig's OWN rather than the function's relayed answer, it is
+//!   worded as AppConfig words it ([`invocation_failure_message`]): the fixed text naming
+//!   the function that was called, then the clause of the class the invocation failed in —
+//!   the validator budget it overran ([`VALIDATOR_TIMEOUT_CLAUSE`]) or the permission it was
+//!   not given ([`ACCESS_DENIED_CLAUSE`]).
 //! * `JSON_SCHEMA` — the `Content` is a JSON Schema document, and the verdict is whether
 //!   the candidate configuration satisfies it, decided in process by the `boon` evaluator
 //!   ([`json_schema_rejection`]). The evaluation resolves no schema resource beyond the
@@ -86,6 +99,7 @@ use ::serde_json::{Map, Value};
 use crate::ops::types::Validator;
 
 use super::extension_actions::{encoded, invoke_function, Failure, LAMBDA_ARN_NAMESPACE};
+use super::validator_invocation_grant::{invocation_grant, InvocationGrant};
 
 /// The `ValidatorType` values the model lists (`VALIDATOR_TYPE_VALUES` in
 /// `crate::ops::types`), each spelled once here because the evaluation keys off it.
@@ -148,8 +162,11 @@ fn not_an_account_arn(content: &str) -> String {
 ///
 /// The client the invocation is made with disables its own timeouts — there is no network
 /// behind it to time out — so this is what bounds the gated call's wait on a function that
-/// never answers. EMULATOR-chosen: no published AppConfig limit covers it.
-const LAMBDA_CHECK_BUDGET: Duration = Duration::from_secs(5);
+/// never answers. The span is AppConfig's OWN published validator timeout, which the service
+/// states in the refusal of a validator that overran it ([`VALIDATOR_TIMEOUT_CLAUSE`]:
+/// "Execution did not complete before the validator timeout of 15000 milliseconds"), so the
+/// budget and the figure a caller is told cannot drift apart.
+const LAMBDA_CHECK_BUDGET: Duration = Duration::from_millis(15_000);
 
 /// How long one `JSON_SCHEMA` check may spend compiling the schema and applying it to the
 /// candidate configuration.
@@ -224,7 +241,9 @@ pub struct Candidate<'a> {
     /// The configuration profile whose validators are being run.
     pub configuration_profile_id: &'a str,
     /// The version under validation, as the caller named it — a version number or a
-    /// version label, the two spellings `ConfigurationVersion` documents.
+    /// version label, the two spellings `ConfigurationVersion` documents: a validator is
+    /// handed the version the call it gates asked for, whichever of them that is, while the
+    /// CONTENT it is handed is the resolved version's own.
     pub configuration_version: &'a str,
     /// The profile's `LocationUri`: "information about the source location of the
     /// configuration", which the event a `LAMBDA` validator is handed carries.
@@ -277,6 +296,20 @@ async fn lambda_rejection(
     // this request was signed for — the same resolution an extension action's target gets.
     let region = ::service_common::arn::region_of(function, LAMBDA_ARN_NAMESPACE)
         .unwrap_or(request_region);
+    // AppConfig invokes a validator as its OWN service principal, so whether it may invoke
+    // this function is the function's own resource-based policy's answer — read before the
+    // invocation is attempted, because a function AppConfig cannot invoke leaves the
+    // configuration unchecked and a "validated" verdict for it would be one no check
+    // produced. The invocation is made for this configuration profile, which is the
+    // resource of AppConfig's a grant scoped to one is scoped to.
+    let source_arn = super::configuration_profile_arn(
+        request_region,
+        candidate.application_id,
+        candidate.configuration_profile_id,
+    );
+    if invocation_grant(callback, region, function, &source_arn).await == InvocationGrant::Denied {
+        return Some(invocation_failure_message(function, ACCESS_DENIED_CLAUSE));
+    }
     let event = validator_event(candidate).to_string();
     match ::tokio::time::timeout(
         LAMBDA_CHECK_BUDGET,
@@ -295,21 +328,74 @@ async fn lambda_rejection(
             // reported, down to the error document the function's runtime wrote.
             Some(result) => relayed(result),
             // The invocation failed without a run of the function's own answering
-            // anything, so there is no result to relay and the refusal is this service's
-            // own account of the validator that did not pass.
-            None => rejection_message(candidate, LAMBDA, &lambda_detail(function, &failure)),
+            // anything, so there is no result to relay and the refusal is AppConfig's own,
+            // in AppConfig's own words.
+            None => invocation_failure_message(function, &failed_invocation_clause(&failure)),
         }),
         // The invocation did not happen at all; see this module's own documentation.
         Ok(Err(_)) => None,
-        // The invocation happened and did not answer in time, which is an invocation that
-        // failed rather than one that was never made: the configuration was not shown
-        // valid, so the call it gates is refused.
-        Err(_) => Some(rejection_message(
-            candidate,
-            LAMBDA,
-            &format!("the function {function} did not answer the invocation in time"),
+        // The invocation happened and did not answer inside the validator budget, which is an
+        // invocation that failed rather than one that was never made: the configuration was
+        // not shown valid, so the call it gates is refused.
+        Err(_) => Some(invocation_failure_message(
+            function,
+            &validator_timeout_clause(),
         )),
     }
+}
+
+/// The fixed text every refusal AppConfig words ITSELF for a `LAMBDA` validator opens with,
+/// before the clause of the class the invocation failed in.
+///
+/// The one variable part is the function that was called, as the profile's validator
+/// `Content` names it; nothing of the configuration under validation goes in, because what
+/// failed is the call to the function rather than a verdict about a version.
+const CALLING_LAMBDA_FUNCTION: &str = "Error when calling lambda function";
+
+/// The clause AppConfig states when AppConfig may not invoke the function at all: the
+/// permission that is missing, naming the service principal the grant has to be made to and
+/// the kind of permission it has to be ([`super::validator_invocation_grant`]). Fixed text —
+/// it names neither the account nor the policy it read.
+const ACCESS_DENIED_CLAUSE: &str = "Access denied. Please supply appconfig.amazonaws.com with \
+                                    resource permissions to lambda function";
+
+/// The clause AppConfig states when the invocation was made and did not answer inside the
+/// validator budget: the budget itself, in milliseconds, which is [`LAMBDA_CHECK_BUDGET`]
+/// rendered rather than a second spelling of it.
+fn validator_timeout_clause() -> String {
+    format!(
+        "Execution did not complete before the validator timeout of {} milliseconds.",
+        LAMBDA_CHECK_BUDGET.as_millis()
+    )
+}
+
+/// How AppConfig refuses a call whose `LAMBDA` validator it could not get a verdict from:
+/// the fixed text naming the function that was called, then `clause`.
+fn invocation_failure_message(function: &str, clause: &str) -> String {
+    format!("{CALLING_LAMBDA_FUNCTION} {function}. {clause}")
+}
+
+/// The error codes AWS Lambda answers for an invocation AppConfig MAY NOT make — a function
+/// this account does not hold, and one the caller is not permitted to invoke — each of which
+/// is the invoke-permission class whatever the policy read before it established
+/// ([`ACCESS_DENIED_CLAUSE`]).
+const CANNOT_INVOKE_CODES: &[&str] = &["ResourceNotFoundException", "AccessDeniedException"];
+
+/// The clause a refusal carries for an invocation that failed without the function's own run
+/// answering anything: the permission class for a failure that says AppConfig may not invoke
+/// it ([`CANNOT_INVOKE_CODES`]), and otherwise the error Lambda itself answered, with the
+/// request id of the call when its answer carried one — the same two facts this service
+/// reports for a failed extension action
+/// (`super::extension_actions::ActionTarget::refusal_message`).
+fn failed_invocation_clause(failure: &Failure) -> String {
+    if CANNOT_INVOKE_CODES.contains(&failure.code.as_str()) {
+        return ACCESS_DENIED_CLAUSE.to_string();
+    }
+    let mut clause = summarised(&failure.detail);
+    if let Some(request_id) = &failure.request_id {
+        clause.push_str(&super::extension_actions::lambda_request_id_clause(request_id));
+    }
+    clause
 }
 
 /// The event a `LAMBDA` validator's function is handed: the resources the configuration
@@ -335,21 +421,13 @@ fn validator_event(candidate: &Candidate<'_>) -> Value {
     ]))
 }
 
-/// What a failed validator invocation contributes to the refusal: the function that was
-/// invoked, the error it answered and, when its answer carried one, the Lambda request id
-/// of the invocation — the same three facts this service reports for a failed extension
-/// action (`super::extension_actions::ActionTarget::refusal_message`).
-fn lambda_detail(function: &str, failure: &Failure) -> String {
-    let mut detail = format!("error invoking {function}: {}", summarised(&failure.detail));
-    if let Some(request_id) = &failure.request_id {
-        detail.push_str(&super::extension_actions::lambda_request_id_clause(request_id));
-    }
-    detail
-}
-
-/// How AppConfig refuses a call whose candidate configuration a validator reported
-/// non-compliant: derived from the request — the version and profile the validator ran
-/// against, the type of validator that gave the verdict, and the detail it gave.
+/// How AppConfig refuses a call whose candidate configuration a `JSON_SCHEMA` validator
+/// could not be run against: derived from the request — the version and profile the
+/// validator ran against, the type of validator that gave the verdict, and the detail it
+/// gave.
+///
+/// A `LAMBDA` validator's own refusals are worded by [`invocation_failure_message`], the
+/// fixed text AppConfig states around the function it called.
 fn rejection_message(candidate: &Candidate<'_>, validator_type: &str, detail: &str) -> String {
     format!(
         "Configuration version '{}' of configuration profile '{}' did not pass the \
@@ -741,5 +819,137 @@ fn head(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((end, _)) => format!("{}\u{2026}", &text[..end]),
         None => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AppConfig's published validator timeout, in milliseconds: the figure the refusal of a
+    /// validator that overran it states, and so the budget one check is given.
+    const PUBLISHED_VALIDATOR_TIMEOUT_MS: u128 = 15_000;
+
+    /// RULE: a refusal AppConfig words itself for a `LAMBDA` validator is the fixed text
+    /// naming the function that was called, then the clause of the class the invocation
+    /// failed in. The rows differ along the function the validator names — every form a
+    /// `Content` naming a function takes — crossed with the two classes.
+    #[test]
+    fn a_refusal_appconfig_words_itself_names_the_function_then_its_class() {
+        // Every form a `LAMBDA` validator's `Content` takes, including one of another Region
+        // and one naming a published version, because the message echoes the value stored.
+        let functions = [
+            (
+                "a function ARN",
+                "arn:aws:lambda:us-east-1:000000000000:function:validator",
+            ),
+            (
+                "an ARN of another Region",
+                "arn:aws:lambda:eu-west-1:000000000000:function:validator",
+            ),
+            (
+                "an ARN naming a published version",
+                "arn:aws:lambda:us-east-1:000000000000:function:validator:7",
+            ),
+            (
+                "an ARN naming an alias",
+                "arn:aws:lambda:us-east-1:000000000000:function:validator:live",
+            ),
+        ];
+        let classes = [
+            (
+                "the invocation AppConfig may not make",
+                ACCESS_DENIED_CLAUSE.to_string(),
+            ),
+            (
+                "the invocation that overran the validator budget",
+                validator_timeout_clause(),
+            ),
+        ];
+        for (function_case, function) in functions {
+            for (class_case, clause) in &classes {
+                let case = format!("{function_case}, {class_case}");
+                let message = invocation_failure_message(function, clause);
+                let expected = format!("Error when calling lambda function {function}. {clause}");
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected {expected:?}, got {message:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the timeout clause states AppConfig's validator timeout in milliseconds, and
+    /// that figure IS the budget one check is given — so what a caller is told and what the
+    /// check waits cannot drift apart.
+    #[test]
+    fn the_timeout_clause_states_the_budget_the_check_waits() {
+        let clause = validator_timeout_clause();
+        assert_eq!(
+            clause,
+            format!(
+                "Execution did not complete before the validator timeout of {} milliseconds.",
+                LAMBDA_CHECK_BUDGET.as_millis()
+            ),
+            "case \"the clause states the budget\": got {clause:?}"
+        );
+        assert_eq!(
+            LAMBDA_CHECK_BUDGET.as_millis(),
+            PUBLISHED_VALIDATOR_TIMEOUT_MS,
+            "case \"the budget is the published validator timeout\": got {:?}",
+            LAMBDA_CHECK_BUDGET
+        );
+    }
+
+    /// RULE: an invocation that failed with no run of the function's own behind it is
+    /// reported as the permission class when Lambda's answer says AppConfig may not invoke
+    /// the function, and otherwise as the error Lambda itself answered. The rows differ along
+    /// the code the answer carried.
+    #[test]
+    fn a_failed_invocation_is_reported_as_the_class_lambdas_answer_names() {
+        // (case, the code Lambda answered, the message it answered, whether the clause is
+        // the permission class)
+        let rows: [(&str, &str, &str, bool); 4] = [
+            (
+                "a function Lambda does not hold",
+                "ResourceNotFoundException",
+                "Function not found",
+                true,
+            ),
+            (
+                "an invocation Lambda refused",
+                "AccessDeniedException",
+                "not authorized to perform: lambda:InvokeFunction",
+                true,
+            ),
+            (
+                "an invocation Lambda throttled",
+                "TooManyRequestsException",
+                "Rate exceeded",
+                false,
+            ),
+            (
+                "a payload Lambda would not accept",
+                "RequestTooLargeException",
+                "Request must be smaller than 6291456 bytes",
+                false,
+            ),
+        ];
+        for (case, code, message, is_permission_class) in rows {
+            let failure = Failure::new(code, Some(message), None);
+            let clause = failed_invocation_clause(&failure);
+            if is_permission_class {
+                assert_eq!(
+                    clause, ACCESS_DENIED_CLAUSE,
+                    "case {case:?}: expected the permission clause, got {clause:?}"
+                );
+            } else {
+                assert_eq!(
+                    clause,
+                    format!("{code}: {message}"),
+                    "case {case:?}: expected Lambda's own answer, got {clause:?}"
+                );
+            }
+        }
     }
 }

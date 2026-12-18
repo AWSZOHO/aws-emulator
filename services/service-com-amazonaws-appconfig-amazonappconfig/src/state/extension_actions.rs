@@ -898,6 +898,21 @@ macro_rules! callback_client {
 }
 
 callback_client!(lambda_client, aws_sdk_lambda, "lambda");
+
+/// The Lambda client above, for this crate's other readers of a function.
+///
+/// An action point is not the only place this service asks AWS Lambda about a function: a
+/// configuration profile's `LAMBDA` validator is INVOKED through [`invoke_function`] here,
+/// and whether AppConfig may invoke it at all is read off that function's own records
+/// ([`super::validator_invocation_grant`]). Both go through this one client, so every call
+/// this service makes to Lambda is made over the same in-process transport with the same
+/// settings.
+pub(crate) fn lambda_api(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> ::aws_sdk_lambda::Client {
+    lambda_client(callback, region)
+}
 callback_client!(sqs_client, aws_sdk_sqs, "sqs");
 callback_client!(sns_client, aws_sdk_sns, "sns");
 callback_client!(eventbridge_client, aws_sdk_eventbridge, "events");

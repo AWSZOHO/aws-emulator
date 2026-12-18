@@ -122,9 +122,45 @@ async fn given_active_function(
         String::from_utf8_lossy(&created.body)
     );
     activate_functions(engine);
-    created
+    let function = created
         .string("FunctionArn")
-        .unwrap_or_else(|| panic!("case {name:?}: CreateFunction answered no FunctionArn"))
+        .unwrap_or_else(|| panic!("case {name:?}: CreateFunction answered no FunctionArn"));
+    // AppConfig invokes a validator's function as its own service principal, so a function
+    // a profile points a validator at is one the account has granted AppConfig the
+    // invocation of.
+    grant_appconfig_invoke(router, name, &function).await;
+    function
+}
+
+/// Grant `appconfig.amazonaws.com` `lambda:InvokeFunction` on `function`, the way the
+/// AppConfig User Guide's validator step does — `lambda:AddPermission` naming the service
+/// principal.
+///
+/// `pub(crate)` because every suite whose fixture is a function AppConfig INVOKES has to
+/// grant it: AppConfig reads the function's own resource-based policy before invoking.
+pub(crate) async fn grant_appconfig_invoke(
+    router: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+) {
+    let granted = lambda(
+        router,
+        "POST",
+        &format!("/2015-03-31/functions/{function}/policy"),
+        &json!({
+            "StatementId": "appconfig-invoke",
+            "Action": "lambda:InvokeFunction",
+            "Principal": "appconfig.amazonaws.com",
+        }),
+    )
+    .await;
+    assert_eq!(
+        granted.status,
+        201,
+        "case {case:?}: AddPermission answered {} / {}",
+        granted.status,
+        String::from_utf8_lossy(&granted.body)
+    );
 }
 
 /// Bring every function's activation forward: the transition into `Active` is owed by
@@ -338,15 +374,41 @@ pub(crate) fn assert_bad_request(case: &str, answer: &Answer) {
     );
 }
 
-/// Assert `answer` is the modelled refusal of a call a validator did not pass, and that
-/// its `Message` is derived from the request rather than from any one recorded run.
-pub(crate) fn assert_refused(case: &str, answer: &Answer, profile: &str, version: &str, kind: &str) {
+/// The fixed text AppConfig states around a function it called and got no verdict from: it
+/// names the function the profile's validator points at and nothing of the configuration
+/// under validation.
+///
+/// `pub(crate)` because every suite whose `LAMBDA` validator AppConfig cannot get a verdict
+/// from reads the same opening.
+pub(crate) fn calling_lambda_prefix(function: &str) -> String {
+    format!("Error when calling lambda function {function}. ")
+}
+
+/// The clause AppConfig states when it may not invoke the function at all: the permission
+/// the account has not granted it. Fixed text, naming no resource of the request.
+pub(crate) const ACCESS_DENIED_CLAUSE: &str =
+    "Access denied. Please supply appconfig.amazonaws.com with resource permissions to lambda \
+     function";
+
+/// Assert `answer` is the modelled 400 refusal of a call whose `LAMBDA` validator AppConfig
+/// may not invoke: the fixed text naming the function, then the permission clause.
+pub(crate) fn assert_cannot_invoke(case: &str, answer: &Answer, function: &str) {
     assert_bad_request(case, answer);
     let message = answer.string("Message").unwrap_or_default();
-    let expected = format!(
-        "Configuration version '{version}' of configuration profile '{profile}' did not pass \
-         the {kind} validator: "
+    let expected = format!("{}{ACCESS_DENIED_CLAUSE}", calling_lambda_prefix(function));
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected the refusal {expected:?}, got {message:?}"
     );
+}
+
+/// Assert `answer` is the modelled 400 refusal of a call whose `LAMBDA` validator AppConfig
+/// could not get a verdict from, whatever the class: every such refusal AppConfig words
+/// itself opens with the fixed text naming the function it called.
+pub(crate) fn assert_calling_lambda_failed(case: &str, answer: &Answer, function: &str) {
+    assert_bad_request(case, answer);
+    let message = answer.string("Message").unwrap_or_default();
+    let expected = calling_lambda_prefix(function);
     assert!(
         message.starts_with(&expected),
         "case {case:?}: expected a refusal opening {expected:?}, got {message:?}"
@@ -379,10 +441,10 @@ pub(crate) fn contents() -> Vec<(&'static str, &'static [u8], bool)> {
 /// environment's history and its deployment number untouched, and does not stop the next
 /// deployment from being the environment's first.
 ///
-/// The verdict here is the one the invocation produces: the function the validator names
-/// was never created, so Lambda itself refuses the invocation, which is the failed
-/// validator AppConfig relays. The rows differ along the content the validator ran against,
-/// which the gate must be indifferent to.
+/// The verdict here is the one the invocation produces: the function the validator names was
+/// never created, so AppConfig may not invoke it and the configuration is never checked,
+/// which is the failed validator the refusal reports. The rows differ along the content the
+/// validator ran against, which the gate must be indifferent to.
 #[tokio::test]
 async fn a_lambda_validator_that_rejects_refuses_the_deployment_and_leaves_nothing_behind() {
     let (router, _engine) = emulator();
@@ -413,7 +475,7 @@ async fn a_lambda_validator_that_rejects_refuses_the_deployment_and_leaves_nothi
             &version,
         )
         .await;
-        assert_refused(case, &refused, &gated, &version, "LAMBDA");
+        assert_cannot_invoke(case, &refused, &rejecting);
         assert!(
             deployment_numbers(&router, &application, &environment)
                 .await
@@ -472,7 +534,8 @@ async fn every_validator_in_the_list_is_run_and_the_first_rejection_decides() {
     let (router, engine) = emulator();
     let application = create_application(&router, "two-validators").await;
     let strategy = given_strategy(&router, "two-validators-instant").await;
-    let rejecting = validator("LAMBDA", &missing_function("nobody-created-me"));
+    let rejecting_function = missing_function("nobody-created-me");
+    let rejecting = validator("LAMBDA", &rejecting_function);
     // A function this emulator holds and cannot run yields no verdict, so it neither
     // rejects nor shadows a validator beside it.
     let silent = validator(
@@ -523,7 +586,7 @@ async fn every_validator_in_the_list_is_run_and_the_first_rejection_decides() {
         )
         .await;
         if rejects {
-            assert_refused(case, &answer, &profile, &version, "LAMBDA");
+            assert_cannot_invoke(case, &answer, &rejecting_function);
             assert!(
                 deployment_numbers(&router, &application, &environment)
                     .await
@@ -554,11 +617,9 @@ async fn every_validator_in_the_list_is_run_and_the_first_rejection_decides() {
 ///
 /// The rows differ along what the validator's `Content` names: a function this emulator does
 /// not hold, an ARN that names no function at all, and a function it holds and cannot
-/// run. The last is the second kind: running a deployment package is not implemented
-/// (`service-com-amazonaws-lambda-awsgirapiservice/src/ops/invoke.rs`, filed as
-/// `20261022T213144Z-lambda-invoke-refuses-every-real-invocation-with-notimplemented.md`),
-/// so nothing is known about what the function would have reported — and a refusal reported
-/// for it would be a verdict no validator gave.
+/// run. The last is the second kind: the deployment package it was created with is not one
+/// this emulator can run, so nothing is known about what the function would have reported —
+/// and a refusal reported for it would be a verdict no validator gave.
 #[tokio::test]
 async fn a_lambda_validator_rejects_only_on_a_verdict_the_invocation_produced() {
     let (router, engine) = emulator();
@@ -606,7 +667,7 @@ async fn a_lambda_validator_rejects_only_on_a_verdict_the_invocation_produced() 
         )
         .await;
         if rejects {
-            assert_refused(case, &answer, &profile, &version, "LAMBDA");
+            assert_calling_lambda_failed(case, &answer, &content);
             assert!(
                 deployment_numbers(&router, &application, &environment)
                     .await
@@ -642,6 +703,10 @@ async fn validate_configuration_reports_the_verdict_and_changes_nothing() {
     let environment = create_environment(&router, &application, "validated-env").await;
     let strategy = given_strategy(&router, "validated-instant").await;
     let silent = given_active_function(&router, &engine, "silent-validator").await;
+    // A function nothing created, which AppConfig may not invoke: the validator gives no
+    // verdict about the content and the call it gates is refused for the invocation that
+    // could not be made.
+    let uninvocable = missing_function("nobody-created-me");
 
     // Rows differ along the validators the profile carries — none, one that gives no
     // verdict, one whose verdict is about the content, and one that rejects — and the
@@ -671,7 +736,7 @@ async fn validate_configuration_reports_the_verdict_and_changes_nothing() {
         ),
         (
             "a lambda validator whose invocation is refused",
-            vec![validator("LAMBDA", &missing_function("nobody-created-me"))],
+            vec![validator("LAMBDA", &uninvocable)],
             Verdict::Lambda,
         ),
     ];
@@ -689,7 +754,7 @@ async fn validate_configuration_reports_the_verdict_and_changes_nothing() {
                 Verdict::JsonObjectOnly => (!is_json_object).then_some("JSON_SCHEMA"),
             };
             match refusing_kind {
-                Some("LAMBDA") => assert_refused(&case, &answer, &profile, &version, "LAMBDA"),
+                Some("LAMBDA") => assert_cannot_invoke(&case, &answer, &uninvocable),
                 // The schema's refusal carries AppConfig's own schema-violation template,
                 // which `json_schema_validator_gate` pins in full; here only the modelled
                 // 400 answer is asserted.

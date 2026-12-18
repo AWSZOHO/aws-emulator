@@ -286,6 +286,11 @@ struct Prepared {
     configuration_profile_id: String,
     configuration_name: String,
     configuration_location_uri: String,
+    /// The version the deployment RECORDS and reports: the hosted version's NUMBER once the
+    /// request's `ConfigurationVersion` has been resolved to it, whether the request named
+    /// that version by its number or by its label, and the value the request carried for a
+    /// profile whose versions this service does not hold.
+    configuration_version: String,
     version_label: Option<String>,
     strategy: crate::state::DeploymentStrategy,
     /// The validators the configuration profile carries, read with everything else the
@@ -494,6 +499,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved.
         let version_is_held = hosted_version.is_some();
         let version_label = hosted_version.and_then(|version| version.version_label.clone());
+        // WHICH version was deployed is the version's NUMBER, whichever of its two spellings
+        // the request used to name it: a label is a handle on a version rather than a version
+        // of its own, so a deployment by label records the number the label resolved to and
+        // reports the label in its own member. A profile whose versions this service does not
+        // hold resolves nothing here, so such a deployment is recorded with the version as
+        // the request named it — the only spelling of it there is.
+        let deployed_version = hosted_version
+            .map(|version| version.version_number.to_string())
+            .unwrap_or_else(|| input.configuration_version.clone());
         // The candidate configuration an extension action is handed, and the document a
         // validator of this profile checks: the bytes a consumer of this profile would be
         // served for the version being deployed, read through the same projection the data
@@ -638,6 +652,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 configuration_profile_id,
                 configuration_name,
                 configuration_location_uri,
+                configuration_version: deployed_version,
                 version_label,
                 strategy,
                 validators,
@@ -698,7 +713,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The candidate configuration the `PRE_START_DEPLOYMENT` action point is handed is
-        // the one resolved above, whichever store it came out of.
+        // the one resolved above, whichever store it came out of, at the version AS THE
+        // REQUEST NAMED IT: the event states what the call asked to deploy, which for a
+        // request that named a label is that label.
         let event = match &candidate_content {
             Some((content_type, content)) => {
                 event.content(content_type, &input.configuration_version, content)
@@ -834,7 +851,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 configuration_profile_id: prepared.configuration_profile_id.clone(),
                 configuration_name: prepared.configuration_name,
                 configuration_location_uri: prepared.configuration_location_uri,
-                configuration_version: input.configuration_version,
+                configuration_version: prepared.configuration_version,
                 description: input.description,
                 kms_key_identifier: input.kms_key_identifier,
                 // The ARN of the key the data key above was drawn from, which is what this
