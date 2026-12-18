@@ -51,7 +51,10 @@ pub(crate) const RUNNING_STATUSES: &[&str] = &["PENDING", "STARTED"];
 /// columns — the account holding its records and the Region they live in — come first, and
 /// every entity then carries its own ID column beside its properties, which is what names
 /// the records a row came from.
-const TEMPLATE_HEADER: &str = "mgn:account-id,mgn:region,mgn:wave:id,mgn:wave:name,\
+///
+/// `pub(crate)` with the start helper below: the sibling `export_runs_without_onboarding.rs`
+/// drives the same exports from a client's first call, so the header is stated once.
+pub(crate) const TEMPLATE_HEADER: &str = "mgn:account-id,mgn:region,mgn:wave:id,mgn:wave:name,\
                               mgn:wave:description,mgn:app:id,mgn:app:name,\
                               mgn:app:description,mgn:server:id";
 
@@ -96,7 +99,10 @@ pub(crate) async fn emulator() -> Imports {
 }
 
 /// `StartExport` to `key`, with `extra` merged into the request.
-async fn start_export(emulator: &Imports, key: &str, extra: Value) -> (u16, Value) {
+///
+/// `pub(crate)` with the settle helpers: the sibling `export_runs_without_onboarding.rs` drives
+/// the same request, so what one is made of is stated once.
+pub(crate) async fn start_export(emulator: &Imports, key: &str, extra: Value) -> (u16, Value) {
     let mut body = json!({"s3Bucket": BUCKET, "s3Key": key});
     if let Some(members) = extra.as_object() {
         for (name, value) in members {
@@ -226,7 +232,9 @@ fn is_minted_id(field: &str, prefix: &str, len: usize) -> bool {
 }
 
 /// `^export-[0-9a-zA-Z]{17}$` — the model's `ExportID` pattern (length 24..24).
-fn is_export_id(value: &str) -> bool {
+///
+/// `pub(crate)`: the sibling `export_runs_without_onboarding.rs` reads the same minted id.
+pub(crate) fn is_export_id(value: &str) -> bool {
     value.len() == 24
         && value.starts_with("export-")
         && value[7..].chars().all(|c| c.is_ascii_alphanumeric())
