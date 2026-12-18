@@ -52,6 +52,14 @@
 //! of the published record decides them. The same inference is what
 //! [`super::accessibility_reports`] records for a row whose published title the corpus never
 //! showed.
+//!
+//! An inference is a STATED one, not a settled value: for the three rows below whose whole
+//! identity is inferred, a later replay of the recorded listing reports every inferred
+//! member as disagreeing with the record, while still disclosing none of them. So what the
+//! rows carry stays what this class publishes, each member marked inferred where it is, and
+//! the row is rewritten in full the moment a reading of the published record discloses the
+//! identity behind its key — a member guessed to match a recorded body would be a value no
+//! publisher published either.
 
 use super::*;
 

@@ -94,7 +94,7 @@ struct Keyed {
 /// `category` "Certifications and Attestations", two published versions and the document the
 /// entry is published for (the AWS European Sovereign Cloud SOC 2 Type 1 report);
 /// `…/report/report-6tWXUYrEgWzLlxAR:9` discloses that entry's title, series, category,
-/// acceptance type and nine versions but not its period text; and
+/// acceptance type, nine versions and the period start of the version it names; and
 /// `…/report/report-EoPCqoQjoEEMygkU:1` discloses a whole entry of the per-product class.
 /// Spelled out here from those recorded entries rather than from `harness::CATALOG` or the
 /// seed, so an inventory reseeded without one of these keys — or with another report's

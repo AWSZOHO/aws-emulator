@@ -89,3 +89,33 @@ Replay summary for this run: trace_set simparity-wire-aws-v1, emulator_up true, 
    b. Pick the ReportSummary whose arn ends `report/report-6tWXUYrEgWzLlxAR:9` and compare `description` and `periodStart`: a different summary text and periodStart '2024-11-01T00:00:00Z' instead of '2026-04-21T00:00:00Z' (Cause 2). Repeat for report-6V7DLoWXc5DU5VeM:2, report-ACMviMe3x6fbaA9b:3, report-Cd8YrsCXl2dESBcz:2, report-Ci1od57vfDdFobb2:1, report-073F0fUCdVVNKJrF:3, report-0QjvdIs6Bsw4uPxb:2.
    c. Follow `nextToken` to exhaustion and index both catalogs by `arn`: the recorded catalog contains ~250 ARNs (e.g. report-0nXRsThNM4eHtuyn:4, report-LIE0oFai46aosWjf:58, report-pMuIoxgVQUTXLcGa:30) for which the emulator returns no ReportSummary at all (Cause 3).
 4. All three causes reproduce on that one step; the step reports verdict `mismatch` with expected_status 200 and actual_status 200.
+
+## Resolution
+
+Cause 1 FIXED: the published title and description of a report are stored and served as the
+exact Unicode text they are published as — no ASCII folding of typographic punctuation. The
+description of the report keyed `report-CKWRe4CwVxUEA8yg` now carries its U+2019 and
+U+201C/U+201D as published, and the rule is pinned by
+`services/service-com-amazonaws-artifact-artifact/tests/all/published_text_encoding.rs`
+across `ListReports`, `ListReportVersions` and `GetReportMetadata`.
+
+Cause 2 FIXED for every member a reading of the published record discloses: the health-data
+certification (`report-6tWXUYrEgWzLlxAR`) now carries its published description and the
+anniversary cycle its published reporting-period start names. DECLINED for
+`report-ACMviMe3x6fbaA9b:3`, `report-Cd8YrsCXl2dESBcz:2` and `report-Ci1od57vfDdFobb2:1`
+(the 15 keys above): the recorded listing keys those entries by ARN only and discloses no
+member of them, AWS Artifact has no `CreateReport`, and the model fixes the shape of an
+entry and never the catalog's content — so no rule of the service produces a published
+title, description, series, acceptance type or issue date for those ids, and the rows stay
+the catalog's stated inference (marked INFERRED in `src/state/nda_reports.rs`) until a
+reading of the published record discloses the identity behind their keys.
+
+Cause 3 DECLINED on the same ground: the absent ARNs are AWS's live published inventory of
+roughly 250 documents under opaque ids, whose members no rule produces and whose latest
+versions drift between recordings. The handler already pages over the whole stored catalog
+at every `maxResults`, so what the listing holds is catalog content, and the catalog grows
+only as a reading of the published record discloses an identity.
+
+So this report is resolved for the punctuation-encoding cause it is titled for; the catalog
+divergence its other two causes describe is not gone, and the open issue naming the same
+step carries it.

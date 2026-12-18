@@ -62,7 +62,8 @@ use ::service_common::date_time_json::FractionalSeconds;
 ///
 /// The rows differ along what the report surface generalises over: the series and category
 /// a report is published under, the publication cycle its periods run on (the annual
-/// November one, and the mid-year one a guide applies from), and how many versions it
+/// November one, the mid-year one a guide applies from, and the anniversary one a
+/// certification is granted on), and how many versions it
 /// publishes (two, three, seven and nine) — a
 /// published title carries punctuation that `ShortStringAttribute`'s `@pattern` (a bound on
 /// what a REQUEST may send) does not admit, and a response reports the title as published.
@@ -194,101 +195,108 @@ pub(super) const SEED: &[SeedReport] = &[
         ],
     },
     SeedReport {
-        // Id, title, series, category, acceptance type and published version count
+        // Id, title, series, category, acceptance type, published description, published
+        // version count and the reporting-period start of the version the key names
         // TRANSCRIBED from the recorded catalog entry keyed
         // `arn:aws:artifact:us-east-1::report/report-6tWXUYrEgWzLlxAR:9`, which discloses
         // this report's published identity: the title below, `series` "Healthcare",
-        // `category` "Alignment Documents", `acceptanceType` PASSTHROUGH and nine published
-        // versions.
+        // `category` "Alignment Documents", `acceptanceType` PASSTHROUGH, nine published
+        // versions, the description below and `periodStart` `2026-04-21T00:00:00Z`.
         id: "report-6tWXUYrEgWzLlxAR",
         // The title AWS publishes this certification document under, spelled as published:
         // the certification and the language the document is published in.
         name: "HDS Certification in English",
-        // INFERRED, not transcribed: the recorded entry for this id discloses no
-        // description, so this states what the document IS — the health-data hosting
-        // certification of the AWS services in its scope — as the publisher of a
-        // certification document describes one. A later reading of the published record
-        // decides it.
-        description: "This document is the Health Data Hosting (HDS) certification issued \
-                      for the AWS services in scope of the certification, published in \
-                      English. It states the scope of the certification and the period it \
-                      is held for.",
+        // TRANSCRIBED from the recorded catalog entry for this id, which discloses the
+        // description AWS publishes the document under: who issued the certification, what
+        // it validates, and what the standard it certifies against provides. A published
+        // description is reported AS PUBLISHED — a sentence written about the document in
+        // its place is prose its publisher never wrote.
+        description: "This certification, issued by an independent third-party auditor, \
+                      validates that AWS complies with the ANS HDS standard. The standard \
+                      provides technical and governance measures to secure and protect \
+                      personal health data.",
         series: "Healthcare",
         category: "Alignment Documents",
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "HDS-Certification-in-English.pdf",
         term_object: "HDS-Certification-in-English-Term.txt",
-        // INFERRED, not transcribed: the recorded entry discloses this id, its title and
-        // that it reports a `periodStart`, never the period text, so the width is the
-        // second resolution the rest of this class carries.
+        // Published at SECOND resolution, as the recorded entry for this id reports the
+        // period start of the version it names (`2026-04-21T00:00:00Z`, no fractional
+        // group) — an instant on the second, which another row of this catalog reports with
+        // a fractional group, so the width is content of the record rather than a property
+        // of the instant.
         period_fraction: FractionalSeconds::Canonical,
-        // Published on the ANNUAL November cycle this class carries, one version per cycle
-        // for the nine the recorded key reports. A certification is issued for the period
-        // that FOLLOWS the audit which granted it, so a version's `published_at` opens the
-        // window it covers — unlike the assessment above, which reports on a period that
-        // has already elapsed.
+        // A certification is granted on a day and stands until the next one is granted, so
+        // this report runs on the ANNIVERSARY cycle of its issue day rather than on the
+        // November one the assessments above carry: the recorded entry reports the version
+        // it names opening on 21 April, so that version covers the year from that day and
+        // the versions before it the preceding years of the same cycle, one per cycle for
+        // the nine the recorded key reports. A certification is issued for the period that
+        // FOLLOWS the audit which granted it, so a version's `published_at` opens the window
+        // it covers — unlike the assessment above, which reports on a period that has
+        // already elapsed.
         versions: &[
             SeedVersion {
                 version: 1,
-                period_start: T2016NOV,
-                period_end: T2017OCT31,
-                published_at: T2016NOV,
+                period_start: T2018APR21,
+                period_end: T2019APR21,
+                published_at: T2018APR21,
                 sequence_number: 1,
             },
             SeedVersion {
                 version: 2,
-                period_start: T2017NOV,
-                period_end: T2018OCT31,
-                published_at: T2017NOV,
+                period_start: T2019APR21,
+                period_end: T2020APR21,
+                published_at: T2019APR21,
                 sequence_number: 2,
             },
             SeedVersion {
                 version: 3,
-                period_start: T2018NOV,
-                period_end: T2019OCT31,
-                published_at: T2018NOV,
+                period_start: T2020APR21,
+                period_end: T2021APR21,
+                published_at: T2020APR21,
                 sequence_number: 3,
             },
             SeedVersion {
                 version: 4,
-                period_start: T2019NOV,
-                period_end: T2020OCT31,
-                published_at: T2019NOV,
+                period_start: T2021APR21,
+                period_end: T2022APR21,
+                published_at: T2021APR21,
                 sequence_number: 4,
             },
             SeedVersion {
                 version: 5,
-                period_start: T2020NOV,
-                period_end: T2021OCT31,
-                published_at: T2020NOV,
+                period_start: T2022APR21,
+                period_end: T2023APR21,
+                published_at: T2022APR21,
                 sequence_number: 5,
             },
             SeedVersion {
                 version: 6,
-                period_start: T2021NOV,
-                period_end: T2022OCT31,
-                published_at: T2021NOV,
+                period_start: T2023APR21,
+                period_end: T2024APR21,
+                published_at: T2023APR21,
                 sequence_number: 6,
             },
             SeedVersion {
                 version: 7,
-                period_start: T2022NOV,
-                period_end: T2023OCT31,
-                published_at: T2022NOV,
+                period_start: T2024APR21,
+                period_end: T2025APR21,
+                published_at: T2024APR21,
                 sequence_number: 7,
             },
             SeedVersion {
                 version: 8,
-                period_start: T2023NOV,
-                period_end: T2024OCT31,
-                published_at: T2023NOV,
+                period_start: T2025APR21,
+                period_end: T2026APR21,
+                published_at: T2025APR21,
                 sequence_number: 8,
             },
             SeedVersion {
                 version: 9,
-                period_start: T2024NOV,
-                period_end: T2025OCT31,
-                published_at: T2024NOV,
+                period_start: T2026APR21,
+                period_end: T2027APR21,
+                published_at: T2026APR21,
                 sequence_number: 9,
             },
         ],
@@ -312,13 +320,17 @@ pub(super) const SEED: &[SeedReport] = &[
         // supervisory guidance it relates to and the national circular it applies that
         // guidance through. A published description is reported AS PUBLISHED — a summary
         // written about the document in its place is prose its publisher never wrote.
+        // Its punctuation is the publisher's too: the apostrophe is U+2019 RIGHT SINGLE
+        // QUOTATION MARK and the short name of the circular is wrapped in U+201C/U+201D,
+        // which `LongStringAttribute`'s `@pattern ^[^<>]*$` admits — folding them to the
+        // ASCII `'` and `"` would serve text the publisher did not publish.
         description: "This document provides information to financial institutions that are \
                       located in Italy and seek to use AWS services. It provides various \
-                      considerations related to the European Banking Authority's (EBA) \
-                      Guidelines on outsourcing arrangements and the national discretion \
-                      for its application to the Italian market according to Circular No. \
-                      285 issued by the Bank of Italy on December 17th, 2013 (\"Circular \
-                      285\"), as amended from time to time.",
+                      considerations related to the European Banking Authority\u{2019}s \
+                      (EBA) Guidelines on outsourcing arrangements and the national \
+                      discretion for its application to the Italian market according to \
+                      Circular No. 285 issued by the Bank of Italy on December 17th, 2013 \
+                      (\u{201C}Circular 285\u{201D}), as amended from time to time.",
         series: "Laws and Regulations",
         category: "Alignment Documents",
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,

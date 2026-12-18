@@ -326,9 +326,9 @@ pub const CATALOG: &[Expected] = &[
     },
     // The recorded catalog entry keyed `report-6tWXUYrEgWzLlxAR:9` discloses this report's
     // published identity: the title below, the `Healthcare` series, the `Alignment
-    // Documents` category, `PASSTHROUGH` acceptance and nine published versions. It
-    // discloses that the entry reports a `periodStart` but not the text of it, so the width
-    // beside it is the catalog's own.
+    // Documents` category, `PASSTHROUGH` acceptance, nine published versions and the
+    // `periodStart` of the version it names (`2026-04-21T00:00:00Z`, no fractional group),
+    // so the width beside it is a recorded one.
     Expected {
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
@@ -336,7 +336,7 @@ pub const CATALOG: &[Expected] = &[
         category: "Alignment Documents",
         acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 0,
-        period_width_is_recorded: false,
+        period_width_is_recorded: true,
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
     },
     Expected {

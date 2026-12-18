@@ -3332,14 +3332,6 @@ const T2026JAN: u64 = 1_767_225_600;
 // so the report the recording names at three published versions carries that window and
 // its earlier versions the preceding years' windows.
 
-/// Seconds since the Unix epoch at 2016-11-01T00:00:00Z.
-const T2016NOV: u64 = 1_477_958_400;
-/// Seconds since the Unix epoch at 2017-10-31T00:00:00Z.
-const T2017OCT31: u64 = 1_509_408_000;
-/// Seconds since the Unix epoch at 2017-11-01T00:00:00Z.
-const T2017NOV: u64 = 1_509_494_400;
-/// Seconds since the Unix epoch at 2018-10-31T00:00:00Z.
-const T2018OCT31: u64 = 1_540_944_000;
 /// Seconds since the Unix epoch at 2018-11-01T00:00:00Z.
 const T2018NOV: u64 = 1_541_030_400;
 /// Seconds since the Unix epoch at 2019-10-31T00:00:00Z.
@@ -3383,6 +3375,33 @@ const T2023MAY31: u64 = 1_685_491_200;
 const T2023JUN: u64 = 1_685_577_600;
 /// Seconds since the Unix epoch at 2024-05-31T00:00:00Z.
 const T2024MAY31: u64 = 1_717_113_600;
+
+// A certification runs on the anniversary cycle of the day it was issued: its window opens
+// when the certificate is granted and closes when the next one is. The recorded catalog
+// entry of the health-data certification seeded in [`programme_reports`] opens on 21 April
+// (`periodStart` 2026-04-21 for the version that entry names), so that report's versions
+// carry the 21 April anniversaries the constants below spell.
+
+/// Seconds since the Unix epoch at 2018-04-21T00:00:00Z.
+const T2018APR21: u64 = 1_524_268_800;
+/// Seconds since the Unix epoch at 2019-04-21T00:00:00Z.
+const T2019APR21: u64 = 1_555_804_800;
+/// Seconds since the Unix epoch at 2020-04-21T00:00:00Z.
+const T2020APR21: u64 = 1_587_427_200;
+/// Seconds since the Unix epoch at 2021-04-21T00:00:00Z.
+const T2021APR21: u64 = 1_618_963_200;
+/// Seconds since the Unix epoch at 2022-04-21T00:00:00Z.
+const T2022APR21: u64 = 1_650_499_200;
+/// Seconds since the Unix epoch at 2023-04-21T00:00:00Z.
+const T2023APR21: u64 = 1_682_035_200;
+/// Seconds since the Unix epoch at 2024-04-21T00:00:00Z.
+const T2024APR21: u64 = 1_713_657_600;
+/// Seconds since the Unix epoch at 2025-04-21T00:00:00Z.
+const T2025APR21: u64 = 1_745_193_600;
+/// Seconds since the Unix epoch at 2026-04-21T00:00:00Z.
+const T2026APR21: u64 = 1_776_729_600;
+/// Seconds since the Unix epoch at 2027-04-21T00:00:00Z.
+const T2027APR21: u64 = 1_808_265_600;
 
 /// The message `UploadState` `COMPLETE` carries — one of `StatusMessage`'s documented
 /// upload messages.

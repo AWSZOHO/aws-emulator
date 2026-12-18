@@ -89,12 +89,12 @@ const PUBLISHED: &[(&str, &str)] = &[
          criteria, as of the date of the examination.",
     ),
     (
-        // The recording discloses this id's title but no description, so this is the text
-        // the catalog states for the document that id names.
+        // TRANSCRIBED from the recorded catalog entry for this id, which discloses the
+        // description AWS publishes the document under.
         "report-6tWXUYrEgWzLlxAR",
-        "This document is the Health Data Hosting (HDS) certification issued for the AWS \
-         services in scope of the certification, published in English. It states the scope \
-         of the certification and the period it is held for.",
+        "This certification, issued by an independent third-party auditor, validates that \
+         AWS complies with the ANS HDS standard. The standard provides technical and \
+         governance measures to secure and protect personal health data.",
     ),
     (
         "report-7g5j2DTVeNXWx7St",
@@ -127,14 +127,15 @@ const PUBLISHED: &[(&str, &str)] = &[
     ),
     (
         // TRANSCRIBED from the recorded catalog entry for this id, which discloses the
-        // description AWS publishes the document under.
+        // description AWS publishes the document under — its typographic punctuation
+        // (U+2019, U+201C/U+201D) included.
         "report-CKWRe4CwVxUEA8yg",
         "This document provides information to financial institutions that are located in \
          Italy and seek to use AWS services. It provides various considerations related to \
-         the European Banking Authority's (EBA) Guidelines on outsourcing arrangements and \
-         the national discretion for its application to the Italian market according to \
-         Circular No. 285 issued by the Bank of Italy on December 17th, 2013 (\"Circular \
-         285\"), as amended from time to time.",
+         the European Banking Authority\u{2019}s (EBA) Guidelines on outsourcing \
+         arrangements and the national discretion for its application to the Italian market \
+         according to Circular No. 285 issued by the Bank of Italy on December 17th, 2013 \
+         (\u{201C}Circular 285\u{201D}), as amended from time to time.",
     ),
 ];
 

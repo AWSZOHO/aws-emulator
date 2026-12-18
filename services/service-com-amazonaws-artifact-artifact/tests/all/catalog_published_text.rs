@@ -19,10 +19,10 @@
 //! along what the rule generalises over: the publication class (an alignment document, a
 //! certification, an independent assessment and a per-product accessibility-conformance
 //! report), the series and category, how many versions the report publishes (one, two,
-//! three, seven and nine), whether the publisher's own description text is disclosed, and
-//! the shape of that text — one sentence, a paragraph, and a paragraph carrying the
-//! punctuation (an apostrophe, quotation marks, an abbreviation's full stops and a date)
-//! that a paraphrase of it drops.
+//! three, seven and nine), and the shape of the publisher's text — one sentence, two, a
+//! paragraph, and a paragraph carrying the punctuation (a typographic apostrophe,
+//! typographic quotation marks, an abbreviation's full stops and a date) that a paraphrase
+//! of it drops and an ASCII folding of it rewrites.
 //!
 //! WHICH reports may be in the catalog at all is `catalog_published_identity.rs`; that
 //! every disclosed entry is enumerated with its published non-text members is
@@ -69,8 +69,9 @@ struct Published {
 ///
 /// Source: the recorded `ListReports` entries quoted in the issue reports under `issues/`
 /// that name each id — the entry keyed `…/report/report-CKWRe4CwVxUEA8yg:2` discloses the
-/// description below word for word, the entry keyed `…/report/report-6tWXUYrEgWzLlxAR:9`
-/// discloses that report's title, series, category, acceptance type and version count, and
+/// description below word for word and character for character, the entry keyed
+/// `…/report/report-6tWXUYrEgWzLlxAR:9` discloses that report's title, series, category,
+/// acceptance type, version count and description text, and
 /// the other rows' titles and texts are the ones earlier recordings of the same listing
 /// disclose. A report a recording keys but discloses no published identity for is NOT a row
 /// here, and is not in the catalog either: the inventory may hold only reports whose
@@ -109,16 +110,21 @@ const PUBLISHED: &[Published] = &[
         ),
     },
     Published {
-        // Title, series, category, acceptance type and nine published versions disclosed;
-        // the publisher's description text is not, so this row holds the catalog to the
-        // rule's other half.
+        // Title, series, category, acceptance type, nine published versions and
+        // — as of the recorded entry this row is read from — the publisher's own
+        // description text, all disclosed.
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
         category: "Alignment Documents",
         acceptance_type: "PASSTHROUGH",
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
-        description: None,
+        // Two sentences: the certification and what the standard behind it provides.
+        description: Some(
+            "This certification, issued by an independent third-party auditor, validates \
+             that AWS complies with the ANS HDS standard. The standard provides technical \
+             and governance measures to secure and protect personal health data.",
+        ),
     },
     Published {
         id: "report-CKWRe4CwVxUEA8yg",
@@ -128,16 +134,18 @@ const PUBLISHED: &[Published] = &[
         category: "Alignment Documents",
         acceptance_type: "PASSTHROUGH",
         versions: &[1, 2],
-        // The published text, punctuation included: an apostrophe, quotation marks around
-        // the short name of the circular, an abbreviation's full stops and a date. A
-        // paraphrase of this document's description is what this row rejects.
+        // The published text, punctuation included: a U+2019 apostrophe, the U+201C/U+201D
+        // quotation marks around the short name of the circular, an abbreviation's full
+        // stops and a date. A paraphrase of this document's description is what this row
+        // rejects, and so is a copy of it with its typographic punctuation folded to ASCII.
         description: Some(
             "This document provides information to financial institutions that are located \
              in Italy and seek to use AWS services. It provides various considerations \
-             related to the European Banking Authority's (EBA) Guidelines on outsourcing \
-             arrangements and the national discretion for its application to the Italian \
-             market according to Circular No. 285 issued by the Bank of Italy on December \
-             17th, 2013 (\"Circular 285\"), as amended from time to time.",
+             related to the European Banking Authority\u{2019}s (EBA) Guidelines on \
+             outsourcing arrangements and the national discretion for its application to \
+             the Italian market according to Circular No. 285 issued by the Bank of Italy \
+             on December 17th, 2013 (\u{201C}Circular 285\u{201D}), as amended from time \
+             to time.",
         ),
     },
     Published {

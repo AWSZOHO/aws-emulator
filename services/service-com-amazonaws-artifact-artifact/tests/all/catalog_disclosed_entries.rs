@@ -26,10 +26,11 @@
 //! that discloses it rather than from `harness::CATALOG` or the seed, so a catalog reseeded
 //! without one of them — or with another row's title or period under its ARN — fails here.
 //! They differ along what the rule generalises over: the publication class (an alignment
-//! document, an independent assessment and the per-product accessibility-conformance
-//! reports), the series and category, how many versions the report publishes (one, two,
-//! three and seven), the cycle its period runs on (a mid-year window and the annual
-//! November one), and the fractional-second width its boundaries are published at — two of
+//! document, a certification, an independent assessment and the per-product
+//! accessibility-conformance reports), the series and category, how many versions the report
+//! publishes (one, two, three, seven and nine), the cycle its period runs on (a mid-year
+//! window, the annual November one and the anniversary of a certification's issue day), and
+//! the fractional-second width its boundaries are published at — two of
 //! the rows state a boundary at the SAME instant and different widths, which is why the
 //! expected text is compared as text and not as an instant.
 
@@ -111,6 +112,21 @@ const DISCLOSED: &[Disclosed] = &[
         versions: &[1, 2, 3, 4, 5, 6, 7],
         period_start: "2024-11-01T00:00:00Z",
         period_end: Some("2025-10-31T00:00:00Z"),
+    },
+    Disclosed {
+        // The recorded entry keyed `…/report/report-6tWXUYrEgWzLlxAR:9` discloses this
+        // report's title, series, category, acceptance type, nine published versions and
+        // the period start of the version it names.
+        id: "report-6tWXUYrEgWzLlxAR",
+        name: "HDS Certification in English",
+        series: "Healthcare",
+        category: "Alignment Documents",
+        acceptance_type: "PASSTHROUGH",
+        latest: 9,
+        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        // The anniversary cycle a certification is granted on, with no fractional group.
+        period_start: "2026-04-21T00:00:00Z",
+        period_end: None,
     },
     Disclosed {
         id: "report-7g5j2DTVeNXWx7St",
