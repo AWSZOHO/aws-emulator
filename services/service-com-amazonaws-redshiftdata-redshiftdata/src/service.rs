@@ -63,10 +63,25 @@
 //! other words — the violations come from the framework's own deserializer and
 //! `constraints::validate` through `service_common::validation`, which also owns
 //! every bound on what one clause may quote, and the envelope, the clauses, the
-//! member paths and the status stay the framework's. Only the VALUE half, and the
-//! `@pattern` rendering, are chosen here.
+//! member paths and the status stay the framework's. Only the VALUE half, the
+//! `@pattern` rendering and the ORDER an enumerated type's value set is listed in
+//! are chosen here.
+//!
+//! # How the value set of an enumerated type is listed
+//!
+//! A refusal of a value outside an enumerated type names the values that type
+//! admits, and this service lists them in the order the table of admissible values
+//! IT holds is walked — ascending bucket of each value's own string hash
+//! ([`::service_common::validation_message::in_hashed_enum_order`], the shared home
+//! for that order) — and not in the order the model declares them. The order is
+//! derived from the values themselves, so it belongs to the enumerated TYPE: every
+//! member of every operation targeting one enum is listed alike, whatever binding
+//! carried the value and at whatever depth, and a type the model gains needs nothing
+//! added here. Only the ORDER moves: the clause, the member path, the echoed value
+//! and the requirement's wording stay the framework's.
 
 use service_common::validation::{unanchored, SubmittedEcho};
+use service_common::validation_message::in_hashed_enum_order;
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
     ViolationKind,
@@ -106,14 +121,19 @@ fn quoting_the_submitted_value(violation: &Violation, echo: &SubmittedEcho) -> V
 
 /// How this service words a request the boundary validator refused: the
 /// framework's own envelope over the framework's own clauses, each quoting the
-/// value the caller submitted ([`quoting_the_submitted_value`]).
+/// value the caller submitted ([`quoting_the_submitted_value`]) and listing an
+/// enumerated type's value set in the order this service's own table of those
+/// values is walked ([`in_hashed_enum_order`] — see "How the value set of an
+/// enumerated type is listed").
 ///
 /// `None` only when there is no clause to state at all, which leaves the request
 /// to the layers behind the door.
 fn body_wording(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
     let quoted: Vec<Violation> = refused
         .iter()
-        .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
+        .map(|(violation, echo)| {
+            in_hashed_enum_order(&quoting_the_submitted_value(violation, echo))
+        })
         .collect();
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_owned(),
@@ -212,8 +232,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // requirement WITHOUT the `^`/`$` anchors the Smithy pattern wraps the
         // whole value in. That wording is shared by every service on a JSON
         // protocol, so it lives in `service-common`; the check itself still uses
-        // the model's pattern as written.
-        ::service_common::validation_message::aws_validation_refusal(refusal)
+        // the model's pattern as written. An enumerated type's value set is
+        // listed in the order this service's own table of those values is walked,
+        // the same order the front door states it in, so the two paths cannot
+        // word one refusal two ways.
+        match refusal {
+            Refusal::Invalid(violations) => {
+                let listed = Refusal::Invalid(
+                    violations.iter().map(in_hashed_enum_order).collect(),
+                );
+                ::service_common::validation_message::aws_validation_refusal(&listed)
+            }
+            other => ::service_common::validation_message::aws_validation_refusal(other),
+        }
     }
 
     fn override_routing_error(
