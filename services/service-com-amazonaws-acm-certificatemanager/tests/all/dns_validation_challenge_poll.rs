@@ -6,13 +6,14 @@
 //!
 //! RULE under test: a client polling the summaries of a certificate that stands at
 //! `PENDING_VALIDATION` reaches, for every covered name, a summary standing under the DNS
-//! arm of the challenge union — which NAMES the method and carries no record of its own —
-//! and the CNAME that name is proved by, published once, on the certificate's own detail at
-//! `DomainValidationOptions[*].ResourceRecord`. The recorded 200 response of this operation
-//! for a pending DNS-validated certificate carries exactly `DomainName` plus
-//! `RequestedValidationConfiguration{ValidationMethod, ValidationStatus, ValidationChallenge:
-//! {DnsValidationChallenge: {}}}`, so a record offered under the challenge would be a second,
-//! divergent publication of it; the sibling suites
+//! arm of the challenge union, and that arm carries the CNAME the name is proved by
+//! publishing — `DnsValidationChallenge` "contains the CNAME record that you must add to
+//! your DNS configuration to validate domain ownership" and this operation's own doc says
+//! "you can use the results … to retrieve the CNAME records required for DNS validation"
+//! (`smithy_query(query="shape",shape="com.amazonaws.acm#ValidationConfiguration,com.amazonaws.acm#DnsValidationChallenge")`)
+//! — and it is the SAME record the certificate's own detail reports for that name at
+//! `DomainValidationOptions[*].ResourceRecord`, so the two surfaces cannot hand a client two
+//! different records. The sibling suites
 //! [`crate::dns_validation_challenge_publication`] and
 //! [`crate::dns_validation_challenge_record`] hold the same rule against a store whose owed
 //! transitions are held out, while this one drives the CLIENT's own shape — a bounded poll
@@ -111,20 +112,25 @@ fn summary_for<'a>(case: &str, list: &'a [Value], domain: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"))
 }
 
-/// Whether every name in `names` is reachable from one poll: a summary of its own in the
-/// walked list, and the CNAME to publish on the certificate's detail — the predicate the
-/// poll waits on.
+/// Whether every name in `names` is reachable from one poll: a summary of its own carrying
+/// the record under its challenge, and the same CNAME on the certificate's detail — the
+/// predicate the poll waits on.
 fn every_name_reaches_its_record(
     list: &[Value],
     described: &BTreeMap<String, Value>,
     names: &[&str],
 ) -> bool {
     names.iter().all(|name| {
-        let has_summary = list.iter().any(|summary| {
-            summary["DomainName"]
-                .as_str()
-                .is_some_and(|reported| reported.eq_ignore_ascii_case(name))
-        });
+        let has_summary = list
+            .iter()
+            .filter(|summary| {
+                summary["DomainName"]
+                    .as_str()
+                    .is_some_and(|reported| reported.eq_ignore_ascii_case(name))
+            })
+            .any(|summary| {
+                find_resource_record(&summary["RequestedValidationConfiguration"]).is_some()
+            });
         let has_record = described
             .get(*name)
             .is_some_and(|entry| find_resource_record(&entry["ResourceRecord"]).is_some());
@@ -132,7 +138,7 @@ fn every_name_reaches_its_record(
     })
 }
 
-/// Poll the summaries until every covered name is reachable with the CNAME its detail
+/// Poll the summaries until every covered name's challenge carries the CNAME its detail
 /// publishes, or fail once a deadline far above the emulator's own spans has passed.
 async fn poll_for_records(
     case: &str,
@@ -152,8 +158,8 @@ async fn poll_for_records(
         }
         assert!(
             Instant::now() < deadline,
-            "case {case}: polling gave up with no summary or no published ResourceRecord \
-             for every covered name, got {list:?} and {described:?}"
+            "case {case}: polling gave up with no ResourceRecord under a ValidationChallenge \
+             or none published for every covered name, got {list:?} and {described:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -205,9 +211,9 @@ fn poll_cases() -> Vec<PollCase<'static>> {
 }
 
 /// RULE: polling this operation for a DNS-validated certificate reaches every covered name
-/// under a DNS arm that carries no record of its own, and the CNAME that name has to
-/// publish is the one the certificate's detail reports for it, while the certificate and
-/// its names still stand at `PENDING_VALIDATION`.
+/// under a DNS arm carrying the CNAME that name has to publish — the very record the
+/// certificate's detail reports for it — while the certificate and its names still stand at
+/// `PENDING_VALIDATION`.
 #[tokio::test]
 async fn polling_the_summaries_reaches_the_cname_to_publish() {
     for (case, body, names, max_items) in poll_cases() {
@@ -233,10 +239,10 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
             // The summary says which method the name stands under AND carries the CNAME to
             // publish on the DNS arm, which is the record the certificate's own detail
             // reports for the same name.
-            let published = &described
+            let entry = described
                 .get(*name)
-                .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"))
-                ["ResourceRecord"];
+                .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"));
+            let published = &entry["ResourceRecord"];
             assert_eq!(
                 summary["RequestedValidationConfiguration"]["ValidationChallenge"],
                 json!({ "DnsValidationChallenge": { "ResourceRecord": published } }),
@@ -253,17 +259,13 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
                 "case {row}: the name is still waiting on the published record, got {summary}"
             );
 
-            // The CNAME to publish, on the one surface that publishes it: a record under
+            // The CNAME to publish, checked on the detail that publishes it: a record under
             // the name being proven, with both halves a client needs.
-            let entry = described
-                .get(*name)
-                .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"));
-            let record = &entry["ResourceRecord"];
-            assert_resource_record(&row, record, &json!(name));
+            assert_resource_record(&row, published, &json!(name));
             assert!(
-                !record["Name"].as_str().unwrap_or_default().is_empty()
-                    && !record["Value"].as_str().unwrap_or_default().is_empty(),
-                "case {row}: both halves of the CNAME to publish are reported, got {record}"
+                !published["Name"].as_str().unwrap_or_default().is_empty()
+                    && !published["Value"].as_str().unwrap_or_default().is_empty(),
+                "case {row}: both halves of the CNAME to publish are reported, got {published}"
             );
             assert_eq!(
                 entry["ValidationStatus"].as_str(),

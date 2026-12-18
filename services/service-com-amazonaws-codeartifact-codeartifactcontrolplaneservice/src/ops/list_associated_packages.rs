@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAssociatedPackages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAssociatedPackages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAssociatedPackages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The packages of a domain that are associated with ONE package group: of the distinct
+//! packages the domain's repositories hold, the ones whose package path this group's
+//! pattern matches more closely than any other group's — the same association relation
+//! `GetAssociatedPackageGroup` reports from the package's side. A pure read: nothing is
+//! stored, and `preview` answers for a pattern the domain holds no group under.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +162,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAssociatedPackages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAssociatedPackagesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The authorization decision this call takes before anything is read: see
+        // [`crate::service::authorization`] for the rule and the documents it reads.
+        crate::service::authorization::authorize_domain_action(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.domain,
+            input.domain_owner.as_deref(),
+        )
+        .map_err(ListAssociatedPackagesErrorModeled::AccessDeniedException)?;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListAssociatedPackagesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CodeArtifact store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A `packageGroup` that is not a path from the domain root is not an identifier
+        // any package group can have — and, with `preview`, not a pattern one could be
+        // created under either — so it is refused on the INPUT rather than matched against
+        // package paths it can never match: the same refusal every operation taking a
+        // `packageGroup` answers it with.
+        if let Some(refusal) = crate::state::package_group_pattern_refusal(&input.package_group) {
+            return Err(ListAssociatedPackagesErrorModeled::ValidationException(refusal).into());
+        }
+
+        // A `nextToken` this service did not mint for THIS group's package listing cannot
+        // name a place in the key order.
+        let scope =
+            crate::state::associated_package_cursor_scope(&input.domain, &input.package_group);
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_token(&scope, token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(ListAssociatedPackagesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: "nextToken is not a pagination token this service issued \
+                                      for this listing"
+                                .to_string(),
+                            reason: Some(crate::state::VALIDATION_REASON_FIELD_FAILED.to_string()),
+                        },
+                    )
+                    .into());
+                }
+            },
+        };
+
+        let store = state.lock();
+        let Some(domain) = store.domain(&input.domain, input.domain_owner.as_deref()) else {
+            return Err(ListAssociatedPackagesErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::domain_not_found_message(
+                        &input.domain,
+                        input.domain_owner.as_deref(),
+                    ),
+                    resource_id: Some(input.domain.clone()),
+                    resource_type: Some(crate::state::DOMAIN_RESOURCE_TYPE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // `preview` answers for a group that need not exist — "a list of packages that
+        // would be associated with a package group, even if it does not exist"
+        // (`ListAssociatedPackagesRequest$preview`) — so only a listing WITHOUT it has a
+        // group to resolve, and a pattern the domain holds none under is a missing
+        // resource rather than an empty page, which would say the group exists and is
+        // associated with nothing.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAssociatedPackages"))
+        // `resourceType` is unset: `ResourceType` models only `domain`, `repository`,
+        // `package`, `package-version` and `asset`, so there is no enum value for a
+        // package group to report.
+        let previewed = input.preview.unwrap_or(false);
+        if !previewed && !domain.package_groups.contains_key(&input.package_group) {
+            return Err(ListAssociatedPackagesErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::package_group_not_found_message(
+                        &domain.name,
+                        Some(&domain.owner),
+                        &input.package_group,
+                    ),
+                    resource_id: Some(input.package_group.clone()),
+                    resource_type: None,
+                },
+            )
+            .into());
+        }
+
+        // A package group is a DOMAIN-level resource, so the packages in play are every
+        // distinct package the domain's repositories hold — a coordinate published into
+        // two of them is one associated package.
+        //
+        // Filter first, then page: a page is `maxResults` ASSOCIATED packages, so a group
+        // associated with a small part of the domain does not return short pages.
+        let packages_in_domain = domain.packages_by_key();
+        let (packages, next_token) = crate::state::page_of(
+            &packages_in_domain,
+            &scope,
+            cursor.as_deref(),
+            input.max_results,
+            |_key, package| {
+                domain.associates_package(&input.package_group, &package_path(package), previewed)
+            },
+            |package| AssociatedPackage {
+                format: Some(package.format.clone()),
+                namespace: package.namespace.clone(),
+                package: Some(package.name.clone()),
+                // STRONG is the exact match and WEAK the relative one, decided for this
+                // package exactly as `GetAssociatedPackageGroup` decides it: the group's
+                // pattern names whole components of the package's path, or stops inside
+                // one of them.
+                association_type: Some(
+                    if crate::state::match_is_exact(&input.package_group, &package_path(package)) {
+                        crate::state::ASSOCIATION_TYPE_STRONG
+                    } else {
+                        crate::state::ASSOCIATION_TYPE_WEAK
+                    }
+                    .to_string(),
+                ),
+            },
+        );
+
+        Ok(ListAssociatedPackagesOutput {
+            packages: Some(packages),
+            next_token,
+        })
     }
+}
+
+/// The path one STORED package is matched against a package group pattern on, as
+/// [`crate::state::package_path`] builds it from a coordinate: the package's identity is
+/// that coordinate, so the path a stored record matches on is the one a request naming it
+/// would.
+fn package_path(package: &crate::state::Package) -> String {
+    crate::state::package_path(
+        &package.format,
+        package.namespace.as_deref(),
+        &package.name,
+    )
 }

@@ -1031,10 +1031,47 @@ impl Domain {
     /// Never `None` for a domain that holds its root group, whose pattern matches every
     /// package.
     pub fn associated_package_group(&self, path: &str) -> Option<&PackageGroup> {
-        self.package_groups
-            .values()
-            .filter(|group| pattern_matches(&group.pattern, path))
-            .max_by_key(|group| pattern_specificity(&group.pattern))
+        let pattern =
+            most_associated_pattern(self.package_groups.keys().map(String::as_str), path)?;
+        self.package_groups.get(pattern)
+    }
+
+    /// Is the package at `path` ([`package_path`]) associated with the group under
+    /// `pattern` — is that pattern the most closely associated of the ones in play, the
+    /// same question [`Domain::associated_package_group`] answers the other way round?
+    ///
+    /// `previewed` counts `pattern` among the patterns in play even where the domain
+    /// holds no such group, which is what `ListAssociatedPackages`'s `preview` asks for:
+    /// "a list of packages that would be associated with a package group, even if it does
+    /// not exist" (`ListAssociatedPackagesRequest$preview`). Without it, a pattern the
+    /// domain does not hold is associated with nothing.
+    pub fn associates_package(&self, pattern: &str, path: &str, previewed: bool) -> bool {
+        let in_play = self
+            .package_groups
+            .keys()
+            .map(String::as_str)
+            .chain(previewed.then_some(pattern));
+        most_associated_pattern(in_play, path) == Some(pattern)
+    }
+
+    /// Every DISTINCT package the domain's repositories hold, keyed by [`package_key`].
+    ///
+    /// A package's identity is its `(format, namespace, name)` triple and a package group
+    /// is a DOMAIN-level resource, so the same triple published into two of the domain's
+    /// repositories is one package here — the first repository in name order supplies the
+    /// record, and only the identity members are read off it.
+    ///
+    /// Sorted by that key for the same reason the per-repository map is: the domain-wide
+    /// package listing is `@paginated`, and a stable key order is what makes its opaque
+    /// `nextToken` resolve to the same place on the next call.
+    pub fn packages_by_key(&self) -> BTreeMap<String, &Package> {
+        let mut packages: BTreeMap<String, &Package> = BTreeMap::new();
+        for repository in self.repositories.values() {
+            for (key, package) in &repository.packages {
+                packages.entry(key.clone()).or_insert(package);
+            }
+        }
+        packages
     }
 
     /// `assetSizeBytes`: the total size of every asset the domain's repositories hold.
@@ -1419,6 +1456,30 @@ pub fn match_is_exact(pattern: &str, path: &str) -> bool {
 fn pattern_specificity(pattern: &str) -> (usize, bool) {
     let (body, exact) = pattern_body(pattern);
     (body.len(), exact)
+}
+
+/// The pattern of `patterns` most closely associated with the package `path`
+/// ([`package_path`]): of the ones that match it, the most specific
+/// ([`pattern_specificity`]).
+///
+/// The ONE place the association relation is decided, so the group a package reports and
+/// the packages a group reports cannot disagree: [`Domain::associated_package_group`]
+/// resolves it for one package over the groups a domain holds, and
+/// [`Domain::associates_package`] asks it of one candidate pattern.
+///
+/// Two equivalent patterns (`/npm/*` and `/npm/~` match the same literal the same way)
+/// tie on specificity; the greater pattern string wins, which is the order the domain
+/// holds its groups in. Nothing depends on which of two equivalent patterns wins — a
+/// caller that wants one to win creates the more specific pattern — but the tie-break is
+/// fixed so repeated reads agree.
+fn most_associated_pattern<'a>(
+    patterns: impl IntoIterator<Item = &'a str>,
+    path: &str,
+) -> Option<&'a str> {
+    patterns
+        .into_iter()
+        .filter(|pattern| pattern_matches(pattern, path))
+        .max_by_key(|pattern| (pattern_specificity(pattern), *pattern))
 }
 
 /// The path a package is matched against a package group pattern on:
@@ -3436,6 +3497,14 @@ pub fn package_group_cursor_scope(domain: &str) -> String {
 /// another's (or in any other listing).
 pub fn sub_package_group_cursor_scope(domain: &str, package_group: &str) -> String {
     format!("sub-package-groups/{domain}/{package_group}")
+}
+
+/// The cursor scope of `ListAssociatedPackages` for one domain's one package group. Scoped
+/// per domain AND per pattern, because each group is associated with its own set of
+/// packages: a cursor minted while listing one group's packages must not resolve as a key
+/// in another's (or in any other listing).
+pub fn associated_package_cursor_scope(domain: &str, package_group: &str) -> String {
+    format!("associated-packages/{domain}/{package_group}")
 }
 
 /// Encode a pagination cursor: the key of the LAST item returned on this page, inside the
