@@ -283,12 +283,13 @@ impl ComAmazonawsOmicsOmicsState {
             .filter(move |(_, job)| job.sequence_store_id == sequence_store_id)
     }
 
-    /// Mint the next read set activation job id, from [`FIRST_SEQUENCE_STORE_ID`] plus
-    /// [`READ_SET_ACTIVATION_JOB_ID_OFFSET`], so every one is the ten-digit decimal the
-    /// modelled `ActivationJobId` length admits and no job shares an id with a store, an
-    /// upload, a read set, a reference or an import job.
+    /// Mint the next read set activation job id, from this emulator's ten-digit minting
+    /// origin ([`MintOrigin::storage_base`]) plus [`READ_SET_ACTIVATION_JOB_ID_OFFSET`], so
+    /// every one is the ten-digit decimal the modelled `ActivationJobId` length admits and
+    /// no job shares an id with a store, an upload, a read set, a reference or an import
+    /// job.
     pub fn next_read_set_activation_job_id(&mut self) -> (u64, String) {
-        let key = FIRST_SEQUENCE_STORE_ID
+        let key = self.mint.storage_base()
             + READ_SET_ACTIVATION_JOB_ID_OFFSET
             + self.next_read_set_activation_job_id;
         self.next_read_set_activation_job_id += 1;

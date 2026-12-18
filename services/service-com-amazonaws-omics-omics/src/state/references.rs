@@ -788,12 +788,12 @@ impl ComAmazonawsOmicsOmicsState {
             .retain(|_, job| numeric_id(&job.reference_store_id) != Some(key));
     }
 
-    /// Mint the next reference id, from [`FIRST_SEQUENCE_STORE_ID`] plus
-    /// [`REFERENCE_ID_OFFSET`] so every one is the ten-digit decimal the modelled
-    /// `ReferenceId` length admits and no reference shares an id with a store, an upload,
-    /// a read set or an import job.
+    /// Mint the next reference id, from this emulator's ten-digit minting origin
+    /// ([`MintOrigin::storage_base`]) plus [`REFERENCE_ID_OFFSET`] so every one is the
+    /// ten-digit decimal the modelled `ReferenceId` length admits and no reference shares
+    /// an id with a store, an upload, a read set or an import job.
     pub fn next_reference_id(&mut self) -> (u64, String) {
-        let key = FIRST_SEQUENCE_STORE_ID + REFERENCE_ID_OFFSET + self.next_reference_id;
+        let key = self.mint.storage_base() + REFERENCE_ID_OFFSET + self.next_reference_id;
         self.next_reference_id += 1;
         (key, key.to_string())
     }
@@ -801,7 +801,7 @@ impl ComAmazonawsOmicsOmicsState {
     /// Mint the next reference import job id, the same way, from
     /// [`REFERENCE_IMPORT_JOB_ID_OFFSET`], so no job shares an id with a reference.
     pub fn next_reference_import_job_id(&mut self) -> (u64, String) {
-        let key = FIRST_SEQUENCE_STORE_ID
+        let key = self.mint.storage_base()
             + REFERENCE_IMPORT_JOB_ID_OFFSET
             + self.next_reference_import_job_id;
         self.next_reference_import_job_id += 1;

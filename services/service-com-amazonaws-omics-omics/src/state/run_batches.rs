@@ -520,10 +520,11 @@ impl ComAmazonawsOmicsOmicsState {
     }
 
     /// Mint the next run batch id, as the decimal string the modelled `BatchId` pattern
-    /// (`^[0-9]+$`, length 1..18) wants and the numeric key the store is ordered by, from a
-    /// counter offset by [`BATCH_ID_OFFSET`] so no batch shares an id with another resource.
+    /// (`^[0-9]+$`, length 1..18) wants and the numeric key the store is ordered by, from
+    /// this emulator's seven-digit minting origin ([`MintOrigin::resource_base`]) offset by
+    /// [`BATCH_ID_OFFSET`] so no batch shares an id with another resource.
     pub fn next_run_batch_id(&mut self) -> (u64, String) {
-        let key = FIRST_RESOURCE_ID + BATCH_ID_OFFSET + self.next_run_batch_id;
+        let key = self.mint.resource_base() + BATCH_ID_OFFSET + self.next_run_batch_id;
         self.next_run_batch_id += 1;
         (key, key.to_string())
     }

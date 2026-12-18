@@ -111,6 +111,11 @@ pub use run_logs::*;
 mod run_batches;
 pub use run_batches::*;
 
+/// Where this service's numeric id counters begin, so no caller can name a resource it
+/// never created.
+mod id_minting;
+pub use id_minting::*;
+
 /// The ARN service namespace for this service (`arnNamespace`/sigv4 name `omics`).
 pub const ARN_SERVICE: &str = "omics";
 
@@ -144,12 +149,15 @@ pub const RUN_CACHE_ARN_RESOURCE_PREFIX: &str = "runCache/";
 /// The resource portion a run group ARN carries before its id.
 pub const RUN_GROUP_ARN_RESOURCE_PREFIX: &str = "runGroup/";
 
-/// The first id either counter mints.
+/// The floor both seven-digit counters mint above.
 ///
 /// The modelled `WorkflowId` / `RunId` are `^[0-9]+$` with length 1..18, so any
 /// decimal below 10^18 is admissible; starting at seven digits keeps every id this
 /// emulator mints the same width as the ids the real service hands out, and
-/// `u64`-sized for the whole life of a process.
+/// `u64`-sized for the whole life of a process. What a family's counter actually starts
+/// at is this floor plus the origin drawn for this emulator
+/// ([`MintOrigin::resource_base`]), so the first id is not one a caller could have named
+/// before the resource existed.
 pub const FIRST_RESOURCE_ID: u64 = 1_000_000;
 
 /// How far above [`FIRST_RESOURCE_ID`] the run counter starts.
@@ -191,13 +199,14 @@ pub const WORKFLOW_STATUS_CREATING: &str = "CREATING";
 /// The `WorkflowStatus` the clock owes a `CREATING` workflow.
 pub const WORKFLOW_STATUS_ACTIVE: &str = "ACTIVE";
 
-/// The first id the sequence-store counter mints.
+/// The floor the ten-digit counters mint above.
 ///
 /// The modelled `SequenceStoreId` is `^[0-9]+$` with length 10..36, so — unlike a
 /// workflow or run id — a sequence store id must be at least TEN digits and the
 /// counter above cannot serve it. Starting here makes every id this emulator mints
 /// exactly ten digits wide, inside that length and inside `u64` for the whole life of
-/// a process.
+/// a process. What a family's counter actually starts at is this floor plus the origin
+/// drawn for this emulator ([`MintOrigin::storage_base`]).
 pub const FIRST_SEQUENCE_STORE_ID: u64 = 1_000_000_000;
 
 /// How far above [`FIRST_SEQUENCE_STORE_ID`] the multipart-read-set-upload counter
@@ -2051,6 +2060,10 @@ pub enum IdempotencyScope {
 /// [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsOmicsOmicsState {
+    /// Where the id counters below start, drawn once for this emulator: the ids a service
+    /// mints are server-generated values a caller learns only from the answer that minted
+    /// them, so no fixed first id is handed out that a caller could have named instead.
+    pub mint: MintOrigin,
     /// Every private workflow, keyed by its numeric id. The key order is creation
     /// order, which is what makes `ListWorkflows`' paging stable.
     pub workflows: BTreeMap<u64, Workflow>,
@@ -2284,7 +2297,7 @@ impl ComAmazonawsOmicsOmicsState {
         let Some(key) = numeric_id(upload_id) else {
             return false;
         };
-        let first = FIRST_SEQUENCE_STORE_ID + UPLOAD_ID_OFFSET;
+        let first = self.mint.storage_base() + UPLOAD_ID_OFFSET;
         (first..first + self.next_multipart_read_set_upload_id).contains(&key)
     }
 
@@ -2535,7 +2548,7 @@ impl ComAmazonawsOmicsOmicsState {
     /// Mint the next workflow id, as the decimal string the model's pattern wants
     /// and the numeric key the store is ordered by.
     pub fn next_workflow_id(&mut self) -> (u64, String) {
-        let key = FIRST_RESOURCE_ID + self.next_workflow_id;
+        let key = self.mint.resource_base() + self.next_workflow_id;
         self.next_workflow_id += 1;
         (key, key.to_string())
     }
@@ -2543,35 +2556,37 @@ impl ComAmazonawsOmicsOmicsState {
     /// Mint the next run id, the same way, from a counter offset by
     /// [`RUN_ID_OFFSET`] so no run shares an id with a workflow.
     pub fn next_run_id(&mut self) -> (u64, String) {
-        let key = FIRST_RESOURCE_ID + RUN_ID_OFFSET + self.next_run_id;
+        let key = self.mint.resource_base() + RUN_ID_OFFSET + self.next_run_id;
         self.next_run_id += 1;
         (key, key.to_string())
     }
 
-    /// Mint the next sequence store id, from [`FIRST_SEQUENCE_STORE_ID`] so every one
-    /// is the ten-digit decimal the modelled `SequenceStoreId` length admits.
+    /// Mint the next sequence store id, from this emulator's ten-digit minting origin
+    /// ([`MintOrigin::storage_base`]) so every one is the ten-digit decimal the modelled
+    /// `SequenceStoreId` length admits.
     pub fn next_sequence_store_id(&mut self) -> (u64, String) {
-        let key = FIRST_SEQUENCE_STORE_ID + self.next_sequence_store_id;
+        let key = self.mint.storage_base() + self.next_sequence_store_id;
         self.next_sequence_store_id += 1;
         (key, key.to_string())
     }
 
-    /// Mint the next multipart-read-set-upload id, from [`FIRST_SEQUENCE_STORE_ID`] plus
-    /// [`UPLOAD_ID_OFFSET`] so every one is the ten-digit decimal the modelled
-    /// `UploadId` length admits and no upload shares an id with a sequence store.
+    /// Mint the next multipart-read-set-upload id, from this emulator's ten-digit minting
+    /// origin ([`MintOrigin::storage_base`]) plus [`UPLOAD_ID_OFFSET`] so every one is the
+    /// ten-digit decimal the modelled `UploadId` length admits and no upload shares an id
+    /// with a sequence store.
     pub fn next_multipart_read_set_upload_id(&mut self) -> (u64, String) {
         let key =
-            FIRST_SEQUENCE_STORE_ID + UPLOAD_ID_OFFSET + self.next_multipart_read_set_upload_id;
+            self.mint.storage_base() + UPLOAD_ID_OFFSET + self.next_multipart_read_set_upload_id;
         self.next_multipart_read_set_upload_id += 1;
         (key, key.to_string())
     }
 
-    /// Mint the next read set id, from [`FIRST_SEQUENCE_STORE_ID`] plus
-    /// [`READ_SET_ID_OFFSET`] so every one is the ten-digit decimal the modelled
-    /// `ReadSetId` length admits and no read set shares an id with a sequence store or an
-    /// upload.
+    /// Mint the next read set id, from this emulator's ten-digit minting origin
+    /// ([`MintOrigin::storage_base`]) plus [`READ_SET_ID_OFFSET`] so every one is the
+    /// ten-digit decimal the modelled `ReadSetId` length admits and no read set shares an
+    /// id with a sequence store or an upload.
     pub fn next_read_set_id(&mut self) -> (u64, String) {
-        let key = FIRST_SEQUENCE_STORE_ID + READ_SET_ID_OFFSET + self.next_read_set_id;
+        let key = self.mint.storage_base() + READ_SET_ID_OFFSET + self.next_read_set_id;
         self.next_read_set_id += 1;
         (key, key.to_string())
     }
@@ -2581,7 +2596,7 @@ impl ComAmazonawsOmicsOmicsState {
     /// group. The modelled `RunCacheId` is `^[0-9]+$` with length 1..18, which every
     /// value this mints satisfies.
     pub fn next_run_cache_id(&mut self) -> (u64, String) {
-        let key = FIRST_RESOURCE_ID + RUN_CACHE_ID_OFFSET + self.next_run_cache_id;
+        let key = self.mint.resource_base() + RUN_CACHE_ID_OFFSET + self.next_run_cache_id;
         self.next_run_cache_id += 1;
         (key, key.to_string())
     }
@@ -2591,7 +2606,7 @@ impl ComAmazonawsOmicsOmicsState {
     /// The modelled `RunGroupId` is `^[0-9]+$` with length 1..18, which every value this
     /// mints satisfies.
     pub fn next_run_group_id(&mut self) -> (u64, String) {
-        let key = FIRST_RESOURCE_ID + RUN_GROUP_ID_OFFSET + self.next_run_group_id;
+        let key = self.mint.resource_base() + RUN_GROUP_ID_OFFSET + self.next_run_group_id;
         self.next_run_group_id += 1;
         (key, key.to_string())
     }
@@ -2916,29 +2931,22 @@ pub fn run_cache_s3_uri(cache_s3_location: &str, segment: &str) -> String {
     format!("{}/{segment}/", cache_s3_location.trim_end_matches('/'))
 }
 
-/// Mixed into every [`fresh_uuid`] so two calls in the same nanosecond still differ.
+/// Mixed into every [`fresh_entropy`] so two calls in the same nanosecond still differ.
 static UUID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh UUID in the form the modelled `WorkflowUuid` pattern describes
 /// (`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`).
 ///
-/// The 16 bytes come from SHA-256 (the `sha2` crate — no hashing is written here) over a
-/// seed no other call can repeat: a monotonically increasing per-process counter, the
-/// wall clock and the process id. Bytes 6 and 8 then carry the RFC 4122 version (4) and
-/// variant (binary 10) nibbles, so the result is a well-formed v4-shaped UUID rather
-/// than 16 arbitrary bytes, and the five groups are `hex`-encoded (the `hex` crate).
+/// The 16 bytes come from [`fresh_entropy`], whose seed no other call can repeat. Bytes 6
+/// and 8 then carry the RFC 4122 version (4) and variant (binary 10) nibbles, so the
+/// result is a well-formed v4-shaped UUID rather than 16 arbitrary bytes, and the five
+/// groups are `hex`-encoded (the `hex` crate).
 ///
 /// A UUID is used here to NAME a resource, not to authenticate anything, so a value
 /// derived this way is the right strength: it is unique and unpredictable enough to
 /// identify a workflow or a run, and it is never a credential.
 pub fn fresh_uuid() -> String {
-    use sha2::Digest;
-    let sequence = UUID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(sequence.to_be_bytes());
-    hasher.update(now_epoch_millis().to_be_bytes());
-    hasher.update(std::process::id().to_be_bytes());
-    let digest = hasher.finalize();
+    let digest = fresh_entropy();
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -2952,6 +2960,24 @@ pub fn fresh_uuid() -> String {
         &hex[16..20],
         &hex[20..32]
     )
+}
+
+/// Thirty-two bytes no other call in this process repeats: the seed behind every
+/// generated name of this service — each resource's UUID, and the origin its id counters
+/// start from.
+///
+/// From SHA-256 (the `sha2` crate — no hashing is written here) over a seed no other call
+/// can repeat: a monotonically increasing per-process counter, the wall clock and the
+/// process id. Used to NAME things, never to authenticate anything, so a value derived
+/// this way is the right strength and is never a credential.
+pub fn fresh_entropy() -> [u8; 32] {
+    use sha2::Digest;
+    let sequence = UUID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(sequence.to_be_bytes());
+    hasher.update(now_epoch_millis().to_be_bytes());
+    hasher.update(std::process::id().to_be_bytes());
+    hasher.finalize().into()
 }
 
 /// The content digest of a workflow definition, or `None` when this emulator never saw

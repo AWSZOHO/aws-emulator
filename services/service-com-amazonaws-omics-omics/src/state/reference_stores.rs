@@ -113,12 +113,13 @@ impl ComAmazonawsOmicsOmicsState {
         Some(store)
     }
 
-    /// Mint the next reference store id, from [`FIRST_SEQUENCE_STORE_ID`] plus
-    /// [`REFERENCE_STORE_ID_OFFSET`] so every one is the ten-digit decimal the modelled
-    /// `ReferenceStoreId` length admits and no reference store shares an id with a
-    /// sequence store, an upload or a read set.
+    /// Mint the next reference store id, from this emulator's ten-digit minting origin
+    /// ([`MintOrigin::storage_base`]) plus [`REFERENCE_STORE_ID_OFFSET`] so every one is
+    /// the ten-digit decimal the modelled `ReferenceStoreId` length admits and no reference
+    /// store shares an id with a sequence store, an upload or a read set.
     pub fn next_reference_store_id(&mut self) -> (u64, String) {
-        let key = FIRST_SEQUENCE_STORE_ID + REFERENCE_STORE_ID_OFFSET + self.next_reference_store_id;
+        let key =
+            self.mint.storage_base() + REFERENCE_STORE_ID_OFFSET + self.next_reference_store_id;
         self.next_reference_store_id += 1;
         (key, key.to_string())
     }
