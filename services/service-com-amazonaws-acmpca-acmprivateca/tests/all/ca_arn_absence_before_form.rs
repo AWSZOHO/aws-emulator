@@ -4,14 +4,15 @@
 //! for it to name one that is not here — driven over the wire.
 //!
 //! The rule under test: a value names a private CA of this service when its resource field
-//! carries the `certificate-authority` type with something under it, and everything after
-//! that type is the authority's id — further `/` segments included, because a path under the
-//! type (a certificate the CA issued, a report it produced) still names an authority. So an
-//! ARN of that form is resolved against the CA store like any other, and one no CA of this
-//! service answers to is the ABSENCE of the authority: HTTP 400 `ResourceNotFoundException`
-//! with the service's CA-not-found sentence. Only an ARN whose resource field names no
-//! `certificate-authority` at all, or names the type with nothing under it, addresses no
-//! private CA and is refused on the ARN itself (HTTP 400 `InvalidArnException`).
+//! carries the `certificate-authority` type with an id of a private CA under it, and a path
+//! under that id still names the authority — a certificate the CA issued, a report it
+//! produced. So an ARN of that form is resolved against the CA store like any other, and one
+//! no CA of this service answers to is the ABSENCE of the authority: HTTP 400
+//! `ResourceNotFoundException` with the service's CA-not-found sentence. An ARN whose
+//! resource field names no `certificate-authority` at all, or names the type with nothing
+//! under it, addresses no private CA and is refused on the ARN itself (HTTP 400
+//! `InvalidArnException`) — as is one whose fields are not written the way a private CA's
+//! ARN writes them, which `crate::ca_arn_field_forms` tables.
 //!
 //! The rows differ along what the rule generalises over: which operation carries the ARN,
 //! and what the resource field carries — an id nothing was minted with, an id of another

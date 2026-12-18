@@ -400,11 +400,18 @@ async fn an_arn_naming_no_ca_resolves_no_policy() {
 
     // Both ARNs satisfy the modelled `Arn` pattern and name a certificate-authority of
     // this service that was never created: one in the CA's own account and region, one in
-    // another account.
+    // another account. The first is the neighbour's own ARN with its id REPLACED by another
+    // of the same form, so what the row varies is the id alone.
     let unknown = [
         (
             "an id no CA was minted with",
-            format!("{existing}-does-not-exist"),
+            format!(
+                "{}/99999999-8888-7777-6666-555555555555",
+                existing
+                    .rsplit_once('/')
+                    .expect("a CA ARN names its id under the resource type")
+                    .0
+            ),
         ),
         (
             "another account's CA",

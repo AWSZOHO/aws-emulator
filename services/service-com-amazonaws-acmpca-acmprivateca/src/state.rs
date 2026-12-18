@@ -2886,18 +2886,73 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// (`arn:aws:acm-pca:<region>:<account>:certificate-authority/<id>`).
 pub const CERTIFICATE_AUTHORITY_RESOURCE: &str = "certificate-authority";
 
+/// How many characters the id of a private CA is written in: the length of the form Private
+/// CA names an authority by.
+///
+/// Published by the member every operation addresses an authority through — "This must be of
+/// the form: arn:aws:acm-pca:region:account:certificate-authority/\
+/// 12345678-1234-1234-1234-123456789012"
+/// (`smithy_query(query="doc",shape="com.amazonaws.acmpca#DescribeCertificateAuthorityRequest",member="CertificateAuthorityArn")`)
+/// — and the form this service mints an id in ([`mint_resource_id`]). Text under the
+/// `certificate-authority` type WIDER than that form could not be an id of a private CA at
+/// all, whatever else about the value is well formed, so it names no authority to resolve.
+///
+/// It is the width of the form and not the form itself that is read here: a recorded refusal
+/// of this service answers an id of another SHAPE by resolving it against the CA store and
+/// reporting the authority absent, so a narrower id is a name this service simply never
+/// minted rather than a defect in the value.
+const CERTIFICATE_AUTHORITY_ID_CHARACTERS: usize = 36;
+
+/// Whether `id` could be the id of a private CA: text no wider than the id form Private CA
+/// writes ([`CERTIFICATE_AUTHORITY_ID_CHARACTERS`]).
+fn names_a_certificate_authority_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= CERTIFICATE_AUTHORITY_ID_CHARACTERS
+}
+
+/// Whether `region` is written the way an AWS Region code is: a geography, one or more
+/// further words under it and a number, each separated by `-` (`us-east-1`, `ap-southeast-3`,
+/// `us-gov-west-1`, `us-iso-east-1`).
+///
+/// A private CA lives in one Region, and its ARN carries that Region's code — the Region of
+/// the endpoint the `CreateCertificateAuthority` that minted it was served by
+/// ([`request_region`]). Text in that field that is no Region code names no Region, so the
+/// value carries no private CA of this service to resolve.
+fn names_a_region(region: &str) -> bool {
+    let mut words = region.split('-');
+    let geography = words.next().unwrap_or_default();
+    if geography.len() < 2 || !geography.bytes().all(|letter| letter.is_ascii_lowercase()) {
+        return false;
+    }
+    let words: Vec<&str> = words.collect();
+    let Some((number, words)) = words.split_last() else {
+        return false;
+    };
+    if number.is_empty() || !number.bytes().all(|digit| digit.is_ascii_digit()) {
+        return false;
+    }
+    !words.is_empty()
+        && words
+            .iter()
+            .all(|word| !word.is_empty() && word.bytes().all(|letter| letter.is_ascii_lowercase()))
+}
+
 /// The CA ARN a request named, when it is well formed for THIS service.
 ///
 /// A segment of an AWS ARN never contains `:`, so splitting on it is exact:
 /// `arn:<partition>:acm-pca:<region>:<account>:certificate-authority/<id>`.
 ///
 /// What makes a value this service's own resource name is the `certificate-authority` type
-/// and SOMETHING named under it: everything after that type is the id, further `/` segments
-/// included, because a path under the type is still a name — one this service never minted,
-/// so the authority it addresses is resolved against the store and reported absent
-/// ([`CA_NOT_FOUND_MESSAGE`]) rather than refused as a malformed ARN
-/// ([`INVALID_ARN_MESSAGE`]). A resource field naming no `certificate-authority`, or naming
-/// the type with nothing under it, addresses no private CA at all and is the ARN refusal.
+/// with an id of a private CA named under it. The id is the FIRST segment under that type,
+/// because a path under it (a certificate the CA issued, a report it produced) still names
+/// the AUTHORITY — one this service never minted, so the authority such a value addresses is
+/// resolved against the store and reported absent ([`CA_NOT_FOUND_MESSAGE`]) rather than
+/// refused as a malformed ARN ([`INVALID_ARN_MESSAGE`]).
+///
+/// A value that could not carry a private CA of this service addresses no authority to
+/// resolve, and is the ARN refusal: a resource field naming no `certificate-authority`, the
+/// type with nothing under it, a first segment under the type too wide to be an id of a
+/// private CA ([`names_a_certificate_authority_id`]), and a Region or account field not
+/// written the way those fields are ([`names_a_region`], twelve digits).
 pub fn parse_certificate_authority_arn(arn: &str) -> Option<CertificateAuthorityArn> {
     let fields: Vec<&str> = arn.split(':').collect();
     let [prefix, partition, service, region, account, resource] = fields.as_slice() else {
@@ -2906,14 +2961,18 @@ pub fn parse_certificate_authority_arn(arn: &str) -> Option<CertificateAuthority
     if *prefix != "arn" || partition.is_empty() || *service != ARN_SERVICE {
         return None;
     }
+    if !names_a_region(region) {
+        return None;
+    }
     // `AccountId` is twelve digits (len 12..12, pattern ^[0-9]+$), so an ARN with an
     // empty or non-numeric account segment names no resource of this service.
     if account.len() != 12 || !account.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let id = resource.strip_prefix(CERTIFICATE_AUTHORITY_RESOURCE)?;
-    let id = id.strip_prefix('/')?;
-    if id.is_empty() {
+    let under_the_type = resource.strip_prefix(CERTIFICATE_AUTHORITY_RESOURCE)?;
+    let under_the_type = under_the_type.strip_prefix('/')?;
+    let id = under_the_type.split('/').next().unwrap_or_default();
+    if !names_a_certificate_authority_id(id) {
         return None;
     }
     Some(CertificateAuthorityArn {
@@ -2926,12 +2985,14 @@ pub fn parse_certificate_authority_arn(arn: &str) -> Option<CertificateAuthority
 /// The parts of a well-formed certificate-authority ARN.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertificateAuthorityArn {
-    /// Region segment (empty for a partition-global ARN, which the pattern allows).
+    /// Region segment: the code of the Region the authority lives in
+    /// ([`names_a_region`]).
     pub region: String,
     /// Account segment.
     pub account: String,
-    /// The CA's id: the resource field under the `certificate-authority` type, which is
-    /// one segment for every ARN this service mints.
+    /// The CA's id: the FIRST segment under the `certificate-authority` type, which is the
+    /// whole resource field for every ARN this service mints and the authority a path under
+    /// that type names.
     pub id: String,
 }
 

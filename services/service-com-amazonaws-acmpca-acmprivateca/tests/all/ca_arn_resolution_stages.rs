@@ -12,7 +12,9 @@
 //! certificate it issued) as the absent one, with that sub-resource's own sentence.
 //!
 //! A path UNDER the `certificate-authority` type still names an authority, so it takes the
-//! second stage's answer (`crate::ca_arn_absence_before_form` tables that half).
+//! second stage's answer (`crate::ca_arn_absence_before_form` tables that half), and WHICH
+//! values the first stage reads as naming a private CA resource at all is
+//! `crate::ca_arn_field_forms`'s subject.
 //!
 //! The rows differ along what the rule generalises over: which operation is called (reads,
 //! writes and deletes, over either spelling of the ARN member), which way the ARN names no
