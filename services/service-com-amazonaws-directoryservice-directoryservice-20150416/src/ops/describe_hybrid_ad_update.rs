@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeHybridADUpdate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeHybridADUpdate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeHybridADUpdate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the update activities of a HYBRID directory: the history `UpdateHybridAD` records
+//! and the clock settles ([`crate::state::hybrid_ad_update`]), grouped under the member of
+//! `HybridUpdateActivities` that names the `HybridUpdateType` each activity is an update of.
+//!
+//! A reporting operation: it resolves the directory the request names — an id naming none is
+//! the absent directory it is, and a directory that is not a hybrid one has no such history
+//! at all, which is what the modelled `UnsupportedOperationException` is answered for — and
+//! reports the activities it holds. `UpdateType` NARROWS the reads to one type ("the type of
+//! update activities to retrieve"), so a request that names none reports both; the page is
+//! this service's own listing page, resumed after the rank a `NextToken` this listing issued
+//! carries.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +159,196 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeHybridADUpdate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeHybridADUpdateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeHybridADUpdate"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // The cursor a previous page handed back: the rank of the activity this page resumes
+        // after, together with the filter it was issued under — the `DirectoryId` and the
+        // `UpdateType` the request narrowed to. A later page asked for under a different
+        // filter decodes to a different string and is refused.
+        let filter = crate::state::cursor_filter(&[
+            &input.directory_id,
+            input.update_type.as_deref().unwrap_or_default(),
+        ]);
+        let after_rank = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(resume_rank(token, &filter).ok_or_else(|| {
+                DescribeHybridADUpdateErrorModeled::InvalidNextTokenException(
+                    crate::state::invalid_next_token(),
+                )
+            })?),
+        };
+        // This operation declares no `Limit`, so every page is this listing's own size.
+        let page_size = crate::state::page_size(None);
+
+        let mut store = state.lock();
+        store.advance_clock(::std::time::SystemTime::now());
+
+        let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+            DescribeHybridADUpdateErrorModeled::DirectoryDoesNotExistException(
+                crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
+            )
+        })?;
+        // A directory that is not a hybrid one carries no hybrid configuration and so no
+        // history of changes to one: the same rule, and the same sentence, `UpdateHybridAD`
+        // refuses such a directory with.
+        if !directory.is_hybrid() {
+            return Err(
+                DescribeHybridADUpdateErrorModeled::UnsupportedOperationException(
+                    crate::state::refusal(crate::state::hybrid_operation_unsupported(
+                        Self::NAME,
+                        &input.directory_id,
+                    )),
+                )
+                .into(),
+            );
+        }
+
+        // Only the activities of the requested `HybridUpdateType` — every type when the
+        // request names none — and only the ones after the rank the cursor resumes at.
+        let mut page: Vec<(usize, String, HybridUpdateInfoEntry)> = directory
+            .hybrid_update_activities_of(input.update_type.as_deref())
+            .into_iter()
+            .filter(|(rank, _)| after_rank.is_none_or(|after| *rank > after))
+            .map(|(rank, activity)| {
+                (
+                    rank,
+                    activity.update_type.clone(),
+                    activity.to_hybrid_update_info_entry(),
+                )
+            })
+            .collect();
+        drop(store);
+
+        let truncated = page.len() > page_size;
+        page.truncate(page_size);
+        let page_ended_after = page.last().map(|(rank, _, _)| *rank);
+
+        // Each activity of the page under the member of `HybridUpdateActivities` that names
+        // its own update type, and nothing at all under a member the request narrowed away
+        // from — a read of one type reports that type alone.
+        let entries_of = |update_type: &str| -> Option<Vec<HybridUpdateInfoEntry>> {
+            if input
+                .update_type
+                .as_deref()
+                .is_some_and(|wanted| wanted != update_type)
+            {
+                return None;
+            }
+            Some(
+                page.iter()
+                    .filter(|(_, recorded, _)| recorded == update_type)
+                    .map(|(_, _, entry)| entry.clone())
+                    .collect(),
+            )
+        };
+
+        Ok(DescribeHybridADUpdateOutput {
+            update_activities: Some(HybridUpdateActivities {
+                self_managed_instances: entries_of(
+                    crate::state::HYBRID_UPDATE_SELF_MANAGED_INSTANCES,
+                ),
+                hybrid_administrator_account: entries_of(
+                    crate::state::HYBRID_UPDATE_ADMINISTRATOR_ACCOUNT,
+                ),
+            }),
+            // Only a truncated page has a next one; the final page carries no token.
+            next_token: if truncated {
+                page_ended_after.map(|rank| page_cursor(rank, &filter))
+            } else {
+                None
+            },
+        })
+    }
+}
+
+/// Which listing this operation's `NextToken` belongs to, so a token issued by another
+/// paginated operation is refused rather than misread.
+const CURSOR_KIND: &str = "hybrid-ad-update";
+
+/// The `NextToken` a page of this listing that ended after `rank` hands back: the rank, then
+/// the filter the page was issued under, encoded the way every listing of this service
+/// encodes a cursor ([`crate::state::encode_cursor`]).
+fn page_cursor(rank: usize, filter: &str) -> String {
+    crate::state::encode_cursor(
+        CURSOR_KIND,
+        &format!("{rank}{}{filter}", crate::state::CURSOR_SEPARATOR),
+    )
+}
+
+/// The rank a page asked for with `token` resumes after, or `None` when `token` is not one
+/// THIS listing issued under `filter` — which is what the modelled `InvalidNextTokenException`
+/// is answered for.
+fn resume_rank(token: &str, filter: &str) -> Option<usize> {
+    crate::state::decode_cursor(CURSOR_KIND, token).and_then(|value| {
+        let (rank, issued_for) = value.split_once(crate::state::CURSOR_SEPARATOR)?;
+        if issued_for != filter {
+            return None;
+        }
+        rank.parse::<usize>().ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The filter a page of this listing is issued under, built the way the handler builds it
+    /// from a request's `DirectoryId` and `UpdateType`.
+    fn filter(directory_id: &str, update_type: &str) -> String {
+        crate::state::cursor_filter(&[directory_id, update_type])
+    }
+
+    /// RULE: the cursor this listing issues resumes the page it ended, and only for the
+    /// filter and the listing that issued it — a token issued under another filter, by
+    /// another listing, or not by this service at all resumes nothing, which is what the
+    /// modelled `InvalidNextTokenException` is answered for.
+    #[test]
+    fn a_cursor_resumes_only_the_filter_and_listing_that_issued_it() {
+        let issued_for = filter("d-0123456789", "");
+        for rank in [0usize, 1, 7, 1_000] {
+            let token = page_cursor(rank, &issued_for);
+            assert_eq!(
+                resume_rank(&token, &issued_for),
+                Some(rank),
+                "case {rank}: expected the cursor to resume after its own rank, got {:?}",
+                resume_rank(&token, &issued_for)
+            );
+        }
+
+        // One token, replayed under each filter a different request would build: the
+        // directory and the update type each bind it.
+        let token = page_cursor(3, &issued_for);
+        for (case, other) in [
+            ("another directory", filter("d-ffffffffff", "")),
+            (
+                "a type the first page did not name",
+                filter("d-0123456789", crate::state::HYBRID_UPDATE_SELF_MANAGED_INSTANCES),
+            ),
+        ] {
+            assert_eq!(
+                resume_rank(&token, &other),
+                None,
+                "case {case:?}: expected a token issued under another filter to resume nothing"
+            );
+        }
+
+        // ...and the ways a token can fail to be one of this listing's at all.
+        for (case, token) in [
+            ("a token that is not hex", "not-a-token".to_string()),
+            ("hex that decodes to nothing", "6162636465".to_string()),
+            ("an empty token", String::new()),
+            (
+                "a token another listing issued",
+                crate::state::encode_cursor("update-directory", &format!("3|{issued_for}")),
+            ),
+        ] {
+            assert_eq!(
+                resume_rank(&token, &issued_for),
+                None,
+                "case {case:?}: expected the token to resume nothing"
+            );
+        }
     }
 }

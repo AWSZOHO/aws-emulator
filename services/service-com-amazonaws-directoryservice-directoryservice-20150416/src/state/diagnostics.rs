@@ -10,6 +10,25 @@ use super::*;
 
 use crate::ops::types::NETWORK_TYPE_VALUES;
 
+/// The `ADAssessmentLimitExceededException` message for an account that already holds the
+/// most CUSTOMER directory assessments its quota admits.
+///
+/// FIXED text with two variable parts, the report type the quota is on
+/// ([`ASSESSMENT_REPORT_TYPE_CUSTOMER`]) and the quota itself
+/// ([`MAX_CUSTOMER_ASSESSMENTS`]): Directory Service states the quota that was broken and
+/// what to do about it, and not how many assessments the account holds. Shared by every
+/// operation that makes an assessment record — the one a caller starts and the ones a hybrid
+/// directory's create and update perform — so the wording cannot drift between them.
+/// [`refusal`] appends the request id, once.
+#[must_use]
+pub fn assessment_limit_exceeded() -> String {
+    format!(
+        "Maximum number of {ASSESSMENT_REPORT_TYPE_CUSTOMER} directory assessments has been \
+         reached: {MAX_CUSTOMER_ASSESSMENTS}. Delete assessments to free up capacity before \
+         trying again."
+    )
+}
+
 /// The `EntityDoesNotExistException` message for an id that names no stored directory.
 /// Shared so every operation that resolves a directory says the same thing about the
 /// same failure.

@@ -1,15 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateHybridAD
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateHybridAD`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateHybridAD::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Changes the configuration of a hybrid directory: the two things a request can ask for are
+//! the RECOVERY of the hybrid directory administrator account and new SELF-MANAGED INSTANCE
+//! settings, and "you must provide at least one update" to one of them — a request carrying
+//! neither asks for no change at all and is refused as the invalid parameter it is, before
+//! any resource it names is resolved, since what is wrong with it is the request and not the
+//! directory.
+//!
+//! Everything else is resolved in the order the resources belong to their owners. The
+//! `DirectoryId` is this service's own record, so it is resolved first and an id naming no
+//! stored directory is the absent directory it is; a directory that is not a hybrid one has
+//! no self-managed side for this call to change, which is what the modelled
+//! `UnsupportedOperationException` is answered for. The recovery's secret is Secrets
+//! Manager's resource, so — exactly as a hybrid create's is ([`crate::state::secret_defect`])
+//! — it is resolved against the service that owns it, over the in-process callback and with
+//! no store guard held, its AWSCURRENT value is read ONCE for the two documented credential
+//! entries and no part of it reaches the store or the response.
+//!
+//! "Updates are applied asynchronously": what the call records is an ACTIVITY per change it
+//! asks for, in the transient `Updating` status, together with the assessment "performed to
+//! validate the update configuration" — so `DescribeHybridADUpdate` reports the change from
+//! the instant this call answers, and the clock is what settles the activity and writes the
+//! new configuration onto the directory
+//! ([`crate::state::Directory::settle_due_hybrid_updates`]). That assessment runs the way
+//! every assessment of this service runs, which means the clock settles it on the terminal
+//! status this emulator can reach for a validation it cannot perform
+//! ([`crate::state::ASSESSMENT_FAILED_REASON`]) — exactly as the one a hybrid create performs
+//! does, and with the same consequence: the configuration change the caller asked for is
+//! applied on its own schedule, because what the assessment reports about an environment this
+//! emulator has no path to decides nothing about it.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +200,883 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateHybridAD` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateHybridADErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateHybridAD"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // "You must provide at least one update to HybridAdministratorAccountUpdate or
+        // SelfManagedInstancesSettings": both members are optional, so a request carrying
+        // NEITHER asks for no change at all. That is a fault of the request rather than of
+        // anything it names, so it is refused here — before the directory is resolved — and a
+        // request carrying either of them goes on to the directory lookup, whichever of the
+        // two it carried.
+        if input.hybrid_administrator_account_update.is_none()
+            && input.self_managed_instances_settings.is_none()
+        {
+            return Err(invalid_parameter(crate::state::no_update_requested()));
+        }
+
+        let now = ::std::time::SystemTime::now();
+
+        // The directory is THIS service's record, so it is resolved from the store first: an
+        // id naming none is the absent directory it is, and one naming a directory with no
+        // self-managed side is a call this operation cannot serve for it. Read under a guard
+        // that is then DROPPED, so the hop into the owner of secrets below is made with no
+        // store guard held.
+        {
+            let mut store = state.lock();
+            store.advance_clock(now);
+            let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+                UpdateHybridADErrorModeled::DirectoryDoesNotExistException(crate::state::refusal(
+                    crate::state::no_such_directory(&input.directory_id),
+                ))
+            })?;
+            if !directory.is_hybrid() {
+                return Err(UpdateHybridADErrorModeled::UnsupportedOperationException(
+                    crate::state::refusal(crate::state::hybrid_operation_unsupported(
+                        Self::NAME,
+                        &input.directory_id,
+                    )),
+                )
+                .into());
+            }
+        }
+
+        // The credentials the recovery of the administrator account is authorised by are a
+        // SECRET of the caller's account, which is Secrets Manager's resource: whether the
+        // account holds it, whether its value can still be retrieved and whether that value
+        // carries the two documented entries is asked of the service that OWNS secrets, the
+        // one way this crate asks it. Asked before anything is minted, so an update refused
+        // for its secret records no activity, and the value is read once and kept nowhere.
+        // Which class the refusal belongs to follows from what the hop established, exactly
+        // as it does for a hybrid create: a reference that resolves to no usable secret is a
+        // `SecretArn` value that is not valid, and a value that was retrieved without the two
+        // documented entries is the client fault the documented rule states.
+        if let Some(update) = input.hybrid_administrator_account_update.as_ref() {
+            let region = crate::state::region_from_request(ctx.parts());
+            match crate::state::secret_defect(ctx, &update.secret_arn, &region).await {
+                Some(crate::state::SecretDefect::UnresolvableArn(message)) => {
+                    return Err(invalid_parameter(message))
+                }
+                Some(crate::state::SecretDefect::Entries(message)) => {
+                    return Err(client_exception(message))
+                }
+                None => {}
+            }
+        }
+
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        // Resolved AGAIN: the guard was dropped for the hop above, so nothing read of the
+        // store before it is assumed to still hold — a directory deleted in between is the
+        // absent directory it now is.
+        let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+            UpdateHybridADErrorModeled::DirectoryDoesNotExistException(crate::state::refusal(
+                crate::state::no_such_directory(&input.directory_id),
+            ))
+        })?;
+
+        // A directory takes one change at a time: while the change an earlier accepted call
+        // started is still being applied, a second one is refused as the update already in
+        // progress. So two calls that genuinely overlap settle as exactly one accepted change
+        // and one refusal naming the condition.
+        if directory.hybrid_update_in_flight() {
+            return Err(client_exception(crate::state::directory_update_in_progress(
+                &input.directory_id,
+            )));
+        }
+
+        // Nothing grows the store without end: the per-directory guard on the update history
+        // is checked before anything is recorded. It is not an AWS quota — see
+        // [`crate::state::MAX_HYBRID_UPDATES_PER_DIRECTORY`] — so it is reported with the
+        // generic `ClientException` the model offers rather than a bound-specific error,
+        // which this operation declares none of for it.
+        if directory.hybrid_update_activities.len()
+            >= crate::state::MAX_HYBRID_UPDATES_PER_DIRECTORY
+        {
+            return Err(client_exception(crate::state::hybrid_update_history_full(
+                &input.directory_id,
+            )));
+        }
+
+        // "A directory assessment is automatically created when you create a hybrid
+        // directory", and this operation performs one too — its `AssessmentId` is "the
+        // identifier of the assessment performed to validate the update configuration" — so
+        // the account's CUSTOMER assessment quota is read before one more record is made,
+        // which is what `ADAssessmentLimitExceededException` is answered for.
+        if store.customer_assessment_count() >= crate::state::MAX_CUSTOMER_ASSESSMENTS {
+            return Err(
+                UpdateHybridADErrorModeled::ADAssessmentLimitExceededException(
+                    crate::state::refusal(crate::state::assessment_limit_exceeded()),
+                )
+                .into(),
+            );
+        }
+
+        // The whole target state of the self-managed side, where the request asks for one:
+        // both of that block's members are required and modelled as lists of exactly two
+        // entries, which the boundary's constraint walk has already enforced, so the pairing
+        // the operation documents — each managed node with the DNS server at the same
+        // position — is the order the request listed them in.
+        let changes: Vec<crate::state::HybridChange> = input
+            .self_managed_instances_settings
+            .as_ref()
+            .map(|settings| crate::state::HybridChange::SelfManagedInstances {
+                dns_ips: settings.customer_dns_ips.clone(),
+                instance_ids: settings.instance_ids.clone(),
+            })
+            .into_iter()
+            .chain(
+                input
+                    .hybrid_administrator_account_update
+                    .as_ref()
+                    .map(|_| crate::state::HybridChange::AdministratorAccount),
+            )
+            .collect();
+
+        // The assessment "ensures the updated settings are compatible with your environment",
+        // so it is recorded against the environment the update MOVES the directory to: the
+        // self-managed servers and managed nodes the request named where it named any, and
+        // the ones the directory carries where it did not. It is the SYSTEM kind — no caller
+        // started it — for the directory being updated, and it runs the way every assessment
+        // of this service runs: `IN_PROGRESS` until the clock settles it.
+        let assessed =
+            assessed_environment(directory, input.self_managed_instances_settings.as_ref());
+        let assessment_id = store.mint_assessment_id();
+        let seq = store.next_seq();
+        let record = crate::state::AssessmentRecord {
+            assessment_id: assessment_id.clone(),
+            directory_id: Some(input.directory_id.clone()),
+            dns_name: Some(assessed.dns_name),
+            customer_dns_ips: assessed.dns_ips,
+            vpc_id: assessed.vpc_id,
+            subnet_ids: assessed.subnet_ids,
+            // A hybrid directory places no server of its own in Amazon EC2, so its create
+            // resolved no security group for one and this assessment names none either.
+            security_group_ids: Vec::new(),
+            self_managed_instance_ids: assessed.instance_ids,
+            report_type: crate::state::ASSESSMENT_REPORT_TYPE_SYSTEM.to_string(),
+            status: crate::state::ASSESSMENT_STATUS_IN_PROGRESS.to_string(),
+            status_reason: None,
+            start_time: now,
+            last_update: now,
+            status_due_at: Some(now + crate::state::TRANSITION_SPAN),
+            seq,
+        };
+        store.assessments.insert(assessment_id.clone(), record);
+
+        // One activity per change the request asked for, each naming that assessment: the
+        // update is RECORDED here and APPLIED by the clock, so a caller reading the directory
+        // straight after this call still sees the configuration it had and the update still
+        // being applied.
+        let directory = store
+            .directories
+            .get_mut(&input.directory_id)
+            .ok_or_else(crate::state::state_unavailable)?;
+        for change in changes {
+            directory.record_hybrid_update(change, &assessment_id, now);
+        }
+
+        // Read back out of the store, so the response cannot name a directory or an
+        // assessment this call did not persist.
+        let answered = directory.directory_id.clone();
+        let assessment_id = store
+            .assessments
+            .get(&assessment_id)
+            .ok_or_else(crate::state::state_unavailable)?
+            .assessment_id
+            .clone();
+
+        Ok(UpdateHybridADOutput {
+            directory_id: Some(answered),
+            assessment_id: Some(assessment_id),
+        })
+    }
+}
+
+/// The self-managed environment the assessment this update performs is recorded against.
+struct AssessedEnvironment {
+    dns_name: String,
+    dns_ips: Vec<String>,
+    instance_ids: Vec<String>,
+    vpc_id: Option<String>,
+    subnet_ids: Vec<String>,
+}
+
+/// The environment the update moves `directory` to: the self-managed servers and managed
+/// nodes `settings` names where the request named any, and the ones the directory already
+/// carries where it did not.
+///
+/// The domain and the placement are the directory's own — an update changes neither — so the
+/// assessment this call performs describes exactly the configuration the directory carries
+/// once the update has been applied.
+fn assessed_environment(
+    directory: &crate::state::Directory,
+    settings: Option<&HybridCustomerInstancesSettings>,
+) -> AssessedEnvironment {
+    let carried = directory.hybrid_settings.clone().unwrap_or_default();
+    let placement = directory.vpc_settings.clone().unwrap_or_default();
+    AssessedEnvironment {
+        dns_name: directory.name.clone(),
+        dns_ips: settings.map_or_else(
+            || carried.self_managed_dns_ip_addrs.unwrap_or_default(),
+            |settings| settings.customer_dns_ips.clone(),
+        ),
+        instance_ids: settings.map_or_else(
+            || carried.self_managed_instance_ids.unwrap_or_default(),
+            |settings| settings.instance_ids.clone(),
+        ),
+        vpc_id: placement.vpc_id,
+        subnet_ids: placement.subnet_ids.unwrap_or_default(),
+    }
+}
+
+/// Refuse the request with the modelled `InvalidParameterException`, stating the rule the
+/// call broke: the request that asks for no update at all, and the `SecretArn` that resolves
+/// to no secret this operation can act on.
+fn invalid_parameter(message: String) -> UpdateHybridADError {
+    UpdateHybridADErrorModeled::InvalidParameterException(crate::state::refusal(message)).into()
+}
+
+/// Refuse the request with the modelled `ClientException`, the class this service answers a
+/// reference it resolved and still could not act on in — the secret whose retrieved value
+/// carries no usable credentials — and the directory whose state does not admit the change.
+fn client_exception(message: String) -> UpdateHybridADError {
+    UpdateHybridADErrorModeled::ClientException(crate::state::refusal(message)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use ::serde_json::{json, Value};
+    use ::smithy_server_runtime::MultiServiceRouter;
+    use ::std::sync::Arc;
+    use ::std::time::{Duration, Instant, SystemTime};
+
+    /// The `X-Amz-Target` prefix a call carries: this service shape's name.
+    const TARGET_PREFIX: &str = "DirectoryService_20150416";
+
+    /// A `SecretArn` of the form the modelled pattern admits. Nothing asserted below rests on
+    /// its value: no owner of secrets is mounted beside this service here, so the hop that
+    /// resolves it establishes nothing and refuses nothing.
+    const SECRET_ARN: &str =
+        "arn:aws:secretsmanager:us-east-1:000000000000:secret:hybrid-ad-service-account-AbCdEf";
+
+    /// Well-formed `DirectoryId` values the store holds no directory for: the form the
+    /// modelled `^d-[0-9a-f]{10}$` admits, so what refuses a row naming one is the lookup
+    /// rather than the pattern.
+    const ABSENT_DIRECTORY_IDS: [&str; 3] = ["d-0123456789", "d-ffffffffff", "d-0a1b2c3d4e"];
+
+    /// The self-managed environment the assessment every row below was validated against
+    /// names, and so the configuration each created directory starts out carrying.
+    const CREATED_DNS_IPS: [&str; 2] = ["10.0.0.10", "10.0.1.10"];
+    const CREATED_INSTANCE_IDS: [&str; 2] = ["i-0a1b2c3d", "i-1a2b3c4d"];
+
+    /// How long a polled condition may take to hold before a row fails: far longer than any
+    /// span this service publishes, so a loaded machine does not decide the outcome.
+    const POLL_DEADLINE: Duration = Duration::from_secs(20);
+
+    /// How often a poll asks.
+    const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+    /// This service on a fresh engine, with a handle on the store a seeded record goes into.
+    fn service_with_its_store() -> (MultiServiceRouter, Arc<::engine::InMemoryEngine>) {
+        let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // These rows exercise handler behaviour, not request signing.
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(Arc::clone(&engine)));
+        (router, engine)
+    }
+
+    /// One `awsJson1_1` call through the same front door a client uses, as the HTTP status
+    /// and the parsed body.
+    async fn call(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", "ds.us-east-1.amazonaws.com")
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 Credential=AKIDDSTEST/20260101/us-east-1/ds/aws4_request, \
+                 SignedHeaders=host;x-amz-target, Signature=00",
+            )
+            .body(::bytes::Bytes::from(
+                ::serde_json::to_vec(&body).expect("the request body serializes"),
+            ))
+            .expect("a well-formed request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let payload = response.into_body();
+        let parsed = if payload.is_empty() {
+            json!({})
+        } else {
+            ::serde_json::from_slice(&payload)
+                .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
+        };
+        (status, parsed)
+    }
+
+    /// A call that must succeed, as its body.
+    async fn ok(router: &MultiServiceRouter, operation: &str, body: Value, case: &str) -> Value {
+        let (status, parsed) = call(router, operation, body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {operation} to answer 200, got {status} with {parsed}"
+        );
+        parsed
+    }
+
+    /// The modelled error code and the sentence a refusal states, with the request-id suffix
+    /// every refusal of this service carries stripped off — so a row asserts on the wording
+    /// rather than on a per-call id.
+    fn refusal_of(parsed: &Value) -> (String, String) {
+        let code = parsed["__type"]
+            .as_str()
+            .unwrap_or_default()
+            .rsplit('#')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let message = parsed["Message"]
+            .as_str()
+            .unwrap_or_default()
+            .split(" : RequestId: ")
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        (code, message)
+    }
+
+    /// Seed a SUCCESSFUL assessment of the environment above and answer its id.
+    ///
+    /// `CreateHybridAD` requires an assessment in the `SUCCESS` status and no operation of
+    /// this service produces one — an assessment validates an environment this emulator has
+    /// no path to, so every assessment it starts settles `FAILED` — so the record is seeded
+    /// through the service's own store and its own id minting, and everything asserted below
+    /// is then read back over the wire.
+    fn successful_assessment(engine: &::engine::InMemoryEngine, dns_name: &str) -> String {
+        let store = crate::state::service_state(engine).expect("this service's store");
+        let mut store = store.lock();
+        let assessment_id = store.mint_assessment_id();
+        let seq = store.next_seq();
+        let now = SystemTime::now();
+        store.assessments.insert(
+            assessment_id.clone(),
+            crate::state::AssessmentRecord {
+                assessment_id: assessment_id.clone(),
+                directory_id: None,
+                dns_name: Some(dns_name.to_string()),
+                customer_dns_ips: CREATED_DNS_IPS.iter().map(|ip| (*ip).to_string()).collect(),
+                vpc_id: Some("vpc-0a1b2c3d".to_string()),
+                subnet_ids: vec![
+                    "subnet-0a1b2c3d".to_string(),
+                    "subnet-1a2b3c4d".to_string(),
+                ],
+                security_group_ids: Vec::new(),
+                self_managed_instance_ids: CREATED_INSTANCE_IDS
+                    .iter()
+                    .map(|instance| (*instance).to_string())
+                    .collect(),
+                report_type: crate::state::ASSESSMENT_REPORT_TYPE_CUSTOMER.to_string(),
+                status: crate::state::ASSESSMENT_STATUS_SUCCESS.to_string(),
+                status_reason: None,
+                start_time: now,
+                last_update: now,
+                status_due_at: None,
+                seq,
+            },
+        );
+        assessment_id
+    }
+
+    /// A hybrid directory, created over the wire from an assessment of that environment.
+    async fn hybrid_directory(
+        router: &MultiServiceRouter,
+        engine: &::engine::InMemoryEngine,
+        dns_name: &str,
+        case: &str,
+    ) -> String {
+        let assessment_id = successful_assessment(engine, dns_name);
+        let created = ok(
+            router,
+            "CreateHybridAD",
+            json!({ "SecretArn": SECRET_ARN, "AssessmentId": assessment_id }),
+            case,
+        )
+        .await;
+        created["DirectoryId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a created DirectoryId, got {created}"))
+            .to_string()
+    }
+
+    /// Poll `probe` until the value it answers satisfies `settled`, and answer that value —
+    /// or fail naming the case, what was waited for and the last value observed.
+    ///
+    /// The CONDITION is what is waited for rather than a span of time, the way a client's
+    /// waiter waits, so no row depends on how fast the host runs.
+    async fn poll_until_reported<T, P, F>(
+        case: &str,
+        awaited: &str,
+        probe: P,
+        settled: impl Fn(&T) -> bool,
+    ) -> T
+    where
+        T: ::std::fmt::Debug,
+        P: Fn() -> F,
+        F: ::std::future::Future<Output = T>,
+    {
+        let started = Instant::now();
+        loop {
+            let observed = probe().await;
+            if settled(&observed) {
+                return observed;
+            }
+            assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "case {case:?}: expected {awaited} within {POLL_DEADLINE:?}, last observed \
+                 {observed:?}"
+            );
+            ::tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    /// The update body asking for the self-managed instance settings `dns_ips`/`instance_ids`.
+    fn self_managed_settings(dns_ips: [&str; 2], instance_ids: [&str; 2]) -> Value {
+        json!({ "CustomerDnsIps": dns_ips, "InstanceIds": instance_ids })
+    }
+
+    /// The self-managed configuration one row of the served-update table asks for: the DNS
+    /// servers and the managed nodes, positionally paired as the operation documents.
+    #[derive(Clone, Copy)]
+    struct SelfManaged {
+        dns_ips: [&'static str; 2],
+        instance_ids: [&'static str; 2],
+    }
+
+    /// One row of the served-update table: which of the two changes the update asks for, and
+    /// the self-managed configuration it moves the directory to when it asks for that one.
+    struct ServedCase {
+        case: &'static str,
+        self_managed: Option<SelfManaged>,
+        administrator_account: bool,
+    }
+
+    /// RULE: `UpdateHybridAD` requires at least one of its two optional update members, and
+    /// that requirement is about the REQUEST — so a call carrying neither is refused as the
+    /// invalid parameter it is before the directory it names is resolved, while a call
+    /// carrying either of them, or both, reaches the directory lookup and is answered by what
+    /// that lookup finds.
+    #[tokio::test]
+    async fn an_update_naming_no_change_is_refused_before_the_directory_is_resolved() {
+        let (router, _engine) = service_with_its_store();
+        // Every shape a request can take over the two optional update members.
+        let shapes: [(&str, Value); 4] = [
+            ("neither update", json!({})),
+            (
+                "the administrator account alone",
+                json!({ "HybridAdministratorAccountUpdate": { "SecretArn": SECRET_ARN } }),
+            ),
+            (
+                "the self-managed instances alone",
+                json!({
+                    "SelfManagedInstancesSettings":
+                        self_managed_settings(["10.24.34.100", "10.24.34.200"], ["i-10243410", "i-10243420"])
+                }),
+            ),
+            (
+                "both updates",
+                json!({
+                    "HybridAdministratorAccountUpdate": { "SecretArn": SECRET_ARN },
+                    "SelfManagedInstancesSettings":
+                        self_managed_settings(["192.168.10.5", "192.168.11.5"], ["mi-0123456789abcdef0", "i-0f1e2d3c4b5a69788"])
+                }),
+            ),
+        ];
+        for directory_id in ABSENT_DIRECTORY_IDS {
+            // What each shape is answered with, so the row can also compare them to each
+            // other: every shape that asks for a change is answered by the SAME lookup.
+            let mut answered: Vec<(&str, (String, String))> = Vec::new();
+            for (case, shape) in &shapes {
+                let mut body = shape.clone();
+                body["DirectoryId"] = json!(directory_id);
+                let (status, parsed) = call(&router, "UpdateHybridAD", body).await;
+                let (code, message) = refusal_of(&parsed);
+                let expected = if *case == "neither update" {
+                    (
+                        "InvalidParameterException",
+                        "You must provide at least one update to \
+                         HybridAdministratorAccountUpdate or SelfManagedInstancesSettings."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "DirectoryDoesNotExistException",
+                        format!("Directory: '{directory_id}' does not exist."),
+                    )
+                };
+                assert_eq!(
+                    (status, code.as_str(), message.as_str()),
+                    (400, expected.0, expected.1.as_str()),
+                    "case {case:?} on {directory_id:?}: expected the refusal {expected:?}, got \
+                     {status} with {parsed}"
+                );
+                answered.push((case, (code, message)));
+            }
+            let lookup = answered
+                .iter()
+                .find(|(case, _)| *case == "the self-managed instances alone")
+                .map(|(_, answer)| answer.clone())
+                .expect("the self-managed row was asked");
+            for (case, answer) in &answered {
+                let same_as_the_lookup = *answer == lookup;
+                assert_eq!(
+                    same_as_the_lookup,
+                    *case != "neither update",
+                    "case {case:?} on {directory_id:?}: expected it to be answered by {} the \
+                     directory lookup, got {answer:?} against {lookup:?}",
+                    if *case == "neither update" {
+                        "something other than"
+                    } else {
+                        "exactly"
+                    }
+                );
+            }
+        }
+    }
+
+    /// RULE: a served update records one activity per change it asks for, in the transient
+    /// `Updating` status and naming the assessment this call performed, and the CLOCK is what
+    /// settles it and writes the new configuration onto the directory — so the activity is
+    /// reported from the instant the call answers, while the directory still carries the
+    /// configuration it had, and a second change asked for in that window is refused.
+    #[tokio::test]
+    async fn a_served_update_records_its_activity_and_the_clock_applies_it() {
+        // Rows differing in which of the two changes they ask for and in the values and the
+        // identifier forms the self-managed ones move.
+        let rows = [
+            ServedCase {
+                case: "the self-managed instances alone",
+                self_managed: Some(SelfManaged {
+                    dns_ips: ["10.24.34.100", "10.24.34.200"],
+                    instance_ids: ["i-10243410", "i-10243420"],
+                }),
+                administrator_account: false,
+            },
+            ServedCase {
+                case: "another environment, seventeen-digit node ids",
+                self_managed: Some(SelfManaged {
+                    dns_ips: ["192.168.10.5", "192.168.11.5"],
+                    instance_ids: ["mi-0123456789abcdef0", "i-0f1e2d3c4b5a69788"],
+                }),
+                administrator_account: false,
+            },
+            ServedCase {
+                case: "the administrator account alone",
+                self_managed: None,
+                administrator_account: true,
+            },
+            ServedCase {
+                case: "both changes at once",
+                self_managed: Some(SelfManaged {
+                    dns_ips: ["172.16.0.10", "172.16.1.10"],
+                    instance_ids: ["i-00000000", "i-11111111"],
+                }),
+                administrator_account: true,
+            },
+        ];
+        for ServedCase {
+            case,
+            self_managed,
+            administrator_account,
+        } in rows
+        {
+            let (router, engine) = service_with_its_store();
+            let directory_id = hybrid_directory(&router, &engine, "corp.example.com", case).await;
+
+            let mut body = json!({ "DirectoryId": directory_id });
+            if let Some(SelfManaged {
+                dns_ips,
+                instance_ids,
+            }) = self_managed
+            {
+                body["SelfManagedInstancesSettings"] =
+                    self_managed_settings(dns_ips, instance_ids);
+            }
+            if administrator_account {
+                body["HybridAdministratorAccountUpdate"] = json!({ "SecretArn": SECRET_ARN });
+            }
+            let answer = ok(&router, "UpdateHybridAD", body.clone(), case).await;
+            assert_eq!(
+                answer["DirectoryId"],
+                json!(directory_id),
+                "case {case:?}: expected the update to name the directory it changed, got \
+                 {answer}"
+            );
+            let assessment_id = answer["AssessmentId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected an AssessmentId, got {answer}"))
+                .to_string();
+            let suffix = assessment_id.strip_prefix("da-").unwrap_or_default();
+            assert!(
+                suffix.len() == 18
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+                "case {case:?}: expected an AssessmentId matching ^da-[0-9a-f]{{18}}$, got \
+                 {assessment_id:?}"
+            );
+
+            // The assessment the update performed, read back through the operation that
+            // reports one: this directory's own, and the kind no caller started.
+            let assessed = ok(
+                &router,
+                "DescribeADAssessment",
+                json!({ "AssessmentId": assessment_id }),
+                case,
+            )
+            .await;
+            assert_eq!(
+                (
+                    assessed["Assessment"]["DirectoryId"].clone(),
+                    assessed["Assessment"]["ReportType"].clone()
+                ),
+                (json!(directory_id), json!("SYSTEM")),
+                "case {case:?}: expected the update's assessment to be this directory's \
+                 system-initiated one, got {assessed}"
+            );
+
+            // The activities the call recorded, read back through the operation that reports
+            // them: one per change asked for, under the member naming its own update type.
+            let described = ok(
+                &router,
+                "DescribeHybridADUpdate",
+                json!({ "DirectoryId": directory_id }),
+                case,
+            )
+            .await;
+            let activities = described["UpdateActivities"].clone();
+            let instance_entries = activities["SelfManagedInstances"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let account_entries = activities["HybridAdministratorAccount"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                (instance_entries.len(), account_entries.len()),
+                (
+                    usize::from(self_managed.is_some()),
+                    usize::from(administrator_account)
+                ),
+                "case {case:?}: expected one activity per change asked for, got {described}"
+            );
+
+            for entry in instance_entries.iter().chain(account_entries.iter()) {
+                assert_eq!(
+                    (
+                        entry["Status"].clone(),
+                        entry["InitiatedBy"].clone(),
+                        entry["AssessmentId"].clone()
+                    ),
+                    (
+                        json!("Updating"),
+                        json!("Customer"),
+                        json!(assessment_id.clone())
+                    ),
+                    "case {case:?}: expected the activity to be the one this call asked for, \
+                     got {entry}"
+                );
+            }
+            if let Some(SelfManaged {
+                dns_ips,
+                instance_ids,
+            }) = self_managed
+            {
+                let entry = &instance_entries[0];
+                assert_eq!(
+                    (
+                        entry["NewValue"]["DnsIps"].clone(),
+                        entry["NewValue"]["InstanceIds"].clone()
+                    ),
+                    (json!(dns_ips), json!(instance_ids)),
+                    "case {case:?}: expected the configuration the update moves to, got {entry}"
+                );
+                assert_eq!(
+                    (
+                        entry["PreviousValue"]["DnsIps"].clone(),
+                        entry["PreviousValue"]["InstanceIds"].clone()
+                    ),
+                    (json!(CREATED_DNS_IPS), json!(CREATED_INSTANCE_IDS)),
+                    "case {case:?}: expected the configuration the directory carried before \
+                     it, got {entry}"
+                );
+            }
+            if administrator_account {
+                let entry = &account_entries[0];
+                assert!(
+                    entry["NewValue"].is_null() && entry["PreviousValue"].is_null(),
+                    "case {case:?}: expected a recovery of the administrator account to report \
+                     no configuration value, got {entry}"
+                );
+            }
+
+            // A directory takes one change at a time: a second update asked for while this
+            // one is still being applied is refused, naming that condition.
+            let (status, parsed) = call(&router, "UpdateHybridAD", body).await;
+            assert_eq!(
+                (status, refusal_of(&parsed)),
+                (
+                    400,
+                    (
+                        "ClientException".to_string(),
+                        format!(
+                            "An update is already in progress for directory {directory_id}. \
+                             Please wait until this update is complete before making another \
+                             change."
+                        )
+                    )
+                ),
+                "case {case:?}: expected the update-in-progress refusal, got {status} with \
+                 {parsed}"
+            );
+
+            // The clock settles the activity — the condition a client monitoring the update
+            // polls for — and the directory then carries what the update asked for.
+            poll_until_reported(
+                case,
+                "the recorded update to settle",
+                || async {
+                    let described = ok(
+                        &router,
+                        "DescribeHybridADUpdate",
+                        json!({ "DirectoryId": directory_id }),
+                        case,
+                    )
+                    .await;
+                    described["UpdateActivities"]["SelfManagedInstances"]
+                        .as_array()
+                        .into_iter()
+                        .chain(
+                            described["UpdateActivities"]["HybridAdministratorAccount"]
+                                .as_array(),
+                        )
+                        .flatten()
+                        .map(|entry| entry["Status"].as_str().unwrap_or_default().to_string())
+                        .collect::<Vec<String>>()
+                },
+                |statuses: &Vec<String>| statuses.iter().all(|status| status == "Updated"),
+            )
+            .await;
+
+            let described = ok(
+                &router,
+                "DescribeDirectories",
+                json!({ "DirectoryIds": [directory_id] }),
+                case,
+            )
+            .await;
+            let settings = described["DirectoryDescriptions"][0]["HybridSettings"].clone();
+            let expected = self_managed.map_or(
+                (json!(CREATED_DNS_IPS), json!(CREATED_INSTANCE_IDS)),
+                |asked| (json!(asked.dns_ips), json!(asked.instance_ids)),
+            );
+            assert_eq!(
+                (
+                    settings["SelfManagedDnsIpAddrs"].clone(),
+                    settings["SelfManagedInstanceIds"].clone()
+                ),
+                expected,
+                "case {case:?}: expected the directory to carry the configuration the settled \
+                 update applied, got {described}"
+            );
+        }
+    }
+
+    /// RULE: the hybrid configuration is a hybrid directory's, so both the update and the read
+    /// of its update activities are refused for a directory that is not one — with the
+    /// modelled `UnsupportedOperationException` naming the operation, the directory and the
+    /// rule — while an id naming no directory at all is the absent directory it is.
+    #[tokio::test]
+    async fn a_directory_that_is_not_hybrid_has_no_hybrid_configuration_to_act_on() {
+        let case = "a Managed Microsoft AD directory";
+        let (router, _engine) = service_with_its_store();
+        let created = ok(
+            &router,
+            "CreateMicrosoftAD",
+            json!({
+                "Name": "cloud-only.example.com",
+                "Password": "ExamplePassword123!",
+                "VpcSettings": {
+                    "VpcId": "vpc-0a1b2c3d",
+                    "SubnetIds": ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
+                }
+            }),
+            case,
+        )
+        .await;
+        let directory_id = created["DirectoryId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a created DirectoryId, got {created}"))
+            .to_string();
+
+        // (the operation, the body it is asked with)
+        let calls: [(&str, Value); 2] = [
+            (
+                "UpdateHybridAD",
+                json!({
+                    "DirectoryId": directory_id,
+                    "HybridAdministratorAccountUpdate": { "SecretArn": SECRET_ARN }
+                }),
+            ),
+            (
+                "DescribeHybridADUpdate",
+                json!({ "DirectoryId": directory_id }),
+            ),
+        ];
+        for (operation, body) in calls {
+            let (status, parsed) = call(&router, operation, body).await;
+            assert_eq!(
+                (status, refusal_of(&parsed)),
+                (
+                    400,
+                    (
+                        "UnsupportedOperationException".to_string(),
+                        format!(
+                            "{operation} is not supported for directory {directory_id}: it is \
+                             not a hybrid directory."
+                        )
+                    )
+                ),
+                "case {operation:?}: expected the unsupported-operation refusal, got {status} \
+                 with {parsed}"
+            );
+        }
+
+        // ...and the same read of a directory the store holds nothing for is answered by the
+        // lookup, so what refused the rows above was the directory's kind and nothing else.
+        for directory_id in ABSENT_DIRECTORY_IDS {
+            let (status, parsed) = call(
+                &router,
+                "DescribeHybridADUpdate",
+                json!({ "DirectoryId": directory_id }),
+            )
+            .await;
+            assert_eq!(
+                (status, refusal_of(&parsed)),
+                (
+                    400,
+                    (
+                        "DirectoryDoesNotExistException".to_string(),
+                        format!("Directory: '{directory_id}' does not exist.")
+                    )
+                ),
+                "case {directory_id:?}: expected the absent-directory refusal, got {status} \
+                 with {parsed}"
+            );
+        }
     }
 }

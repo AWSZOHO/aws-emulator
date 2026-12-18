@@ -284,13 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.customer_assessment_count() >= crate::state::MAX_CUSTOMER_ASSESSMENTS {
             return Err(
                 CreateHybridADErrorModeled::ADAssessmentLimitExceededException(
-                    crate::state::refusal(format!(
-                        "Maximum number of {report_type} directory assessments has been \
-                         reached: {max}. Delete assessments to free up capacity before \
-                         trying again.",
-                        report_type = crate::state::ASSESSMENT_REPORT_TYPE_CUSTOMER,
-                        max = crate::state::MAX_CUSTOMER_ASSESSMENTS
-                    )),
+                    crate::state::refusal(crate::state::assessment_limit_exceeded()),
                 )
                 .into(),
             );
@@ -400,6 +394,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             conditional_forwarders: ::std::collections::BTreeMap::new(),
             computers: ::std::collections::BTreeMap::new(),
             update_activities: Vec::new(),
+            // Nothing has updated this directory's hybrid configuration yet:
+            // `UpdateHybridAD` is what records one.
+            hybrid_update_activities: Vec::new(),
             next_computer_rid: crate::state::FIRST_COMPUTER_RID,
             // The create makes the hybrid directory administrator account ("we create a
             // hybrid directory administrator account when we create a hybrid directory",

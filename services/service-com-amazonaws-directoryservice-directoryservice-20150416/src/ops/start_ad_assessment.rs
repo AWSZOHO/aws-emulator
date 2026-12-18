@@ -207,13 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store.customer_assessment_count() >= crate::state::MAX_CUSTOMER_ASSESSMENTS {
             return Err(
                 StartADAssessmentErrorModeled::ADAssessmentLimitExceededException(
-                    crate::state::refusal(format!(
-                        "Maximum number of {report_type} directory assessments has been \
-                         reached: {max}. Delete assessments to free up capacity before \
-                         trying again.",
-                        report_type = crate::state::ASSESSMENT_REPORT_TYPE_CUSTOMER,
-                        max = crate::state::MAX_CUSTOMER_ASSESSMENTS
-                    )),
+                    crate::state::refusal(crate::state::assessment_limit_exceeded()),
                 )
                 .into(),
             );

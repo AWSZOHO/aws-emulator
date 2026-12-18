@@ -110,6 +110,10 @@ pub mod ec2_subnets;
 /// environment, and the hop into the service that owns the credentials secret the create is
 /// authorised by. Re-exported below, so `CreateHybridAD` reaches it as `crate::state::<name>`.
 pub mod hybrid_ad;
+/// The configuration changes made to one hybrid directory: what `UpdateHybridAD` records,
+/// what the clock then writes onto the directory and what `DescribeHybridADUpdate` reports.
+/// Re-exported below, so both operations reach them as `crate::state::<name>`.
+pub mod hybrid_ad_update;
 /// The Amazon SNS topic associations one directory holds, and the status each of them
 /// reports once the service that OWNS topics has been asked whether it still holds the
 /// topic a binding points at. Re-exported below, so the three operations that reach them do
@@ -160,6 +164,11 @@ pub use hybrid_ad::{
     assessment_names_no_domain, assessment_not_successful, invalid_secret_arns, secret_defect,
     secret_entries_defect, SecretDefect, ASSESSMENT_REPORT_TYPE_SYSTEM, ASSESSMENT_STATUS_SUCCESS,
     EDITION_HYBRID,
+};
+pub use hybrid_ad_update::{
+    hybrid_operation_unsupported, hybrid_update_history_full, no_update_requested, HybridChange,
+    HybridUpdateActivityRecord, HYBRID_UPDATE_ADMINISTRATOR_ACCOUNT,
+    HYBRID_UPDATE_SELF_MANAGED_INSTANCES, HYBRID_UPDATE_TYPES, MAX_HYBRID_UPDATES_PER_DIRECTORY,
 };
 pub use event_topics::{
     EventTopicRegistration, SnsTopics, TOPIC_STATUS_REGISTERED, TOPIC_STATUS_TOPIC_NOT_FOUND,
@@ -2515,6 +2524,13 @@ pub struct Directory {
     /// ([`Directory::update_activities_of`]). The activities live on the directory record,
     /// so deleting the directory takes its history with it.
     pub update_activities: Vec<UpdateActivityRecord>,
+    /// The configuration changes made to this HYBRID directory, oldest first:
+    /// `DescribeHybridADUpdate` reports them grouped by the `HybridUpdateType` each of them
+    /// is an update of ([`Directory::hybrid_update_activities_of`]). The activities live on
+    /// the directory record, so deleting the directory takes its history with it. A
+    /// directory that is not a hybrid one ([`Directory::is_hybrid`]) holds none: only
+    /// `UpdateHybridAD` records one.
+    pub hybrid_update_activities: Vec<HybridUpdateActivityRecord>,
     /// The next RID this directory's domain hands to an account created in it, starting
     /// at [`FIRST_COMPUTER_RID`]. A pool rather than `computers.len()`: a RID a domain has
     /// handed out is never handed out again.
@@ -4032,6 +4048,11 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
             // the setup the directory carries
             // ([`Directory::settle_due_setup_updates`]).
             directory.settle_due_setup_updates(now);
+            // The transition an `UpdateHybridAD` owes: the activity it recorded for each
+            // change it was asked for settles on `Updated`, and the configuration change it
+            // was applying becomes the one the hybrid directory carries
+            // ([`Directory::settle_due_hybrid_updates`]).
+            directory.settle_due_hybrid_updates(now);
             // The state transition `RegisterCertificate` owes: the transient
             // `Registering` settles on `Registered`. The teardown
             // `DeregisterCertificate` owes has no settled state to move to — a

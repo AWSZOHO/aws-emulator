@@ -432,6 +432,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No update activity until an update of the directory's setup is asked for;
             // a fresh directory has had none.
             update_activities: Vec::new(),
+            // Only `UpdateHybridAD` records one, and only for a hybrid directory.
+            hybrid_update_activities: Vec::new(),
             next_computer_rid: crate::state::FIRST_COMPUTER_RID,
             // The accounts an AD Connector serves live in the self-managed directory it
             // connects to, so it holds none of its own — and so holds no password of one
