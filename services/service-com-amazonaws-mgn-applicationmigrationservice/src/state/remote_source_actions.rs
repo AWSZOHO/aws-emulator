@@ -245,17 +245,28 @@ pub(crate) fn arn_resource_id(arn: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// The `resourceType` a source-action refusal names: the modelled resource shape
-/// `com.amazonaws.mgn#RemoteSourceActionResource` without the `Resource` suffix, as the
-/// API spells the kind.
-pub(crate) const REMOTE_SOURCE_ACTION_RESOURCE_TYPE: &str = "RemoteSourceAction";
+/// The `resourceType` a source-action refusal names: the kind as Application Migration
+/// Service spells it in words, which is the spelling its refusals carry in the
+/// `resourceType` member and in their sentence alike — not the modelled shape name
+/// `com.amazonaws.mgn#RemoteSourceActionResource`.
+pub(crate) const REMOTE_SOURCE_ACTION_RESOURCE_TYPE: &str = "Remote source action";
 
 /// The modelled refusal for a `remoteSourceActionID` the account holds no record of.
-pub fn remote_source_action_not_found(action_id: &str) -> ResourceNotFoundException {
-    resource_not_found(REMOTE_SOURCE_ACTION_RESOURCE_TYPE, action_id)
+///
+/// `account_id` is the account the lookup ran in — the request's `accountID` member when
+/// it carries one, else the account it is signed for — which the sentence states, since a
+/// source action is addressable across accounts.
+pub fn remote_source_action_not_found(
+    account_id: &str,
+    action_id: &str,
+) -> ResourceNotFoundException {
+    resource_not_found_in_account(REMOTE_SOURCE_ACTION_RESOURCE_TYPE, action_id, account_id)
 }
 
 /// The modelled refusal for a source action ARN that addresses no action of the account.
+///
+/// The ARN names its own account, so the sentence does not state one again: the value the
+/// caller submitted already says which account was looked in.
 pub fn remote_source_action_arn_not_found(arn: &str) -> ResourceNotFoundException {
     resource_not_found(REMOTE_SOURCE_ACTION_RESOURCE_TYPE, arn)
 }

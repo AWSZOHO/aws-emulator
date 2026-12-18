@@ -7,7 +7,8 @@
 //! and insight types the request names, and cut into `maxResults`-sized pages a
 //! `nextToken` resumes. A READ: it reports the recorded insights and writes nothing. A
 //! `networkMigrationDefinitionID` the account holds no record of is the modelled
-//! not-found; a definition nothing has recorded an insight against reports none.
+//! not-found, and so is a `networkMigrationExecutionID` that definition holds no record
+//! of; a definition nothing has recorded an insight against reports none.
 //!
 //! ## Shape of an operation
 //!
@@ -210,6 +211,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clamp(1, MAX_ITEMS_PER_PAGE);
 
         let store = state.lock();
+        // The insights are a definition's, and an execution is addressable only within
+        // one: a request naming either a definition or an execution this account holds no
+        // record of asked about a resource that does not exist, which is the modelled
+        // refusal rather than a page narrowed to nothing. The definition is resolved
+        // first, because the execution is only addressable within it.
         if store
             .network_migration_definition_of(&account, &definition_id)
             .is_none()
@@ -220,6 +226,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+        // `networkMigrationExecutionID` is an OPTIONAL narrowing here, so only a request
+        // that names one has an execution to resolve; the other narrowings
+        // (`producerID`, `segmentID`, `constructID`) name no resource this service holds
+        // a record of, so they narrow and cannot be resolved.
+        if let Some(execution_id) = input.network_migration_execution_id.as_deref() {
+            if store
+                .network_migration_execution_of(&account, &definition_id, execution_id)
+                .is_none()
+            {
+                return Err(
+                    ListNetworkMigrationInsightsErrorModeled::ResourceNotFoundException(
+                        crate::state::network_migration_execution_not_found(execution_id),
+                    )
+                    .into(),
+                );
+            }
         }
 
         let matching: Vec<&crate::state::NetworkMigrationInsightRecord> = store

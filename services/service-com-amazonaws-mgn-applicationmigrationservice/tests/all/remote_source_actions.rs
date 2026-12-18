@@ -532,7 +532,13 @@ async fn a_remote_source_action_is_deleted_from_state() {
         );
         assert_eq!(
             answer["message"].as_str(),
-            Some(format!("RemoteSourceAction with Id: '{id}' was not found").as_str()),
+            Some(
+                format!(
+                    "Remote source action with Id: '{id}' was not found in account \
+                     {EMULATOR_ACCOUNT}"
+                )
+                .as_str()
+            ),
             "case {id:?}: the refusal names the kind and the requested id, got {:?}",
             answer["message"]
         );
@@ -565,7 +571,7 @@ async fn an_unknown_id_is_the_modelled_not_found() {
             );
             assert_eq!(
                 answer["resourceType"].as_str(),
-                Some("RemoteSourceAction"),
+                Some("Remote source action"),
                 "case {operation:?} on {id:?}: the refusal names the kind, got {answer:?}"
             );
         }

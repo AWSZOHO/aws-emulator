@@ -442,10 +442,11 @@ pub fn mint_ssm_command_invocation_id() -> String {
     mint_uuid_shaped_id()
 }
 
-/// The `resourceType` a source-action-job refusal names: the modelled resource shape
-/// `com.amazonaws.mgn#RemoteSourceActionJobResource` without the `Resource` suffix, as
-/// the API spells the kind.
-const REMOTE_SOURCE_ACTION_JOB_RESOURCE_TYPE: &str = "RemoteSourceActionJob";
+/// The `resourceType` a source-action-job refusal names: the kind as Application
+/// Migration Service spells it in words, carried in the `resourceType` member and in the
+/// refusal's sentence alike — not the modelled shape name
+/// `com.amazonaws.mgn#RemoteSourceActionJobResource`.
+const REMOTE_SOURCE_ACTION_JOB_RESOURCE_TYPE: &str = "Remote source action job";
 
 /// The modelled refusal for a `remoteSourceActionJobID` the account holds no record of.
 pub fn remote_source_action_job_not_found(job_id: &str) -> ResourceNotFoundException {

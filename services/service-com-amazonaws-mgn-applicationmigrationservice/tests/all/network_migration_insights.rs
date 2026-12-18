@@ -10,8 +10,9 @@
 //!   filter, one `maxResults`-sized page at a time, with a `nextToken` only while
 //!   insights remain.
 //! * A `networkMigrationDefinitionID` the account holds no record of is the modelled
-//!   `ResourceNotFoundException`; a definition nothing has recorded an insight against
-//!   reports none.
+//!   `ResourceNotFoundException`, and so is a `networkMigrationExecutionID` that
+//!   definition holds no record of; a definition nothing has recorded an insight against,
+//!   and an execution nothing recorded one against, report none.
 //! * The listing is a READ: two reads of the same selection answer the same insights.
 //!
 //! Nothing in this service's pipeline records an insight yet (in AWS a mapping, code
@@ -26,7 +27,9 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_mgn_applicationmigrationservice::state::NetworkMigrationInsightRecord;
+use service_com_amazonaws_mgn_applicationmigrationservice::state::{
+    NetworkMigrationExecution, NetworkMigrationInsightRecord,
+};
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, OTHER_ACCOUNT};
 
@@ -67,6 +70,19 @@ fn uuid_shaped(ordinal: usize) -> String {
     );
     id
 }
+
+/// The executions the pipeline started that the seeded insights are narrowed by:
+/// `(ordinal, account, definition)`, the ordinal being the one [`uuid_shaped`] builds the
+/// `networkMigrationExecutionID` from. Ordinal 9 is one that exists but that no producer
+/// recorded an insight against, so a narrowing to it reports an EMPTY page rather than a
+/// refusal. An execution id is unique across the store, so no two rows share one.
+const SEEDED_EXECUTIONS: [(usize, &str, usize); 5] = [
+    (1, EMULATOR_ACCOUNT, 0),
+    (2, EMULATOR_ACCOUNT, 0),
+    (3, EMULATOR_ACCOUNT, 1),
+    (4, OTHER_ACCOUNT, 0),
+    (9, EMULATOR_ACCOUNT, 0),
+];
 
 /// One seeded insight: which run it is about, which producer recorded it and what it
 /// relates to. The rows vary along every member the listing narrows by.
@@ -147,7 +163,7 @@ fn seeded_insights() -> Vec<Seeded> {
             ordinal: 5,
             account: EMULATOR_ACCOUNT,
             definition: 1,
-            execution: Some(1),
+            execution: Some(3),
             producer: "mapping-job-1",
             segment: None,
             construct: None,
@@ -158,7 +174,7 @@ fn seeded_insights() -> Vec<Seeded> {
             ordinal: 6,
             account: OTHER_ACCOUNT,
             definition: 0,
-            execution: Some(1),
+            execution: Some(4),
             producer: "mapping-job-1",
             segment: None,
             construct: None,
@@ -200,6 +216,18 @@ async fn create_definition(mgn: &Mgn, name: &str) -> String {
 fn seed(mgn: &Mgn, definitions: &[String]) -> Vec<String> {
     let store = mgn.store();
     let mut state = store.lock();
+    for (ordinal, account, definition) in SEEDED_EXECUTIONS {
+        let stored = state.insert_network_migration_execution(NetworkMigrationExecution {
+            network_migration_execution_id: uuid_shaped(ordinal),
+            network_migration_definition_id: definitions[definition].clone(),
+            account_id: account.to_string(),
+            status: Some("PENDING".to_string()),
+            created_at: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            updated_at: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            ..NetworkMigrationExecution::default()
+        });
+        assert!(stored, "seeding execution {ordinal} must store it");
+    }
     let mut recorded = Vec::new();
     for row in seeded_insights() {
         let insight_id = uuid_shaped(row.ordinal);
@@ -359,7 +387,7 @@ async fn every_narrowing_selects_the_insights_that_satisfy_it() {
             vec![3],
         ),
         (
-            "an execution nothing recorded against",
+            "an execution the definition holds that nothing recorded against",
             json!({"networkMigrationExecutionID": uuid_shaped(9)}),
             vec![],
         ),
@@ -545,6 +573,109 @@ async fn an_unknown_definition_is_refused_and_an_empty_one_reports_nothing() {
             Some(format!("NetworkMigrationDefinition with Id: '{id}' was not found").as_str()),
             "case {id:?}: the refusal names the kind and the requested id, got {:?}",
             answer["message"]
+        );
+    }
+}
+
+/// A `networkMigrationExecutionID` the named definition of the account holds no record of
+/// is the modelled `ResourceNotFoundException`, with the whole refusal payload the wire
+/// carries — not a page narrowed to nothing.
+///
+/// The rows span the class the rule generalises over: an id in the modelled shape that
+/// nothing ever minted, an execution of ANOTHER definition of the same account, and an
+/// execution of ANOTHER account's — in each case the request names an execution the
+/// definition it asks about does not hold.
+#[tokio::test]
+async fn an_execution_the_definition_does_not_hold_is_refused() {
+    let mgn = Mgn::new();
+    mgn.initialize().await;
+    let definitions = vec![
+        create_definition(&mgn, "first-plan").await,
+        create_definition(&mgn, "second-plan").await,
+    ];
+    seed(&mgn, &definitions);
+
+    // (case, the execution id the request names). The hand-written ids differ in their
+    // body characters inside the modelled
+    // `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` (length 36..36).
+    let rows: Vec<(&str, String)> = vec![
+        ("an id nothing minted", uuid_shaped(0xbeef)),
+        (
+            "all-zero body",
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        (
+            "all-f body",
+            "ffffffff-ffff-4fff-bfff-ffffffffffff".to_string(),
+        ),
+        ("another definition's execution", uuid_shaped(3)),
+        ("another account's execution", uuid_shaped(4)),
+    ];
+
+    for (case, execution_id) in rows {
+        let (status, error_type, answer) = mgn
+            .call_http(
+                "POST",
+                &format!("/{LIST}"),
+                Some(&json!({
+                    "networkMigrationDefinitionID": definitions[0].clone(),
+                    "networkMigrationExecutionID": execution_id.clone(),
+                })),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&answer)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected 404 ResourceNotFoundException, got {status} with {answer:?}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: the answer names the error shape in x-amzn-errortype, got \
+             {error_type:?}"
+        );
+        assert_eq!(
+            answer["resourceType"].as_str(),
+            Some("NetworkMigrationExecution"),
+            "case {case:?}: the refusal names the missing kind, got {:?}",
+            answer["resourceType"]
+        );
+        assert_eq!(
+            answer["resourceId"].as_str(),
+            Some(execution_id.as_str()),
+            "case {case:?}: the refusal reports the requested id, got {:?}",
+            answer["resourceId"]
+        );
+        assert_eq!(
+            answer["message"].as_str(),
+            Some(
+                format!("NetworkMigrationExecution with Id: '{execution_id}' was not found")
+                    .as_str()
+            ),
+            "case {case:?}: the refusal names the kind and the requested id, got {:?}",
+            answer["message"]
+        );
+    }
+
+    // The definition's OWN executions are served, narrowing the page rather than refusing
+    // it — including the one no producer recorded an insight against.
+    for (ordinal, account, definition) in SEEDED_EXECUTIONS {
+        if account != EMULATOR_ACCOUNT || definition != 0 {
+            continue;
+        }
+        let (status, listed) = mgn
+            .call(
+                LIST,
+                &json!({
+                    "networkMigrationDefinitionID": definitions[0].clone(),
+                    "networkMigrationExecutionID": uuid_shaped(ordinal),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case execution {ordinal}: an execution the definition holds must be served, got \
+             {status} with {listed:?}"
         );
     }
 }

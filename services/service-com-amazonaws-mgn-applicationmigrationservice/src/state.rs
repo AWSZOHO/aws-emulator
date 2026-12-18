@@ -2007,12 +2007,15 @@ pub fn application_not_found(application_id: &str) -> ResourceNotFoundException 
 /// knows no type for a value that resolves to nothing, and words its refusal in
 /// [`tagged_resource_not_found`].
 ///
-/// `resourceType` names the resource KIND the way the API spells it: the modelled
-/// resource shape's own name (`Application`, `NetworkMigrationDefinition`), which is
-/// what a client branching on the member compares against. The ARN path segment
+/// `resourceType` names the resource KIND the way the API spells it, which is what a
+/// client branching on the member compares against: the modelled resource shape's own
+/// name for a kind the API words as one word (`Application`,
+/// `NetworkMigrationDefinition`), and the kind written out in words for a kind the API
+/// words that way (`Source server`, `Remote source action`). The ARN path segment
 /// (`application/…`, `network-migration-definition/…`) is a different spelling of the
-/// same kind and belongs in an ARN, not here. The message is composed from that type
-/// name and the id the request asked for, so it names what was missing and which one.
+/// same kind and belongs in an ARN, not here. The message is composed from that same
+/// spelling and the id the request asked for, so the sentence and the member agree on
+/// what was missing.
 fn resource_not_found(resource_type: &str, resource_id: &str) -> ResourceNotFoundException {
     resource_not_found_named(resource_type, resource_type, resource_id)
 }
@@ -2030,6 +2033,29 @@ fn resource_not_found_named(
     ResourceNotFoundException {
         message: Some(format!(
             "{resource_name} with Id: '{resource_id}' was not found"
+        )),
+        code: None,
+        resource_id: Some(resource_id.to_string()),
+        resource_type: Some(resource_type.to_string()),
+    }
+}
+
+/// [`resource_not_found`] for a kind whose refusal also states the ACCOUNT the lookup was
+/// served for: the same sentence, closed with ` in account <accountId>`.
+///
+/// A resource addressed through an `accountID` member lives in one account, and the
+/// lookup that missed ran in exactly one, so the refusal says which — otherwise a caller
+/// delegating across accounts cannot tell "no such id" from "not in the account you
+/// asked about". The account is the one the request is served for
+/// ([`account_key`]), never a value copied out of the store.
+fn resource_not_found_in_account(
+    resource_type: &str,
+    resource_id: &str,
+    account_id: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!(
+            "{resource_type} with Id: '{resource_id}' was not found in account {account_id}"
         )),
         code: None,
         resource_id: Some(resource_id.to_string()),

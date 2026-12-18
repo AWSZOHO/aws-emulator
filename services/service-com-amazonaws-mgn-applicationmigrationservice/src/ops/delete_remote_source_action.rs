@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(
                 DeleteRemoteSourceActionErrorModeled::ResourceNotFoundException(
-                    crate::state::remote_source_action_not_found(&action_id),
+                    crate::state::remote_source_action_not_found(&account, &action_id),
                 )
                 .into(),
             );
@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(
                 DeleteRemoteSourceActionErrorModeled::ResourceNotFoundException(
-                    crate::state::remote_source_action_not_found(&action_id),
+                    crate::state::remote_source_action_not_found(&account, &action_id),
                 )
                 .into(),
             );

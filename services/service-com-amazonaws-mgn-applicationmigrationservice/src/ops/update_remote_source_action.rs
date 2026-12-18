@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(
                 UpdateRemoteSourceActionErrorModeled::ResourceNotFoundException(
-                    crate::state::remote_source_action_not_found(&action_id),
+                    crate::state::remote_source_action_not_found(&account, &action_id),
                 )
                 .into(),
             );
@@ -245,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(action) = store.remote_source_action_of_mut(&account, &action_id) else {
             return Err(
                 UpdateRemoteSourceActionErrorModeled::ResourceNotFoundException(
-                    crate::state::remote_source_action_not_found(&action_id),
+                    crate::state::remote_source_action_not_found(&account, &action_id),
                 )
                 .into(),
             );
