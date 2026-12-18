@@ -22,8 +22,14 @@
 //! Only these services together can show it: the voice is a record of the control
 //! plane, the speech is Amazon Polly's own synthesis, the event is the runtime's,
 //! and the function's run is Lambda's. What the runtime decides on its own — what
-//! is heard in an audio payload, and the refusal a voiceless locale owes — is
-//! pinned in that crate's `speech_turn` suite.
+//! is heard in an audio payload, the words a reading is SAID with, and the refusal
+//! a voiceless locale owes — is pinned in that crate's own suites.
+//!
+//! A reading of SPEECH is handed over in both of the forms it has: the written
+//! transcript, and that same reading as it was said, before the formatting that
+//! writes a spoken quantity in digits. A TYPED turn was never transcribed and
+//! never formatted, so it has no reading before the formatting and the event
+//! carries none for it.
 //!
 //! The rows span what the rule generalises over: the input mode of the request
 //! (text and speech), every audio format the member accepts (mpeg, ogg, pcm and
@@ -109,6 +115,7 @@ def handler(event, context):
         "responseContentType": event["responseContentType"],
         "inputTranscript": event["inputTranscript"],
         "transcription": heard["transcription"],
+        "rawTranscription": heard.get("rawTranscription"),
         "resolvedSlots": {
             name: slot["value"]["originalValue"] for name, slot in slots.items()
         },
@@ -592,6 +599,14 @@ async fn a_spoken_answer_is_synthesized_in_the_locales_voice() {
             report["transcription"].as_str(),
             Some(said.as_str()),
             "case {case:?}: the event's transcription is that same reading, got {report}"
+        );
+        // The said form of a reading the formatting had nothing to apply to is
+        // that reading itself; a typed turn has no said form at all.
+        assert_eq!(
+            report["rawTranscription"].as_str(),
+            (owed_mode == "Speech").then_some(said.as_str()),
+            "case {case:?}: a spoken reading is handed over as it was said too, and a typed \
+             one not at all, got {report}"
         );
         assert_eq!(
             report["resolvedSlots"][SLOT].as_str(),

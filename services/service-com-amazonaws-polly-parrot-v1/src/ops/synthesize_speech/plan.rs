@@ -959,7 +959,11 @@ fn read_number_or_words(token: &str) -> Vec<Vec<&'static Phoneme>> {
 
 /// The words a token carrying digits is read as: the digit runs as numbers, the letter
 /// runs by the spelling rules, in the order they are written.
-fn number_words(token: &str) -> Vec<String> {
+///
+/// Reachable outside this module because a caller that needs the WORDS a written
+/// number is said with — rather than the sound of them — reads it here instead of
+/// carrying a second copy of the same rule.
+pub fn number_words(token: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let characters: Vec<char> = token.chars().collect();
     let mut index = 0usize;

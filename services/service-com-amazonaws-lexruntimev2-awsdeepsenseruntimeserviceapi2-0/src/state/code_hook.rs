@@ -1688,10 +1688,11 @@ fn code_hook_event(
         // whose input is text was heard as exactly what was typed, so there is
         // one transcription and it is certain, and a turn whose input was speech
         // carries the reading the recogniser made with the confidence of that
-        // reading. The slots of a transcription are the ones the turn resolved
-        // from it, the context it resolved to is the intent that reading was
-        // understood as, and one reading of one input is one transcription, so
-        // the list holds no alternative.
+        // reading, in both the written and the said form of it
+        // ([`transcription`]). The slots of a transcription are the ones the turn
+        // resolved from it, the context it resolved to is the intent that reading
+        // was understood as, and one reading of one input is one transcription,
+        // so the list holds no alternative.
         "transcriptions": [transcription(&input, &session_state)],
     });
     // "Request-specific information passed between the client application and
@@ -1836,8 +1837,16 @@ fn proposed_next_state(session_state: &Value) -> Option<Value> {
 }
 
 /// ONE transcription of the turn's input, as the event's `transcriptions` list
-/// carries it: what was heard, how certain that reading is, the context it
-/// resolved to and the slots it resolved.
+/// carries it: what was heard, in the forms a reading has, how certain that
+/// reading is, the context it resolved to and the slots it resolved.
+///
+/// A reading of SPEECH is reported in two forms: `transcription`, the transcript
+/// as this service writes it, and `rawTranscription`, that same reading as the
+/// speaker said it — before the formatting that writes a spoken quantity in
+/// digits ([`crate::state::speech::transcript`]). A function auditing the literal
+/// utterance, or matching on the unformatted words, reads the second; a turn
+/// whose input was TEXT was never transcribed and never formatted, so it has no
+/// reading before the formatting and carries no such member at all.
 ///
 /// The `resolvedContext` of a reading is the INTENT it was understood as: a
 /// transcription is a candidate reading of the input, and what tells one reading
@@ -1850,6 +1859,10 @@ fn transcription(input: &TurnInput<'_>, session_state: &Value) -> Value {
         "transcriptionConfidence": input.confidence,
         "resolvedSlots": resolved_slots(session_state),
     });
+    if input.mode == crate::state::speech::INPUT_MODE_SPEECH {
+        transcription["rawTranscription"] =
+            json!(crate::state::speech::transcript::as_spoken(input.transcript));
+    }
     if let Some(intent) = session_state.pointer("/intent/name") {
         transcription["resolvedContext"] = json!({"intent": intent});
     }
@@ -2584,6 +2597,73 @@ mod tests {
                     payload.len()
                 ),
                 "case {case:?}: the sentence the refusal carries"
+            );
+        }
+    }
+
+    /// RULE: one entry of the event's `transcriptions` reports the reading of the
+    /// turn's input in the forms that reading HAS — the written transcript
+    /// always, and, for a turn whose input was SPEECH, the same reading as it was
+    /// said, before this service's formatting wrote a spoken quantity in digits.
+    /// A typed turn was never transcribed and never formatted, so it has no
+    /// reading before the formatting to report.
+    ///
+    /// The rows span what the rule generalises over: the mode the input arrived
+    /// in, and a reading the formatting changes against one it does not.
+    #[test]
+    fn a_transcription_reports_the_reading_in_the_forms_it_has() {
+        let session_state = json!({
+            "intent": {"name": "OrderShake", "slots": {}},
+            "dialogAction": {"type": "Close"},
+        });
+
+        // (case, the input of the turn, the said form owed, or None where the
+        //  turn has none at all)
+        let rows: Vec<(&str, TurnInput<'_>, Option<&str>)> = vec![
+            (
+                "a spoken reading the formatting wrote a number into",
+                TurnInput::heard("order 2 shakes", 0.87),
+                Some("order two shakes"),
+            ),
+            (
+                "a spoken reading the formatting had nothing to apply to",
+                TurnInput::heard("one strawberry shake", 0.42),
+                Some("one strawberry shake"),
+            ),
+            (
+                "a typed reading carrying a number",
+                TurnInput::typed("order 2 shakes"),
+                None,
+            ),
+            ("a typed reading", TurnInput::typed("hello"), None),
+            (
+                "a step no utterance was taken on",
+                TurnInput::unspoken(),
+                None,
+            ),
+        ];
+
+        for (case, input, said) in rows {
+            let entry = transcription(&input, &session_state);
+            assert_eq!(
+                entry["transcription"].as_str(),
+                Some(input.transcript),
+                "case {case:?}: the written reading is the transcript of the turn, got {entry}"
+            );
+            assert_eq!(
+                entry.get("rawTranscription").and_then(Value::as_str),
+                said,
+                "case {case:?}: expected the said reading {said:?}, got {entry}"
+            );
+            assert_eq!(
+                entry["transcriptionConfidence"].as_f64(),
+                Some(input.confidence),
+                "case {case:?}: the confidence of that reading, got {entry}"
+            );
+            assert_eq!(
+                entry.pointer("/resolvedContext/intent").and_then(Value::as_str),
+                Some("OrderShake"),
+                "case {case:?}: the intent the reading resolved to, got {entry}"
             );
         }
     }

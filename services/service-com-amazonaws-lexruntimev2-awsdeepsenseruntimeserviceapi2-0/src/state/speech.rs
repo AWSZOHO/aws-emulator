@@ -11,7 +11,8 @@
 //! * the REQUEST side is `requestContentType` plus the `inputStream` payload,
 //!   "user input in PCM or Opus audio format or text format as described in the
 //!   requestContentType parameter". What is heard in those bytes is
-//!   [`recognition`]'s answer, and a turn that heard speech runs in
+//!   [`recognition`]'s answer, reported in the two forms a reading of speech has
+//!   ([`transcript`]), and a turn that heard speech runs in
 //!   [`INPUT_MODE_SPEECH`];
 //! * the RESPONSE side is `responseContentType`: "if the value begins with
 //!   `audio/`, Amazon Lex V2 returns speech in the response. Amazon Lex V2 uses
@@ -33,6 +34,7 @@
 //! a value one of them serves is served the same way by all of them.
 
 pub mod recognition;
+pub mod transcript;
 
 use ::aws_smithy_types::byte_stream::ByteStream;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
