@@ -1,0 +1,56 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: acm.list-certificate-domain-validations-returns-options acm.create-acme-domain-validation-malformed-domain-rejected
+Issue-Shape-Id: com.amazonaws.acm#CertificateManager
+Issue-Key: acm.list-certificate-domain-validations-returns-options|_poll_until#6|Timeout|time.sleep(interval_s)
+Issue-Key: acm.create-acme-domain-validation-malformed-domain-rejected|run#5|AssertionError|assert message == "1 validation error detected: Value 'invalid_domain_name.example.com' at 'domainName' failed to satisfy constraint: Member must satisfy regula
+Issue-Finder-Service: com.amazonaws.acm#CertificateManager
+Issue-Trace-Services: com.amazonaws.acm#CertificateManager
+Issue-Commit: 26c865920d45d65c81354dd3b8cf4429cbbfefcb
+
+# acm: ListCertificateDomainValidations still never publishes the DNS challenge CNAME, and CreateAcmeDomainValidation's domainName pattern refusal quotes the wrong regex (2 causes)
+
+> _Note: this issue was identified against the code base at commit `26c865920d45d65c81354dd3b8cf4429cbbfefcb`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ListCertificateDomainValidations
+
+## Description
+Two independent root causes in the ACM emulator, both grounded in failing behavioral checks of this replay. Both must be closed before this issue is submitted.
+
+Cause 1 of 2: ListCertificateDomainValidations reports a DNS-validated domain's challenge arm permanently EMPTY — the DnsValidationChallenge union arm is emitted with no ResourceRecord, forever — so the CNAME challenge this operation exists to serve is never retrievable from it. (Failing check: acm.list-certificate-domain-validations-returns-options.)
+NOTE — this recurs after two issues that were marked fixed for exactly this cause: 20261212T135710Z-acm-listcertificatedomainvalidations-never-publishes-the-dns-validation-cname.md and 20261214T135959Z-acm-listcertificatedomainvalidations-never-publishes-the-dns-validation-cname--r2.md. The check still fails identically and the hard-coded absence is still in the checkout, so the fix did not land (the call is not refused — it answers HTTP 200 with the member missing).
+AWS: Smithy com.amazonaws.acm#ListCertificateDomainValidations doc — the results are used "to retrieve the CNAME records required for DNS validation"; DomainValidationSummary{DomainName required, ActiveValidationConfiguration, RequestedValidationConfiguration} -> ValidationConfiguration{ValidationMethod, ValidationChallenge, ValidationStatus}; ValidationChallenge is a union whose DnsValidationChallenge member carries ResourceRecord, documented "The CNAME record that ACM creates for DNS validation. Add this record to your DNS configuration to prove that you own or control the domain."; ResourceRecord{Name, Type=CNAME, Value}. Recorded behavior: for a certificate requested with ValidationMethod=DNS there is exactly one summary per covered name; the DNS arm is empty only for the brief span before ACM has created the record, and from then on DnsValidationChallenge.ResourceRecord carries the CNAME (Type 'CNAME', non-empty Name and Value — the same record DescribeCertificate publishes at DomainValidationOptions[*].ResourceRecord for that name), with ValidationMethod 'DNS' and ValidationStatus 'PENDING_VALIDATION' while the certificate is PENDING_VALIDATION. The requirement is the TRANSITION: absent until ACM mints the record, populated from then on.
+Emulator: HTTP 200 with the one expected summary (DomainName, RequestedValidationConfiguration.ValidationMethod='DNS', ValidationStatus='PENDING_VALIDATION'), but no structure anywhere under ValidationChallenge ever carries Name/Type/Value — the DNS arm is built unconditionally with resource_record absent and no state lookup at all, so a client that polls for the challenge polls forever (the check consumes its whole 60s budget and is reported as a timeout).
+Why: a DNS-validation client driven off the operation AWS's own documentation points it at can never obtain the CNAME to publish, so validation can never be completed through this path; the client also cannot distinguish "ACM has not minted the record yet" (a transient state to keep polling through) from "this service will never hand one over", and code diffing the active against the requested configuration sees a challenge with no evidence in it.
+Fix: the DomainValidationSummary/ValidationChallenge projection of the ListCertificateDomainValidations handler — populate the DNS arm's ResourceRecord from the certificate's stored per-domain validation record (the same state DescribeCertificate's DomainValidationOptions[*].ResourceRecord reads) once that record's creation has fallen due, keeping it absent only before then.
+Traces: acm.list-certificate-domain-validations-returns-options; source confirmation at services/service-com-amazonaws-acm-certificatemanager/src/ops/list_certificate_domain_validations.rs lines 389-410, fn validation_challenge(), whose VALIDATION_METHOD_DNS arm returns DnsValidationChallenge{resource_record: None} and whose doc comment states the DNS arm 'is reported as the EMPTY structure'.
+
+Cause 2 of 2: CreateAcmeDomainValidation refuses a malformed DomainName with the right status (400) and the right code (ValidationException), but the message quotes a DIFFERENT regular expression from the one AWS quotes for that member, so the sentence a client matches or shows a user does not match. (Failing check: acm.create-acme-domain-validation-malformed-domain-rejected.)
+AWS: Smithy CreateAcmeDomainValidation.DomainName is required, @length 1..253, and the on-disk model's pattern is ^((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]$; the operation models ValidationException (httpError 400). Recorded behavior: AWS refuses 'invalid_domain_name.example.com' with HTTP 400, code ValidationException and message "1 validation error detected: Value 'invalid_domain_name.example.com' at 'domainName' failed to satisfy constraint: Member must satisfy regular expression pattern: ([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?" — i.e. AWS quotes ACM's general DomainName constraint, unanchored, not the ACME-specific one in the published model. Fixed text of the class: "1 validation error detected: Value '", "' at '", "' failed to satisfy constraint: Member must satisfy regular expression pattern: " followed by the pattern AWS enforces for that member; the variable parts are the rejected value and the member name, both taken from the request (the value quoted above is this check's input filling the template, not part of it). Hypothesis: the live service validates domainName against ACM's general DomainName shape, while the published model carries a narrower ACME-specific pattern.
+Emulator: same status and code and the right locator phrase, but the quoted pattern is the model's ACME pattern with its anchors stripped — message "1 validation error detected: Value 'invalid_domain_name.example.com' at 'domainName' failed to satisfy constraint: Member must satisfy regular expression pattern: ((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]".
+Why: a client that matches, logs or surfaces AWS's sentence for a rejected ACME domain name never recognises the emulator's; the two differ for every value this path refuses, and the regex a user is shown to correct their input by is not the one the service enforces.
+Fix: the domainName constraint validation for CreateAcmeDomainValidation (the pattern the operation's input validation enforces and the pattern string its constraint-violation message renders) in the acm service crate.
+Traces: acm.create-acme-domain-validation-malformed-domain-rejected.
+
+Related open issue that does NOT cover cause 2: 20261217T054918Z-acm-validation-error-messages-diverge-from-aws-wording.md covers the LOCATOR phrase and other renderings in eight other refusal paths; the locator here is already correct and the divergence is the quoted pattern on this member.
+
+## Evidence
+Cause 1 — [mismatch] acm.list-certificate-domain-validations-returns-options: 'Check timed out after 60.0s'. The check requests a DNS-validated certificate for a fresh non-reserved domain, then polls acm.list_certificate_domain_validations(CertificateArn=<arn>) every 2s for up to 60s for exactly one summary whose ActiveValidationConfiguration/RequestedValidationConfiguration carries a ValidationChallenge containing a dict with {Name, Type, Value}, then asserts Type == 'CNAME' with non-empty Name/Value and cross-checks DescribeCertificate Status and DomainValidationOptions[0].ValidationStatus == 'PENDING_VALIDATION'. The emulator answers HTTP 200 throughout with the summary present but ValidationChallenge.DnsValidationChallenge never contains a ResourceRecord, so the predicate never holds. Checkout confirmation: services/service-com-amazonaws-acm-certificatemanager/src/ops/list_certificate_domain_validations.rs, fn validation_challenge() -> DnsValidationChallenge { resource_record: None }.
+
+Cause 2 — [mismatch] acm.create-acme-domain-validation-malformed-domain-rejected: AssertionError 'expected the exact ValidationException message AWS returns, got "1 validation error detected: Value \'invalid_domain_name.example.com\' at \'domainName\' failed to satisfy constraint: Member must satisfy regular expression pattern: ((?!-)[a-z0-9-]{0,62}[a-z0-9]\\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]"'. Expected message: "1 validation error detected: Value 'invalid_domain_name.example.com' at 'domainName' failed to satisfy constraint: Member must satisfy regular expression pattern: ([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?". Status 400 and code ValidationException agree on both sides; only the quoted pattern diverges.
+
+## Steps to Reproduce
+Cause 1:
+1. Boot the emulator and point an acm client at it.
+2. arn = acm.request_certificate(DomainName='<fresh-unique-label>.com', ValidationMethod='DNS')['CertificateArn'].
+3. Poll acm.list_certificate_domain_validations(CertificateArn=arn) for up to 60s: DomainValidationSummaryList[0].RequestedValidationConfiguration.ValidationChallenge.DnsValidationChallenge stays {} on every read — no ResourceRecord with Name/Type='CNAME'/Value ever appears.
+4. Contrast acm.describe_certificate(CertificateArn=arn)['Certificate']['DomainValidationOptions'][0]['ResourceRecord'], which the emulator does populate.
+5. Re-replay acm.list-certificate-domain-validations-returns-options.
+
+Cause 2:
+1. endpoint = acm.create_acme_endpoint(AuthorizationBehavior='PRE_APPROVED', Contact='NOT_REQUIRED', CertificateAuthority={'PublicCertificateAuthority': {}})['AcmeEndpointArn'].
+2. acm.create_acme_domain_validation(AcmeEndpointArn=endpoint, DomainName='invalid_domain_name.example.com', PrevalidationOptions={'DnsPrevalidation': {}}).
+3. Read Error.Code (ValidationException, correct) and Error.Message: the sentence quotes '((?!-)[a-z0-9-]{0,62}[a-z0-9]\\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]' instead of AWS's '([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?'.
+4. Re-replay acm.create-acme-domain-validation-malformed-domain-rejected.
