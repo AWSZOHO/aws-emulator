@@ -11,14 +11,28 @@
 //!
 //! What a read reports is DERIVED here rather than in each handler, so two operations
 //! cannot report one stored app differently.
+//!
+//! The CloudWatch Logs log group an environment's access-log delivery writes to — the
+//! one the environment's `Web.AccessLogConfig` names — is provisioned by
+//! [`access_log_delivery`], which is also where the settings it is created with live.
+
+pub mod access_log_delivery;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use ::service_common::page_tokens::{page_cursor, page_token, scope_digest, PageTokenKey};
 
+pub use access_log_delivery::{
+    access_log_group_name, delivers_access_logs_to_cloud_watch_logs,
+    provisioned_access_log_config, ACCESS_LOG_DELIVERY_DISABLED, ACCESS_LOG_RETENTION_IN_DAYS,
+    CLOUD_WATCH_LOGS_DELIVERY_ENABLED, DEFAULT_ACCESS_LOG_SAMPLING_RATE,
+    DISABLED_ACCESS_LOG_SAMPLING_RATE,
+};
+
 use crate::ops::types::{
-    AppBackend, AppBackendRequest, AppBuildConfig, AppBuildConfigRequest, AppGitHubSource,
+    AccessLogConfig, AppBackend, AppBackendRequest, AppBuildConfig, AppBuildConfigRequest,
+    AppGitHubSource,
     AppGitLabSource, AppSourceConfig, AppSourceConfigRequest, AppWebConfig, AppWebConfigRequest,
     DatabaseConfig, DatabaseConfigRequest, EnvironmentBackend, EnvironmentBackendConfigRequest,
     EnvironmentGitSource, EnvironmentNetworkConfig, EnvironmentNetworkConfigRequest,
@@ -281,8 +295,9 @@ pub struct Environment {
     pub source_config: Option<EnvironmentSourceConfig>,
     /// The environment's gradual-rollout settings, absent when the request named none.
     pub gradual_rollout_config: Option<GradualRolloutConfig>,
-    /// The environment's web hosting settings.
-    pub web: Option<EnvironmentWebConfig>,
+    /// The environment's web hosting settings, which every environment has: it delivers
+    /// its access logs ([`access_log_delivery`]) whatever its create request named.
+    pub web: EnvironmentWebConfig,
     /// The environment's backend settings, present only when the app has a backend.
     pub backend: Option<EnvironmentBackend>,
     /// The VPC connectors the environment's build and compute use.
@@ -598,17 +613,22 @@ fn stored_database_config(request: &DatabaseConfigRequest) -> DatabaseConfig {
     }
 }
 
-/// The web hosting settings an environment stores for `request`.
+/// The web hosting settings an environment stores for `request`, delivering its access
+/// logs as `access_log_config` says.
+///
+/// ALWAYS present, whatever the request named: every environment delivers its access
+/// logs ([`access_log_delivery`]), so every environment has web hosting settings to
+/// report, and what a request may state is the rest of them.
 pub fn stored_environment_web(
     request: Option<&EnvironmentWebConfigRequest>,
-) -> Option<EnvironmentWebConfig> {
-    request.map(|web| EnvironmentWebConfig {
-        // The access log delivery settings, which `CreateEnvironment` does not take and
-        // nothing has configured yet.
-        access_log_config: None,
-        environment_alias_config: web.environment_alias_config.clone(),
-        skew_protection_config: web.skew_protection_config.clone(),
-    })
+    access_log_config: AccessLogConfig,
+) -> EnvironmentWebConfig {
+    EnvironmentWebConfig {
+        access_log_config: Some(access_log_config),
+        environment_alias_config: request
+            .and_then(|web| web.environment_alias_config.clone()),
+        skew_protection_config: request.and_then(|web| web.skew_protection_config.clone()),
+    }
 }
 
 /// The VPC settings an environment stores for `request`.

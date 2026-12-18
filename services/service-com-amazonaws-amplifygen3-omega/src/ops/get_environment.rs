@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
             waf_log_configs: None,
             gradual_rollout_config: environment.gradual_rollout_config.clone(),
-            web: environment.web.clone(),
+            web: Some(environment.web.clone()),
             backend: environment.backend.clone(),
             network_config: environment.network_config.clone(),
             created_at: crate::state::wire_timestamp(environment.created_at),

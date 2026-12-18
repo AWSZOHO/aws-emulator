@@ -4,7 +4,8 @@
 //!
 //! IMPLEMENTED: attaches a new environment to the app that already exists, under the
 //! app's own record in [`crate::state::ComAmazonawsAmplifygen3OmegaState::apps`], so
-//! `GetEnvironment` serves it.
+//! `GetEnvironment` serves it — with the access-log delivery such an environment is
+//! created with ([`crate::state::access_log_delivery`]).
 //!
 //! ## Shape of an operation
 //!
@@ -164,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_failure());
         };
@@ -214,6 +215,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let environment_arn =
             crate::state::environment_arn(&app.app_arn, &input.environment_name);
+        // The environment's access-log group lives in the app's own Region — the one the
+        // app's ARN names — so the environment and the group it delivers to cannot land
+        // in two Regions. An ARN this service did not mint names none, and then the
+        // Region this request was signed for is the one it is created in.
+        let app_region = ::service_common::arn::region_of(&app.app_arn, crate::state::ARN_SERVICE)
+            .unwrap_or(&region)
+            .to_string();
+        // This environment's access-log delivery is settled, and its log group
+        // provisioned where it delivers to one, before the environment that names it is
+        // stored. LOCK ORDER: this service's guard is held and CloudWatch Logs' is taken
+        // under it, the order `crate::state::access_log_delivery` states.
+        let access_log_config = crate::state::provisioned_access_log_config(
+            &*self.engine,
+            &app_region,
+            &input.app_name,
+            &input.environment_name,
+            crate::state::ENVIRONMENT_TYPE_CUSTOM,
+        );
         let environment = crate::state::Environment {
             app_name: app.app_name.clone(),
             environment_name: input.environment_name.clone(),
@@ -230,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             source_config: input.source_config.as_ref().map(stored_source),
             gradual_rollout_config: input.gradual_rollout_config,
-            web: crate::state::stored_environment_web(input.web.as_ref()),
+            web: crate::state::stored_environment_web(input.web.as_ref(), access_log_config),
             backend: crate::state::stored_environment_backend(
                 app.backend.is_some(),
                 input.backend.as_ref(),

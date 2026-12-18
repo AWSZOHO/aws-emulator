@@ -5,7 +5,10 @@
 //! IMPLEMENTED: mints the app's ARN, persists the app in
 //! [`crate::state::ComAmazonawsAmplifygen3OmegaState::apps`] and MATERIALISES the two
 //! environments `DefaultEnvironmentsConfiguration` describes, so `GetApp`, `ListApps`,
-//! `GetEnvironment` and `DeleteApp` all see what this call created.
+//! `GetEnvironment` and `DeleteApp` all see what this call created. The access-log
+//! delivery each of those environments is created with is settled here too, which is what
+//! provisions the CloudWatch Logs group the delivering one writes to
+//! ([`crate::state::access_log_delivery`]).
 //!
 //! ## Shape of an operation
 //!
@@ -213,6 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let created_at = crate::state::now();
         let app_arn = crate::state::app_arn(&region, &input.app_name);
+        // The environments this call creates deliver their access logs, so each one's
+        // log group is provisioned in CloudWatch Logs' store before the app that holds
+        // them is stored. LOCK ORDER: this service's guard is held and CloudWatch Logs'
+        // is taken under it, the order `crate::state::access_log_delivery` states.
+        let environments =
+            default_environments(&input, &app_arn, created_at, &region, &*self.engine);
         let app = crate::state::App {
             app_name: input.app_name.clone(),
             app_arn: app_arn.clone(),
@@ -230,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: crate::state::stored_tags(input.tags.as_ref()),
             created_at,
             updated_at: None,
-            environments: default_environments(&input, &app_arn, created_at),
+            environments,
         };
 
         store.apps.insert(input.app_name, app);
@@ -245,10 +254,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// They are STORED, not described: "The settings for the Production and Preview
 /// environments that Amplify creates for the app" — so `GetEnvironment` serves them
 /// exactly as it serves one `CreateEnvironment` added.
-fn default_environments(
+///
+/// Each one's access-log delivery is provisioned as it is created
+/// ([`crate::state::provisioned_access_log_config`]), so the log group each environment
+/// delivers to exists in CloudWatch Logs as soon as the environment does.
+fn default_environments<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     input: &CreateAppInput,
     app_arn: &str,
     created_at: ::std::time::SystemTime,
+    region: &str,
+    engine: &Eng,
 ) -> ::std::collections::BTreeMap<String, crate::state::Environment> {
     input
         .default_environments_configuration
@@ -276,9 +291,19 @@ fn default_environments(
                     &entry.environment_type,
                 ),
                 // Neither a gradual rollout nor web hosting overrides are part of an
-                // app's default environment settings.
+                // app's default environment settings, and this environment's access logs
+                // are delivered as its own type is created delivering them.
                 gradual_rollout_config: None,
-                web: None,
+                web: crate::state::stored_environment_web(
+                    None,
+                    crate::state::provisioned_access_log_config(
+                        engine,
+                        region,
+                        &input.app_name,
+                        &environment_name,
+                        &entry.environment_type,
+                    ),
+                ),
                 backend: crate::state::stored_environment_backend(
                     input.backend.is_some(),
                     entry.backend.as_ref(),

@@ -710,25 +710,28 @@ async fn an_environment_round_trips_through_get_environment() {
                 environment.get(member)
             );
         }
-        // `Web` is reported with the access-log settings this create does not take left
-        // absent, so the request's two members are what comes back.
-        match request.get("Web") {
-            None => assert!(
-                environment.get("Web").is_none(),
-                "case {case:?}: expected no Web, got {:?}",
-                environment.get("Web")
-            ),
-            Some(web) => {
-                for member in ["EnvironmentAliasConfig", "SkewProtectionConfig"] {
-                    assert_eq!(
-                        environment["Web"].get(member).cloned().unwrap_or(Value::Null),
-                        web.get(member).cloned().unwrap_or(Value::Null),
-                        "case {case:?}: expected Web.{member} as it was stored, got {:?}",
-                        environment["Web"].get(member)
-                    );
-                }
-            }
+        // `Web` is reported for EVERY environment — it delivers its access logs to the
+        // group provisioned for it, whatever the create request named — so the request's
+        // two members come back beside those delivery settings.
+        for member in ["EnvironmentAliasConfig", "SkewProtectionConfig"] {
+            assert_eq!(
+                environment["Web"].get(member).cloned().unwrap_or(Value::Null),
+                request
+                    .get("Web")
+                    .and_then(|web| web.get(member))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "case {case:?}: expected Web.{member} as it was stored, got {:?}",
+                environment["Web"].get(member)
+            );
         }
+        assert_eq!(
+            environment["Web"]["AccessLogConfig"]["CloudWatchLogsConfig"]["Status"].as_str(),
+            Some("DISABLED"),
+            "case {case:?}: an environment a caller adds is created delivering no access \
+             logs to CloudWatch Logs, got {:?}",
+            environment["Web"]["AccessLogConfig"]
+        );
         assert!(
             environment["CreatedAt"].as_f64().is_some_and(|at| at > 0.0),
             "case {case:?}: expected a CreatedAt instant, got {:?}",

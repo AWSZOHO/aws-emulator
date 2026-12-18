@@ -13,6 +13,10 @@ engine = { workspace = true }
 # the one statement of what a well-formed region label is, which `state::request_region`
 # holds a credential scope's region to before it mints an ARN in it.
 service-common = { path = "../common" }
+# The store the log group an environment's access-log delivery writes to is created in:
+# the one CloudWatch Logs' own readers answer from, so the group an environment names
+# and the group `DescribeLogGroups` reports cannot disagree.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
