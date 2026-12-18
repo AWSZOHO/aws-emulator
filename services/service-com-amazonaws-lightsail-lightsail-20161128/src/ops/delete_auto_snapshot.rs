@@ -186,11 +186,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resource_type,
                     location,
                 } => (resource_type, location),
-                // The resource exists and holds no copy dated that way, so there
-                // is nothing for this request to delete: the service's
-                // `DoesNotExist` envelope, naming what was asked for.
-                crate::state::AutoSnapshotDeletion::NoCopyForDate { resource_type } => {
-                    return Err(no_copy_for_date(resource_type, &name, &date));
+                // The resource exists and holds no copy dated that way, so
+                // there is nothing for this request to delete: the family's
+                // refusal of a copy it cannot find, naming what was asked for.
+                crate::state::AutoSnapshotDeletion::NoCopyForDate => {
+                    return Err(no_copy_for_date(&name, &date));
                 }
             };
             // The copy is gone as this call returns, so the work the operation
@@ -238,15 +238,22 @@ fn not_found(name: &str) -> DeleteAutoSnapshotError {
 
 /// The resource holds no copy taken on the requested date — a date its add-on
 /// took nothing on, a date whose copy an earlier call already deleted, or one
-/// that is no day at all. The same `DoesNotExist` envelope, worded as the
-/// crate's resource-type/name sentence is
-/// ([`crate::scaffolded::Scaffolded::resource_does_not_exist`]) and naming what
-/// identifies an automatic snapshot: the resource the copy would have been
-/// taken of, and the date that addresses it.
-fn no_copy_for_date(resource_type: &str, name: &str, date: &str) -> DeleteAutoSnapshotError {
-    crate::scaffolded::Scaffolded::does_not_exist(format!(
-        "The automatic snapshot of the {resource_type} {name} does not exist: {date}"
+/// that is no day at all.
+///
+/// A copy that is not there is not a resource that is not there: the family
+/// reports a copy it cannot find as the modelled `InvalidInputException` (HTTP
+/// 400), carrying the sentence that names the two things a request addresses an
+/// automatic snapshot by ([`crate::state::auto_snapshot_not_available`]) and the
+/// exception's own name in the body's `code`
+/// ([`crate::scaffolded::invalid_input_rule`]) — not the `NotFoundException`
+/// envelope the resource readers answer with, which would tell a client holding
+/// a retention loop that something other than "no copy for that date" went
+/// wrong.
+fn no_copy_for_date(name: &str, date: &str) -> DeleteAutoSnapshotError {
+    DeleteAutoSnapshotErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::state::auto_snapshot_not_available(name, date),
     ))
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

@@ -840,11 +840,12 @@ async fn the_automatic_snapshot_members_must_hold_together() {
 }
 
 /// RULE: an automatic snapshot is one the `AutoSnapshot` add-on took of the
-/// disk, so a restore addressing a copy this account holds none of — of a disk
-/// whose add-on was never enabled, or for a date no copy of it was taken on — is
-/// refused with the service's `DoesNotExist` envelope, and a `sourceDiskName`
-/// that names no disk at all is refused the same way, naming the Disk. What a
-/// restore of a copy the account DOES hold answers is pinned in
+/// disk, so a restore addressing a copy this account holds none of is refused:
+/// for a DATE no copy of the disk was taken on, with the auto-snapshot family's
+/// own refusal of a copy it cannot find, and for the latest restorable copy of a
+/// disk whose add-on was never enabled — or a `sourceDiskName` that names no
+/// disk at all — with the service's `DoesNotExist` envelope. What a restore of a
+/// copy the account DOES hold answers is pinned in
 /// `disk_restore_from_auto_snapshot.rs`.
 #[tokio::test]
 async fn an_automatic_snapshot_this_account_does_not_hold_cannot_be_restored() {
@@ -867,28 +868,48 @@ async fn an_automatic_snapshot_this_account_does_not_hold_cannot_be_restored() {
         )
         .await;
 
-    let cases: &[(&str, &str, Value, Option<String>)] = &[
+    // What one refused row must be answered with.
+    enum Expected {
+        /// The service's `DoesNotExist` envelope, with this message when the row
+        /// pins the words too: a SOURCE the account does not hold.
+        DoesNotExist(Option<String>),
+        /// The auto-snapshot family's own refusal of a copy it cannot find, for a
+        /// row that addressed one by a DATE — the class and the wording are
+        /// stated once, in `auto_snapshot_date_not_available.rs`.
+        NoCopyForDate {
+            name: &'static str,
+            date: &'static str,
+        },
+    }
+
+    let cases: &[(&str, &str, Value, Expected)] = &[
         (
             "the latest restorable automatic snapshot of a plain disk",
             "latest-of-present",
             json!({"sourceDiskName": "present-disk", "useLatestRestorableAutoSnapshot": true}),
-            None,
+            Expected::DoesNotExist(None),
         ),
         (
             "a dated automatic snapshot of a disk with the add-on enabled",
             "dated-of-scheduled",
             json!({"sourceDiskName": "scheduled-disk", "restoreDate": "2026-10-22"}),
-            None,
+            Expected::NoCopyForDate {
+                name: "scheduled-disk",
+                date: "2026-10-22",
+            },
         ),
         (
             "an automatic snapshot of a disk the account does not hold",
             "latest-of-absent",
             json!({"sourceDiskName": "absent-disk", "useLatestRestorableAutoSnapshot": true}),
-            Some(crate::instance_lifecycle::does_not_exist_message("Disk", "absent-disk")),
+            Expected::DoesNotExist(Some(crate::instance_lifecycle::does_not_exist_message(
+                "Disk",
+                "absent-disk",
+            ))),
         ),
     ];
 
-    for (case, disk_name, source, want_message) in cases {
+    for (case, disk_name, source, expected) in cases {
         let mut body = json!({
             "diskName": disk_name,
             "availabilityZone": "us-east-2a",
@@ -902,22 +923,36 @@ async fn an_automatic_snapshot_this_account_does_not_hold_cannot_be_restored() {
             status, 400,
             "case {case}: expected a 400 refusal, got {status} {answered:?}"
         );
-        assert_eq!(
-            error_code(&answered),
-            "NotFoundException",
-            "case {case}: expected the modelled NotFoundException, got {answered:?}"
-        );
-        assert_eq!(
-            answered["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case}: expected code DoesNotExist, got {answered:?}"
-        );
-        if let Some(message) = want_message {
-            assert_eq!(
-                answered["message"].as_str(),
-                Some(message.as_str()),
-                "case {case}: expected the resource-type/name message, got {answered:?}"
-            );
+        match expected {
+            Expected::DoesNotExist(want_message) => {
+                assert_eq!(
+                    error_code(&answered),
+                    "NotFoundException",
+                    "case {case}: expected the modelled NotFoundException, got {answered:?}"
+                );
+                assert_eq!(
+                    answered["code"].as_str(),
+                    Some("DoesNotExist"),
+                    "case {case}: expected code DoesNotExist, got {answered:?}"
+                );
+                if let Some(message) = want_message {
+                    assert_eq!(
+                        answered["message"].as_str(),
+                        Some(message.as_str()),
+                        "case {case}: expected the resource-type/name message, got {answered:?}"
+                    );
+                }
+            }
+            Expected::NoCopyForDate { name, date } => {
+                crate::auto_snapshot_date_not_available::assert_no_copy_for_date(
+                    case,
+                    "CreateDiskFromSnapshot",
+                    status,
+                    &answered,
+                    name,
+                    date,
+                );
+            }
         }
         let (read_status, read_body) = emulator
             .call("GetDisk", json!({"diskName": disk_name}))

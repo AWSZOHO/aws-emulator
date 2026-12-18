@@ -848,7 +848,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                     location,
                 })
             }
-            None => Some(AutoSnapshotDeletion::NoCopyForDate { resource_type }),
+            None => Some(AutoSnapshotDeletion::NoCopyForDate),
         }
     }
 
@@ -3930,7 +3930,7 @@ pub fn is_auto_snapshot_date(value: &str) -> bool {
 /// module.
 pub mod snapshot_source;
 pub use snapshot_source::{
-    no_such_auto_snapshot, requested_snapshot_source, RequestedSnapshotSource,
+    no_restorable_auto_snapshot, requested_snapshot_source, RequestedSnapshotSource,
     SnapshotSourceMembers, COPY_SNAPSHOT_SOURCE_MEMBERS, DISK_RESTORE_SOURCE_MEMBERS,
     INSTANCE_RESTORE_SOURCE_MEMBERS,
 };

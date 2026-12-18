@@ -464,8 +464,10 @@ async fn assert_served_for_a_carrier(emulator: &Emulator, kind: &Kind, carrier: 
     );
 
     // The name RESOLVED, so the one thing left to refuse is the copy the request
-    // asked for: the refusal names the resource, its kind and the date, which the
-    // refusal of a name that resolves to nothing cannot.
+    // asked for: the refusal names the resource and the date, which the refusal
+    // of a name that resolves to nothing cannot — and it is the auto-snapshot
+    // family's own class for a copy it cannot find, not the envelope a name that
+    // resolves to nothing earns (`auto_snapshot_date_not_available.rs`).
     let (status, body) = emulator
         .call_at(
             None,
@@ -474,17 +476,13 @@ async fn assert_served_for_a_carrier(emulator: &Emulator, kind: &Kind, carrier: 
             json!({"resourceName": name, "date": DATE}),
         )
         .await;
-    assert_eq!(
-        (status, error_code(&body).as_str(), body["code"].as_str()),
-        (400, "NotFoundException", Some("DoesNotExist")),
-        "case {case:?}: a date no copy was taken on is the DoesNotExist envelope, got \
-         {status} {body:?}"
-    );
-    let message = body["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(carrier.resource_type) && message.contains(name) && message.contains(DATE),
-        "case {case:?}: expected the refusal to be about the copy asked for, naming the \
-         resource, its kind and the date, got {body:?}"
+    crate::auto_snapshot_date_not_available::assert_no_copy_for_date(
+        case,
+        "DeleteAutoSnapshot",
+        status,
+        &body,
+        name,
+        DATE,
     );
 
     // Disabling it is served too, and leaves it reported as `Disabled`, keeping

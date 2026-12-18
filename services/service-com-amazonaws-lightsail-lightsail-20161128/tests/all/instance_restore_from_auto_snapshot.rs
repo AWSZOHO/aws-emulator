@@ -762,23 +762,20 @@ async fn the_copy_a_restore_uses_is_the_one_the_request_addresses() {
         )
         .await;
     assert_eq!(
-        (
-            status,
-            error_code(&answered).as_str(),
-            answered["code"].as_str()
-        ),
-        (400, "NotFoundException", Some("DoesNotExist")),
-        "case {case} restoring a date no copy was taken on: expected the DoesNotExist envelope, \
-         got {status} {answered:?}"
+        status, 400,
+        "case {case} restoring a date no copy was taken on: expected a 400 refusal, got {status} \
+         {answered:?}"
     );
-    assert_eq!(
-        answered["message"].as_str(),
-        Some(
-            format!("The automatic snapshot of the Instance {source} does not exist: {absent_date}")
-                .as_str()
-        ),
-        "case {case} restoring a date no copy was taken on: expected the resource/date message, \
-         got {answered:?}"
+    // A date addresses ONE copy, so a date this instance holds none of is refused
+    // as the auto-snapshot family refuses a copy it cannot find — the class and
+    // the wording are stated once, in `auto_snapshot_date_not_available.rs`.
+    crate::auto_snapshot_date_not_available::assert_no_copy_for_date(
+        &format!("{case} restoring a date no copy was taken on"),
+        "CreateInstancesFromSnapshot",
+        status,
+        &answered,
+        source,
+        absent_date,
     );
 
     // Neither request stored anything.
@@ -950,8 +947,12 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
             zone,
             "nano_3_0",
             json!({"sourceInstanceName": "plain-instance", "restoreDate": "2026-10-22"}),
-            Refusal::DoesNotExist(
-                "The automatic snapshot of the Instance plain-instance does not exist: 2026-10-22",
+            // A DATE addresses one copy, so this is the auto-snapshot family's
+            // refusal of a copy it cannot find rather than the `DoesNotExist`
+            // envelope the other source form earns
+            // (`auto_snapshot_date_not_available.rs`).
+            Refusal::Invalid(
+                "The autoSnapshot is not available for plain-instance in 2026-10-22.",
             ),
         ),
         (

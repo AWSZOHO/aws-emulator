@@ -647,19 +647,37 @@ fn resource_not_found(name: &str) -> CopySnapshotError {
     ))
 }
 
-/// The resource holds no automatic snapshot the request addresses: the same
-/// `DoesNotExist` envelope, naming the resource and the copy that was asked for.
+/// The resource holds no automatic snapshot the request addresses.
+///
+/// Which refusal that earns follows what the request ADDRESSED, as it does at
+/// every other door that resolves such a copy: a `restoreDate` addresses one
+/// identified copy, refused as the auto-snapshot family's modelled
+/// `InvalidInputException` naming the resource and the date
+/// ([`crate::state::auto_snapshot_not_available`]), while a request for the
+/// LATEST restorable copy names no date and keeps the `DoesNotExist` envelope
+/// with the sentence for that form of the source
+/// ([`crate::state::no_restorable_auto_snapshot`]).
 fn auto_snapshot_not_found(
     resource_type: &str,
     resource_name: &str,
     date: Option<&str>,
 ) -> CopySnapshotError {
-    crate::scaffolded::Scaffolded::does_not_exist(crate::state::no_such_auto_snapshot(
-        crate::state::COPY_SNAPSHOT_SOURCE_MEMBERS,
-        resource_type,
-        resource_name,
-        date,
-    ))
+    match date {
+        Some(date) => CopySnapshotErrorModeled::InvalidInputException(
+            crate::scaffolded::invalid_input_rule(crate::state::auto_snapshot_not_available(
+                resource_name,
+                date,
+            )),
+        )
+        .into(),
+        None => crate::scaffolded::Scaffolded::does_not_exist(
+            crate::state::no_restorable_auto_snapshot(
+                crate::state::COPY_SNAPSHOT_SOURCE_MEMBERS,
+                resource_type,
+                resource_name,
+            ),
+        ),
+    }
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

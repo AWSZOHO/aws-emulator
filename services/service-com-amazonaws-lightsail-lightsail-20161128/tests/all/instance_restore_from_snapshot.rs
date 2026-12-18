@@ -973,32 +973,48 @@ async fn exactly_one_source_is_restored_from() {
 /// that names none is refused with the service's `DoesNotExist` envelope — naming
 /// the resource TYPE the request pointed at — and stores nothing; and this store
 /// takes no automatic snapshots, so a source instance it DOES hold has no
-/// automatic snapshot to restore either.
+/// automatic snapshot to restore either — refused, where the request addressed
+/// one by a DATE, with the auto-snapshot family's own refusal of a copy it cannot
+/// find.
 #[tokio::test]
 async fn a_source_the_account_does_not_hold_is_refused() {
     let emulator = Emulator::new();
     let row = &ROWS[0];
     create_source_snapshot(&emulator, row).await;
 
-    // (case, the source members, the message the refusal must carry)
-    let cases: &[(&str, Value, Option<String>)] = &[
+    // What one refused row must be answered with.
+    enum Expected {
+        /// The service's `DoesNotExist` envelope, with this message when the row
+        /// pins the words too.
+        DoesNotExist(Option<String>),
+        /// The auto-snapshot family's own refusal of a copy it cannot find, for a
+        /// row that addressed one by a DATE — the class and the wording are
+        /// stated once, in `auto_snapshot_date_not_available.rs`.
+        NoCopyForDate {
+            name: &'static str,
+            date: &'static str,
+        },
+    }
+
+    // (case, the source members, what the refusal must be)
+    let cases: &[(&str, Value, Expected)] = &[
         (
             "a snapshot name nothing holds",
             json!({"instanceSnapshotName": "absent-snapshot"}),
-            Some(crate::instance_lifecycle::does_not_exist_message(
+            Expected::DoesNotExist(Some(crate::instance_lifecycle::does_not_exist_message(
                 "InstanceSnapshot",
                 "absent-snapshot",
-            )),
+            ))),
         ),
         (
             // An instance is not an instance snapshot, so the snapshot member
             // finds nothing under its name.
             "the source INSTANCE's name as a snapshot name",
             json!({"instanceSnapshotName": row.source_name}),
-            Some(crate::instance_lifecycle::does_not_exist_message(
+            Expected::DoesNotExist(Some(crate::instance_lifecycle::does_not_exist_message(
                 "InstanceSnapshot",
                 row.source_name,
-            )),
+            ))),
         ),
         (
             "an automatic snapshot of an instance nothing holds",
@@ -1006,23 +1022,26 @@ async fn a_source_the_account_does_not_hold_is_refused() {
                 "sourceInstanceName": "absent-instance",
                 "useLatestRestorableAutoSnapshot": true,
             }),
-            Some(crate::instance_lifecycle::does_not_exist_message(
+            Expected::DoesNotExist(Some(crate::instance_lifecycle::does_not_exist_message(
                 "Instance",
                 "absent-instance",
-            )),
+            ))),
         ),
         (
             "the latest automatic snapshot of an instance that exists",
             json!({"sourceInstanceName": row.source_name, "useLatestRestorableAutoSnapshot": true}),
-            None,
+            Expected::DoesNotExist(None),
         ),
         (
             "a dated automatic snapshot of an instance that exists",
             json!({"sourceInstanceName": row.source_name, "restoreDate": "2026-10-24"}),
-            None,
+            Expected::NoCopyForDate {
+                name: row.source_name,
+                date: "2026-10-24",
+            },
         ),
     ];
-    for (index, (case, members, want_message)) in cases.iter().enumerate() {
+    for (index, (case, members, expected)) in cases.iter().enumerate() {
         let name = format!("absent-source-{index}");
         let mut body = json!({
             "instanceNames": [&name],
@@ -1037,22 +1056,36 @@ async fn a_source_the_account_does_not_hold_is_refused() {
             status, 400,
             "case {case}: expected a 400 refusal, got {status} {answered:?}"
         );
-        assert_eq!(
-            error_code(&answered),
-            "NotFoundException",
-            "case {case}: expected the modelled NotFoundException, got {answered:?}"
-        );
-        assert_eq!(
-            answered["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {case}: expected code DoesNotExist, got {answered:?}"
-        );
-        if let Some(message) = want_message {
-            assert_eq!(
-                answered["message"].as_str(),
-                Some(message.as_str()),
-                "case {case}: expected the resource-type/name message, got {answered:?}"
-            );
+        match expected {
+            Expected::DoesNotExist(want_message) => {
+                assert_eq!(
+                    error_code(&answered),
+                    "NotFoundException",
+                    "case {case}: expected the modelled NotFoundException, got {answered:?}"
+                );
+                assert_eq!(
+                    answered["code"].as_str(),
+                    Some("DoesNotExist"),
+                    "case {case}: expected code DoesNotExist, got {answered:?}"
+                );
+                if let Some(message) = want_message {
+                    assert_eq!(
+                        answered["message"].as_str(),
+                        Some(message.as_str()),
+                        "case {case}: expected the resource-type/name message, got {answered:?}"
+                    );
+                }
+            }
+            Expected::NoCopyForDate { name, date } => {
+                crate::auto_snapshot_date_not_available::assert_no_copy_for_date(
+                    case,
+                    "CreateInstancesFromSnapshot",
+                    status,
+                    &answered,
+                    name,
+                    date,
+                );
+            }
         }
         let (read_status, read) = emulator
             .call("GetInstance", json!({"instanceName": &name}))

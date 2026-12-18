@@ -602,19 +602,20 @@ async fn the_copy_a_restore_uses_is_the_one_the_request_addresses() {
         )
         .await;
     assert_eq!(
-        (status, error_code(&answered).as_str(), answered["code"].as_str()),
-        (400, "NotFoundException", Some("DoesNotExist")),
-        "case {case} restoring a date no copy was taken on: expected the DoesNotExist envelope, \
-         got {status} {answered:?}"
+        status, 400,
+        "case {case} restoring a date no copy was taken on: expected a 400 refusal, got {status} \
+         {answered:?}"
     );
-    assert_eq!(
-        answered["message"].as_str(),
-        Some(
-            format!("The automatic snapshot of the Disk {source} does not exist: {absent_date}")
-                .as_str()
-        ),
-        "case {case} restoring a date no copy was taken on: expected the resource/date message, \
-         got {answered:?}"
+    // A date addresses ONE copy, so a date this disk holds none of is refused as
+    // the auto-snapshot family refuses a copy it cannot find — the class and the
+    // wording are stated once, in `auto_snapshot_date_not_available.rs`.
+    crate::auto_snapshot_date_not_available::assert_no_copy_for_date(
+        &format!("{case} restoring a date no copy was taken on"),
+        "CreateDiskFromSnapshot",
+        status,
+        &answered,
+        source,
+        absent_date,
     );
 
     // Each copy the request CAN address is restored: the older finished one by
@@ -714,9 +715,11 @@ async fn a_restore_the_account_cannot_serve_is_refused_and_stores_nothing() {
             "us-east-1a",
             16,
             json!({"sourceDiskName": "plain-disk", "restoreDate": "2026-10-22"}),
-            Refusal::DoesNotExist(
-                "The automatic snapshot of the Disk plain-disk does not exist: 2026-10-22",
-            ),
+            // A DATE addresses one copy, so this is the auto-snapshot family's
+            // refusal of a copy it cannot find rather than the `DoesNotExist`
+            // envelope the other source form earns
+            // (`auto_snapshot_date_not_available.rs`).
+            Refusal::Invalid("The autoSnapshot is not available for plain-disk in 2026-10-22."),
         ),
         (
             "a disk this account does not hold",

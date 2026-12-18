@@ -864,21 +864,36 @@ fn not_found(resource_type: &str, name: &str) -> CreateInstancesFromSnapshotErro
     crate::scaffolded::Scaffolded::resource_does_not_exist(resource_type, name)
 }
 
-/// The instance holds no automatic snapshot the request addressed — no copy
-/// taken on the date it named, or no finished copy at all where it asked for the
-/// latest restorable one: the same `DoesNotExist` envelope, in the one wording
-/// every operation that addresses such a copy refuses a missing one with
-/// ([`crate::state::no_such_auto_snapshot`]).
+/// The instance holds no automatic snapshot the request addressed.
+///
+/// Which refusal that earns follows what the request ADDRESSED, exactly as it
+/// does for the disk restore: a `restoreDate` addresses one identified copy, and
+/// a copy this account does not hold is the auto-snapshot family's modelled
+/// `InvalidInputException` naming the resource and the date
+/// ([`crate::state::auto_snapshot_not_available`]), while a request for the
+/// LATEST restorable copy names no date and is refused in the `DoesNotExist`
+/// envelope with the sentence for that form of the source
+/// ([`crate::state::no_restorable_auto_snapshot`]).
 fn auto_snapshot_not_found(
     instance_name: &str,
     date: Option<&str>,
 ) -> CreateInstancesFromSnapshotError {
-    crate::scaffolded::Scaffolded::does_not_exist(crate::state::no_such_auto_snapshot(
-        crate::state::INSTANCE_RESTORE_SOURCE_MEMBERS,
-        crate::state::RESOURCE_TYPE_INSTANCE,
-        instance_name,
-        date,
-    ))
+    match date {
+        Some(date) => CreateInstancesFromSnapshotErrorModeled::InvalidInputException(
+            crate::scaffolded::invalid_input_rule(crate::state::auto_snapshot_not_available(
+                instance_name,
+                date,
+            )),
+        )
+        .into(),
+        None => crate::scaffolded::Scaffolded::does_not_exist(
+            crate::state::no_restorable_auto_snapshot(
+                crate::state::INSTANCE_RESTORE_SOURCE_MEMBERS,
+                crate::state::RESOURCE_TYPE_INSTANCE,
+                instance_name,
+            ),
+        ),
+    }
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

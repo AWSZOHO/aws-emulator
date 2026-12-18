@@ -493,18 +493,34 @@ fn not_found(resource_type: &str, name: &str) -> CreateDiskFromSnapshotError {
     crate::scaffolded::Scaffolded::resource_does_not_exist(resource_type, name)
 }
 
-/// The disk holds no automatic snapshot the request addressed — no copy taken on
-/// the date it named, or no finished copy at all where it asked for the latest
-/// restorable one: the same `DoesNotExist` envelope, in the one wording every
-/// operation that addresses such a copy refuses a missing one with
-/// ([`crate::state::no_such_auto_snapshot`]).
+/// The disk holds no automatic snapshot the request addressed.
+///
+/// Which refusal that earns follows what the request ADDRESSED. A `restoreDate`
+/// addresses one identified copy, and a copy this account does not hold is what
+/// the auto-snapshot family refuses as the modelled `InvalidInputException` (HTTP
+/// 400), in its one sentence naming the resource and the date
+/// ([`crate::state::auto_snapshot_not_available`]) — the same refusal
+/// `DeleteAutoSnapshot` answers for the same condition, since the copy is
+/// addressed the same way whichever door asks for it. A request for the LATEST
+/// restorable copy names no date, so it is refused in the `DoesNotExist`
+/// envelope with the sentence for that form of the source
+/// ([`crate::state::no_restorable_auto_snapshot`]).
 fn auto_snapshot_not_found(disk_name: &str, date: Option<&str>) -> CreateDiskFromSnapshotError {
-    crate::scaffolded::Scaffolded::does_not_exist(crate::state::no_such_auto_snapshot(
-        crate::state::DISK_RESTORE_SOURCE_MEMBERS,
-        crate::state::RESOURCE_TYPE_DISK,
-        disk_name,
-        date,
-    ))
+    match date {
+        Some(date) => CreateDiskFromSnapshotErrorModeled::InvalidInputException(
+            crate::scaffolded::invalid_input_rule(crate::state::auto_snapshot_not_available(
+                disk_name, date,
+            )),
+        )
+        .into(),
+        None => crate::scaffolded::Scaffolded::does_not_exist(
+            crate::state::no_restorable_auto_snapshot(
+                crate::state::DISK_RESTORE_SOURCE_MEMBERS,
+                crate::state::RESOURCE_TYPE_DISK,
+                disk_name,
+            ),
+        ),
+    }
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

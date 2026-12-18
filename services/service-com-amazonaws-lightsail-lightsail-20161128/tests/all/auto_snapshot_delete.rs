@@ -17,8 +17,9 @@
 //! on, and appending one terminal operation-log entry against the resource the
 //! copy was taken of. A name that is no instance or disk of this account, and a
 //! resource holding no copy for the requested date (including one whose copy an
-//! earlier call already deleted), are refused with the service's `DoesNotExist`
-//! envelope and delete nothing.
+//! earlier call already deleted), are refused with the modelled
+//! `InvalidInputException` the auto-snapshot family answers each with, and
+//! delete nothing.
 //!
 //! The rows of each table differ along what the rule generalises over: the KIND
 //! of resource the copies were taken of, how many copies that resource holds
@@ -342,10 +343,12 @@ async fn deleting_a_dated_copy_removes_that_copy_and_keeps_every_other() {
 // Refusals
 // ---------------------------------------------------------------------------
 
-/// Assert that `name`/`date` is refused with the service's `DoesNotExist`
-/// envelope, answering the message the refusal carried — the refusal about the
-/// COPY a resolved resource does not hold.
-async fn assert_does_not_exist(
+/// Assert that `name`/`date` is refused as the copy a resolved resource does not
+/// hold, answering the message the refusal carried.
+///
+/// The class and the wording of that refusal are stated once for this test
+/// target, in `auto_snapshot_date_not_available.rs`.
+async fn assert_no_copy_for_date(
     emulator: &Emulator,
     case: &str,
     name: &str,
@@ -357,34 +360,23 @@ async fn assert_does_not_exist(
             json!({"resourceName": name, "date": date}),
         )
         .await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: expected the DoesNotExist status, got {answered:?}"
+    crate::auto_snapshot_date_not_available::assert_no_copy_for_date(
+        case,
+        "DeleteAutoSnapshot",
+        status,
+        &answered,
+        name,
+        date,
     );
-    assert_eq!(
-        error_code(&answered),
-        "NotFoundException",
-        "case {case:?}: expected the modelled NotFoundException, got {answered:?}"
-    );
-    assert_eq!(
-        answered["code"].as_str(),
-        Some("DoesNotExist"),
-        "case {case:?}: expected the DoesNotExist code, got {answered:?}"
-    );
-    let message = answered["message"].as_str().unwrap_or_default().to_string();
-    assert!(
-        message.contains(name),
-        "case {case:?}: expected the refusal to name {name}, got {answered:?}"
-    );
-    message
+    answered["message"].as_str().unwrap_or_default().to_string()
 }
 
 /// A request that names no copy this account holds deletes nothing and is
 /// refused: a name that is no instance or disk of the account — the add-on
 /// family's own refusal of an unresolvable `resourceName` — and a resource that
-/// holds no copy for the date, with the service's `DoesNotExist` envelope — one
-/// its add-on has taken nothing on, whether earlier, later or no day of the
-/// calendar at all, and one whose copy a previous call already deleted.
+/// holds no copy for the date, with the family's refusal of a copy it cannot
+/// find — one its add-on has taken nothing on, whether earlier, later or no day
+/// of the calendar at all, and one whose copy a previous call already deleted.
 #[tokio::test]
 async fn a_request_naming_no_copy_this_account_holds_is_refused() {
     let emulator = Emulator::new();
@@ -449,8 +441,8 @@ async fn a_request_naming_no_copy_this_account_holds_is_refused() {
         );
     }
     // And a resource that DOES resolve but holds no copy for the date: the refusal
-    // is about the copy, so it is the resource-addressed one.
-    assert_does_not_exist(
+    // is about the COPY, so it names the date as well as the resource.
+    assert_no_copy_for_date(
         &emulator,
         "a resource whose add-on was never enabled",
         "del-auto-no-add-on",
@@ -470,7 +462,7 @@ async fn a_request_naming_no_copy_this_account_holds_is_refused() {
     ] {
         // A refusal about a DATE names the date as well as the resource: the two
         // together are what identifies an automatic snapshot.
-        let message = assert_does_not_exist(&emulator, case, "del-auto-held", date).await;
+        let message = assert_no_copy_for_date(&emulator, case, "del-auto-held", date).await;
         assert!(
             message.contains(date.as_str()),
             "case {case:?}: expected the refusal to name the date {date}, got {message:?}"
@@ -492,7 +484,7 @@ async fn a_request_naming_no_copy_this_account_holds_is_refused() {
         left.is_empty(),
         "case {case:?}: expected the one copy deleted, got {left:?}"
     );
-    let already_deleted = assert_does_not_exist(
+    let already_deleted = assert_no_copy_for_date(
         &emulator,
         "a date whose copy was already deleted",
         "del-auto-held",

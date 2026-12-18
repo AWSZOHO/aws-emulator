@@ -270,11 +270,39 @@ pub enum AutoSnapshotDeletion {
         /// Where that resource is.
         location: StoredLocation,
     },
-    /// The resource exists and holds no copy taken on the requested date.
-    NoCopyForDate {
-        /// The `ResourceType` that resource reports, for the refusal's message.
-        resource_type: &'static str,
-    },
+    /// The resource exists and holds no copy taken on the requested date. It
+    /// carries nothing, because the refusal that answers it names only what the
+    /// request named ([`auto_snapshot_not_available`]).
+    NoCopyForDate,
+}
+
+/// The message Lightsail refuses a request that ADDRESSES one automatic
+/// snapshot — by the resource it was taken of and the UTC date it was taken on —
+/// with, when that resource holds no copy dated that way.
+///
+/// The fixed text is AWS's own ("The autoSnapshot is not available for ", " in "
+/// and the closing period), and the two variable parts are the resource name and
+/// the date, both copied verbatim from the request: an automatic snapshot has no
+/// name and no ARN of its own, so those two are the whole of what a request can
+/// name it by. The sentence is closed by the envelope the SDK layer in front of
+/// Lightsail states around a failed call
+/// ([`crate::scaffolded::sdk_envelope_message`]), which is part of the message
+/// for this class of refusal, as it is for the family's unresolvable-name one
+/// ([`super::add_on_resource_not_found`]).
+///
+/// The ONE owner of that wording, shared by every operation that resolves such a
+/// copy — the delete that addresses one directly, and the copy and the restores
+/// that address one as their source — so one rule is refused with one sentence
+/// and one class: the modelled `InvalidInputException`
+/// ([`crate::scaffolded::invalid_input_rule`], whose `code` the envelope above
+/// states), which is the class this family reports a copy it cannot find in,
+/// rather than the `NotFoundException` envelope the resource readers answer with.
+pub fn auto_snapshot_not_available(resource_name: &str, date: &str) -> String {
+    crate::scaffolded::sdk_envelope_message(
+        &format!("The autoSnapshot is not available for {resource_name} in {date}."),
+        crate::scaffolded::INVALID_INPUT_STATUS,
+        crate::scaffolded::INVALID_INPUT_EXCEPTION_CODE,
+    )
 }
 
 // ---------------------------------------------------------------------------

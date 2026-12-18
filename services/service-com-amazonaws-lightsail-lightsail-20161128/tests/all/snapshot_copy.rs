@@ -991,7 +991,11 @@ async fn a_copy_the_request_does_not_describe_is_refused_and_stores_nothing() {
                 "sourceResourceName": "refusal-disk",
                 "restoreDate": "2020-01-01",
             }),
-            "NotFoundException",
+            // A DATE addresses ONE copy, which the auto-snapshot family refuses
+            // in its own class when it holds none
+            // (`auto_snapshot_date_not_available.rs`), rather than in the
+            // `DoesNotExist` envelope a missing RESOURCE earns.
+            "InvalidInputException",
         ),
         (
             "a target name a snapshot already has",
