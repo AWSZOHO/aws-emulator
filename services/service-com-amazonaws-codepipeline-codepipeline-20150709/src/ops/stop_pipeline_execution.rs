@@ -203,8 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reached a terminal status has no action execution in progress to stop, which is
         // what `PipelineExecutionNotStoppableException` reports — in the same words,
         // whichever terminal status it holds, because the service does not disclose
-        // which of the two reasons it was. One that is already stopping has already had
-        // this request.
+        // which of the two reasons it was.
         if crate::state::is_terminal_status(&record.status) {
             return Err(
                 StopPipelineExecutionErrorModeled::PipelineExecutionNotStoppableException(
@@ -218,18 +217,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        if record.stop.is_some() {
-            return Err(
-                StopPipelineExecutionErrorModeled::DuplicatedStopRequestException(
-                    DuplicatedStopRequestException {
-                        message: Some(format!(
-                            "Pipeline execution {} is already being stopped",
-                            input.pipeline_execution_id
-                        )),
-                    },
-                )
-                .into(),
-            );
+        // An execution that is already stopping has already had a stop request, and the
+        // model gives the request it has already had its own error: a stop in the mode
+        // that execution is already settling under is the DUPLICATED one, refused with
+        // nothing changed, while the other mode is the escalation the refusal's own
+        // sentence offers — a caller who chose to stop and wait may still choose to stop
+        // and abandon, which abandons the actions still in flight instead of waiting for
+        // them.
+        if let Some(stop) = &record.stop {
+            if stop.abandon || !input.abandon {
+                return Err(
+                    StopPipelineExecutionErrorModeled::DuplicatedStopRequestException(
+                        DuplicatedStopRequestException {
+                            message: Some(crate::state::duplicated_stop_request_message(
+                                &input.pipeline_execution_id,
+                                &input.pipeline_name,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         record.stop = Some(crate::state::StopRequest {

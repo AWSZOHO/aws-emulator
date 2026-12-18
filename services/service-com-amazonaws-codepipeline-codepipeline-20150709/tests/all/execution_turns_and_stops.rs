@@ -49,12 +49,19 @@ const ARTIFACT: &str = "SourceArtifact";
 const GATE_STAGE: &str = "Gate";
 
 /// How long a wait re-reads the operation it polls.
-const POLL: Duration = Duration::from_millis(25);
+///
+/// `pub(crate)` with the approval helpers below: a suite that parks a run at an approval
+/// polls with this one span rather than choosing another.
+pub(crate) const POLL: Duration = Duration::from_millis(25);
 
 /// One manual-approval action: it holds its stage until `PutApprovalResult` answers the
 /// token it publishes, so an execution parked at one keeps the stage for as long as the
 /// test needs it.
-fn approval_action(name: &str, run_order: i64) -> Value {
+///
+/// `pub(crate)` because every suite that needs an execution to STAY in flight — one whose
+/// stop is waiting for an action in progress, one a definition change overtakes, one whose
+/// stage is still running under it — parks it at an approval through this one builder.
+pub(crate) fn approval_action(name: &str, run_order: i64) -> Value {
     json!({
         "name": name,
         "actionTypeId": {
@@ -135,7 +142,15 @@ async fn records(emulator: &Emulator, pipeline: &str, execution: &str) -> Vec<Va
 ///
 /// The wait is for the CONDITION, with a generous deadline: reaching an action is a step
 /// the clock owes, so what the test waits for is the state and never a span of time.
-async fn published_token(emulator: &Emulator, pipeline: &str, action: &str, case: &str) -> String {
+///
+/// `pub(crate)` with [`approval_action`]: the suites that park a run at an approval wait
+/// for it through this one poll.
+pub(crate) async fn published_token(
+    emulator: &Emulator,
+    pipeline: &str,
+    action: &str,
+    case: &str,
+) -> String {
     let deadline = Instant::now() + WAIT;
     loop {
         let reported = latest_execution(emulator, pipeline, action).await;

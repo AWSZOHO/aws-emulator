@@ -11,9 +11,11 @@
 //!   in existence — each with the configuration parameters a declaration of it fills in,
 //!   and neither `ruleOwnerFilter` nor `regionFilter` takes an entry away, because a
 //!   rule the service publishes it publishes in every Region;
-//! * each of those two filters is held to what the model admits for it — a Region label
-//!   within `AWSRegionName`'s length and an owner inside `RuleOwner`'s value set — so a
-//!   filter outside it is refused with the constraint rather than answered;
+//! * each of those two filters is held to what the service admits for it — a Region
+//!   label within `AWSRegionName`'s length that NAMES a Region, and an owner inside
+//!   `RuleOwner`'s value set — so a filter outside the model's own bound is refused with
+//!   the constraint, and one inside it that names no Region is refused by the Region
+//!   lookup, rather than either being answered with the unfiltered catalog;
 //! * a rule declared in a stage condition carries every configuration property its rule
 //!   type reports as `required`, and a declaration leaving one out — like one naming a rule
 //!   type the Region does not publish — is refused as a malformed ACTION declaration: this
@@ -313,10 +315,14 @@ async fn a_filter_outside_the_modelled_bounds_is_refused() {
     let published = providers(&emulator.ok("ListRuleTypes", &json!({})).await);
     let (shortest, longest) = REGION_FILTER_LENGTH;
 
-    // A Region label AT either published bound is one the listing answers.
+    // A Region the filter names is one the listing answers — whichever Region it is,
+    // because a rule the service publishes it publishes in every Region. The rows differ
+    // in which geography the Region sits in and whether it is the one the call was
+    // signed for.
     for (case, filter) in [
-        ("the shortest label the member admits", "r".repeat(shortest)),
-        ("the longest label the member admits", "r".repeat(longest)),
+        ("the Region the call was signed for", "us-east-1"),
+        ("another Region of the same partition", "eu-west-3"),
+        ("a Region of another partition", "cn-northwest-1"),
     ] {
         let (status, response) = emulator
             .call("ListRuleTypes", &json!({"regionFilter": filter}))
@@ -366,6 +372,35 @@ async fn a_filter_outside_the_modelled_bounds_is_refused() {
         assert!(
             !refusal.2.contains(&filter),
             "case {case:?}: the rejected value is not echoed back, got {:?}",
+            refusal.2
+        );
+    }
+
+    // A label INSIDE those bounds that names no Region passes the constraint and is then
+    // refused by the Region lookup, which names the value and says nothing about length:
+    // the catalog of one Region is what the filter asks for, so a filter naming no Region
+    // asks for nothing that exists. The rows sit at each bound of the admitted length and
+    // one in between.
+    for (case, filter) in [
+        ("the shortest label the member admits", "r".repeat(shortest)),
+        ("a well-formed label of no Region", "us-nowhere-1".to_string()),
+        ("the longest label the member admits", "r".repeat(longest)),
+    ] {
+        let refusal = emulator
+            .refusal("ListRuleTypes", &json!({"regionFilter": filter.clone()}))
+            .await;
+        assert_eq!(
+            refusal,
+            (
+                400,
+                "ValidationException".to_string(),
+                format!("Region {filter} is not supported")
+            ),
+            "case {case:?}: unexpected ListRuleTypes refusal"
+        );
+        assert!(
+            !refusal.2.contains("length"),
+            "case {case:?}: a label the member admits is not refused for its length, got {:?}",
             refusal.2
         );
     }

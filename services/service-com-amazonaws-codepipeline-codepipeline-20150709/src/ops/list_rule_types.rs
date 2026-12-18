@@ -151,6 +151,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this one read path answers the filter rather than ignoring it.
         let owner_filter = input.rule_owner_filter;
         let region = crate::state::request_region(&ctx.parts().headers);
+        // A Region label inside the member's modelled length still narrows the catalog
+        // only when it names a Region: one that does not is refused rather than answered
+        // with the unfiltered catalog, which would make a malformed filter
+        // indistinguishable from no filter at all.
+        if let Some(filter) = input
+            .region_filter
+            .as_deref()
+            .filter(|filter| !crate::state::is_known_region(filter))
+        {
+            return Err(ListRuleTypesErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::unsupported_region_message(filter)),
+            })
+            .into());
+        }
         let region_filter = input.region_filter.unwrap_or(region);
 
         let rule_types = state

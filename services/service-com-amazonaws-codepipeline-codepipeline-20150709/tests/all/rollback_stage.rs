@@ -532,8 +532,46 @@ async fn a_target_of_an_earlier_pipeline_version_is_refused() {
     );
 }
 
-/// A stage an execution is still running cannot be rolled back under it; once that run
-/// has finished, the same request is served.
+/// The message `UnableToRollbackStageException` carries for a stage that is still
+/// running: fixed text with the pipeline name QUOTED and the stage name not, both taken
+/// from the request. Spelled here as the independent expectation rather than read back
+/// from the crate.
+fn stage_in_progress_message(pipeline: &str, stage: &str) -> String {
+    format!("Pipeline '{pipeline}' cannot start rollback since stage {stage} is in progress.")
+}
+
+/// The HTTP status, the error code and the message of a refused `RollbackStage`.
+async fn rollback_refusal(
+    emulator: &Emulator,
+    pipeline: &str,
+    stage: &str,
+    target: &str,
+) -> (u16, String, String) {
+    let (status, body) = emulator
+        .cp(
+            "RollbackStage",
+            &json!({
+                "pipelineName": pipeline,
+                "stageName": stage,
+                "targetPipelineExecutionId": target,
+            }),
+        )
+        .await;
+    let code = body["__type"]
+        .as_str()
+        .unwrap_or_default()
+        .rsplit(['#', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let message = body["message"].as_str().unwrap_or_default().to_string();
+    (status, code, message)
+}
+
+/// A stage an execution is still running cannot be rolled back under it — whether the run
+/// holding it is a standard execution or a rollback of that same stage — and the refusal
+/// states which pipeline and which stage; once that run has finished, the same request is
+/// served.
 #[tokio::test]
 async fn a_rollback_of_a_stage_that_is_still_running_is_refused() {
     let pipeline = "running-stage";
@@ -573,22 +611,21 @@ async fn a_rollback_of_a_stage_that_is_still_running_is_refused() {
     // pipeline runs it once, and that run is what holds the stage at the approval.
     let execution = creation_run(&emulator, pipeline).await;
 
-    // The approval holds the stage, so the stage is running while the token waits.
+    // The approval holds the stage, so the stage is running while the token waits — and
+    // this target has no COMPLETED run of it yet, which is the refusal that states that
+    // rather than the one about the stage being busy.
     let token = approval_token(&emulator, pipeline).await;
-    let (status, code) = emulator
-        .error_code(
-            "RollbackStage",
-            &json!({
-                "pipelineName": pipeline,
-                "stageName": "Gate",
-                "targetPipelineExecutionId": execution,
-            }),
-        )
-        .await;
+    let refusal = rollback_refusal(&emulator, pipeline, "Gate", &execution).await;
     assert_eq!(
-        (status, code.as_str()),
+        (refusal.0, refusal.1.as_str()),
         (400, "UnableToRollbackStageException"),
-        "a stage that is still running cannot be rolled back"
+        "a target with no completed run of the stage cannot be rolled back to, got {:?}",
+        refusal.2
+    );
+    assert_ne!(
+        refusal.2,
+        stage_in_progress_message(pipeline, "Gate"),
+        "a target that never completed the stage is not refused for the stage being busy"
     );
 
     emulator
@@ -610,7 +647,41 @@ async fn a_rollback_of_a_stage_that_is_still_running_is_refused() {
         "the approved execution finishes the stage, got {settled}"
     );
 
-    // Now the stage HAS a completed run, so the same request is served and the rollback
+    // A STANDARD execution started now parks at the same approval, so the stage is busy
+    // again while the target's own run of it is complete: that is the refusal about the
+    // stage, and it names the pipeline and the stage the request addressed.
+    let running = emulator
+        .ok("StartPipelineExecution", &json!({"name": pipeline}))
+        .await["pipelineExecutionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let next_token = approval_token(&emulator, pipeline).await;
+    let refusal = rollback_refusal(&emulator, pipeline, "Gate", &execution).await;
+    assert_eq!(
+        refusal,
+        (
+            400,
+            "UnableToRollbackStageException".to_string(),
+            stage_in_progress_message(pipeline, "Gate"),
+        ),
+        "a stage a standard execution is still running cannot be rolled back"
+    );
+    emulator
+        .ok(
+            "PutApprovalResult",
+            &json!({
+                "pipelineName": pipeline,
+                "stageName": "Gate",
+                "actionName": "Approve",
+                "result": {"summary": "looks good", "status": "Approved"},
+                "token": next_token,
+            }),
+        )
+        .await;
+    wait_for_terminal(&emulator, pipeline, &running).await;
+
+    // Now nothing is running the stage, so the same request is served and the rollback
     // runs the stage again — which puts the approval back in front of a new token.
     let rolled = emulator
         .ok(
@@ -639,6 +710,31 @@ async fn a_rollback_of_a_stage_that_is_still_running_is_refused() {
         latest_execution_of(&emulator, pipeline, "Gate").await,
         json!({"pipelineExecutionId": rollback, "status": "InProgress", "type": "ROLLBACK"}),
         "the rolled-back stage is being run by the rollback execution"
+    );
+
+    // And the stage is held by that rollback exactly as it was by the standard execution:
+    // a further rollback of it is refused in the same words, and starts nothing.
+    let refusal = rollback_refusal(&emulator, pipeline, "Gate", &execution).await;
+    assert_eq!(
+        refusal,
+        (
+            400,
+            "UnableToRollbackStageException".to_string(),
+            stage_in_progress_message(pipeline, "Gate"),
+        ),
+        "a stage its own rollback is still running cannot be rolled back again"
+    );
+    let listed = emulator
+        .ok("ListPipelineExecutions", &json!({"pipelineName": pipeline}))
+        .await;
+    assert_eq!(
+        listed["pipelineExecutionSummaries"]
+            .as_array()
+            .map(Vec::len),
+        // The run the creation started, the one started beside it and the rollback that
+        // followed them: a refused rollback adds none.
+        Some(3),
+        "a refused rollback starts no execution, got {listed}"
     );
 }
 

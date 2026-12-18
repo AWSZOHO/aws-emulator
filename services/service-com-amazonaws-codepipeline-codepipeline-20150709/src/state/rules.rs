@@ -175,12 +175,37 @@ pub struct RuleExecutionRecord {
     pub region: Option<String>,
     /// A `RuleExecutionStatus` value.
     pub status: String,
-    /// Why the rule reached that status.
-    pub error: Option<(String, String)>,
+    /// What the EVALUATION reported about the comparison it made
+    /// (`RuleExecutionResult$externalExecutionSummary`, "the external provider summary
+    /// for the rule execution"), for every verdict a provider reached — the one that
+    /// held as much as the one that did not — so a reader learns what was checked
+    /// rather than only that something failed. `None` for an evaluation that reached no
+    /// verdict at all: no provider ran, so none of the `external*` members is invented.
+    pub summary: Option<String>,
+    /// Why the rule reached that status, when the evaluation classified a failure.
+    pub error: Option<RuleFailure>,
     /// When the evaluation started.
     pub start_time: SystemTime,
     /// When this record last changed.
     pub last_update_time: SystemTime,
+}
+
+/// Why one rule's evaluation reached a failing status: the `ErrorDetails$code` it is
+/// reported under and, when the explaining text is not already the summary the
+/// evaluation published, that text.
+///
+/// The same split the action plane states ([`super::execution::ActionFailure`]): a
+/// provider that classifies a failure publishes ONE sentence about it, which is its
+/// summary for the run, so the result reports the code alone beside that summary rather
+/// than the one sentence twice.
+#[derive(Debug, Clone)]
+pub struct RuleFailure {
+    /// `ErrorDetails$code`: a `FailureType` value
+    /// (`smithy_query query="shape" shape="FailureType"`).
+    pub code: String,
+    /// `ErrorDetails$message`, for a failure whose text the evaluation did not already
+    /// publish as its summary.
+    pub message: Option<String>,
 }
 
 impl RuleExecutionRecord {
@@ -197,20 +222,21 @@ impl RuleExecutionRecord {
             rule_execution_id: Some(self.rule_execution_id.clone()),
             status: Some(self.status.clone()),
             summary: self
-                .error
-                .as_ref()
-                .map(|(_, message)| message.clone())
+                .summary
+                .clone()
+                .or_else(|| self.error.as_ref().and_then(|failure| failure.message.clone()))
                 .or_else(|| Some(self.status.clone())),
             last_status_change: Some(to_date_time(self.last_update_time)),
             token: None,
             last_updated_by: None,
-            // The three `external*` members report the run the PROVIDER performed, and
-            // no provider ran, so none of them is invented.
+            // The two remaining `external*` members report WHERE the run the provider
+            // performed can be reached, and no provider ran outside this service, so
+            // neither is invented.
             external_execution_id: None,
             external_execution_url: None,
-            error_details: self.error.as_ref().map(|(code, message)| ErrorDetails {
-                code: Some(code.clone()),
-                message: Some(message.clone()),
+            error_details: self.error.as_ref().map(|failure| ErrorDetails {
+                code: Some(failure.code.clone()),
+                message: failure.message.clone(),
             }),
         }
     }
@@ -242,14 +268,16 @@ impl RuleExecutionRecord {
             }),
             output: Some(RuleExecutionOutput {
                 execution_result: Some(RuleExecutionResult {
-                    // The three `external*` members report the run the PROVIDER
-                    // performed, and no provider ran, so none of them is invented.
+                    // The id and the URL report WHERE the run the provider performed can
+                    // be reached, and no provider ran outside this service, so neither is
+                    // invented; the summary is what the evaluation itself reported about
+                    // the comparison it made.
                     external_execution_id: None,
-                    external_execution_summary: None,
+                    external_execution_summary: self.summary.clone(),
                     external_execution_url: None,
-                    error_details: self.error.as_ref().map(|(code, message)| ErrorDetails {
-                        code: Some(code.clone()),
-                        message: Some(message.clone()),
+                    error_details: self.error.as_ref().map(|failure| ErrorDetails {
+                        code: Some(failure.code.clone()),
+                        message: failure.message.clone(),
                     }),
                 }),
             }),
@@ -289,9 +317,9 @@ pub fn record_rule_execution_into(
 /// What one rule's evaluation reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
-    /// The rule holds.
-    Passed,
-    /// The rule does not hold, and why.
+    /// The rule holds, and what the comparison that held was.
+    Passed(String),
+    /// The rule does not hold, and what the comparison that failed was.
     Failed(String),
     /// No verdict was reached, and why.
     Undecided(String),
@@ -301,17 +329,43 @@ impl Verdict {
     /// The `RuleExecutionStatus` this verdict is recorded under.
     fn status(&self) -> &'static str {
         match self {
-            Self::Passed => RULE_EXECUTION_SUCCEEDED,
+            Self::Passed(_) => RULE_EXECUTION_SUCCEEDED,
             Self::Failed(_) => RULE_EXECUTION_FAILED,
             Self::Undecided(_) => RULE_EXECUTION_ABANDONED,
         }
     }
 
-    /// Why, for the verdicts that carry a reason.
-    fn reason(&self) -> Option<&str> {
+    /// What the evaluation PUBLISHED about the comparison it made, which is its summary
+    /// for the run: a verdict reached by comparing is the evaluation's own statement
+    /// about work it performed, while an evaluation that reached none performed no
+    /// comparison to summarise.
+    fn summary(&self) -> Option<&str> {
         match self {
-            Self::Passed => None,
-            Self::Failed(reason) | Self::Undecided(reason) => Some(reason),
+            Self::Passed(summary) | Self::Failed(summary) => Some(summary),
+            Self::Undecided(_) => None,
+        }
+    }
+
+    /// How the verdict is CLASSIFIED when it is a failure.
+    ///
+    /// A rule that ran and reached a negative verdict failed as the job it is
+    /// ([`super::execution::FAILURE_JOB_FAILED`]), and its one sentence is the summary
+    /// above rather than a second copy in the message; a rule whose declaration could
+    /// not be evaluated at all never ran, which is what
+    /// [`super::execution::FAILURE_CONFIGURATION_ERROR`] reports, and the text saying
+    /// what about the declaration could not be applied is the message. A rule that
+    /// passed failed at nothing, so it carries no `errorDetails`.
+    fn failure(&self) -> Option<RuleFailure> {
+        match self {
+            Self::Passed(_) => None,
+            Self::Failed(_) => Some(RuleFailure {
+                code: super::execution::FAILURE_JOB_FAILED.to_string(),
+                message: None,
+            }),
+            Self::Undecided(reason) => Some(RuleFailure {
+                code: super::execution::FAILURE_CONFIGURATION_ERROR.to_string(),
+                message: Some(reason.clone()),
+            }),
         }
     }
 }
@@ -420,12 +474,23 @@ fn evaluate_rule(rule: &RuleDeclaration, resolved: &BTreeMap<String, String>) ->
         }
     };
     if holds {
-        Verdict::Passed
+        Verdict::Passed(comparison_summary(variable, operator, value, true))
     } else {
-        Verdict::Failed(format!(
-            "the rule checks that {variable} {operator} {value}, which does not hold"
-        ))
+        Verdict::Failed(comparison_summary(variable, operator, value, false))
     }
+}
+
+/// What a `VariableCheck` evaluation publishes about the comparison it made.
+///
+/// Both sides are named as the evaluation RESOLVED them — the value the variable held
+/// and the value the rule checked it against — so a reader of either verdict can see
+/// what was compared and with which operator, and the two verdicts read differently.
+fn comparison_summary(variable: &str, operator: &str, value: &str, holds: bool) -> String {
+    let outcome = if holds { "holds" } else { "does not hold" };
+    format!(
+        "The {PROVIDER_VARIABLE_CHECK} rule compared the variable value {variable} with \
+         {value} using the {operator} operator, which {outcome}."
+    )
 }
 
 /// What evaluating one condition set decided.
@@ -508,17 +573,13 @@ pub fn evaluate_conditions(
                     role_arn: rule.role_arn.clone(),
                     region: rule.region.clone(),
                     status: verdict.status().to_string(),
-                    error: verdict.reason().map(|reason| {
-                        (
-                            super::execution::FAILURE_CONFIGURATION_ERROR.to_string(),
-                            reason.to_string(),
-                        )
-                    }),
+                    summary: verdict.summary().map(str::to_string),
+                    error: verdict.failure(),
                     start_time: now,
                     last_update_time: now,
                 },
             );
-            if let (Verdict::Failed(reason), ConditionOutcome::NotMet) = (&verdict, &outcome) {
+            if let (Verdict::Failed(summary), ConditionOutcome::NotMet) = (&verdict, &outcome) {
                 outcome = ConditionOutcome::Met {
                     result: condition
                         .result
@@ -526,7 +587,7 @@ pub fn evaluate_conditions(
                         .unwrap_or_else(|| RESULT_FAIL.to_string()),
                     detail: format!(
                         "rule {} of the stage's {condition_type} condition did not pass: \
-                         {reason}",
+                         {summary}",
                         rule.name
                     ),
                 };

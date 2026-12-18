@@ -258,7 +258,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        let stored = pipeline.update(input.pipeline, ::std::time::SystemTime::now());
+        let now = ::std::time::SystemTime::now();
+        let replaced_version = pipeline.version;
+        let stored = pipeline.update(input.pipeline, now);
+        let changed = pipeline.version != replaced_version;
+
+        // An execution in flight was started for the structure this call just replaced,
+        // and CodePipeline does not carry it on under the new one: `PipelineExecution$status`
+        // documents `Cancelled` as "the pipeline's definition was updated before the
+        // pipeline execution could be completed", so a definition change ends every
+        // execution of this pipeline that had not reached a terminal status. A write that
+        // changed NOTHING — the same structure submitted again, which leaves the version
+        // where it was — updated no definition, so it overtakes no execution.
+        if changed {
+            crate::state::driver::cancel_for_definition_change(&mut state, &name, now);
+        }
 
         Ok(UpdatePipelineOutput {
             // Reported through the one declaration projection `GetPipeline` reports

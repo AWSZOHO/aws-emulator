@@ -286,10 +286,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     RollbackStageErrorModeled::UnableToRollbackStageException(
                         UnableToRollbackStageException {
-                            message: Some(format!(
-                                "Stage '{}' of pipeline {} is currently running, so it cannot \
-                                 be rolled back",
-                                input.stage_name, input.pipeline_name,
+                            message: Some(crate::state::stage_rollback_in_progress_message(
+                                &input.pipeline_name,
+                                &input.stage_name,
                             )),
                         },
                     )

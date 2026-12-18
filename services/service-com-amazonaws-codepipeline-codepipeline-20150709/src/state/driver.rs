@@ -145,6 +145,12 @@ const STAGE_FAILED: &str = "Failed";
 /// kept the execution out of.
 const STAGE_SKIPPED: &str = "Skipped";
 
+/// See [`STAGE_IN_PROGRESS`]. The status of a stage whose execution was cancelled by a
+/// change to the pipeline's definition
+/// (`smithy_query query="shape" shape="StageExecutionStatus"` -> `Cancelled`,
+/// `InProgress`, `Failed`, `Stopped`, `Stopping`, `Succeeded`, `Skipped`).
+const STAGE_CANCELLED: &str = "Cancelled";
+
 /// Materialise every step of `pipeline_name`'s executions the clock has already made
 /// due, performing each step's real work, and keep this store's clock running for the
 /// steps that are still to fall due.
@@ -508,25 +514,29 @@ fn step_execution(
         return None;
     }
 
-    // A graceful stop lets the work already in flight finish and then settles: nothing
-    // further is started, and every action still waiting is abandoned. An execution that
-    // never entered a stage — one still waiting its turn at the boundary — has no work in
-    // flight at all, so its stop settles at the first step after the request, exactly as
-    // one that was running does: `PipelineExecution$status` documents `Stopping` as the
-    // status of an execution that is "either completing or abandoning in-progress
-    // actions" and `Stopped` as the one it reaches, so nothing left to complete is
-    // nothing left to wait for. This is decided BEFORE whose turn it is to enter a stage,
+    // A graceful stop COMPLETES the work already in flight and starts nothing further:
+    // `PipelineExecution$status` documents `Stopping` as the status of an execution that
+    // is "either completing or abandoning in-progress actions" and `Stopped` as the one
+    // it reaches, so an execution that is stopping and waiting runs out exactly its
+    // IN-PROGRESS actions. An action whose next step is this engine's is therefore still
+    // stepped — so the work it started finishes rather than being left half done — while
+    // one waiting for a party outside this service (the approver of a manual approval,
+    // the worker holding a job) keeps the execution `Stopping` until that party answers,
+    // which is the state a caller who chose to stop and wait may still abandon. An
+    // execution with no action in progress at all — one still waiting its turn at a stage
+    // boundary included — has nothing left to complete, so it settles at the first step
+    // after the request. This is decided BEFORE whose turn it is to enter a stage,
     // because an execution that is stopping is not waiting for a turn any more.
     if record.status == STATUS_STOPPING {
         let in_flight = record
             .stages
             .iter()
-            .flat_map(|stage| &stage.actions)
-            .any(|action| action.claimed.is_some());
-        if !in_flight {
+            .position(|stage| stage.actions.iter().any(super::ActionRun::is_in_progress));
+        let Some(stage) = in_flight else {
             settle_stopped(record, now);
-        }
-        return None;
+            return None;
+        };
+        return step_stage(record, context, stage, now);
     }
 
     if record.queued {
@@ -852,6 +862,15 @@ fn step_stage(
             // The whole run order shares one due instant, so an action whose instant has
             // not arrived means none of its siblings' has either.
             if action.due.is_some_and(|due| due > now) {
+                continue;
+            }
+            // A stop that is COMPLETING the in-progress actions starts nothing further:
+            // an action this run order has not begun is one the execution will never
+            // perform, so it stays unstarted and the stop settles once what was in
+            // flight has finished (see the `Stopping` arm of [`step_execution`]). A run
+            // already in progress whose claim ran out is not a new start: finishing it is
+            // exactly what the stop is waiting for, so it is still reclaimed.
+            if record.status == STATUS_STOPPING && !action.is_in_progress() {
                 continue;
             }
             return start_action(record, context, stage, index, now);
@@ -1662,6 +1681,53 @@ pub fn settle_stopped(record: &mut PipelineExecutionRecord, now: SystemTime) {
     }
     record.status = STATUS_STOPPED.to_string();
     record.last_update_time = now;
+}
+
+/// Cancel the executions of `pipeline_name` that a definition change just overtook.
+///
+/// `PipelineExecution$status` documents `Cancelled` as "the pipeline's definition was
+/// updated before the pipeline execution could be completed", so an execution that had
+/// not reached a terminal status when the definition changed ends there: nothing of it is
+/// started, entered or rolled up afterwards, so the stages it had not reached never run,
+/// and the stage it was in reports the `StageExecutionStatus` of the same event. The
+/// stages it had already finished keep what they recorded, an execution that was already
+/// terminal is untouched, and so is every execution of every OTHER pipeline: a definition
+/// belongs to one pipeline.
+///
+/// What a party OUTSIDE this service was already performing is left to that party: the
+/// job a worker holds for an action that was in flight is still that worker's job, so a
+/// result it reports afterwards is still accepted and recorded on the run it reports for —
+/// a definition change cannot un-dispatch work that was already handed out. What it does
+/// decide is that the execution does not carry on: the run that ends here ends
+/// `Cancelled` whatever that work reports.
+pub fn cancel_for_definition_change(
+    store: &mut ComAmazonawsCodepipelineCodepipeline20150709State,
+    pipeline_name: &str,
+    now: SystemTime,
+) {
+    let ids = store
+        .executions_by_pipeline
+        .get(pipeline_name)
+        .cloned()
+        .unwrap_or_default();
+    for id in ids {
+        let Some(record) = store.executions.get_mut(&id) else {
+            continue;
+        };
+        if is_terminal_status(&record.status) {
+            continue;
+        }
+        for stage in &mut record.stages {
+            if stage.status.as_deref() == Some(STAGE_IN_PROGRESS) {
+                stage.status = Some(STAGE_CANCELLED.to_string());
+            }
+        }
+        record.status = super::STATUS_CANCELLED.to_string();
+        // An execution that ends here is no longer waiting for a turn at a stage
+        // boundary, so nothing holds the executions queued behind it.
+        record.queued = false;
+        record.last_update_time = now;
+    }
 }
 
 /// Record what performing a claimed job produced.

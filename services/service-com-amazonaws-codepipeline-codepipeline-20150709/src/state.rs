@@ -204,6 +204,15 @@ pub const STATUS_IN_PROGRESS: &str = "InProgress";
 /// stopped: it has been asked to stop but has not reached a terminal status yet.
 pub const STATUS_STOPPING: &str = "Stopping";
 
+/// The `PipelineExecutionStatus` value an execution carries when the pipeline's
+/// definition was updated before it could be completed.
+///
+/// `PipelineExecution$status` documents `Cancelled` as exactly that condition: an
+/// execution still running when a `PipelineDeclaration` replaces the one it started on
+/// is not carried on under either definition, so it ends here rather than finishing on a
+/// structure it was never started for ([`driver::cancel_for_definition_change`]).
+pub const STATUS_CANCELLED: &str = "Cancelled";
+
 /// The `PipelineExecutionStatus` values an execution can still leave, so an
 /// execution carrying one of them still occupies one of its pipeline's concurrent
 /// execution slots. Every other value the model declares (`Cancelled`, `Stopped`,
@@ -2788,9 +2797,14 @@ fn condition_execution(
             _ => decided.status.clone(),
         }),
         summary: decided
-            .error
-            .as_ref()
-            .map(|(_, message)| message.clone())
+            .summary
+            .clone()
+            .or_else(|| {
+                decided
+                    .error
+                    .as_ref()
+                    .and_then(|failure| failure.message.clone())
+            })
             .or_else(|| (!failed).then(|| decided.status.clone())),
         last_status_change: Some(to_date_time(decided.last_update_time)),
     })
@@ -3579,6 +3593,35 @@ pub fn request_region(headers: &::http::HeaderMap) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
+/// Whether `region` names an AWS Region.
+///
+/// The catalog is `emulator_telemetry::policy::KNOWN_REGIONS` ("every AWS region the
+/// wire may carry, sorted for binary search", already a dependency of this crate) rather
+/// than a list copied into this service, so the set a Region-valued member may name
+/// cannot drift from the one the rest of the emulator holds. The model bounds
+/// `AWSRegionName` by LENGTH alone (`smithy_query query="shape" shape="AWSRegionName"`
+/// -> `length 4..30`), and a label inside that bound still names a Region only if it is
+/// one: a filter naming anything else selects nothing that exists, which is what
+/// [`unsupported_region_message`] states. The lookup is the binary search the catalog's
+/// ordering is maintained for.
+pub fn is_known_region(region: &str) -> bool {
+    ::emulator_telemetry::policy::KNOWN_REGIONS
+        .binary_search(&region)
+        .is_ok()
+}
+
+/// The message a refusal of a Region-valued member carries when the value it names is
+/// not an AWS Region ([`is_known_region`]).
+///
+/// It names the VALUE at fault and nothing about the model's own length bound: a value
+/// outside that bound is refused by the constraint before any lookup happens, and this
+/// is the other refusal — the label was admissible and still names no Region. One
+/// formatter for every member of this service that takes a Region, so two filters cannot
+/// word one rule two ways.
+pub fn unsupported_region_message(region: &str) -> String {
+    format!("Region {region} is not supported")
+}
+
 /// The `TriggerType` an execution started by the pipeline's own creation records, from
 /// the model's enum (`smithy_query query="shape" shape="TriggerType"`, as
 /// `crate::ops::types::TRIGGER_TYPE_VALUES` lists it): creating a pipeline RUNS it once,
@@ -4016,6 +4059,39 @@ pub fn execution_not_stoppable_message(pipeline_execution_id: &str, pipeline_nam
          stopped now. Either it does not exist in the pipeline, or the pipeline execution has no \
          action executions in progress."
     )
+}
+
+/// The message `DuplicatedStopRequestException` carries: the execution a second
+/// stop-and-wait named, the pipeline it named it in, and what a caller holding a
+/// stopping execution may still do.
+///
+/// `StopPipelineExecution$abandon` documents the two stop modes ("stop and wait" and
+/// "stop and abandon"), and the model gives the repeated request its own error shape
+/// ("The pipeline execution is already in a `Stopping` state. If you already chose to
+/// stop and wait, you cannot make that request again…"): a stop of the mode the
+/// execution is ALREADY settling under is that duplicated request, and the remediation —
+/// a stop-and-abandon is still accepted — is part of the sentence. Everything after the
+/// first sentence is therefore fixed text, and the only variable parts are the two
+/// values taken FROM THE REQUEST.
+pub fn duplicated_stop_request_message(pipeline_execution_id: &str, pipeline_name: &str) -> String {
+    format!(
+        "The execution with ID {pipeline_execution_id} in {pipeline_name} is already in a \
+         stopping state. If you already chose to stop and wait, you cannot make that request \
+         again. You can choose to stop and abandon now, but be aware that this option can lead \
+         to failed actions. If you already chose to stop and abandon, you cannot make that \
+         request again."
+    )
+}
+
+/// The message `UnableToRollbackStageException` carries when the stage named is one an
+/// execution of the pipeline is still running — a rollback of it included.
+///
+/// A rollback RE-RUNS the stage, and one stage runs one execution at a time, so a stage
+/// with a run in flight cannot take another: the refusal names the pipeline the request
+/// addressed and the stage inside it that is busy, which is the only place the caller
+/// learns WHICH stage blocked the call. Both values come from the request.
+pub fn stage_rollback_in_progress_message(pipeline_name: &str, stage_name: &str) -> String {
+    format!("Pipeline '{pipeline_name}' cannot start rollback since stage {stage_name} is in progress.")
 }
 
 /// The fewest characters an approval token carries.

@@ -196,6 +196,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ActionTypeSettings` ([`crate::state::ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]).
         let owner_filter = input.action_owner_filter;
         let region = crate::state::request_region(&ctx.parts().headers);
+        // The same rule the rule-type listing's Region filter is held to: a label inside
+        // the member's modelled length narrows the catalog only when it names a Region
+        // ([`crate::state::is_known_region`]), so one that does not is refused rather
+        // than answered with the unfiltered catalog.
+        if let Some(filter) = input
+            .region_filter
+            .as_deref()
+            .filter(|filter| !crate::state::is_known_region(filter))
+        {
+            return Err(ListActionTypesErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::unsupported_region_message(filter)),
+            })
+            .into());
+        }
         let region_filter = input.region_filter.unwrap_or_else(|| region.clone());
 
         let catalog = state.lock().action_type_catalog(&region);

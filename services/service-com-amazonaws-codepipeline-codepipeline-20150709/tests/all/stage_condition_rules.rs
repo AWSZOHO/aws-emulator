@@ -1164,3 +1164,255 @@ async fn the_expression_a_matches_comparison_compiles_is_bounded() {
         );
     }
 }
+
+/// One row of [`a_rules_result_reports_the_comparison_and_classifies_its_failure`]: the
+/// rule declared, the `RuleExecutionStatus` its evaluation records, and the
+/// `ErrorDetails$code` its result carries (`None` where it carries no `errorDetails` at
+/// all).
+struct ResultRow {
+    case: &'static str,
+    /// `RuleTypeId$provider`.
+    provider: &'static str,
+    /// The `VariableCheck` configuration, for the rows that declare one.
+    configuration: Option<(&'static str, &'static str, &'static str)>,
+    /// The `RuleExecutionStatus` recorded.
+    status: &'static str,
+    /// The `ErrorDetails$code` the result carries.
+    code: Option<&'static str>,
+    /// The values the published summary must name — the value the variable RESOLVED to
+    /// and the value the rule checked it against — for a row whose evaluation reached a
+    /// verdict by comparing.
+    named: Option<(&'static str, &'static str)>,
+}
+
+/// The `FailureType` a rule that RAN and reached a negative verdict is reported under,
+/// and the one a declaration that could not be evaluated is
+/// (`smithy_query query="shape" shape="FailureType"` -> `JobFailed`,
+/// `ConfigurationError`, `PermissionError`, `RevisionOutOfSync`, `RevisionUnavailable`,
+/// `SystemUnavailable`). Spelled here rather than read back from the crate.
+const JOB_FAILED: &str = "JobFailed";
+/// See [`JOB_FAILED`].
+const CONFIGURATION_ERROR: &str = "ConfigurationError";
+
+/// RULE: a rule execution's result says HOW the evaluation ended — the summary the
+/// evaluation published about the comparison it made
+/// (`RuleExecutionResult$externalExecutionSummary`, "the external provider summary for
+/// the rule execution") and, when it ended badly, the `ErrorDetails$code` classifying it:
+/// a rule that ran and reached a negative verdict failed as the job it is (`JobFailed`),
+/// carrying its one sentence as that summary rather than a second copy in the message,
+/// while a rule whose declaration could not be evaluated at all never ran, which is what
+/// `ConfigurationError` reports, with the text saying what could not be applied as the
+/// message. A rule that passed failed at nothing, so it carries no `errorDetails` — and
+/// still says what it checked.
+///
+/// The rows differ along what the rule generalises over: whether the verdict was reached
+/// by comparing or not reached at all, which comparison reached it, whether the sides are
+/// numbers or text, and which provider was asked.
+#[tokio::test]
+async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
+    let rows = [
+        ResultRow {
+            case: "a comparison that holds",
+            provider: "VariableCheck",
+            configuration: Some(("#{variables.Release}", "4", "EQ")),
+            status: "Succeeded",
+            code: None,
+            named: Some(("4", "4")),
+        },
+        ResultRow {
+            case: "a comparison that does not hold",
+            provider: "VariableCheck",
+            configuration: Some(("#{variables.Release}", "5", "EQ")),
+            status: "Failed",
+            code: Some(JOB_FAILED),
+            named: Some(("4", "5")),
+        },
+        ResultRow {
+            case: "an ordering over two numbers that does not hold",
+            provider: "VariableCheck",
+            configuration: Some(("#{variables.Release}", "9", "GT")),
+            status: "Failed",
+            code: Some(JOB_FAILED),
+            named: Some(("4", "9")),
+        },
+        ResultRow {
+            case: "a text predicate that holds",
+            provider: "VariableCheck",
+            configuration: Some(("#{variables.Channel}", "candidate", "CONTAINS")),
+            status: "Succeeded",
+            code: None,
+            named: Some(("release-candidate", "candidate")),
+        },
+        ResultRow {
+            case: "an operator this plane does not apply",
+            provider: "VariableCheck",
+            configuration: Some(("#{variables.Release}", "4", "EQUALS")),
+            status: ABANDONED,
+            code: Some(CONFIGURATION_ERROR),
+            named: None,
+        },
+        ResultRow {
+            case: "a provider whose verdict is decided outside this service",
+            provider: "DeploymentWindow",
+            configuration: None,
+            status: ABANDONED,
+            code: Some(CONFIGURATION_ERROR),
+            named: None,
+        },
+    ];
+
+    // The summaries the rows published, so a passing rule's and a failing rule's can be
+    // compared with each other rather than only with themselves.
+    let mut summaries: BTreeMap<&str, String> = BTreeMap::new();
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let pipeline = format!("rule-result-{index}");
+        let deploy_bucket = format!("rule-result-{index}-delivery");
+        seed_buckets(&emulator, &pipeline, &[deploy_bucket.as_str()]).await;
+        let declared = match row.configuration {
+            Some((variable, value, operator)) => configured_rule(
+                "Check",
+                row.provider,
+                json!({"Variable": variable, "Value": value, "Operator": operator}),
+            ),
+            None => rule("Check", row.provider),
+        };
+        let mut body = declaration(
+            &pipeline,
+            json!([
+                source_stage(SOURCE_BUCKET, SOURCE_KEY, ARTIFACT),
+                deploy_stage(
+                    "Gated",
+                    &deploy_bucket,
+                    Some((
+                        "beforeEntry",
+                        json!({"conditions": [{"result": "FAIL", "rules": [declared]}]}),
+                    )),
+                ),
+            ]),
+            None,
+        );
+        body["pipeline"]["pipelineType"] = json!("V2");
+        body["pipeline"]["variables"] = json!(DECLARED
+            .iter()
+            .map(|(name, value)| json!({"name": name, "defaultValue": value}))
+            .collect::<Vec<Value>>());
+        emulator.ok("CreatePipeline", &body).await;
+
+        let execution = creation_run(&emulator, &pipeline).await;
+        wait_for_terminal(&emulator, &pipeline, &execution).await;
+
+        let page = list(&emulator, &pipeline, json!({})).await;
+        let record = records(&page)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("case {case:?}: the evaluation is recorded, got {page}"));
+        assert_eq!(
+            record["status"],
+            json!(row.status),
+            "case {case:?}: expected the evaluation recorded {}, got {record}",
+            row.status
+        );
+
+        let result = &record["output"]["executionResult"];
+        match row.code {
+            // A rule that ran and failed carries the classifying code ALONE: its one
+            // sentence is the summary beside it, not a second copy in the message. A
+            // declaration that could not be evaluated carries the text saying so.
+            Some(JOB_FAILED) => assert_eq!(
+                result["errorDetails"],
+                json!({"code": JOB_FAILED}),
+                "case {case:?}: a rule that ran and failed is classified by its code \
+                 alone, got {result}"
+            ),
+            Some(code) => {
+                assert_eq!(
+                    result["errorDetails"]["code"],
+                    json!(code),
+                    "case {case:?}: expected the failure classified {code}, got {result}"
+                );
+                assert!(
+                    result["errorDetails"]["message"]
+                        .as_str()
+                        .is_some_and(|message| !message.is_empty()),
+                    "case {case:?}: a declaration that could not be evaluated says what \
+                     could not be applied, got {result}"
+                );
+            }
+            None => assert!(
+                result["errorDetails"].is_null(),
+                "case {case:?}: a rule that passed failed at nothing, got {result}"
+            ),
+        }
+
+        let summary = result["externalExecutionSummary"].as_str();
+        match row.named {
+            Some((resolved, expected)) => {
+                let summary = summary.unwrap_or_else(|| {
+                    panic!("case {case:?}: an evaluation that compared says what it \
+                            compared, got {result}")
+                });
+                assert!(
+                    summary.contains(resolved) && summary.contains(expected),
+                    "case {case:?}: expected the summary to name {resolved:?} and \
+                     {expected:?}, got {summary:?}"
+                );
+                summaries.insert(row.status, summary.to_string());
+            }
+            // No provider's verdict was obtained, so there is no run of one to summarise.
+            None => assert_eq!(
+                summary, None,
+                "case {case:?}: an evaluation that reached no verdict summarises no run, \
+                 got {result}"
+            ),
+        }
+
+        // `GetPipelineState` reports the same run of the same rule, through the members
+        // `RuleExecution` carries: the same classification, and the same text.
+        let state = emulator
+            .ok("GetPipelineState", &json!({"name": pipeline}))
+            .await;
+        let reported = state["stageStates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|stage| stage["stageName"] == json!("Gated"))
+            .map(|stage| {
+                stage["beforeEntryConditionState"]["conditionStates"][0]["ruleStates"][0]
+                    ["latestExecution"]
+                    .clone()
+            })
+            .unwrap_or_else(|| panic!("case {case:?}: the gated stage is reported, got {state}"));
+        assert_eq!(
+            reported["status"],
+            json!(row.status),
+            "case {case:?}: the state reports the same verdict as the listing, got {reported}"
+        );
+        assert_eq!(
+            reported["errorDetails"]["code"],
+            result["errorDetails"]["code"],
+            "case {case:?}: the state classifies the failure the same way, got {reported}"
+        );
+        assert!(
+            reported["summary"]
+                .as_str()
+                .is_some_and(|summary| !summary.is_empty()),
+            "case {case:?}: the state says what the evaluation reported, got {reported}"
+        );
+    }
+
+    // A passing rule explains itself, and differently from a failing one: a reader of
+    // either learns what was checked.
+    let passed = summaries
+        .get("Succeeded")
+        .unwrap_or_else(|| panic!("a passing rule published a summary, got {summaries:?}"));
+    let failed = summaries
+        .get("Failed")
+        .unwrap_or_else(|| panic!("a failing rule published a summary, got {summaries:?}"));
+    assert_ne!(
+        passed, failed,
+        "the summary of a comparison that held differs from one that did not"
+    );
+}
