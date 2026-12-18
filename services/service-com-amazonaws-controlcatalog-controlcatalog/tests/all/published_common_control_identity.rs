@@ -352,11 +352,10 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     },
     // The objective the catalog publishes under the identity and access management domain
     // for the management of digital identities, with the five common controls published
-    // under it: the two the catalog names "User and system account provisioning and
-    // de-provisioning" and "Identity verification and proofing", and the three further
-    // identifiers it publishes under this objective, whose records carry the catalog's own
-    // names for them (`src/state/published_ontology.rs`'s entry for this objective records
-    // which is which).
+    // under it, each under the identifier and the name the catalog publishes for it: the
+    // account lifecycle, the proofing that precedes it, the temporary and just-in-time
+    // grant of access, access restricted by the role its holder fills, and single sign-on
+    // across applications.
     PublishedObjective {
         identifier: "8z4woj2af765fxhlxc1cn7u4y",
         name: "Identity management",
@@ -371,9 +370,15 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
                 "dpxoc5djlpbcjf7ozson9va1c",
                 "Identity verification and proofing",
             ),
-            ("c7bwq3g3wz18ex8m2xqgr77lj", "Approved temporary access"),
-            ("4gywlbmv92f1ni0q3bs9xhmfp", "Credential rotation"),
-            ("70b0wfs9xvqey2um7ev7ipm5i", "Dormant identity removal"),
+            (
+                "c7bwq3g3wz18ex8m2xqgr77lj",
+                "Temporary and just-in-time (JIT) access provisioning",
+            ),
+            ("4gywlbmv92f1ni0q3bs9xhmfp", "Role-based access control (RBAC)"),
+            (
+                "70b0wfs9xvqey2um7ev7ipm5i",
+                "Identity federation and single sign-on",
+            ),
         ],
     },
 ];

@@ -16,12 +16,12 @@
 //! resolves, so both are visible only by matching an element on its `Arn` and reading the
 //! record.
 //!
-//! Each test is a TABLE rather than one entry picked by hand. The wording rows span five
-//! objectives and two owning domains, and differ in the LENGTH and the form of the
-//! published paragraph (one sentence, two, and a single long sentence); the set rows differ
-//! in the SIZE of the published set (two, three and seven). Rows the issues this suite
-//! closes did not cite — the asset-inventory, backup and retention entries — are covered
-//! beside the ones they did.
+//! Each test is a TABLE rather than one entry picked by hand. The wording rows span six
+//! objectives and three owning domains, and differ in the LENGTH and the form of the
+//! published paragraph (one sentence, two, three, and a single long sentence); the set rows
+//! differ in the SIZE of the published set (two, three and seven). Rows the issues this
+//! suite closes did not cite — the asset-inventory, backup and retention entries — are
+//! covered beside the ones they did.
 //!
 //! The key-management rows live here rather than in
 //! `published_catalog_identity::PUBLISHED_ENTRIES`, which is where a recorded entry's
@@ -50,7 +50,7 @@ struct PublishedWording {
 }
 
 /// The common controls whose published name AND paragraph the catalog records, spanning
-/// four objectives of two domains and paragraphs of one, two and three sentences.
+/// six objectives of three domains and paragraphs of one, two and three sentences.
 const PUBLISHED_WORDING: &[PublishedWording] = &[
     // The three the catalog publishes under the data-encryption objective.
     PublishedWording {
@@ -160,6 +160,32 @@ const PUBLISHED_WORDING: &[PublishedWording] = &[
                       hardware, software, and media. Where possible, utilize automated \
                       tools to facilitate the discovery and ongoing tracking of such \
                       assets.",
+    },
+    // Three records of the identity-management objective, of the identity and access
+    // management domain — a third domain, and an objective whose records a recorded page
+    // for it quotes under identifiers that neighbour each other on the same page, which is
+    // where a record read off its neighbour's row is invisible to a count or an ARN check.
+    PublishedWording {
+        identifier: "c7bwq3g3wz18ex8m2xqgr77lj",
+        name: "Temporary and just-in-time (JIT) access provisioning",
+        description: "Grant temporary, minimally necessary access to resources only when \
+                      explicitly requested and approved for each use. Automate the access \
+                      request and approval process based on defined rules and policies \
+                      where possible. Log all requests for access and user activity while \
+                      in use.",
+    },
+    PublishedWording {
+        identifier: "4gywlbmv92f1ni0q3bs9xhmfp",
+        name: "Role-based access control (RBAC)",
+        description: "Restrict access to sensitive information and resources based on an \
+                      individual's role within the organization.",
+    },
+    PublishedWording {
+        identifier: "70b0wfs9xvqey2um7ev7ipm5i",
+        name: "Identity federation and single sign-on",
+        description: "Enable users to access multiple applications and resources using a \
+                      single set of login credentials using identify federation or single \
+                      sign-on solutions.",
     },
 ];
 

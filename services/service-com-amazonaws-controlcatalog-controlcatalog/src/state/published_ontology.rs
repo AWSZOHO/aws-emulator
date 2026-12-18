@@ -812,16 +812,15 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // would hand a client a reference no other call of this catalog resolves — and
             // no sixth record rides along.
             //
-            // That page names the records served under the first two identifiers "User and
-            // system account provisioning and de-provisioning" and "Identity verification and
-            // proofing" and quotes the paragraph of each in full, so those two carry the
-            // library's own wording byte for byte, each under the identifier that page keys
-            // THAT record to. The library's wording for the remaining three this crate does
-            // not hold, so they carry their subject written in the library's voice — the
-            // approved, time-bound access the third identifier's record is published for, and
-            // the maintenance of a live identity the objective's own paragraph names beside
-            // creation, verification and retirement — and which of the remaining identifiers
-            // each takes is this table's arrangement rather than a recorded fact.
+            // That page names every one of the five records and quotes the paragraph of each
+            // in full, so all five carry the library's own wording byte for byte, each under
+            // the identifier that page keys THAT record to: the account lifecycle, the
+            // proofing that precedes it, the temporary and just-in-time grant of access, the
+            // restriction of access by the role its holder fills, and the single set of
+            // credentials a federation or sign-on solution carries across applications. A
+            // record is never served under a neighbouring record's identifier, and its
+            // paragraph is never re-worded or replaced by this table's own account of the
+            // subject.
             (
                 "identity-lifecycle-management",
                 "Identity management",
@@ -838,19 +837,19 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Verify the identity of users before establishing, creating, modifying, or resetting access credentials, including user identities/accounts, tokens, passwords, pins, etc.",
                     ),
                     (
-                        "approved-temporary-access",
-                        "Approved temporary access",
-                        "Grant access to a resource for the duration of an approved request only, and withdraw it when that request's period ends.",
+                        "temporary-and-just-in-time-access-provisioning",
+                        "Temporary and just-in-time (JIT) access provisioning",
+                        "Grant temporary, minimally necessary access to resources only when explicitly requested and approved for each use. Automate the access request and approval process based on defined rules and policies where possible. Log all requests for access and user activity while in use.",
                     ),
                     (
-                        "credential-rotation",
-                        "Credential rotation",
-                        "Replace long-lived credentials on a defined schedule.",
+                        "role-based-access-control",
+                        "Role-based access control (RBAC)",
+                        "Restrict access to sensitive information and resources based on an individual's role within the organization.",
                     ),
                     (
-                        "dormant-identity-removal",
-                        "Dormant identity removal",
-                        "Disable or remove identities that have not been used within a defined period.",
+                        "identity-federation-and-single-sign-on",
+                        "Identity federation and single sign-on",
+                        "Enable users to access multiple applications and resources using a single set of login credentials using identify federation or single sign-on solutions.",
                     ),
                 ],
             ),
@@ -2144,12 +2143,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     // The five common controls the library publishes under the
     // `identity-lifecycle-management` objective, which it publishes as "Identity
     // management": a recorded `ListCommonControls` page narrowed to that objective carries
-    // these five identifiers, and names the records served under the first two "User and
-    // system account provisioning and de-provisioning" and "Identity verification and
-    // proofing", each recorded against the identifier that page keys THAT record to. The
-    // library's own wording for the remaining three this crate does not hold (see the
-    // objective's entry above), and which of those three identifiers each of its records
-    // takes is this table's arrangement rather than a recorded fact.
+    // these five identifiers and names the record served under each of them — "User and
+    // system account provisioning and de-provisioning", "Identity verification and
+    // proofing", "Temporary and just-in-time (JIT) access provisioning", "Role-based access
+    // control (RBAC)" and "Identity federation and single sign-on" — each recorded here
+    // against the identifier that page keys THAT record to.
     (
         COMMON_CONTROL,
         "identity-provisioning-and-deprovisioning",
@@ -2162,17 +2160,17 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "approved-temporary-access",
+        "temporary-and-just-in-time-access-provisioning",
         "c7bwq3g3wz18ex8m2xqgr77lj",
     ),
     (
         COMMON_CONTROL,
-        "credential-rotation",
+        "role-based-access-control",
         "4gywlbmv92f1ni0q3bs9xhmfp",
     ),
     (
         COMMON_CONTROL,
-        "dormant-identity-removal",
+        "identity-federation-and-single-sign-on",
         "70b0wfs9xvqey2um7ev7ipm5i",
     ),
     // The six records this table can name of the eleven the library publishes under the

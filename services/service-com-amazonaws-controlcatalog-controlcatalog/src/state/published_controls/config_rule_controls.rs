@@ -736,7 +736,7 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::SecretsManager::Secret"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {

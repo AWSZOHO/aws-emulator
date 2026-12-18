@@ -114,8 +114,8 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             },
         ],
     },
-    // The identity-management objective: five published identifiers, two of them named by
-    // the recorded page that carries the set.
+    // The identity-management objective: five published identifiers, every one of them
+    // named by the recorded page that carries the set.
     PublishedSet {
         objective_identifier: "8z4woj2af765fxhlxc1cn7u4y",
         objective_name: "Identity management",
@@ -145,6 +145,33 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
                     "Verify the identity of users before establishing, creating, modifying, \
                      or resetting access credentials, including user identities/accounts, \
                      tokens, passwords, pins, etc.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "c7bwq3g3wz18ex8m2xqgr77lj",
+                name: "Temporary and just-in-time (JIT) access provisioning",
+                description: Some(
+                    "Grant temporary, minimally necessary access to resources only when \
+                     explicitly requested and approved for each use. Automate the access \
+                     request and approval process based on defined rules and policies where \
+                     possible. Log all requests for access and user activity while in use.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "4gywlbmv92f1ni0q3bs9xhmfp",
+                name: "Role-based access control (RBAC)",
+                description: Some(
+                    "Restrict access to sensitive information and resources based on an \
+                     individual's role within the organization.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "70b0wfs9xvqey2um7ev7ipm5i",
+                name: "Identity federation and single sign-on",
+                description: Some(
+                    "Enable users to access multiple applications and resources using a \
+                     single set of login credentials using identify federation or single \
+                     sign-on solutions.",
                 ),
             },
         ],

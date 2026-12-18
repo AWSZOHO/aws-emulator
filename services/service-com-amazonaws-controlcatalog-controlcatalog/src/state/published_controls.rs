@@ -867,7 +867,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::IAM::AccessKey"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: &[
             // "Ensure access keys are rotated every 90 days or less".
             (CIS_AWS_BENCHMARK_V3_0, "1.14"),
@@ -2108,7 +2108,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::IAM::User"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: &[
             // "Ensure credentials unused for 45 days or greater are disabled".
             (CIS_AWS_BENCHMARK_V3_0, "1.12"),
@@ -2133,7 +2133,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::SecretsManager::Secret"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {
@@ -2155,7 +2155,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::KMS::Key"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {
@@ -2513,7 +2513,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         // this control governs, not the key resource itself.
         governed_resources: &["AWS::IAM::User"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: &[
             // "Ensure access keys are rotated every 90 days or less".
             (CIS_AWS_BENCHMARK_V3_0, "1.14"),
@@ -2536,7 +2536,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::KMS::Key"],
         governed_providers: AWS,
-        implements: "credential-rotation",
+        implements: "key-rotation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {
@@ -3771,7 +3771,7 @@ pub(super) const OBJECTIVE_FRAMEWORKS: &[(&str, &[FrameworkItem])] = &[
         ],
     ),
     (
-        "credential-rotation",
+        "key-rotation",
         &[
             // "Authenticator management".
             (NIST_SP_800_53_R5, "IA-5"),
