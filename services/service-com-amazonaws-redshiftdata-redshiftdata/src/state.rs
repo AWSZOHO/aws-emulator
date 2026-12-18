@@ -231,6 +231,9 @@ mod database_catalogue;
 /// Running the statements of DIFFERENT connections at the same time: the copy of
 /// each open database that concurrent reads are served from.
 pub mod read_mirror;
+/// The DATABASE USERS one data warehouse holds, which every database of it
+/// answers for.
+mod warehouse_users;
 /// The CONNECTION one submission runs on: the warehouse, the database and the
 /// identity it authenticates as.
 pub mod submission_connection;
@@ -3665,6 +3668,16 @@ pub struct ComAmazonawsRedshiftdataRedshiftdataState {
     /// are opened on first use and closed again when nothing has used them: a
     /// database a caller created does not stop existing because it went idle.
     catalogue: HashMap<String, BTreeSet<String>>,
+    /// The database USERS each warehouse holds, by warehouse key
+    /// ([`ConnectionTarget::key`]) and in the order they were created.
+    ///
+    /// A database user belongs to the WAREHOUSE and not to one of its databases
+    /// ([`warehouse_users`]), so this is what every database of it answers for:
+    /// it outlives the engines in [`Self::databases`], which are opened on
+    /// first use and closed again when nothing has used them, and a database
+    /// opened later is given exactly these users. Bounded by
+    /// [`warehouse_users::MAX_WAREHOUSE_USERS`].
+    warehouse_users: HashMap<String, Vec<warehouse_users::WarehouseUser>>,
     /// The databases each warehouse NO LONGER holds because a statement dropped
     /// them, by the same key and likewise in name order.
     ///
@@ -4166,8 +4179,14 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
         if self.databases.len() >= MAX_OPEN_DATABASES {
             return Err(NoDatabase::TooManyOpen(MAX_OPEN_DATABASES));
         }
-        let opened = Database::open()
+        let mut opened = Database::open()
             .map_err(|error| NoDatabase::EngineUnavailable(scrub_paths(&error.to_string())))?;
+        // A database user belongs to the WAREHOUSE, so a database of it holds
+        // the warehouse's users from the moment it exists — the database its
+        // control plane provisioned it with and one a statement created alike
+        // ([`warehouse_users`]). Written while nothing else can reach this
+        // engine, before it is published as the warehouse's.
+        warehouse_users::seed_users(&mut opened, &self.held_warehouse_users(target));
         let pid = self.mint_pid();
         let handle: DatabaseHandle = std::sync::Arc::new(Mutex::new(opened));
         let mut entry = OpenDatabase {
@@ -4245,6 +4264,11 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
     /// statement sees the restored database.
     fn install_databases(&mut self, target: &ConnectionTarget, restored: Vec<(String, Database)>) {
         let now = SystemTime::now();
+        // The warehouse holds the users its restored databases hold: a restore
+        // replaces what the warehouse is, its database users included, so a
+        // database opened on it afterwards is given those and not the ones the
+        // warehouse held before ([`warehouse_users`]).
+        self.hold_restored_warehouse_users(target, &restored);
         self.databases.retain(|_, open| &open.target != target);
         for (database, engine) in restored {
             let pid = self.mint_pid();

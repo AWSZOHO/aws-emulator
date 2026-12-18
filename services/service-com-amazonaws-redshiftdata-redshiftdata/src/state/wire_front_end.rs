@@ -219,25 +219,39 @@ impl WarehouseDatabase {
         transactions::retire_connection(&mut database, connection);
     }
 
-    /// Record that this database holds the USER `name`, which the warehouse has
+    /// Record that this database's WAREHOUSE holds the USER `name`, which it has
     /// just created.
     ///
-    /// The one way a database user reaches the database: a cluster's admin user
+    /// The one way a database user reaches the warehouse: a cluster's admin user
     /// comes with the cluster, and the connection presenting a credential
     /// `GetClusterCredentials$AutoCreate` minted creates "a database user with the
     /// name specified for the user named in DbUser if one does not exist" — and
-    /// the database's own catalog of users is what every front end of it then
-    /// reports. Asking again for a user the database already holds changes
+    /// the catalog of users every database of that warehouse reports is the
+    /// warehouse's own set ([`super::warehouse_users`]). So the name is recorded
+    /// for the warehouse and written into every database of it this emulator
+    /// holds open, this one included; a database opened later is given it as it
+    /// opens. Asking again for a user the warehouse already holds changes
     /// nothing.
     pub fn record_user(&self, name: &str, superuser: bool) {
-        let Ok(handle) = self.reserve() else {
+        // The database this names is opened first, so the warehouse's user
+        // reaches it even when nothing has run on it yet.
+        if self.reserve().is_err() {
             return;
-        };
-        handle
+        }
+        // The state lock is RELEASED before any database is locked: an execution
+        // holds its database's mutex and only then takes the state lock, so
+        // waiting for one with the other held would deadlock the pair.
+        let told = self
+            .state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .principals
-            .record_user(name, superuser);
+            .hold_warehouse_user(&self.target, name, superuser);
+        for handle in told {
+            handle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .principals
+                .record_user(name, superuser);
+        }
     }
 
     /// Resolve this database, opening it on first use — the same reservation a
