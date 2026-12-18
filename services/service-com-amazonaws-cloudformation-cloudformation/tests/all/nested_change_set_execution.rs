@@ -42,7 +42,12 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The logical id of the topic at the bottom of every hierarchy here.
-const LEAF_LOGICAL_ID: &str = "LeafTopic";
+///
+/// `pub(crate)` because the suite that discards an executed hierarchy's change set and deploys
+/// the hierarchy again under that name reads the same leaf back
+/// (`nested_hierarchy_redeployed_under_the_discarded_name.rs`), so one spelling of the leaf
+/// serves both.
+pub(crate) const LEAF_LOGICAL_ID: &str = "LeafTopic";
 
 /// The logical id the ROOT stack declares its nested stack under.
 const CHILD_LOGICAL_ID: &str = "Child";
@@ -194,7 +199,9 @@ async fn physical_id(
 
 /// The attribute Amazon SNS holds for the topic at `arn` — the owning service's own read,
 /// which is what says whether the previewed change was really applied.
-async fn topic_attribute(
+///
+/// Shared with the redeployment suite for the reason [`LEAF_LOGICAL_ID`] is.
+pub(crate) async fn topic_attribute(
     case: &str,
     router: &MultiServiceRouter,
     arn: &str,
@@ -216,7 +223,10 @@ async fn topic_attribute(
 /// reports, once none of them is still in flight.
 ///
 /// A hierarchy settles one level per transition, so the CONDITION is polled for.
-async fn settled_hierarchy(
+///
+/// Shared with the redeployment suite for the reason [`LEAF_LOGICAL_ID`] is: a suite that
+/// deploys a hierarchy waits for every stack of it the same way.
+pub(crate) async fn settled_hierarchy(
     case: &str,
     router: &MultiServiceRouter,
     engine: &::std::sync::Arc<engine::InMemoryEngine>,
@@ -291,7 +301,9 @@ async fn previewed_leaf_change(
 
 /// The ARN of the topic the LEAF stack of the hierarchy declares, read off the resource
 /// records of the stacks the hierarchy is made of.
-async fn leaf_topic_arn(
+///
+/// Shared with the redeployment suite for the reason [`LEAF_LOGICAL_ID`] is.
+pub(crate) async fn leaf_topic_arn(
     case: &str,
     router: &MultiServiceRouter,
     hierarchy: &[(String, String)],
