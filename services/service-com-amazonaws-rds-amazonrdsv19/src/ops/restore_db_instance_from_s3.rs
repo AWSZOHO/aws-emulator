@@ -919,6 +919,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ready_at,
                 // "The name of the database to create when the DB instance is created."
                 db_name: input.db_name.clone(),
+                // This operation models no character set of its own: the database restored
+                // from the bucket carries whatever the dump carries, so the instance reports
+                // none rather than a set nothing asked for.
+                character_set_name: None,
+                nchar_character_set_name: None,
                 allocated_storage: input.allocated_storage,
                 max_allocated_storage: input.max_allocated_storage,
                 // `MasterUserPassword` is `@sensitive` and RDS reports no member carrying it,

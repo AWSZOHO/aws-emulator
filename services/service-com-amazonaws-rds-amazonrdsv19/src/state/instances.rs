@@ -210,6 +210,14 @@ pub struct DbInstanceRecord {
     /// from ([`provisioning_to`]).
     pub ready_at: Instant,
     pub db_name: Option<String>,
+    /// `CharacterSetName`: "If present, specifies the name of the character set that this
+    /// instance is associated with" — the database character set the create named, out of
+    /// what the engine publishes (`crate::state::check_character_set_name`). `None` for an
+    /// instance whose request named none, which is what "if present" reports for one.
+    pub character_set_name: Option<String>,
+    /// `NcharCharacterSetName`: "the name of the NCHAR character set for the Oracle DB
+    /// instance", read back the same way as [`Self::character_set_name`].
+    pub nchar_character_set_name: Option<String>,
     pub allocated_storage: Option<i32>,
     pub max_allocated_storage: Option<i32>,
     pub master_username: Option<String>,
@@ -1399,6 +1407,11 @@ impl DbInstanceRecord {
                 || self.db_name.clone(),
                 |managed| managed.db_name.clone(),
             ),
+            // The character sets the database of this instance runs, as the create named them
+            // out of what its engine publishes: "if present" for each, so an instance created
+            // without one reports none rather than a set nothing asked for.
+            character_set_name: self.character_set_name.clone(),
+            nchar_character_set_name: self.nchar_character_set_name.clone(),
             // How the data at rest of this instance is protected
             // ([`Self::storage_encryption_type`]).
             storage_encryption_type: self
@@ -1672,6 +1685,8 @@ pub(super) fn settled_db_instance_for_tests(identifier: &str) -> DbInstanceRecor
         master_credential_supplied: true,
         ready_at: Instant::now(),
         db_name: None,
+        character_set_name: None,
+        nchar_character_set_name: None,
         allocated_storage: Some(20),
         max_allocated_storage: None,
         master_username: Some("pgadmin".to_string()),

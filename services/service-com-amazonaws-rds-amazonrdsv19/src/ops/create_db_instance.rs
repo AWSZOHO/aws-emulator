@@ -935,6 +935,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.license_model.as_deref(),
         )
         .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+        // And the character sets the request names are ones the ENGINE publishes: a
+        // `CharacterSetName` or `NcharCharacterSetName` outside the list the engine's versions
+        // report in `SupportedCharacterSets` / `SupportedNcharCharacterSets` names a character
+        // set the engine does not have, so the create is refused before anything is stored
+        // rather than leaving behind a database on a character set nothing could provide
+        // ([`crate::state::check_character_set_name`], keyed off the one engine-version
+        // catalogue `DescribeDBEngineVersions` publishes). The refusal names the MAJOR version
+        // of the release the instance would run, which is the version the request resolved to.
+        let resolved_major_version = resolved_version.map(|entry| entry.major_engine_version);
+        crate::state::check_character_set_name(
+            &input.engine,
+            resolved_major_version,
+            input.character_set_name.as_deref(),
+        )
+        .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        crate::state::check_nchar_character_set_name(
+            &input.engine,
+            resolved_major_version,
+            input.nchar_character_set_name.as_deref(),
+        )
+        .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        // With both values admitted, the sets the database will RUN are resolved once here —
+        // the request's own, each defaulted to the engine's published default where the
+        // request named none — so the record below and every later read report the same pair.
+        let (character_set_name, nchar_character_set_name) = crate::state::instance_character_sets(
+            &input.engine,
+            input.character_set_name.as_deref(),
+            input.nchar_character_set_name.as_deref(),
+        );
         // And the DB parameter group the request named has to be a group of the engine
         // family that version belongs to: a group "can be applied only to a DB instance
         // running a database engine and engine version compatible with that DB parameter
@@ -1073,6 +1102,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             master_credential_supplied,
             ready_at,
             db_name: input.db_name,
+            // The character sets the database RUNS: the create's own values, each defaulted to
+            // the set the engine publishes as its default where the request named none
+            // ([`crate::state::instance_character_sets`]) — a database runs a character set
+            // whether or not the request named one. Held to the engine's own published lists
+            // above, so what is stored here is a set that engine has.
+            character_set_name: character_set_name.clone(),
+            nchar_character_set_name: nchar_character_set_name.clone(),
             allocated_storage: input.allocated_storage,
             max_allocated_storage: input.max_allocated_storage,
             // `MasterUserPassword` is `@sensitive` and RDS reports no member carrying

@@ -951,6 +951,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     source.db_name.clone()
                 },
+                // A point-in-time restore brings up the SOURCE's database at an earlier
+                // instant, so it runs the character sets that database runs.
+                character_set_name: source.character_set_name.clone(),
+                nchar_character_set_name: source.nchar_character_set_name.clone(),
                 // "Be sure to allocate enough storage for your new DB instance so that the
                 // restore operation can succeed": the request may enlarge the source's
                 // storage, and names none to keep it.

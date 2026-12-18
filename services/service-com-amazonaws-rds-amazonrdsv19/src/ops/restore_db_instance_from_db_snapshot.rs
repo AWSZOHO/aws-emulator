@@ -846,6 +846,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     source.db_name.clone()
                 },
+                // A DB snapshot records no character set of the database it holds, and this
+                // operation models none either, so the restored instance reports none rather
+                // than a set nothing recorded.
+                character_set_name: None,
+                nchar_character_set_name: None,
                 // "Be sure to allocate enough storage for your new DB instance so that
                 // the restore operation can succeed": the request may enlarge the
                 // source's storage, and names none to keep it.

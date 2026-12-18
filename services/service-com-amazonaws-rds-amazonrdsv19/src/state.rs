@@ -501,6 +501,10 @@ mod db_name;
 mod instance_log_exports;
 pub use db_name::*;
 pub use instance_log_exports::*;
+// And the character sets `CharacterSetName` / `NcharCharacterSetName` publish per DB engine:
+// the published domain a create that names a character set is held to.
+mod instance_character_sets;
+pub use instance_character_sets::*;
 // How a member that NAMES an existing DB cluster is read: the identifier the reference
 // carries, and the refusal for a reference no DB cluster identifier could be.
 mod cluster_lookup;

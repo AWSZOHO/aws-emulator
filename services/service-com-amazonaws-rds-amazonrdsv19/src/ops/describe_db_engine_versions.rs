@@ -956,10 +956,99 @@ const AURORA_POSTGRESQL_LIMITLESS: VersionProfile = AURORA_POSTGRESQL_15.limitle
 pub(crate) const LIMITLESS_PARAMETER_GROUP_FAMILY_SUFFIX: &str = "-limitless";
 
 /// The character sets an Oracle engine reports: `CreateDBInstance`'s `CharacterSetName`
-/// is an Oracle and SQL Server member, and `AL32UTF8` is the Oracle engine's default.
+/// is an Oracle and SQL Server member, and `AL32UTF8` — the FIRST entry, which is what
+/// `DefaultCharacterSet` is read from — is the Oracle engine's default.
+///
+/// This is the WHOLE database character-set list Amazon RDS for Oracle publishes, not a
+/// sample of it: the list is a closed domain a caller picks a value out of, and a create
+/// naming a value outside it is refused against this very list
+/// ([`crate::state::check_oracle_character_set`]), so an entry missing here would both hide a
+/// set the engine has and refuse a create AWS accepts. Each `(name, description)` pair is the
+/// published row of the Amazon RDS User Guide's Oracle character-set appendix
+/// ("Appendix.OracleCharacterSets"), whose description text the API reports byte for byte,
+/// in the ascending name order that list publishes them in.
 const ORACLE_CHARACTER_SETS: &[(&str, &str)] = &[
     ("AL32UTF8", "Unicode 5.0 UTF-8 Universal character set"),
+    ("AR8ISO8859P6", "ISO 8859-6 Latin/Arabic"),
+    (
+        "AR8MSWIN1256",
+        "Microsoft Windows Code Page 1256 8-bit Latin/Arabic",
+    ),
+    ("BLT8ISO8859P13", "ISO 8859-13 Baltic"),
+    (
+        "BLT8MSWIN1257",
+        "Microsoft Windows Code Page 1257 8-bit Baltic",
+    ),
+    ("CL8ISO8859P5", "ISO 8859-5 Latin/Cyrillic"),
+    (
+        "CL8MSWIN1251",
+        "Microsoft Windows Code Page 1251 8-bit Latin/Cyrillic",
+    ),
+    ("EE8ISO8859P2", "ISO 8859-2 East European"),
+    (
+        "EE8MSWIN1250",
+        "Microsoft Windows Code Page 1250 8-bit East European",
+    ),
+    ("EL8ISO8859P7", "ISO 8859-7 Latin/Greek"),
+    (
+        "EL8MSWIN1253",
+        "Microsoft Windows Code Page 1253 8-bit Latin/Greek",
+    ),
+    ("IW8ISO8859P8", "ISO 8859-8 Latin/Hebrew"),
+    (
+        "IW8MSWIN1255",
+        "Microsoft Windows Code Page 1255 8-bit Latin/Hebrew",
+    ),
+    ("JA16EUC", "EUC 24-bit Japanese"),
+    (
+        "JA16EUCTILDE",
+        "The same as JA16EUC except for the way that the wave dash and the tilde are mapped \
+         to and from Unicode",
+    ),
+    ("JA16SJIS", "Shift-JIS 16-bit Japanese"),
+    (
+        "JA16SJISTILDE",
+        "The same as JA16SJIS except for the way that the wave dash and the tilde are mapped \
+         to and from Unicode",
+    ),
+    ("KO16MSWIN949", "Microsoft Windows Code Page 949 Korean"),
+    ("NE8ISO8859P10", "ISO 8859-10 North European"),
+    ("NEE8ISO8859P4", "ISO 8859-4 North and North-East European"),
+    (
+        "TH8TISASCII",
+        "Thai Industrial Standard 620-2533 - ASCII 8-bit",
+    ),
+    (
+        "TR8MSWIN1254",
+        "Microsoft Windows Code Page 1254 8-bit Turkish",
+    ),
+    ("US7ASCII", "ASCII 7-bit American"),
+    (
+        "UTF8",
+        "Unicode 3.0 UTF-8 Universal character set, CESU-8 compliant",
+    ),
+    (
+        "VN8MSWIN1258",
+        "Microsoft Windows Code Page 1258 8-bit Vietnamese",
+    ),
+    ("WE8ISO8859P1", "ISO 8859-1 West European"),
     ("WE8ISO8859P15", "ISO 8859-15 West European"),
+    ("WE8ISO8859P9", "ISO 8859-9 West European & Turkish"),
+    (
+        "WE8MSWIN1252",
+        "Microsoft Windows Code Page 1252 8-bit West European",
+    ),
+    ("ZHS16GBK", "GBK 16-bit Simplified Chinese"),
+    (
+        "ZHT16HKSCS",
+        "Microsoft Windows Code Page 950 with Hong Kong Supplementary Character Set \
+         HKSCS-2001 (character set conversion to and from Unicode is based on Unicode 3.0)",
+    ),
+    (
+        "ZHT16MSWIN950",
+        "Microsoft Windows Code Page 950 Traditional Chinese",
+    ),
+    ("ZHT32EUC", "EUC 32-bit Traditional Chinese"),
 ];
 
 /// The collations a Microsoft SQL Server engine reports for `CharacterSetName`, whose
@@ -979,6 +1068,10 @@ const SQLSERVER_COLLATIONS: &[(&str, &str)] = &[
 /// `NcharCharacterSetName` is "the NCHAR character set for the Oracle DB instance", and
 /// the national character set of an Oracle database is one of these two, `AL16UTF16`
 /// being the default.
+///
+/// The WHOLE published domain, like [`ORACLE_CHARACTER_SETS`]: a create naming a national
+/// character set outside these two is refused against this list
+/// ([`crate::state::check_oracle_nchar_character_set`]).
 const ORACLE_NCHAR_CHARACTER_SETS: &[(&str, &str)] = &[
     ("AL16UTF16", "Unicode UTF-16 Universal character set"),
     ("UTF8", "Unicode 3.0 UTF-8 Universal character set"),
@@ -1757,6 +1850,20 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     row(
         "aurora-postgresql",
         "16.6",
+        "16",
+        "aurora-postgresql16",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_15,
+    ),
+    // The community PostgreSQL release between the two builds around it: an Aurora
+    // PostgreSQL family packages the community releases of its line, so a line's rows are
+    // the releases that line was offered in, with no release of it skipped — a client that
+    // pins a minor the engine really offers has to be able to discover it here, and to tell
+    // "that release does not exist" from "this catalogue does not carry it".
+    row(
+        "aurora-postgresql",
+        "16.8",
         "16",
         "aurora-postgresql16",
         STATUS_AVAILABLE,
@@ -3149,6 +3256,18 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     row(
         "postgres",
         "18.3",
+        "18",
+        "postgres18",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &POSTGRES,
+    ),
+    // The build the 18 line has moved to, and so this engine's default: a family's rows have
+    // to reach the releases the engine is being created with TODAY, and a create that names no
+    // version provisions the engine's default, which is that build.
+    row(
+        "postgres",
+        "18.4",
         "18",
         "postgres18",
         STATUS_AVAILABLE,

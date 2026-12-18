@@ -111,6 +111,8 @@ mod tests {
             master_credential_supplied: true,
             ready_at: ::std::time::Instant::now(),
             db_name: None,
+            character_set_name: None,
+            nchar_character_set_name: None,
             allocated_storage: Some(20),
             max_allocated_storage: None,
             master_username: Some("emuadmin".to_string()),

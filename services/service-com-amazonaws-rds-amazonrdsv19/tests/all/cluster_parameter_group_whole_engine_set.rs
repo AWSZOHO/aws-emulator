@@ -91,14 +91,14 @@ const ROWS: &[Row] = &[
         family: "aurora-postgresql16",
         cluster_wide: "rds.logical_replication",
         per_instance: "log_statement",
-        pages_more_than_once: false,
+        pages_more_than_once: true,
     },
     Row {
         case: "a PostgreSQL family, whose Multi-AZ DB cluster carries one",
         family: "postgres17",
         cluster_wide: "rds.force_ssl",
         per_instance: "log_statement",
-        pages_more_than_once: false,
+        pages_more_than_once: true,
     },
     Row {
         case: "a service-defined closed vocabulary",

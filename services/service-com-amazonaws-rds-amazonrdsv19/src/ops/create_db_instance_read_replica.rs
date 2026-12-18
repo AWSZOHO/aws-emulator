@@ -1522,6 +1522,11 @@ fn resolve_source_cluster(
         // "DatabaseName: the name of the database the cluster hosts" — the database the
         // replica serves, since it serves a copy of the cluster's data.
         db_name: cluster.database_name.clone(),
+        // The character set of a cluster's database is the CLUSTER's setting, and the national
+        // one is no setting of a cluster at all, so a replica of a cluster carries the
+        // cluster's character set and no NCHAR set.
+        character_set_name: cluster.character_set_name.clone(),
+        nchar_character_set_name: None,
         allocated_storage: cluster.allocated_storage,
         // Storage autoscaling is configured per DB instance; a cluster carries none to
         // inherit, and `MaxAllocatedStorage` is the member that asks for it.

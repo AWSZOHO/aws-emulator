@@ -959,7 +959,7 @@ async fn an_omitted_member_takes_its_documented_default() {
     // engines; here they pin that an instance created with nothing optional still
     // reports them.
     let resolved = [
-        ("EngineVersion", "18.3"),
+        ("EngineVersion", "18.4"),
         ("DBParameterGroupName", "default.postgres18"),
         ("OptionGroupName", "default:postgres-18"),
         ("PreferredBackupWindow", "07:00-07:30"),
