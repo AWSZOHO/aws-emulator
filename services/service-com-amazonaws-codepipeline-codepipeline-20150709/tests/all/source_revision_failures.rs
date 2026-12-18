@@ -26,8 +26,8 @@
 use serde_json::json;
 
 use crate::execution_engine::{
-    action_detail, artifact_bucket, declaration, deploy_stage, latest_execution, source_stage,
-    wait_for_terminal, Emulator,
+    action_detail, artifact_bucket, creation_run, declaration, deploy_stage, latest_execution,
+    source_stage, wait_for_terminal, Emulator,
 };
 
 /// The bucket the source object lives in.
@@ -217,6 +217,14 @@ struct MissingRevision {
     expected_code: &'static str,
     /// The value the failure's text names.
     named: &'static str,
+    /// Whether the run `CreatePipeline` starts of its OWN can read the source.
+    ///
+    /// That run pins no revision, so it sources the object's latest version: it fails
+    /// wherever the object or the bucket is missing, and runs through — delivering
+    /// downstream — where the only thing missing is the revision this row's start pins.
+    /// Either way it says nothing about the run whose revision was never read, which is
+    /// what delivers nothing.
+    creation_run_delivers: bool,
 }
 
 /// RULE: the OBJECT an S3 source action names is the revision it sources, so an object
@@ -224,7 +232,7 @@ struct MissingRevision {
 /// while a bucket the service does not hold at all is a source the declaration cannot
 /// read from, which is a configuration error the provider classifies itself, naming that
 /// bucket (`tests/all/provider_classified_failures.rs` holds that sentence's own rule).
-/// Either way nothing is delivered downstream.
+/// Either way the run whose revision was never read delivers nothing downstream.
 #[tokio::test]
 async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
     let rows: Vec<MissingRevision> = vec![
@@ -235,6 +243,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned: None,
             expected_code: "RevisionUnavailable",
             named: SOURCE_KEY,
+            creation_run_delivers: false,
         },
         MissingRevision {
             case: "an object version the bucket does not hold",
@@ -243,6 +252,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned: Some("00000000000000000000000000000001"),
             expected_code: "RevisionUnavailable",
             named: SOURCE_KEY,
+            creation_run_delivers: true,
         },
         MissingRevision {
             case: "no such bucket",
@@ -251,6 +261,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned: None,
             expected_code: "ConfigurationError",
             named: SOURCE_BUCKET,
+            creation_run_delivers: false,
         },
     ];
 
@@ -262,6 +273,7 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             pinned,
             expected_code,
             named,
+            creation_run_delivers,
         } = row;
         let emulator = Emulator::new();
         let pipeline = format!("revision-gone-{index}");
@@ -322,11 +334,24 @@ async fn a_revision_that_cannot_be_obtained_fails_with_revision_unavailable() {
             message.contains(named),
             "case {case:?}: the reason names {named:?}, got {message:?}"
         );
+        // Nothing downstream comes from the revision that was never read. The pipeline's
+        // OWN run reaches the deploy stage wherever it could read the object's latest
+        // version, so what the key holds is settled once that run is terminal too.
+        let creation = creation_run(&emulator, &pipeline).await;
+        wait_for_terminal(&emulator, &pipeline, &creation).await;
         let (status, _) = emulator.get_object(DEPLOY_BUCKET, "gone.zip").await;
+        let expected_status = match creation_run_delivers {
+            true => 200,
+            false => 404,
+        };
         assert_eq!(
-            status, 404,
-            "case {case:?}: nothing is delivered from a revision that was never read, \
-             got {status}"
+            status, expected_status,
+            "case {case:?}: only a run that could read the source delivers, and this row's \
+             run of the pipeline {}: got {status}",
+            match creation_run_delivers {
+                true => "could",
+                false => "could not",
+            }
         );
     }
 }

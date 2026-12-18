@@ -119,7 +119,8 @@ pub use built_in_catalog::{
 };
 pub use action_type_resolution::{
     action_type_identity, action_type_is_published, artifact_count_message,
-    built_in_action_type, duplicate_stage_name_message, region_identity,
+    built_in_action_type, duplicate_stage_name_message,
+    missing_action_configuration_message, region_identity,
     unknown_action_type_message, validate_action_type, ACTION_OWNER_AWS,
     AWS_ACTION_TYPES_WITHOUT_DETAIL,
 };
@@ -142,7 +143,7 @@ pub use rules::{
     MAX_RULE_EXECUTIONS_PER_PIPELINE,
 };
 pub use rule_type_catalog::{
-    missing_rule_configuration_message, published_rule_type, rule_type_identity,
+    missing_rule_configuration_message, published_rule_type,
     unknown_rule_type_message, validate_rule_declarations, BuiltInRuleConfigurationProperty,
     BuiltInRuleType, BUILT_IN_RULE_TYPES, PUBLISHED_RULE_TYPE_VERSION, RULE_CATEGORY,
     RULE_OWNER_AWS,

@@ -12,8 +12,12 @@
 //!   and neither `ruleOwnerFilter` nor `regionFilter` takes an entry away, because a
 //!   rule the service publishes it publishes in every Region;
 //! * a rule declared in a stage condition carries every configuration property its rule
-//!   type reports as `required`, and a declaration leaving one out is refused as a
-//!   malformed stage declaration — the stage is what carries a condition.
+//!   type reports as `required`, and a declaration leaving one out — like one naming a rule
+//!   type the Region does not publish — is refused as a malformed ACTION declaration: this
+//!   API words a condition rule's declaration as an action's
+//!   (`RuleDeclaration$configuration`, "[t]he action configuration fields for the rule"),
+//!   so `InvalidActionDeclarationException` is what states it and the sentence names the
+//!   declaration as an action.
 //!
 //! Every assertion goes through the router, so nothing here can pass by reading a
 //! handler's internals.
@@ -353,9 +357,9 @@ async fn a_rule_missing_a_required_configuration_property_is_refused() {
                 let incomplete = gated_declaration(&pipeline, site, rule);
                 let expected = (
                     400,
-                    "InvalidStageDeclarationException".to_string(),
+                    "InvalidActionDeclarationException".to_string(),
                     format!(
-                        "Rule configuration for rule 'Gate' is missing required \
+                        "Action configuration for action 'Gate' is missing required \
                          configuration '{omitted}'"
                     ),
                 );
@@ -413,17 +417,17 @@ async fn a_rule_naming_an_unpublished_rule_type_is_refused() {
         (
             "a provider no rule reference publishes",
             json!({"category": "Rule", "provider": "NoSuchRule"}),
-            "RuleType (Category: 'Rule', Provider: 'NoSuchRule', Owner: 'AWS', Version: '1')",
+            "ActionType (Category: 'Rule', Provider: 'NoSuchRule', Owner: 'AWS', Version: '1')",
         ),
         (
             "a version the catalog does not publish",
             json!({"category": "Rule", "owner": "AWS", "provider": "VariableCheck", "version": "9"}),
-            "RuleType (Category: 'Rule', Provider: 'VariableCheck', Owner: 'AWS', Version: '9')",
+            "ActionType (Category: 'Rule', Provider: 'VariableCheck', Owner: 'AWS', Version: '9')",
         ),
         (
             "an action type's provider",
             json!({"category": "Rule", "owner": "AWS", "provider": "CodeBuild", "version": "1"}),
-            "RuleType (Category: 'Rule', Provider: 'CodeBuild', Owner: 'AWS', Version: '1')",
+            "ActionType (Category: 'Rule', Provider: 'CodeBuild', Owner: 'AWS', Version: '1')",
         ),
     ];
     for (case, rule_type_id, identity) in unpublished {
@@ -432,8 +436,8 @@ async fn a_rule_naming_an_unpublished_rule_type_is_refused() {
         let unknown = gated_declaration("unpublished-rule", "beforeEntry", rule);
         let expected = (
             400,
-            "InvalidStageDeclarationException".to_string(),
-            format!("{identity} in rule 'Gate' is not available in region '{region}'"),
+            "InvalidActionDeclarationException".to_string(),
+            format!("{identity} in action 'Gate' is not available in region '{region}'"),
         );
         let refusal = emulator
             .refusal("CreatePipeline", &json!({"pipeline": unknown}))

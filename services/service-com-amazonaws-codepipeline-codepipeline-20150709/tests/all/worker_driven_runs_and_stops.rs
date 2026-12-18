@@ -105,7 +105,7 @@ pub(crate) async fn create_pipeline(emulator: &Emulator, pipeline: &str, provide
 }
 
 /// Hold or release the build stage's inbound transition.
-async fn transition(emulator: &Emulator, pipeline: &str, enabled: bool) {
+pub(crate) async fn transition(emulator: &Emulator, pipeline: &str, enabled: bool) {
     let operation = match enabled {
         true => "EnableStageTransition",
         false => "DisableStageTransition",
@@ -122,7 +122,7 @@ async fn transition(emulator: &Emulator, pipeline: &str, enabled: bool) {
 }
 
 /// Start a run of `pipeline` and answer the id the start minted.
-async fn start(emulator: &Emulator, pipeline: &str) -> String {
+pub(crate) async fn start(emulator: &Emulator, pipeline: &str) -> String {
     let started = emulator
         .ok("StartPipelineExecution", &json!({"name": pipeline}))
         .await;
@@ -134,7 +134,12 @@ async fn start(emulator: &Emulator, pipeline: &str) -> String {
 
 /// Whether `execution` has run `stage` to `Succeeded`, as `ListActionExecutions` reports
 /// it.
-async fn stage_succeeded(emulator: &Emulator, pipeline: &str, execution: &str, stage: &str) -> bool {
+pub(crate) async fn stage_succeeded(
+    emulator: &Emulator,
+    pipeline: &str,
+    execution: &str,
+    stage: &str,
+) -> bool {
     let page = emulator
         .ok(
             "ListActionExecutions",
@@ -221,7 +226,7 @@ pub(crate) async fn poll_for_job(emulator: &Emulator, provider: &str, case: &str
 /// The wait is for the CONDITION with a generous deadline: a run waiting its turn moves
 /// when the run ahead of it leaves the stage, and every step of either is one the clock
 /// owes.
-async fn wait_until_every_run_has_run_its_source_stage(
+pub(crate) async fn wait_until_every_run_has_run_its_source_stage(
     emulator: &Emulator,
     pipeline: &str,
     runs: &[String],
@@ -338,11 +343,11 @@ async fn a_worker_driven_run_settles_and_a_later_stop_is_refused() {
         let mut runs = vec![creation_run(&emulator, &pipeline).await];
         for _ in 0..starts {
             // Every run in flight runs its SOURCE stage: a start made while another run
-            // holds that stage waits behind it and runs once it has left. So the next
-            // start is made only once the runs before it have CROSSED into that stage,
-            // because a run a newer start catches at a boundary it has not crossed — one
-            // it is held at, or one whose crossing has not fallen due yet — IS superseded
-            // there, the rule `tests/all/execution_entry_turn_taking.rs` pins.
+            // holds that stage waits behind it and runs once it has left, and so does one
+            // made while the run before it is still CROSSING into the stage — nothing holds
+            // it out of a stage nobody is in, so it keeps its turn
+            // (`tests/all/runs_started_during_a_crossing.rs` pins that, with no wait at
+            // all). Waiting here keeps each row's runs in a known order.
             wait_until_every_run_has_run_its_source_stage(&emulator, &pipeline, &runs, case).await;
             runs.push(start(&emulator, &pipeline).await);
         }

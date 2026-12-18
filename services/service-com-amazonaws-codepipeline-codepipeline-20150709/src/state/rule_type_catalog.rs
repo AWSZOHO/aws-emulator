@@ -41,7 +41,7 @@
 //! type stated here would be this emulator's guess at the rendering rather than the
 //! service's own.
 
-use crate::ops::types::{RuleConfigurationProperty, RuleType, RuleTypeId};
+use crate::ops::types::{ActionTypeId, RuleConfigurationProperty, RuleType, RuleTypeId};
 
 use super::*;
 
@@ -306,37 +306,44 @@ pub fn published_rule_type(id: &RuleTypeId) -> Option<&'static BuiltInRuleType> 
         .find(|entry| entry.provider == id.provider)
 }
 
-/// The identity of a rule type, as a refusal states it: the four `RuleTypeId` members,
-/// each quoted under the name the model gives it, in the order the service states an
-/// action type's ([`action_type_identity`]).
+/// A declared rule type's identity as an `ActionTypeId`: the four members it names, with
+/// the one owner and the one version the catalog publishes filling the optional ones.
+///
+/// A condition's rule declaration is an ACTION declaration in this API's own terms —
+/// `RuleDeclaration$configuration` is "[t]he action configuration fields for the rule" and
+/// `$timeoutInMinutes` "[t]he action timeout for the rule" — so the service judges one
+/// through its action-declaration path, and every refusal of one is built from this
+/// identity and worded for an action ([`action_type_identity`]).
 ///
 /// `owner` and `version` are OPTIONAL members, and a declaration that leaves one out is
 /// resolved against the one owner and the one version the catalog publishes
 /// ([`published_rule_type`]), so the refusal states the identity as that resolution read
 /// it rather than leaving a member blank.
-pub fn rule_type_identity(id: &RuleTypeId) -> String {
-    format!(
-        "RuleType (Category: '{}', Provider: '{}', Owner: '{}', Version: '{}')",
-        id.category,
-        id.provider,
-        id.owner.as_deref().unwrap_or(RULE_OWNER_AWS),
-        id.version.as_deref().unwrap_or(PUBLISHED_RULE_TYPE_VERSION)
-    )
+fn as_action_type_id(id: &RuleTypeId) -> ActionTypeId {
+    ActionTypeId {
+        category: id.category.clone(),
+        owner: id
+            .owner
+            .clone()
+            .unwrap_or_else(|| RULE_OWNER_AWS.to_string()),
+        provider: id.provider.clone(),
+        version: id
+            .version
+            .clone()
+            .unwrap_or_else(|| PUBLISHED_RULE_TYPE_VERSION.to_string()),
+    }
 }
 
 /// The message a rule naming a rule type the service does not publish is refused with.
 ///
 /// A rule type is published per Region, so the refusal states the identity the request
-/// named, the rule that named it and the Region it was not available in — the Region the
-/// request was signed for — in the same sentence an action naming an unpublished action
-/// type is refused with ([`unknown_action_type_message`]), which is the same law one
-/// level across.
+/// named, the declaration that named it and the Region it was not available in — the Region
+/// the request was signed for. It is the ACTION sentence
+/// ([`unknown_action_type_message`]), with the rule's name in the slot the action's name
+/// fills: the service judges a condition's rule declaration as an action declaration, so
+/// one sentence states both.
 pub fn unknown_rule_type_message(id: &RuleTypeId, rule_name: &str, region: &str) -> String {
-    format!(
-        "{} in rule '{rule_name}' is not available in region '{}'",
-        rule_type_identity(id),
-        region_identity(region)
-    )
+    unknown_action_type_message(&as_action_type_id(id), rule_name, region)
 }
 
 impl super::ComAmazonawsCodepipelineCodepipeline20150709State {
@@ -358,15 +365,13 @@ impl super::ComAmazonawsCodepipelineCodepipeline20150709State {
 /// The message a rule declaration that leaves out one of its rule type's REQUIRED
 /// configuration properties is refused with.
 ///
-/// Built from the request and the catalog: the rule the declaration named and the
-/// parameter it did not fill in — the same sentence the service states one level down,
-/// over an action whose configuration leaves out a parameter its action type requires,
-/// with the rule's subject in place of the action's.
+/// Built from the request and the catalog: the declaration that left the parameter out and
+/// the parameter it did not fill in. It is the ACTION sentence
+/// ([`missing_action_configuration_message`]) — `RuleDeclaration$configuration` is "[t]he
+/// action configuration fields for the rule", so what is missing is an action
+/// configuration, stated once for both.
 pub fn missing_rule_configuration_message(rule_name: &str, property: &str) -> String {
-    format!(
-        "Rule configuration for rule '{rule_name}' is missing required configuration \
-         '{property}'"
-    )
+    missing_action_configuration_message(rule_name, property)
 }
 
 /// Refuse a declaration whose stage conditions declare a rule the service could not
@@ -392,9 +397,12 @@ pub fn missing_rule_configuration_message(rule_name: &str, property: &str) -> St
 /// request was signed for, as an action's action type is, because a type is published per
 /// Region.
 ///
-/// Both defects belong to the STAGE's declaration, which is what carries a condition, so
-/// both are refused as `InvalidStageDeclarationException`
-/// ([`DeclarationProblem::Stage`]).
+/// Both defects belong to the rule's own DECLARATION, which this API words as an action's
+/// (`RuleDeclaration$configuration` is "[t]he action configuration fields for the rule",
+/// `$timeoutInMinutes` "[t]he action timeout for the rule"), rather than to the structure
+/// of the stage carrying it: so both are refused as `InvalidActionDeclarationException`,
+/// "[t]he action declaration was specified in an invalid format"
+/// ([`DeclarationProblem::Action`]).
 ///
 /// The walk is bounded by the MODEL: a condition site carries at most one `Condition`
 /// (`ConditionList`, `@length(min: 1, max: 1)`), a condition at most five rules
@@ -421,7 +429,7 @@ pub fn validate_rule_declarations(
         for condition in [before_entry, on_success, on_failure].into_iter().flatten() {
             for rule in condition.rules.iter().flatten() {
                 let Some(rule_type) = published_rule_type(&rule.rule_type_id) else {
-                    return Err(DeclarationProblem::Stage(unknown_rule_type_message(
+                    return Err(DeclarationProblem::Action(unknown_rule_type_message(
                         &rule.rule_type_id,
                         &rule.name,
                         region,
@@ -437,7 +445,7 @@ pub fn validate_rule_declarations(
                         .as_ref()
                         .is_some_and(|configuration| configuration.contains_key(property.name));
                     if !declared {
-                        return Err(DeclarationProblem::Stage(
+                        return Err(DeclarationProblem::Action(
                             missing_rule_configuration_message(&rule.name, property.name),
                         ));
                     }

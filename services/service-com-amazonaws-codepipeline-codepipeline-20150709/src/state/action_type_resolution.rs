@@ -135,6 +135,22 @@ pub fn unknown_action_type_message(
     )
 }
 
+/// The message `InvalidActionDeclarationException` carries for a declaration that leaves
+/// out a configuration property its type states as REQUIRED: the declaration that left it
+/// out and the property it did not fill in, both taken from the request and the catalog the
+/// type was resolved against.
+///
+/// The subject is the declaration's own name, quoted, and the sentence names what is
+/// missing as an ACTION configuration — which is what a stage condition's rule declares
+/// too (`RuleDeclaration$configuration`, "[t]he action configuration fields for the rule"),
+/// so one sentence states it for both (`super::missing_rule_configuration_message`).
+pub fn missing_action_configuration_message(action_name: &str, property: &str) -> String {
+    format!(
+        "Action configuration for action '{action_name}' is missing required configuration \
+         '{property}'"
+    )
+}
+
 /// The message `InvalidActionDeclarationException` carries for an action declaring more
 /// artifacts than its action type takes: the action that declared them, WHICH artifacts
 /// they are (the ones the action takes in or the ones it produces), the count the request
