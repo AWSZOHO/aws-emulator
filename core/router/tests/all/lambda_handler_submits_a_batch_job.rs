@@ -589,7 +589,15 @@ async fn batch_estate(router: &MultiServiceRouter) -> String {
         router,
         case,
         "/v1/createcomputeenvironment",
-        &json!({"computeEnvironmentName": ENVIRONMENT, "type": "UNMANAGED"}),
+        &json!({
+            "computeEnvironmentName": ENVIRONMENT,
+            "type": "UNMANAGED",
+            // An UNMANAGED environment names the role it assumes itself.
+            "serviceRole": format!(
+                "arn:aws:iam::{}:role/service-role/AWSBatchServiceRole",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+        }),
     )
     .await;
     let queue = served(

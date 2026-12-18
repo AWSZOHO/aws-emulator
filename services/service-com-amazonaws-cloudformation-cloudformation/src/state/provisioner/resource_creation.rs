@@ -2375,6 +2375,19 @@ impl Provisioner {
                 | Self::BedrockAgentCoreEstate(
                     bedrock_agentcore_estate::Resource::PolicyEngine
                 )
+                // `AWS::Batch::ComputeEnvironment` is in that position too: the tags a compute
+                // environment a stack created carries are exactly the ones that were ASKED for
+                // — the declaration's own `Tags` and the stack-level tags CloudFormation
+                // propagates — with no `aws:cloudformation:*` record among them, which is what
+                // AWS Batch's own `ListTagsForResource` answers for the environment the stack
+                // publishes (recorded behaviour, in the behavioral corpus
+                // `simparity-behavioral-aws-v1`, check `batch__cloudformation__iam.\
+                // compute-environment-tag-change-forces-replacement`). AWS Batch takes a
+                // reserved key from this in-process path — no call of that service refuses one
+                // — so the three are not refused but simply never recorded, and the other Batch
+                // types are not named here: whether CloudFormation records them is per type, as
+                // this whole set is.
+                | Self::BatchComputeEnvironment
         );
         // ...and a type whose PROVIDER applies only the tag set the declaration's own tag
         // property states takes none of the propagated tags at all, rather than all but the

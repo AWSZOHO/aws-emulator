@@ -145,6 +145,12 @@ form_urlencoded = "1.2.3"
 # service mounted beside CloudFormation, or the create is refused and the stack fails.
 service-com-amazonaws-s3tables-s3tablebuckets = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# AWS Batch, which OWNS the `AWS::Batch::ComputeEnvironment` a stack really creates there
+# (`state::provisioner::network_and_delivery::certificates_and_dns`). It is mounted by ONE
+# suite's own router (`batch_compute_environment_tags`), which reads the environment's tag set
+# back through that service's own wire — deliberately NOT by the shared harness, which no other
+# suite needs it in.
+service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }
 # Amazon Data Firehose, which OWNS the `AWS::KinesisFirehose::DeliveryStream` a stack creates
 # there (`state::provisioner::data_and_storage`). It is mounted by ONE suite's own router
 # (`firehose_refused_resource_sdk_diagnostic`), which reads what that service answered a refused

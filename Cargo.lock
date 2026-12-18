@@ -13487,6 +13487,7 @@ dependencies = [
  "service-com-amazonaws-applicationsignals-applicationsignals",
  "service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice",
  "service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
+ "service-com-amazonaws-batch-awsbatchv20160810",
  "service-com-amazonaws-bcmdashboards-awsbcmdashboardsservice",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",
  "service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol",

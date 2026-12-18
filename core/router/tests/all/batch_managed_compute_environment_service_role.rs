@@ -13,8 +13,8 @@
 //! your compute environment unless you specify a different role here... This automatic
 //! service-linked role creation only applies to MANAGED compute environments. For UNMANAGED
 //! compute environments, you must explicitly specify a serviceRole"), so an environment of any
-//! other type is associated with the role the request named and with no role when it named
-//! none.
+//! other type is associated with the role the request named — and cannot be created at all
+//! when it named none.
 //!
 //! Sources:
 //! `smithy_query(query="doc",shape="CreateComputeEnvironmentRequest",member="serviceRole")` and
@@ -217,9 +217,13 @@ async fn a_managed_compute_environment_reports_a_service_role_iam_resolves() {
             expected: Some(named.clone()),
         },
         Row {
-            case: "UNMANAGED, no serviceRole",
-            create: json!({"type": "UNMANAGED", "state": "ENABLED"}),
-            expected: None,
+            case: "UNMANAGED, with the serviceRole it must name",
+            create: json!({
+                "type": "UNMANAGED",
+                "state": "ENABLED",
+                "serviceRole": named,
+            }),
+            expected: Some(named.clone()),
         },
     ];
 

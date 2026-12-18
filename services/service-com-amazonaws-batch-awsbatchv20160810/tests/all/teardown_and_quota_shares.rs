@@ -37,8 +37,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_batch_awsbatchv20160810::state;
 
 use crate::job_lifecycle::{
-    arn, assert_clock_owed_status, bracketed, compute_environment, container_properties,
-    error_code, error_message, job_definition, job_queue, Batch,
+    arn, assert_clock_owed_status, batch_service_role, bracketed, compute_environment,
+    container_properties, error_code, error_message, job_definition, job_queue, Batch,
 };
 
 /// How long to wait for a clock-owed transition to fall due: the span the clock owes it
@@ -102,6 +102,7 @@ async fn create_deletable(
                         "computeEnvironmentName": name,
                         "type": "UNMANAGED",
                         "state": requested_state,
+                        "serviceRole": batch_service_role(),
                     }),
                 )
                 .await;
@@ -338,6 +339,7 @@ async fn a_compute_environment_a_queue_still_names_cannot_be_deleted() {
             json!({
                 "computeEnvironmentName": "ce-attached-disabled",
                 "type": "UNMANAGED",
+                "serviceRole": batch_service_role(),
             }),
         )
         .await;
@@ -1003,6 +1005,7 @@ fn tagged_requests(tag_map: Value) -> Vec<(&'static str, &'static str, Value)> {
             json!({
                 "computeEnvironmentName": "ce-tagged",
                 "type": "UNMANAGED",
+                "serviceRole": batch_service_role(),
                 "tags": tag_map,
             }),
         ),
@@ -1193,7 +1196,11 @@ async fn a_refusal_carries_the_message_the_refusing_code_states() {
         (
             "a compute environment name already stored",
             "/v1/createcomputeenvironment",
-            json!({"computeEnvironmentName": "ce-messages", "type": "UNMANAGED"}),
+            json!({
+                "computeEnvironmentName": "ce-messages",
+                "type": "UNMANAGED",
+                "serviceRole": batch_service_role(),
+            }),
             state::OBJECT_ALREADY_EXISTS,
             state::CONFLICT_STATUS,
         ),

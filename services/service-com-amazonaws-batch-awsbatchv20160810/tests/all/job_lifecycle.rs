@@ -270,12 +270,30 @@ pub(crate) fn error_message(body: &Value) -> String {
         .to_string()
 }
 
+/// The Batch service role every `UNMANAGED` fixture of this target names.
+///
+/// AWS Batch substitutes this account's Batch service-linked role only for a `MANAGED`
+/// environment ("this automatic service-linked role creation only applies to MANAGED compute
+/// environments. For UNMANAGED compute environments, you must explicitly specify a
+/// serviceRole"), so an `UNMANAGED` environment is created with the role named.
+pub(crate) fn batch_service_role() -> String {
+    format!(
+        "arn:aws:iam::{}:role/service-role/AWSBatchServiceRole",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
 /// An `UNMANAGED`, `ENABLED` compute environment called `name`; answers its ARN.
 pub(crate) async fn compute_environment(batch: &Batch, name: &str) -> String {
     let body = batch
         .ok(
             "/v1/createcomputeenvironment",
-            json!({"computeEnvironmentName": name, "type": "UNMANAGED", "state": "ENABLED"}),
+            json!({
+                "computeEnvironmentName": name,
+                "type": "UNMANAGED",
+                "state": "ENABLED",
+                "serviceRole": batch_service_role(),
+            }),
         )
         .await;
     body["computeEnvironmentArn"]

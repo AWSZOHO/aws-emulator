@@ -41,8 +41,8 @@ use service_com_amazonaws_batch_awsbatchv20160810::ops::types::shared_types;
 use service_com_amazonaws_batch_awsbatchv20160810::state::{self, limits};
 
 use crate::job_lifecycle::{
-    compute_environment, container_properties, error_code, error_message, job_definition,
-    job_queue, Batch,
+    batch_service_role, compute_environment, container_properties, error_code, error_message,
+    job_definition, job_queue, Batch,
 };
 use crate::refusal_contract::enveloped;
 use crate::resource_tags::listed;
@@ -118,6 +118,7 @@ async fn an_empty_tag_map_creates_a_resource_with_no_tags() {
                 "computeEnvironmentName": "empty-tags-created",
                 "type": "UNMANAGED",
                 "state": "ENABLED",
+                "serviceRole": batch_service_role(),
                 "tags": {},
             }),
             "computeEnvironmentArn",
@@ -220,6 +221,7 @@ async fn a_tag_map_past_the_maximum_is_refused_and_creates_nothing() {
                     "computeEnvironmentName": &name,
                     "type": "UNMANAGED",
                     "state": "ENABLED",
+                    "serviceRole": batch_service_role(),
                     "tags": tags(count),
                 }),
             )
@@ -240,6 +242,7 @@ async fn a_tag_map_past_the_maximum_is_refused_and_creates_nothing() {
                 "computeEnvironmentName": "tag-count-at-maximum",
                 "type": "UNMANAGED",
                 "state": "ENABLED",
+                "serviceRole": batch_service_role(),
                 "tags": at_maximum,
             }),
         )

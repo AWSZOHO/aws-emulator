@@ -288,7 +288,11 @@ fn rows() -> Vec<Row> {
             // operation to determine the ecsClusterArn that you launch your Amazon ECS
             // container instances into".
             case: "unmanaged",
-            request: || json!({"type": "UNMANAGED"}),
+            request: || json!({
+                "type": "UNMANAGED",
+                // An UNMANAGED environment names the role it assumes itself.
+                "serviceRole": format!("arn:aws:iam::{ACCOUNT}:role/service-role/AWSBatchServiceRole"),
+            }),
             backed_by_a_cluster: true,
         },
         Row {

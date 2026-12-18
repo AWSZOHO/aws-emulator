@@ -68,9 +68,17 @@ fn managed_compute_resources(compute_type: &str) -> Value {
 
 /// Create the compute environment `name` from `members` (everything but the name);
 /// answers its ARN.
+///
+/// A row that does not state a `serviceRole` is given one: AWS Batch substitutes this
+/// account's Batch service-linked role only for a `MANAGED` environment, so an `UNMANAGED`
+/// one must name the role it assumes ("For UNMANAGED compute environments, you must
+/// explicitly specify a serviceRole"), and no row here is about that requirement.
 async fn create_environment(batch: &Batch, name: &str, members: &Value) -> String {
     let mut request = members.clone();
     request["computeEnvironmentName"] = json!(name);
+    if request.get("serviceRole").is_none() {
+        request["serviceRole"] = json!(role_arn("UnmanagedBatchServiceRole"));
+    }
     let body = batch.ok("/v1/createcomputeenvironment", request).await;
     body["computeEnvironmentArn"]
         .as_str()

@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_batch_awsbatchv20160810::state::limits;
 
-use crate::job_lifecycle::{container_properties, describe_job, Batch};
+use crate::job_lifecycle::{batch_service_role, container_properties, describe_job, Batch};
 
 /// Every modelled `JobStatus`, so a count over `ListJobs` (which filters by exactly one
 /// status) sees every stored job. Source: the model's `com.amazonaws.batch#JobStatus`
@@ -53,7 +53,11 @@ async fn create(batch: &Batch, store: Store, index: usize) -> (u16, Value) {
             batch
                 .call(
                     "/v1/createcomputeenvironment",
-                    json!({"computeEnvironmentName": format!("ce-{index}"), "type": "UNMANAGED"}),
+                    json!({
+                        "computeEnvironmentName": format!("ce-{index}"),
+                        "type": "UNMANAGED",
+                        "serviceRole": batch_service_role(),
+                    }),
                 )
                 .await
         }
@@ -84,7 +88,11 @@ async fn every_store_a_create_fills_stops_at_its_stated_maximum() {
             batch
                 .ok(
                     "/v1/createcomputeenvironment",
-                    json!({"computeEnvironmentName": "ce-shared", "type": "UNMANAGED"}),
+                    json!({
+                        "computeEnvironmentName": "ce-shared",
+                        "type": "UNMANAGED",
+                        "serviceRole": batch_service_role(),
+                    }),
                 )
                 .await;
         }
@@ -145,7 +153,11 @@ async fn queue_with_definition(batch: &Batch, prefix: &str) -> String {
     batch
         .ok(
             "/v1/createcomputeenvironment",
-            json!({"computeEnvironmentName": format!("ce-{prefix}"), "type": "UNMANAGED"}),
+            json!({
+                "computeEnvironmentName": format!("ce-{prefix}"),
+                "type": "UNMANAGED",
+                "serviceRole": batch_service_role(),
+            }),
         )
         .await;
     let queue = batch
@@ -251,7 +263,11 @@ async fn the_jobs_store_evicts_the_longest_terminal_job_instead_of_growing() {
     batch
         .ok(
             "/v1/createcomputeenvironment",
-            json!({"computeEnvironmentName": "ce-jobs", "type": "UNMANAGED"}),
+            json!({
+                "computeEnvironmentName": "ce-jobs",
+                "type": "UNMANAGED",
+                "serviceRole": batch_service_role(),
+            }),
         )
         .await;
     batch

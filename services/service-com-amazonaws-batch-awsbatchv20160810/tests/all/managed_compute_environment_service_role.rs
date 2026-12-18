@@ -13,8 +13,10 @@
 //! `CreateComputeEnvironmentRequest$serviceRole` documents ("if your account already created
 //! the Batch service-linked role, that role is used by default for your compute environment
 //! unless you specify a different role here... This automatic service-linked role creation
-//! only applies to MANAGED compute environments") — while an environment of any other type
-//! is associated with no role at all.
+//! only applies to MANAGED compute environments") — while an environment of any other type has
+//! no such fallback and must name the role itself, so a create that names none for one is
+//! REFUSED and stores nothing ("For UNMANAGED compute environments, you must explicitly
+//! specify a serviceRole").
 //!
 //! The rows differ along the type of the environment, its compute type (every modelled
 //! `CRType`), the orchestration it uses, and whether the request carries a role and in which
@@ -23,6 +25,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_batch_awsbatchv20160810::ops::types::C_R_TYPE_VALUES;
+use service_com_amazonaws_batch_awsbatchv20160810::state;
 
 use crate::job_lifecycle::Batch;
 
@@ -88,11 +91,11 @@ async fn describe(batch: &Batch, reference: &str) -> Value {
 }
 
 /// One row: an environment created from `create`, whose described `serviceRole` must be
-/// `expected` (`None` meaning the member is absent).
+/// `expected`.
 struct Row {
     case: String,
     create: Value,
-    expected: Option<String>,
+    expected: String,
 }
 
 #[tokio::test]
@@ -110,7 +113,7 @@ async fn a_managed_environment_created_without_a_role_runs_as_the_batch_service_
                 "state": "ENABLED",
                 "computeResources": managed_compute_resources(compute_type),
             }),
-            expected: Some(substituted.clone()),
+            expected: substituted.clone(),
         });
     }
     // The same for a MANAGED environment orchestrated with Amazon EKS rather than Amazon ECS,
@@ -129,7 +132,7 @@ async fn a_managed_environment_created_without_a_role_runs_as_the_batch_service_
                 "kubernetesNamespace": "batch-jobs",
             },
         }),
-        expected: Some(substituted.clone()),
+        expected: substituted.clone(),
     });
     rows.push(Row {
         case: "MANAGED and DISABLED, no serviceRole".to_string(),
@@ -138,7 +141,19 @@ async fn a_managed_environment_created_without_a_role_runs_as_the_batch_service_
             "state": "DISABLED",
             "computeResources": managed_compute_resources("FARGATE"),
         }),
-        expected: Some(substituted.clone()),
+        expected: substituted.clone(),
+    });
+    // A `serviceRole` that is BLANK names no role, so the substitution covers that create
+    // exactly as it covers one carrying no member at all.
+    rows.push(Row {
+        case: "MANAGED, a serviceRole naming no role".to_string(),
+        create: json!({
+            "type": "MANAGED",
+            "state": "ENABLED",
+            "computeResources": managed_compute_resources("EC2"),
+            "serviceRole": "   ",
+        }),
+        expected: substituted.clone(),
     });
     // A role the request NAMES is the one the environment keeps, whichever form it takes and
     // whichever type the environment is: "that role is used by default for your compute
@@ -156,26 +171,14 @@ async fn a_managed_environment_created_without_a_role_runs_as_the_batch_service_
                 "computeResources": managed_compute_resources("EC2"),
                 "serviceRole": named,
             }),
-            expected: Some(named.clone()),
+            expected: named.clone(),
         });
         rows.push(Row {
             case: format!("UNMANAGED, serviceRole {named}"),
             create: json!({"type": "UNMANAGED", "state": "ENABLED", "serviceRole": named}),
-            expected: Some(named),
+            expected: named,
         });
     }
-    // The automatic substitution "only applies to MANAGED compute environments", so an
-    // UNMANAGED environment that names none is associated with none.
-    rows.push(Row {
-        case: "UNMANAGED, no serviceRole".to_string(),
-        create: json!({"type": "UNMANAGED", "state": "ENABLED"}),
-        expected: None,
-    });
-    rows.push(Row {
-        case: "UNMANAGED with unmanagedvCpus, no serviceRole".to_string(),
-        create: json!({"type": "UNMANAGED", "state": "ENABLED", "unmanagedvCpus": 4}),
-        expected: None,
-    });
 
     for (index, row) in rows.iter().enumerate() {
         // One emulator per row: what a row asserts is this environment's own state.
@@ -186,21 +189,12 @@ async fn a_managed_environment_created_without_a_role_runs_as_the_batch_service_
 
         let detail = describe(&batch, &name).await;
         let actual = detail.get("serviceRole").cloned();
-        match &row.expected {
-            Some(expected) => {
-                assert_eq!(
-                    actual.as_ref().and_then(Value::as_str),
-                    Some(expected.as_str()),
-                    "case {case}: expected serviceRole {expected}, got {actual:?} in {detail}"
-                );
-            }
-            None => {
-                assert!(
-                    actual.is_none() || actual == Some(Value::Null),
-                    "case {case}: expected no serviceRole at all, got {actual:?} in {detail}"
-                );
-            }
-        }
+        assert_eq!(
+            actual.as_ref().and_then(Value::as_str),
+            Some(row.expected.as_str()),
+            "case {case}: expected serviceRole {}, got {actual:?} in {detail}",
+            row.expected
+        );
 
         // The role is settled at the create, so a second read reports the same one: nothing
         // about it is decided by a read.
@@ -209,6 +203,142 @@ async fn a_managed_environment_created_without_a_role_runs_as_the_batch_service_
             again.get("serviceRole"),
             detail.get("serviceRole"),
             "case {case}: two reads must report the same serviceRole, got {again}"
+        );
+    }
+}
+
+/// RULE: an environment the service-linked role substitution does not cover must name the
+/// role it assumes, so a create that names none for one is refused and records nothing.
+///
+/// The rows span what the rule generalises over: the TYPE of the environment (the one thing
+/// the rule turns on, with the MANAGED rows as the controls that must still be created),
+/// whether the request carries no `serviceRole` member at all or one that names no role
+/// (empty, blank), the state the environment is created in, and whether it reserves vCPUs or
+/// declares compute resources — none of which the requirement depends on.
+#[tokio::test]
+async fn an_environment_outside_the_substitution_must_name_its_own_role() {
+    // (case, the create's members, whether the create is accepted)
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "UNMANAGED, no serviceRole member at all",
+            json!({"type": "UNMANAGED", "state": "ENABLED"}),
+            false,
+        ),
+        (
+            "UNMANAGED, no serviceRole and no state either",
+            json!({"type": "UNMANAGED"}),
+            false,
+        ),
+        (
+            "UNMANAGED and DISABLED, no serviceRole",
+            json!({"type": "UNMANAGED", "state": "DISABLED"}),
+            false,
+        ),
+        (
+            "UNMANAGED reserving vCPUs, no serviceRole",
+            json!({"type": "UNMANAGED", "state": "ENABLED", "unmanagedvCpus": 4}),
+            false,
+        ),
+        (
+            "UNMANAGED over EC2 compute resources, no serviceRole",
+            json!({
+                "type": "UNMANAGED",
+                "state": "ENABLED",
+                "computeResources": managed_compute_resources("EC2"),
+            }),
+            false,
+        ),
+        (
+            "UNMANAGED, serviceRole naming no role",
+            json!({"type": "UNMANAGED", "state": "ENABLED", "serviceRole": ""}),
+            false,
+        ),
+        (
+            "UNMANAGED, serviceRole of blanks",
+            json!({"type": "UNMANAGED", "state": "ENABLED", "serviceRole": "   "}),
+            false,
+        ),
+        (
+            "UNMANAGED, serviceRole named",
+            json!({
+                "type": "UNMANAGED",
+                "state": "ENABLED",
+                "serviceRole": role_arn("AWSBatchServiceRole"),
+            }),
+            true,
+        ),
+        (
+            "MANAGED, no serviceRole: the substitution covers it",
+            json!({
+                "type": "MANAGED",
+                "state": "ENABLED",
+                "computeResources": managed_compute_resources("EC2"),
+            }),
+            true,
+        ),
+        (
+            "MANAGED, a serviceRole naming no role: the substitution covers it",
+            json!({
+                "type": "MANAGED",
+                "state": "ENABLED",
+                "computeResources": managed_compute_resources("EC2"),
+                "serviceRole": "   ",
+            }),
+            true,
+        ),
+        (
+            "MANAGED and DISABLED, no serviceRole",
+            json!({
+                "type": "MANAGED",
+                "state": "DISABLED",
+                "computeResources": managed_compute_resources("FARGATE"),
+            }),
+            true,
+        ),
+    ];
+
+    for (index, (case, members, accepted)) in rows.iter().enumerate() {
+        // One emulator per row: what a row asserts is this environment's own state.
+        let batch = Batch::new();
+        let name = format!("ce-role-required-{index}");
+        let mut request = members.clone();
+        request["computeEnvironmentName"] = json!(name);
+        let (status, body) = batch.call("/v1/createcomputeenvironment", request).await;
+
+        if *accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the create to be accepted, got {status} with {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the create to be refused with 400, got {status} with {body}"
+        );
+        let message = body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            message.contains(state::SERVICE_ROLE_REQUIRED_FOR_UNMANAGED),
+            "case {case:?}: expected the refusal to state {:?}, got {message:?}",
+            state::SERVICE_ROLE_REQUIRED_FOR_UNMANAGED
+        );
+        // A refused create records nothing: the environment is not there to be read.
+        let listed = batch
+            .ok("/v1/describecomputeenvironments", json!({}))
+            .await;
+        let held = listed["computeEnvironments"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !held
+                .iter()
+                .any(|environment| environment["computeEnvironmentName"].as_str()
+                    == Some(name.as_str())),
+            "case {case:?}: a refused create must store nothing, got {listed}"
         );
     }
 }

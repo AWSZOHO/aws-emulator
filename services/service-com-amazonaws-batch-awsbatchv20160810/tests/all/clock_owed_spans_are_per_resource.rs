@@ -27,8 +27,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_batch_awsbatchv20160810::state;
 
 use crate::job_lifecycle::{
-    assert_clock_owed_status, bracketed, container_properties, describe_compute_environment,
-    describe_job, describe_job_queue, job_definition, Asserted, Batch, Bracketed,
+    assert_clock_owed_status, batch_service_role, bracketed, container_properties,
+    describe_compute_environment, describe_job, describe_job_queue, job_definition, Asserted,
+    Batch, Bracketed,
 };
 
 /// How many times [`until_settled`] looks before it gives up: each resource owes ONE move
@@ -105,7 +106,12 @@ async fn fixture() -> Fixture {
     let created = batch
         .ok(
             "/v1/createcomputeenvironment",
-            json!({"computeEnvironmentName": "ce-span-base", "type": "UNMANAGED", "state": "ENABLED"}),
+            json!({
+                "computeEnvironmentName": "ce-span-base",
+                "type": "UNMANAGED",
+                "state": "ENABLED",
+                "serviceRole": batch_service_role(),
+            }),
         )
         .await;
     let environment_arn = created["computeEnvironmentArn"]
@@ -148,7 +154,12 @@ async fn start(fixture: &Fixture, kind: Kind, case: String, name: &str) -> Start
         Kind::ComputeEnvironment => {
             bracketed(batch.ok(
                 "/v1/createcomputeenvironment",
-                json!({"computeEnvironmentName": name, "type": "UNMANAGED", "state": "ENABLED"}),
+                json!({
+                    "computeEnvironmentName": name,
+                    "type": "UNMANAGED",
+                    "state": "ENABLED",
+                    "serviceRole": batch_service_role(),
+                }),
             ))
             .await
         }

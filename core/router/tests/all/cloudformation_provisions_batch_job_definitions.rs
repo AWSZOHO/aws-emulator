@@ -663,7 +663,13 @@ async fn the_published_job_definition_handle_scopes_a_policy_and_addresses_a_sub
         "Resources": {
             "Environment": {
                 "Type": "AWS::Batch::ComputeEnvironment",
-                "Properties": { "ComputeEnvironmentName": "submit-ce", "Type": "UNMANAGED" }
+                "Properties": {
+                    "ComputeEnvironmentName": "submit-ce",
+                    "Type": "UNMANAGED",
+                    // An UNMANAGED environment names the role AWS Batch assumes for it.
+                    "ServiceRole":
+                        "arn:aws:iam::000000000000:role/service-role/AWSBatchServiceRole",
+                }
             },
             "Queue": {
                 "Type": "AWS::Batch::JobQueue",

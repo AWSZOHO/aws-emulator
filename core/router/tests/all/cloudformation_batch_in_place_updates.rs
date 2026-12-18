@@ -32,6 +32,11 @@
 //! serves them and answers for the resource afterwards), so the suite lives here rather than
 //! in either crate.
 //!
+//! The same rule for a resource's TAGS, which travel on their own rather than with a
+//! declaration, is
+//! `services/service-com-amazonaws-cloudformation-cloudformation/tests/all/batch_compute_environment_tags.rs`,
+//! in the crate whose provisioning catalogue decides it.
+//!
 //! Nothing here waits out a span: every stack is polled until it rests in a terminal status or
 //! a generous deadline passes ([`settled_stack`]).
 
@@ -885,3 +890,5 @@ async fn a_scheduling_policys_share_policy_is_applied_in_place() {
         "case {case:?}: expected the declared decay window, got {answered}"
     );
 }
+
+

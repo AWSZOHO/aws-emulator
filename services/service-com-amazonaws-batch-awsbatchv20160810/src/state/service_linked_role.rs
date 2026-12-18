@@ -19,7 +19,9 @@
 //! So a MANAGED environment ALWAYS has a service role — the caller's where the request names
 //! one, this account's Batch service-linked role otherwise — and the substitution is made
 //! once, where the environment is created, so every later read of it reports the same role
-//! and no read has to invent one.
+//! and no read has to invent one. An environment of any OTHER type has no fallback to make,
+//! so a create that names no role for one describes an environment with nothing to assume and
+//! is refused ([`missing_service_role_detail`]).
 //!
 //! # The role is IAM's, so its name and path are IAM's
 //!
@@ -76,10 +78,47 @@ pub fn service_linked_role_arn() -> String {
 /// ([`service_linked_role_arn`]) — the automatic fallback the create documents — and an
 /// environment of any other type keeps none, because that fallback "only applies to MANAGED
 /// compute environments".
+///
+/// A `requested` role that is BLANK names no role, so it is read exactly as an absent one —
+/// the same reading `RegisterJobDefinition` makes of a Fargate job's `executionRoleArn`. One
+/// reading for both outcomes the member decides: which role an environment is created with,
+/// and whether a create that names none can be made at all
+/// ([`missing_service_role_detail`]).
 pub fn created_service_role(ce_type: &str, requested: Option<String>) -> Option<String> {
-    match requested {
+    match requested.filter(|role| !role.trim().is_empty()) {
         Some(role) => Some(role),
         None if ce_type == CE_TYPE_MANAGED => Some(service_linked_role_arn()),
         None => None,
     }
+}
+
+/// What `CreateComputeEnvironment` answers when an environment AWS Batch does NOT manage is
+/// created without naming the role it is to assume.
+///
+/// The create's own `serviceRole` documentation states the requirement, and the sentence states
+/// it the way AWS Batch words the OTHER member of a `CreateComputeEnvironment` request the TYPE
+/// it declares makes required: the member's own name, then "must be provided for a … compute
+/// environment" naming that type. That is this operation's recorded wording for the member a
+/// MANAGED environment cannot leave out ("computeResources must be provided for a MANAGED
+/// compute environment"), read as the one template of its missing-member refusals, with the
+/// member name and the type as the template's variable parts.
+///
+/// The type is not read off the request: by the model's own `CEType` enum
+/// (`MANAGED | UNMANAGED`) an environment the service-linked role fallback does not cover is
+/// exactly an UNMANAGED one, so the one sentence answers every request that reaches it.
+pub const SERVICE_ROLE_REQUIRED_FOR_UNMANAGED: &str =
+    "serviceRole must be provided for an UNMANAGED compute environment";
+
+/// `Some(detail)` where a create of a compute environment of this `ce_type` names no
+/// `serviceRole` and cannot be made without one.
+///
+/// The substitution [`created_service_role`] makes is what decides this: an environment that
+/// falls back to this account's Batch service-linked role always has a role, and one that does
+/// not ([`CE_TYPE_MANAGED`] being the only type the fallback applies to) has none to assume, so
+/// the create is refused before any environment is recorded
+/// ([`SERVICE_ROLE_REQUIRED_FOR_UNMANAGED`]).
+pub fn missing_service_role_detail(ce_type: &str, requested: Option<&str>) -> Option<&'static str> {
+    created_service_role(ce_type, requested.map(str::to_string))
+        .is_none()
+        .then_some(SERVICE_ROLE_REQUIRED_FOR_UNMANAGED)
 }

@@ -19,7 +19,9 @@
 //! A MANAGED environment created with no `serviceRole` falls back to this account's Batch
 //! service-linked role, the substitution the `serviceRole` member's own doc states, and the
 //! role is stored on the environment so every later read reports the principal Batch assumes
-//! for it (`state::service_linked_role`).
+//! for it (`state::service_linked_role`). That fallback "only applies to MANAGED compute
+//! environments", so an environment of any other type must name the role itself: a create that
+//! names none for one is refused (`state::missing_service_role_detail`).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -298,6 +300,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .compute_resources
                 .as_ref()
                 .and_then(batch::compute_resource_subnets_detail)
+            {
+                return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                    batch::client_exception_enveloped(detail),
+                )
+                .into());
+            }
+            // The ROLE the environment runs as is required of every type the service-linked
+            // role fallback does not cover ([`batch::missing_service_role_detail`]): such an
+            // environment would have nothing to assume, so the create is refused here rather
+            // than recording one that no later call could act for.
+            if let Some(detail) =
+                batch::missing_service_role_detail(&input.r#type, input.service_role.as_deref())
             {
                 return Err(CreateComputeEnvironmentErrorModeled::ClientException(
                     batch::client_exception_enveloped(detail),

@@ -1864,6 +1864,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // ([`crate::state::provisioner::in_place_changes`]), and its NAME is in this position
         // through [`name_is_create_only`].
         BATCH_JOB_QUEUE => &["JobQueueType"],
+        // An AWS Batch COMPUTE ENVIRONMENT keeps the kind of environment it is for the same
+        // reason — `type` is a member of `CreateComputeEnvironment` and of no part of
+        // `UpdateComputeEnvironment`, which takes an environment's state, compute resources,
+        // service role, reserved vCPUs, update policy, context and ECS/EKS settings — and it
+        // keeps its TAGS besides: that type's resource provider fixes its tag set when the
+        // environment is made, so a declaration stating another tag value asks for a DIFFERENT
+        // environment, which CloudFormation replaces and whose create carries the new set
+        // (recorded behaviour, in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `batch__cloudformation__iam.compute-environment-tag-change-forces-replacement`). Its
+        // NAME is in this position through [`name_is_create_only`], and every other property of
+        // the type is a member of that update call.
+        BATCH_COMPUTE_ENVIRONMENT => &["Tags", "Type"],
         // An AWS Batch SERVICE ENVIRONMENT is the same case: `serviceEnvironmentType` is a
         // member of `CreateServiceEnvironment` alone, `UpdateServiceEnvironment` taking an
         // environment's state and its capacity limits, so a declaration stating another type

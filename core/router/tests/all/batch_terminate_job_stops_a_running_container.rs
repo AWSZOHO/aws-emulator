@@ -593,6 +593,8 @@ async fn terminating_a_running_job_stops_its_container_and_records_the_callers_r
         &json!({
             "computeEnvironmentName": UNPLACEABLE_ENVIRONMENT,
             "type": "UNMANAGED",
+            // An UNMANAGED environment names the role it assumes itself.
+            "serviceRole": format!("arn:aws:iam::{ACCOUNT}:role/service-role/AWSBatchServiceRole"),
         }),
     )
     .await;

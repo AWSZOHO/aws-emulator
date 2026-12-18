@@ -35,7 +35,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_batch_awsbatchv20160810::state;
 
 use crate::job_lifecycle::{
-    arn, compute_environment, container_properties, error_code, error_message, Batch,
+    arn, batch_service_role, compute_environment, container_properties, error_code, error_message,
+    Batch,
 };
 
 /// The `schedulingPolicies` `DescribeSchedulingPolicies` answers for `arns`, requiring a
@@ -370,7 +371,11 @@ async fn every_create_answers_a_name_collision_with_the_conflict_status() {
         (
             "a compute environment",
             "/v1/createcomputeenvironment",
-            json!({"computeEnvironmentName": "ce-conflict-row", "type": "UNMANAGED"}),
+            json!({
+                "computeEnvironmentName": "ce-conflict-row",
+                "type": "UNMANAGED",
+                "serviceRole": batch_service_role(),
+            }),
         ),
         (
             "a job queue",

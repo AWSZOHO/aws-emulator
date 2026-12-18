@@ -236,6 +236,10 @@ const ROWS: &[Row] = &[
                             "ComputeEnvironmentName": "orders-ce",
                             "Type": "UNMANAGED",
                             "State": "ENABLED",
+                            // An UNMANAGED environment names the role AWS Batch assumes for
+                            // it: the service-linked role is substituted for a MANAGED one only.
+                            "ServiceRole":
+                                "arn:aws:iam::000000000000:role/service-role/AWSBatchServiceRole",
                         },
                     },
                     "Queue": {
@@ -326,7 +330,11 @@ const ROWS: &[Row] = &[
                 "Resources": {
                     "Environment": {
                         "Type": "AWS::Batch::ComputeEnvironment",
-                        "Properties": { "Type": "UNMANAGED" },
+                        "Properties": {
+                            "Type": "UNMANAGED",
+                            "ServiceRole":
+                                "arn:aws:iam::000000000000:role/service-role/AWSBatchServiceRole",
+                        },
                     },
                     "Queue": {
                         "Type": "AWS::Batch::JobQueue",

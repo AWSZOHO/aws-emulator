@@ -370,7 +370,12 @@ async fn an_ecs_orchestrated_compute_environment_reports_the_cluster_amazon_ecs_
             // DescribeComputeEnvironment operation to determine the ecsClusterArn that you
             // launch your Amazon ECS container instances into".
             case: "unmanaged",
-            request: || json!({"type": "UNMANAGED"}),
+            request: || json!({
+                "type": "UNMANAGED",
+                // An UNMANAGED environment names the role it assumes itself: the Batch
+                // service-linked role is substituted for a MANAGED environment only.
+                "serviceRole": format!("arn:aws:iam::{ACCOUNT}:role/service-role/AWSBatchServiceRole"),
+            }),
             orchestration: "ECS",
             backed_by_a_cluster: true,
         },

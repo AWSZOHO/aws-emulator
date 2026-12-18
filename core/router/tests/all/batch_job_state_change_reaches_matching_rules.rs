@@ -396,6 +396,12 @@ async fn every_job_state_change_reaches_the_rules_that_match_it_and_no_others() 
                 "computeEnvironmentName": format!("ce-{index}"),
                 "type": "UNMANAGED",
                 "state": "ENABLED",
+                // An UNMANAGED environment names the role it assumes itself: Batch
+                // substitutes its service-linked role for a MANAGED environment only.
+                "serviceRole": format!(
+                    "arn:aws:iam::{}:role/service-role/AWSBatchServiceRole",
+                    engine::EMULATOR_ACCOUNT_ID
+                ),
             }),
         )
         .await;

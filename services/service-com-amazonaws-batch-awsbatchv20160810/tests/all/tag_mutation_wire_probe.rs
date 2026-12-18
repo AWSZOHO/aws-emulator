@@ -37,7 +37,16 @@ async fn router_with_a_compute_environment() -> (MultiServiceRouter, String) {
         .header("content-type", "application/json")
         .header("authorization", AUTHORIZATION)
         .body(bytes::Bytes::from(
-            json!({"computeEnvironmentName": "wire-framing", "type": "UNMANAGED"}).to_string(),
+            json!({
+                "computeEnvironmentName": "wire-framing",
+                "type": "UNMANAGED",
+                // An UNMANAGED environment names the role it assumes itself.
+                "serviceRole": format!(
+                    "arn:aws:iam::{}:role/service-role/AWSBatchServiceRole",
+                    engine::EMULATOR_ACCOUNT_ID
+                ),
+            })
+            .to_string(),
         ))
         .expect("the test request is well formed");
     let response = router.dispatch(create).await;

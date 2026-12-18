@@ -92,7 +92,16 @@ const COMPUTE_ROWS: &[Row] = &[
     },
     Row {
         case: "an UNMANAGED environment, which Batch manages no compute resources for",
-        create: || json!({"type": "UNMANAGED", "state": "ENABLED"}),
+        create: || json!({
+            "type": "UNMANAGED",
+            "state": "ENABLED",
+            // An UNMANAGED environment names the role it assumes itself: the Batch
+            // service-linked role is substituted for a MANAGED environment only.
+            "serviceRole": format!(
+                "arn:aws:iam::{}:role/service-role/AWSBatchServiceRole",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+        }),
         queue_type: "ECS",
     },
     Row {
