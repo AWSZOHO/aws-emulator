@@ -91,6 +91,7 @@ pub mod acme_http;
 pub mod acme_jws;
 pub mod acme_role_trust;
 pub mod authorization;
+pub mod inventory_scope;
 mod acme_refusals;
 mod clause_values;
 mod declared_patterns;

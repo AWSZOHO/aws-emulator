@@ -35,6 +35,12 @@ service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # REGISTRY delegates a registrable name to, which is what puts a hosted zone into the
 # public DNS hierarchy a validation challenge is resolved through.
 service-com-amazonaws-route53domains-route53domains-v20140515 = { workspace = true }
+# The AWS Organizations store, for where the account this service answers for stands in an
+# organization: whether it manages one, belongs to one another account manages, or belongs
+# to none is that service's own record, read through the shared engine, which needs the
+# owning service's state TYPE. It decides whether an organization-scoped Certificate
+# inventory surface is served to the caller at all.
+service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
 # The Amazon SNS store, for the topic a Certificate inventory expiry notification is
 # published to: whether the account holds that topic is that service's own fact, read
 # through the shared engine, which needs the owning service's state TYPE.

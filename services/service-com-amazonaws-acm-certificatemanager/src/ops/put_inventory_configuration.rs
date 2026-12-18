@@ -39,10 +39,12 @@
 //!   until then; without a plan it turns collection off at once.
 //!
 //! The caller is the account the presented credential speaks for, judged by this service's
-//! IAM gate ([`crate::service::authorization`]). This emulator serves ONE account, which
-//! is by construction the organization's management account, so no call here is a
-//! delegated administrator's and the plan-change refusal that only a delegated
-//! administrator can be answered is not reachable.
+//! IAM gate ([`crate::service::authorization`]). WHERE that account stands in an
+//! organization is AWS Organizations' own record of it
+//! ([`crate::service::inventory_scope`]), which is what the organization-scoped READ of
+//! this configuration is served against. No call here is a registered delegated
+//! administrator's — nothing in this emulator registers one — so the plan-change refusal
+//! that only a delegated administrator can be answered is not reachable.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!

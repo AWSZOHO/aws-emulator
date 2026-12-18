@@ -16,6 +16,11 @@
 //! * an expiry notification's topic is judged on where it is, and whether it EXISTS is
 //!   read from Amazon SNS's own store.
 //!
+//! The inventory is the ORGANIZATION's, so every router here serves an account that
+//! MANAGES one ([`inventory_router`]): that is the standing the inventory's surfaces are
+//! served to, and the refusals owed to the other standings are the subject of
+//! [`crate::inventory_management_scope`].
+//!
 //! Every call goes through [`MultiServiceRouter::dispatch`] — the path the emulator serves
 //! real traffic on — and every expected value is written by one operation and read back by
 //! the other, so a response that is not computed from the persisted store cannot pass. The
@@ -30,15 +35,47 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state;
+use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_lifecycle::{
-    call, call_in_region, error_code, error_message, router, router_with_engine, ACCOUNT, REGION,
+    call, call_in_region, error_code, error_message, router_with_engine, ACCOUNT, REGION,
 };
 
 /// The ACM plans the model declares
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#InventoryTier")`), lower first.
 const INVENTORY_TIERS: &[&str] = &["ESSENTIALS", "PRO"];
+
+/// A router serving this service to an account that MANAGES an organization.
+///
+/// The Certificate inventory is organization-scoped: "The caller must be the
+/// organization's management account or its delegated administrator"
+/// (`GetInventoryConfiguration` doc), so a read of it is served only to an account AWS
+/// Organizations records in one of those standings. The standing is established through
+/// that service's own store ([`manage_an_organization`]), never by writing this service's.
+fn inventory_router() -> MultiServiceRouter {
+    inventory_router_with_engine().0
+}
+
+/// [`inventory_router`] beside the engine it serves from, for a test that has to settle a
+/// transition the emulator owes instead of waiting for it.
+fn inventory_router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = router_with_engine();
+    manage_an_organization(&engine);
+    (router, engine)
+}
+
+/// Record the account this emulator presents as the management account of an organization,
+/// in AWS Organizations' OWN store and through that service's own writer — the one
+/// `CreateOrganization` uses, which is how an account comes to manage an organization at
+/// all ("The account whose user is calling the CreateOrganization operation automatically
+/// becomes the management account of the new organization").
+fn manage_an_organization(engine: &Arc<engine::InMemoryEngine>) {
+    let roster = engine.state::<organizations::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
+    roster
+        .lock()
+        .create_organization(organizations::DEFAULT_FEATURE_SET);
+}
 
 /// The `LeadTimeDays` ACM accepts: "Days before NotAfter that notifications start: 7, 30,
 /// 60, or 90" (`smithy_query(query="doc", shape="com.amazonaws.acm#InventoryExpiryNotification", member="LeadTimeDays")`).
@@ -273,7 +310,7 @@ async fn a_scope_mode_decides_which_of_its_members_are_required() {
     ];
 
     for (case, regional_scope, account_scope, refusal) in cases {
-        let router = router();
+        let router = inventory_router();
         let mut body = enable_everything();
         body["RegionalScope"] = regional_scope.clone();
         body["AccountScope"] = account_scope.clone();
@@ -332,7 +369,7 @@ async fn a_scope_mode_decides_which_of_its_members_are_required() {
 /// repaired, the same call is refused for what IS stored.
 #[tokio::test]
 async fn a_refusal_about_the_request_precedes_one_about_the_stored_configuration() {
-    let router = router();
+    let router = inventory_router();
     let mut body = enable_everything();
     body["Status"] = json!("DISABLED");
     body["LifecycleManagement"] = json!({ "Status": "DISABLED" });
@@ -399,7 +436,7 @@ async fn certificate_actions_cannot_be_turned_on_while_collection_is_turned_off(
     ];
 
     for (case, status_named, lifecycle, refused) in cases {
-        let (router, engine) = router_with_engine();
+        let (router, engine) = inventory_router_with_engine();
         // A call that turns collection off is only a change once there is something to
         // turn off, so every row saves an enabling call first — and lets the setup that
         // save owes settle, since a change made while the previous one is still being set
@@ -449,7 +486,7 @@ async fn certificate_actions_cannot_be_turned_on_while_collection_is_turned_off(
 /// `ResourceNotFoundException`, and the same read after a save reports the configuration.
 #[tokio::test]
 async fn a_read_before_the_first_save_reports_no_configuration() {
-    let router = router();
+    let router = inventory_router();
 
     for read in ["first read", "second read"] {
         let (status, response) = call(&router, "GetInventoryConfiguration", &json!({})).await;
@@ -513,7 +550,7 @@ async fn a_read_reports_every_member_the_save_persisted() {
     ];
 
     for (case, body) in cases {
-        let router = router();
+        let router = inventory_router();
         let answered = put_ok(&router, case, body).await;
         let stored = get_ok(&router, case).await;
 
@@ -576,7 +613,7 @@ async fn a_read_reports_every_member_the_save_persisted() {
 /// `ExpiryNotification` ARE kept.
 #[tokio::test]
 async fn an_omitted_member_is_kept_or_defaulted_as_its_own_rule_says() {
-    let (router, engine) = router_with_engine();
+    let (router, engine) = inventory_router_with_engine();
     let mut first = enable_everything();
     first["DataRetentionDays"] = json!(365);
     first["LifecycleManagement"] = json!({ "Status": "ENABLED" });
@@ -646,7 +683,7 @@ async fn an_omitted_member_is_kept_or_defaulted_as_its_own_rule_says() {
 /// the organization subscribes to is `PENDING` over the same span.
 #[tokio::test]
 async fn setup_settles_from_the_transient_status_the_save_left() {
-    let (router, engine) = router_with_engine();
+    let (router, engine) = inventory_router_with_engine();
     let mut body = enable_everything();
     body["LifecycleManagement"] = json!({ "Status": "ENABLED" });
 
@@ -701,7 +738,7 @@ async fn setup_settles_from_the_transient_status_the_save_left() {
 /// settled the change is accepted.
 #[tokio::test]
 async fn a_repeat_is_served_while_a_change_is_settling_and_anything_else_conflicts() {
-    let (router, engine) = router_with_engine();
+    let (router, engine) = inventory_router_with_engine();
     put_ok(&router, "the first save", &enable_everything()).await;
 
     let repeated = put_ok(&router, "a repeat while settling", &enable_everything()).await;
@@ -745,7 +782,7 @@ async fn a_repeat_is_served_while_a_change_is_settling_and_anything_else_conflic
 /// refused without changing anything.
 #[tokio::test]
 async fn later_calls_must_be_made_in_the_home_region() {
-    let router = router();
+    let router = inventory_router();
     let stored = put_ok(&router, "the first call", &enable_everything()).await;
     assert_eq!(
         stored["HomeRegion"],
@@ -891,7 +928,7 @@ async fn an_expiry_notification_is_judged_on_its_channel_topic_and_lead_time() {
     }
 
     for (case, notification, refusal) in &cases {
-        let router = router();
+        let router = inventory_router();
         let mut body = enable_everything();
         body["ExpiryNotification"] = notification.clone();
         let (status, response) = put(&router, &body).await;
@@ -958,6 +995,7 @@ async fn the_topic_verification_outcome_is_read_from_amazon_sns() {
                 Arc::clone(&engine),
             ),
         );
+        manage_an_organization(&engine);
 
         let topic = home_topic();
         if *create {
@@ -1017,7 +1055,7 @@ async fn turning_collection_off_with_a_plan_ends_the_plan_at_the_end_of_the_peri
     ];
 
     for (case, lifecycle) in rows {
-        let (router, engine) = router_with_engine();
+        let (router, engine) = inventory_router_with_engine();
         let mut first = enable_everything();
         if let Some(status) = lifecycle {
             first["LifecycleManagement"] = json!({ "Status": status });
@@ -1092,7 +1130,7 @@ async fn turning_collection_off_with_a_plan_ends_the_plan_at_the_end_of_the_peri
 /// name a plan at all.
 #[tokio::test]
 async fn a_higher_plan_takes_effect_at_once_and_a_lower_one_is_scheduled() {
-    let first_call = router();
+    let first_call = inventory_router();
     let mut without_plan = enable_everything();
     without_plan
         .as_object_mut()
@@ -1117,7 +1155,7 @@ async fn a_higher_plan_takes_effect_at_once_and_a_lower_one_is_scheduled() {
     ];
 
     for (case, first, next, scheduled) in cases {
-        let (router, engine) = router_with_engine();
+        let (router, engine) = inventory_router_with_engine();
         let mut body = enable_everything();
         body["InventoryTier"] = json!(first);
         put_ok(&router, case, &body).await;
@@ -1172,7 +1210,7 @@ async fn a_higher_plan_takes_effect_at_once_and_a_lower_one_is_scheduled() {
 
     // Both plans are reachable as a first subscription.
     for tier in INVENTORY_TIERS {
-        let fresh = router();
+        let fresh = inventory_router();
         let mut body = enable_everything();
         body["InventoryTier"] = json!(tier);
         let answered = put_ok(&fresh, tier, &body).await;

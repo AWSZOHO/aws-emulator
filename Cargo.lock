@@ -11043,6 +11043,7 @@ dependencies = [
  "service-com-amazonaws-apigatewayv2-apigatewayv2",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-organizations-awsorganizationsv20161128",
  "service-com-amazonaws-route53-awsdnsv20130401",
  "service-com-amazonaws-route53domains-route53domains-v20140515",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",

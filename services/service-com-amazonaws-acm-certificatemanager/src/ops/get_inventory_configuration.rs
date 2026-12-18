@@ -6,6 +6,17 @@
 //! and `ResourceNotFoundException` while the organization has none — "Before the first
 //! PutInventoryConfiguration call, the operation returns ResourceNotFoundException".
 //!
+//! An ORGANIZATION-scoped read: "The caller must be the organization's management account
+//! or its delegated administrator. If the caller's account is not in an organization, or
+//! the caller is neither of these accounts, the operation returns AccessDeniedException.
+//! The message names the unmet condition." That precondition is decided — from AWS
+//! Organizations' own record of where this account stands
+//! ([`crate::service::inventory_scope`]) — BEFORE anything about the configuration is
+//! answered, so a caller outside the inventory's management scope is refused
+//! `AccessDeniedException` naming the condition it does not meet and the
+//! `ResourceNotFoundException` above is left to a caller INSIDE that scope whose
+//! organization has not been configured yet.
+//!
 //! A REPORTING operation: it writes nothing of its own. The one write on this path is the
 //! pass that materialises what the CLOCK already owed — setup reaching its settled status,
 //! the topic verification outcome, a plan taking effect or a scheduled plan change falling
@@ -77,9 +88,14 @@ pub enum GetInventoryConfigurationErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::get_inventory_configuration::GetInventoryConfigurationError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type GetInventoryConfigurationError = crate::scaffolded::Scaffolded<GetInventoryConfigurationErrorModeled>;
+/// (`crate::ops::get_inventory_configuration::GetInventoryConfigurationError`). It is the
+/// wrapped modeled enum widened by the organization-scope refusal
+/// ([`crate::service::inventory_scope::Refusable`]): that refusal is answered under the
+/// modelled `AccessDeniedException` shape but at the status this service answers the
+/// condition with, which a plain variant of the modeled enum cannot express. Every
+/// modelled error is rendered exactly as it is without the wrapper.
+pub type GetInventoryConfigurationError =
+    crate::service::inventory_scope::Refusable<GetInventoryConfigurationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -87,7 +103,7 @@ pub type GetInventoryConfigurationError = crate::scaffolded::Scaffolded<GetInven
 /// this operation is implemented.
 impl From<GetInventoryConfigurationErrorModeled> for GetInventoryConfigurationError {
     fn from(modeled: GetInventoryConfigurationErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        Self::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -144,6 +160,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(GetInventoryConfigurationErrorModeled::AccessDeniedException)?;
 
+        // Where this account stands for the organization's inventory, read from AWS
+        // Organizations' own store under that store's lock alone — before this service's
+        // store is locked, so the two are never held at once.
+        let scope = crate::service::inventory_scope::caller_scope(&*self.engine);
+
         // Unreachable in the assembled emulator (the engine is the shared store).
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetInventoryConfigurationErrorModeled::InternalServerException(
@@ -162,6 +183,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call reads the store, so the progress a read reports is the progress setup has
         // actually made by now.
         store.materialize_due(::std::time::SystemTime::now());
+
+        // The organization-role precondition, answered BEFORE any refusal about whether
+        // the organization has a configuration: the two mean different things, and a
+        // caller that may not read the organization's inventory is told that rather than
+        // told to go and configure one.
+        if let Some(refused) = scope.refusal(store.inventory_configuration.is_some()) {
+            return Err(crate::service::inventory_scope::Refusable::OutsideTheScope(
+                refused,
+            ));
+        }
 
         let Some(record) = store.inventory_configuration.as_ref() else {
             return Err(
