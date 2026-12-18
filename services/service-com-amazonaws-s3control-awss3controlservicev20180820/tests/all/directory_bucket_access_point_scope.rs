@@ -48,11 +48,11 @@ const XML: &str = "application/xml";
 /// The zone every directory bucket below is placed in: one of [`REGION`]'s own
 /// Availability Zone ids (`LocationInfo$Name`: "an example AZ ID value is
 /// `usw2-az1`").
-const ZONE: &str = "usw2-az1";
+pub(crate) const ZONE: &str = "usw2-az1";
 
 /// A second zone of the same Region, so a row can show the rule is not a
 /// property of one zone.
-const OTHER_ZONE: &str = "usw2-az3";
+pub(crate) const OTHER_ZONE: &str = "usw2-az3";
 
 /// The code and the fixed message S3 Control answers for an access point that is
 /// not there.
@@ -63,7 +63,7 @@ const NO_SUCH_ACCESS_POINT_MESSAGE: &str = "The specified accesspoint does not e
 const INVALID_REQUEST: (u16, &str) = (400, "InvalidRequest");
 
 /// The ARN namespace an S3 Express One Zone resource is named in.
-const EXPRESS_NAMESPACE: &str = "s3express";
+pub(crate) const EXPRESS_NAMESPACE: &str = "s3express";
 
 /// How a client addresses the S3 EXPRESS control endpoint of `region`: the host
 /// `{AccountId}.s3express-control.<region>.amazonaws.com` — the `{AccountId}.`
@@ -119,7 +119,7 @@ async fn call_signed_for(
 
 /// One S3 Control call at the S3 Express control endpoint, for the emulator's own
 /// account.
-async fn express(router: &MultiServiceRouter, method: &str, uri: &str, body: &str) -> Reply {
+pub(crate) async fn express(router: &MultiServiceRouter, method: &str, uri: &str, body: &str) -> Reply {
     call_signed_for(
         router,
         EXPRESS_NAMESPACE,
@@ -134,14 +134,19 @@ async fn express(router: &MultiServiceRouter, method: &str, uri: &str, body: &st
 
 /// The name of a directory bucket in `zone`: `<base>--<zone-id>--x-s3`, the
 /// published directory-bucket naming rule.
-fn directory_bucket_name(base: &str, zone: &str) -> String {
+pub(crate) fn directory_bucket_name(base: &str, zone: &str) -> String {
     format!("{base}--{zone}--x-s3")
 }
 
 /// Create a directory bucket in `zone` through Amazon S3's own `CreateBucket`,
 /// and assert it was created: an access point is a resource OF a bucket, so this
 /// is the prerequisite of every row below.
-async fn create_directory_bucket(store: &ObjectStore, case: &str, bucket: &str, zone: &str) {
+pub(crate) async fn create_directory_bucket(
+    store: &ObjectStore,
+    case: &str,
+    bucket: &str,
+    zone: &str,
+) {
     let configuration = format!(
         "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <Location><Type>AvailabilityZone</Type><Name>{zone}</Name></Location>\
@@ -190,7 +195,7 @@ fn put_scope_body(prefixes: &[&str], permissions: &[&str]) -> String {
 
 /// The body of a `CreateAccessPoint` request over `bucket`, carrying `scope` when
 /// one is given.
-fn create_body(bucket: &str, scope: Option<(&[&str], &[&str])>) -> String {
+pub(crate) fn create_body(bucket: &str, scope: Option<(&[&str], &[&str])>) -> String {
     let scope = match scope {
         Some((prefixes, permissions)) => scope_xml("Scope", prefixes, permissions),
         None => String::new(),

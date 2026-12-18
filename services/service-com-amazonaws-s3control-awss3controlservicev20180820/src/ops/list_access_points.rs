@@ -9,6 +9,12 @@
 //! that exists but has none attached is a successful EMPTY page, and only a
 //! bucket the object store does not hold is refused — there is then no bucket
 //! whose access points could be listed.
+//! Only the access points over GENERAL PURPOSE buckets: this operation "is not
+//! supported by directory buckets", and an access point over one is listed by
+//! `ListAccessPointsForDirectoryBuckets`
+//! (`crate::ops::list_access_points_for_directory_buckets`), so the two
+//! listings partition the account's access points by the KIND of bucket each
+//! one fronts.
 //! A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
@@ -255,6 +261,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::ops::Bound::Unbounded,
             ))
             .take_while(|((account_id, _), _)| account_id == &input.account_id)
+            // One half of the partition the two access point listings make of
+            // the account's access points: this operation "is not supported by
+            // directory buckets" and an access point over one is listed by
+            // `ListAccessPointsForDirectoryBuckets`
+            // (`crate::ops::list_access_points_for_directory_buckets`), so an
+            // access point over a directory bucket is not this listing's to
+            // report.
+            .filter(|(_, record)| !record.directory_bucket)
             .filter(|(_, record)| match input.bucket.as_deref() {
                 Some(bucket) => record.bucket == bucket,
                 None => true,

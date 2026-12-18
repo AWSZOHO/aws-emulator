@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAccessPointsForDirectoryBuckets
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAccessPointsForDirectoryBuckets`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAccessPointsForDirectoryBuckets::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the access points of the account the request names that front a
+//! DIRECTORY bucket, in one stable scan order, cut at `MaxResults` with a
+//! `NextToken` that resumes the scan — the same scan order and the same tokens
+//! the general purpose listing walks (`crate::ops::list_access_points`), over
+//! the other half of the same keyspace.
+//!
+//! The rule: an access point listing reports only the access points over
+//! buckets of the KIND the operation names, so the two listings PARTITION the
+//! account's access points — "to list access points for general purpose
+//! buckets, see ListAccesspoints" (this operation's own documentation), while
+//! `ListAccessPoints` "is not supported by directory buckets". Which kind a
+//! stored access point fronts is the bucket's own fact, recorded on the access
+//! point when the create resolved its bucket
+//! ([`crate::state::AccessPointRecord::directory_bucket`]), so neither listing
+//! decides it again.
+//!
+//! A `DirectoryBucket` SCOPES the listing to the access points fronting that
+//! bucket: the scope is a FILTER over the account's access points, so a bucket
+//! that exists with none of them attached is a successful EMPTY page, and only
+//! a bucket the object store does not hold is refused — there is then no bucket
+//! whose access points could be listed.
+//! A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -116,6 +130,20 @@ impl From<ListAccessPointsForDirectoryBucketsErrorModeled> for ListAccessPointsF
     }
 }
 
+/// `MaxResults`'s modelled maximum
+/// (`ListAccessPointsForDirectoryBucketsRequest$MaxResults`, range 0..1000),
+/// which is also the page size a caller who names none gets.
+const MAX_PAGE_SIZE: usize = 1000;
+
+/// Refuse a `MaxResults` outside the modelled range. The model carries no
+/// client-input error for this operation, so the refusal is the framework's
+/// 400 `ValidationException`.
+fn out_of_range_page_size() -> ListAccessPointsForDirectoryBucketsError {
+    crate::scaffolded::Scaffolded::validation(format!(
+        "MaxResults must be between 0 and {MAX_PAGE_SIZE}"
+    ))
+}
+
 /// The `ListAccessPointsForDirectoryBuckets` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -152,18 +180,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAccessPointsForDirectoryBuckets` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAccessPointsForDirectoryBucketsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        // `MaxResults` is modelled `@range(min: 0, max: 1000)` with a default of
+        // 0, and 0 is "the caller named no page size": the page is then the
+        // whole result set, up to the member's own 1000 maximum.
+        let page_size = match usize::try_from(input.max_results) {
+            // A page size outside the modelled range cannot arrive here — the
+            // boundary validator refuses it before this handler runs — but if
+            // one ever does it is refused on both sides rather than silently
+            // widened or clamped to the maximum.
+            Err(_) => return Err(out_of_range_page_size()),
+            Ok(0) => MAX_PAGE_SIZE,
+            Ok(requested) if requested > MAX_PAGE_SIZE => return Err(out_of_range_page_size()),
+            Ok(requested) => requested,
+        };
+
+        // The token is the opaque form of the last name the previous page
+        // returned; the scan resumes strictly after it — the same encoding the
+        // general purpose listing issues, because both walk one keyspace.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(name) => Some(name),
+                None => {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        "NextToken is not a continuation token this service issued",
+                    ))
+                }
+            },
+        };
+
+        // A bucket the object store does not hold is refused: there is then no
+        // bucket whose access points could be listed. A bucket it DOES hold is
+        // served, and a name under which it holds no access point this listing
+        // covers is the filter selecting nothing — a successful empty page, as
+        // a page past the last access point of an unscoped listing is. Resolved
+        // by NAME alone in the store that OWNS the bucket, the same referential
+        // read `CreateAccessPoint` makes before it attaches an access point to
+        // one.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAccessPointsForDirectoryBuckets"))
+        // LOCK ORDER: read with NO guard of this service's store held, which is
+        // the discipline `crate::state::bucket_regions` states — so it is read
+        // ahead of the scan below.
+        if let Some(bucket) = input.directory_bucket.as_deref() {
+            if !crate::state::bucket_regions::bucket_exists(&*self.engine, bucket) {
+                return Err(crate::state::no_such_bucket_to_scope_by());
+            }
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::state::state_unavailable());
+        };
+        let store = state.lock();
+
+        // Scan this account's slice of the keyspace in key order, starting just
+        // after the name the token named. `Excluded` on the empty name — which
+        // no access point can have, names being at least 3 characters — is how
+        // an un-tokened scan starts at the account's first access point.
+        let start = (input.account_id.clone(), resume_after.unwrap_or_default());
+        let mut matching = store
+            .access_points
+            .range((
+                ::std::ops::Bound::Excluded(start),
+                ::std::ops::Bound::Unbounded,
+            ))
+            .take_while(|((account_id, _), _)| account_id == &input.account_id)
+            // One half of the partition: an access point over a general purpose
+            // bucket is the other listing's to report.
+            .filter(|(_, record)| record.directory_bucket)
+            .filter(|(_, record)| match input.directory_bucket.as_deref() {
+                Some(bucket) => record.bucket == bucket,
+                None => true,
+            })
+            .map(|(_, record)| record);
+
+        let page: Vec<&crate::state::AccessPointRecord> =
+            matching.by_ref().take(page_size).collect();
+        // A token is returned only when the scan stopped short of the end, which
+        // is exactly when another matching record follows this page.
+        let next_token = matching
+            .next()
+            .and(page.last())
+            .map(|last| crate::state::encode_page_token(&last.name));
+
+        Ok(ListAccessPointsForDirectoryBucketsOutput {
+            access_point_list: Some(page.iter().map(|record| record.summary()).collect()),
+            next_token,
+        })
     }
 }
