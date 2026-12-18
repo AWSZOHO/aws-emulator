@@ -186,6 +186,19 @@ pub(crate) fn zip_file(bytes: &[u8]) -> serde_json::Value {
     serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+/// The sentence the service refuses a `Timeout` past the ceiling that applies to the
+/// configuration asked for with: the rejected value, the member path and that ceiling, which
+/// are the sentence's only variable parts.
+///
+/// Lives in the shared harness because every suite that drives a `Timeout` past a ceiling —
+/// whichever operation it arrives on — must read the SAME sentence back.
+pub(crate) fn timeout_over_ceiling_sentence(value: i64, ceiling: i64) -> String {
+    format!(
+        "Value '{value}' at 'timeout' failed to satisfy constraint: Member must have value \
+         less than or equal to {ceiling}"
+    )
+}
+
 /// The unqualified ARN a function of `name` must carry.
 pub(crate) fn function_arn(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}")

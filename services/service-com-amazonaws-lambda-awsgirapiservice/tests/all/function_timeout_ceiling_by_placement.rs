@@ -38,7 +38,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_lifecycle::{
     create_function, json_call, make_activation_due, make_update_due, package_bytes, router_on,
-    zip_file, Answer, ACCOUNT, REGION, ROLE,
+    timeout_over_ceiling_sentence, zip_file, Answer, ACCOUNT, REGION, ROLE,
 };
 
 /// Where `CreateFunction` and the function reads are bound.
@@ -98,12 +98,10 @@ fn capacity_provider_config(name: &str) -> Value {
 }
 
 /// The sentence the service answers a `Timeout` past the ceiling that applies with: the
-/// rejected value, the member path and that ceiling.
+/// rejected value, the member path and that ceiling, from the shared harness so every suite
+/// that drives one past a ceiling reads the same sentence back.
 fn refusal(value: i64, ceiling: i64) -> String {
-    format!(
-        "Value '{value}' at 'timeout' failed to satisfy constraint: Member must have value \
-         less than or equal to {ceiling}"
-    )
+    timeout_over_ceiling_sentence(value, ceiling)
 }
 
 /// `CreateCapacityProvider`, stating the required configuration alone.
