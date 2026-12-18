@@ -57,7 +57,7 @@ fn rows() -> Vec<PublishedRow> {
             "acm",
             "L-2F0B3882",
             "Rate of GetAcmeExternalAccountBindingCredentials API requests",
-            50.0,
+            30.0,
         )
         .describe(
             "The maximum number of GetAcmeExternalAccountBindingCredentials API requests per \
@@ -72,7 +72,7 @@ fn rows() -> Vec<PublishedRow> {
             "acm",
             "L-A25FF1B0",
             "Rate of DeleteAcmeExternalAccountBinding API requests",
-            50.0,
+            20.0,
         )
         .describe(
             "The maximum number of DeleteAcmeExternalAccountBinding API requests per second.",
@@ -86,7 +86,7 @@ fn rows() -> Vec<PublishedRow> {
             "acm",
             "L-C71B9553",
             "Rate of RevokeAcmeExternalAccountBinding API requests",
-            50.0,
+            20.0,
         )
         .describe(
             "The maximum number of RevokeAcmeExternalAccountBinding API requests per second.",

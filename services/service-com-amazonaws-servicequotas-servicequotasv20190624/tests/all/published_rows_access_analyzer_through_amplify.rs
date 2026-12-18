@@ -139,12 +139,13 @@ fn rows() -> Vec<Row> {
             metric: None,
         },
         // acm — the ACME-endpoint rates: a one-second window, that operation's own call
-        // count, and the rate the whole sub-class is published at.
+        // count, and the rate each operation's own sub-class is published at — the READS at
+        // thirty requests a second, the endpoint WRITES at twenty.
         Row {
             service_code: "acm",
             quota_code: "L-535A8003",
             quota_name: "Rate of DescribeAcmeExternalAccountBinding API requests",
-            value: 50.0,
+            value: 30.0,
             unit: "None",
             adjustable: true,
             description: Some(
@@ -163,7 +164,7 @@ fn rows() -> Vec<Row> {
             service_code: "acm",
             quota_code: "L-8849A1A8",
             quota_name: "Rate of UpdateAcmeEndpoint API requests",
-            value: 50.0,
+            value: 20.0,
             unit: "None",
             adjustable: true,
             description: Some("The maximum number of UpdateAcmeEndpoint API requests per second."),
@@ -179,7 +180,7 @@ fn rows() -> Vec<Row> {
             service_code: "acm",
             quota_code: "L-A7230D7D",
             quota_name: "Rate of CreateAcmeEndpoint API requests",
-            value: 50.0,
+            value: 20.0,
             unit: "None",
             adjustable: true,
             description: Some("The maximum number of CreateAcmeEndpoint API requests per second."),

@@ -24,8 +24,9 @@ const ACM_USAGE_SERVICE: &str = "Certificate Manager";
 /// The per-second LIMIT is not a fact of the class: it belongs to the one operation the
 /// row is published for, so it is passed per row and a row whose own limit no source
 /// available here states is left unpublished rather than filled in from a neighbour's —
-/// with the one exception [`ACME_API_REQUEST_RATE`] states, where every cited row of a
-/// sub-class is published at the SAME rate.
+/// with the one exception the sub-class rates state ([`ACME_READ_REQUEST_RATE`],
+/// [`ACME_WRITE_REQUEST_RATE`], [`ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE`]), where every
+/// cited row of a sub-class is published at the SAME rate.
 ///
 /// SOURCE: the recorded default-quota listing of `acm`, which this catalog's
 /// `L-DD60D132` row is cited from — the row that recording matches member for member —
@@ -67,7 +68,8 @@ fn acm_api_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
 /// this sentence for the `RevokeCertificate` row of the class (`L-4C8B8B5F`) member for
 /// member, beside its one-second window, its call count and its rate, and states the
 /// sentence of the `ChangeAccountKey` row (`L-67CE8F15`) with the CA kind capitalised
-/// while that row's own name states it in lower case.
+/// while that row's own name states it in lower case. The rate of the sub-class is
+/// [`ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE`].
 fn acm_ca_request_rate(
     api_name: &str,
     certificate_authority: &str,
@@ -86,20 +88,46 @@ fn acm_ca_request_rate(
     ))
 }
 
-/// The requests per second ACM publishes the rate of an ACME-endpoint operation at.
+/// The requests per second ACM publishes the rate of an ACME-endpoint READ at.
 ///
-/// SOURCE: the recorded default-quota listing of `acm`, which states this same rate for
-/// EVERY one of its ACME-endpoint rate rows the evidence behind this catalog cites
-/// (`L-DD60D132`, `L-8849A1A8`, `L-A7230D7D`, the domain-validation row `L-74BB4A99`,
-/// the endpoint-listing row `L-EF1F514F` and the CA-fronted rows `L-4C8B8B5F` and
-/// `L-67CE8F15`, whose rates that evidence states member for member, the account-reading
-/// row `L-12943EEB`, whose own rate it states too, and the external-account-binding
-/// credential row `L-2F0B3882`, whose rate, window, call count and sentence it states
-/// member for member as well) — so it is the rate that sub-class is published at rather
-/// than one row's own limit, and the cited rows of it carry it alike. A rate row OUTSIDE
-/// that sub-class carries it only where the evidence states the row's operation while
-/// stating no figure of its own for it, marked where it is built.
-const ACME_API_REQUEST_RATE: f64 = 50.0;
+/// SOURCE: the recorded default-quota listing of `acm`, which states this rate for the one
+/// read of the class the evidence behind this catalog cites a figure for — the
+/// domain-validation listing `L-DD60D132`, the row that recording matches member for
+/// member. It is the figure that sub-class is published at rather than one row's own
+/// limit, so a read whose own figure that evidence does not state carries it, marked where
+/// it is built, and is replaced the moment its own figure can be sourced.
+const ACME_READ_REQUEST_RATE: f64 = 30.0;
+
+/// The requests per second ACM publishes the rate of an ACME-endpoint WRITE at — a write
+/// of the endpoint itself or of one of its external account bindings.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this rate for the
+/// endpoint update `L-8849A1A8`. It is the figure that sub-class is published at rather
+/// than one row's own limit, so a write whose own figure that evidence does not state
+/// carries it, marked where it is built, and is replaced the moment its own figure can be
+/// sourced. The DOMAIN-VALIDATION create (`L-74BB4A99`) is published at a figure of its
+/// own, which is why that row states its rate rather than taking this one.
+const ACME_WRITE_REQUEST_RATE: f64 = 20.0;
+
+/// The requests per second ACM publishes the rate of an operation an ACME endpoint serves
+/// on behalf of a CERTIFICATE AUTHORITY at.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this rate for the
+/// certificate revocation of that sub-class (`L-4C8B8B5F`). It is the figure the sub-class
+/// is published at rather than one row's own limit, so its other row carries it, marked
+/// where it is built, and is replaced the moment that row's own figure can be sourced.
+const ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE: f64 = 1.0;
+
+/// The requests per second ACM publishes the rate of the ACCOUNT-KEY change of an ACME
+/// endpoint at.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states the operation this
+/// row's code publishes but a figure other than the one the certificate revocation of the
+/// same sub-class is published at ([`ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE`]), so the row
+/// carries the rate this service publishes for the WRITES of that endpoint
+/// ([`ACME_WRITE_REQUEST_RATE`]) rather than its neighbour's, marked here, and is replaced
+/// the moment its own figure can be sourced.
+const ACME_ACCOUNT_KEY_REQUEST_RATE: f64 = ACME_WRITE_REQUEST_RATE;
 
 /// AWS Certificate Manager's published default-quota catalog.
 ///
@@ -109,16 +137,20 @@ const ACME_API_REQUEST_RATE: f64 = 50.0;
 /// default-quota listing of that code for which `QuotaCode` names which operation's
 /// rate and what that rate is.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order; the
-/// account-reading rate (`L-12943EEB`), the domain-validation rate (`L-74BB4A99`), the
-/// endpoint-listing rate (`L-EF1F514F`), the two rates of operations an ACME endpoint
-/// serves for a certificate authority (`L-4C8B8B5F`, `L-67CE8F15`) and the three rates of
-/// the endpoint's EXTERNAL ACCOUNT BINDING operations (`L-2F0B3882`, `L-A25FF1B0`,
-/// `L-C71B9553`) are the rows that evidence states the operation, the one-second window,
-/// the call count and the rate of, and so are the two rates of the ACME ENDPOINT's own
-/// read and delete (`L-08DCE28B`, `L-62A479C6`) and the rate of the endpoint's
-/// external-account-binding LISTING (`L-E9F88106`, whose window, call count, sentence,
-/// adjustability and rate that evidence states member for member).
+/// Every row is published under the `L-` code AWS mints for it, in code order, and at the
+/// rate published under that code: the domain-validation listing (`L-DD60D132`), the
+/// endpoint update (`L-8849A1A8`), the domain-validation create (`L-74BB4A99`), the
+/// certificate revocation an ACME endpoint serves for a public CA (`L-4C8B8B5F`) and the
+/// `CreateTimeStamp` throttle (`L-274E3CDD`) are the rows whose own figure the evidence
+/// behind this catalog states, and each of the others carries the figure of its own
+/// sub-class, marked where it is built. The account-reading rate (`L-12943EEB`), the
+/// endpoint-listing rate (`L-EF1F514F`), the second rate of an operation served for a
+/// certificate authority (`L-67CE8F15`) and the three rates of the endpoint's EXTERNAL
+/// ACCOUNT BINDING operations (`L-2F0B3882`, `L-A25FF1B0`, `L-C71B9553`) are rows that
+/// evidence states the operation, the one-second window and the call count of, and so are
+/// the two rates of the ACME ENDPOINT's own read and delete (`L-08DCE28B`, `L-62A479C6`)
+/// and the rate of the endpoint's external-account-binding LISTING (`L-E9F88106`, whose
+/// window, call count, sentence and adjustability that evidence states member for member).
 /// The certificate-COUNT quotas this catalog used to publish under descriptive stand-in
 /// codes (`ACMCertificates`, `ImportedCertificates`) are reported by that recording as
 /// surplus entries and it states no AWS code for either quota, so those rows are dropped
@@ -130,56 +162,90 @@ const ACME_API_REQUEST_RATE: f64 = 50.0;
 pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
     vec![
         // The ACME-endpoint operations' rates, each published under the code AWS mints
-        // for that one operation.
+        // for that one operation, at the figure its own sub-class is published at: the
+        // READS at [`ACME_READ_REQUEST_RATE`], the endpoint and binding WRITES at
+        // [`ACME_WRITE_REQUEST_RATE`], and the operations an endpoint serves on behalf of a
+        // CERTIFICATE AUTHORITY at [`ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE`]. A row whose
+        // own figure the evidence behind this catalog states carries that figure instead.
         //
         // The two rows whose operation is served on behalf of a CERTIFICATE AUTHORITY
         // name that CA in the row's own NAME as the evidence states that name —
         // capitalised on the first, in lower case on the second — while the class's
         // sentence names the same CA kind capitalised on both.
         //
-        // The ACCOUNT-reading rate below is published under the code the evidence behind
-        // this catalog states the operation, the window, the call count and the rate of.
-        // The ACME ENDPOINT's own read, published under the code the evidence behind this
-        // catalog states the operation of, at the rate that sub-class is published at.
-        acm_api_request_rate("DescribeAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-08DCE28B"),
-        acm_api_request_rate("DescribeAcmeAccount", ACME_API_REQUEST_RATE).code("L-12943EEB"),
+        // The ACME ENDPOINT's own read and the ACCOUNT read, published under the codes the
+        // evidence behind this catalog states the operation of, at the rate the reads of
+        // that endpoint are published at.
+        acm_api_request_rate("DescribeAcmeEndpoint", ACME_READ_REQUEST_RATE).code("L-08DCE28B"),
+        acm_api_request_rate("DescribeAcmeAccount", ACME_READ_REQUEST_RATE).code("L-12943EEB"),
+        // The TIMESTAMP create, the one rate row of this service the evidence behind this
+        // catalog states under a name of the `Throttle rate limit for <api>` form rather
+        // than of the class's — published under that name, at the rate, over the window,
+        // with the call count and as the hard limit that evidence states for the code. Its
+        // own published sentence is not among that evidence, so the row carries the sentence
+        // of its own CLASS as this service words that class — the per-second rate of one API
+        // operation ([`api_rate_description`]), with the `API` qualifier its own name does
+        // not carry left out, a choice of this catalog rather than a published fact — and is
+        // replaced the moment its own sentence can be sourced.
+        quota("Throttle rate limit for CreateTimeStamp", 1000.0)
+            .code("L-274E3CDD")
+            .fixed()
+            .period(1, "SECOND")
+            .metric(call_count_metric(ACM_USAGE_SERVICE, "CreateTimeStamp"))
+            .describe("The maximum number of CreateTimeStamp requests per second."),
         // The credential read of an ACME endpoint's EXTERNAL ACCOUNT BINDINGS, published
         // under the code the evidence behind this catalog states the operation, the
-        // one-second window, the call count, the sentence and the rate of member for
-        // member.
+        // one-second window, the call count and the sentence of member for member.
         acm_api_request_rate(
             "GetAcmeExternalAccountBindingCredentials",
-            ACME_API_REQUEST_RATE,
+            ACME_READ_REQUEST_RATE,
         )
         .code("L-2F0B3882"),
-        acm_ca_request_rate("RevokeCertificate", "Public CA", ACME_API_REQUEST_RATE)
-            .code("L-4C8B8B5F"),
-        acm_api_request_rate("DescribeAcmeExternalAccountBinding", ACME_API_REQUEST_RATE)
+        // The certificate REVOCATION an ACME endpoint serves for a public CA, the row of
+        // that sub-class whose own rate the evidence states.
+        acm_ca_request_rate(
+            "RevokeCertificate",
+            "Public CA",
+            ACME_CERTIFICATE_AUTHORITY_REQUEST_RATE,
+        )
+        .code("L-4C8B8B5F"),
+        acm_api_request_rate("DescribeAcmeExternalAccountBinding", ACME_READ_REQUEST_RATE)
             .code("L-535A8003"),
         // The ACME ENDPOINT's DELETE, published under the code the evidence behind this
-        // catalog states the operation of.
-        acm_api_request_rate("DeleteAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-62A479C6"),
-        acm_ca_request_rate("ChangeAccountKey", "public CA", ACME_API_REQUEST_RATE)
-            .code("L-67CE8F15"),
-        acm_api_request_rate("CreateAcmeDomainValidation", ACME_API_REQUEST_RATE)
-            .code("L-74BB4A99"),
-        acm_api_request_rate("UpdateAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-8849A1A8"),
-        // The two WRITE operations of the same external-account-binding sub-class, each
+        // catalog states the operation of, at the rate that endpoint's writes are published
+        // at.
+        acm_api_request_rate("DeleteAcmeEndpoint", ACME_WRITE_REQUEST_RATE).code("L-62A479C6"),
+        acm_ca_request_rate(
+            "ChangeAccountKey",
+            "public CA",
+            ACME_ACCOUNT_KEY_REQUEST_RATE,
+        )
+        .code("L-67CE8F15"),
+        // The DOMAIN-VALIDATION create, published at the rate the evidence behind this
+        // catalog states for its own code rather than at the figure the endpoint's other
+        // writes carry.
+        acm_api_request_rate("CreateAcmeDomainValidation", 5.0).code("L-74BB4A99"),
+        // The endpoint UPDATE, the row of the write sub-class whose own rate that evidence
+        // states.
+        acm_api_request_rate("UpdateAcmeEndpoint", ACME_WRITE_REQUEST_RATE).code("L-8849A1A8"),
+        // The two WRITE operations of the external-account-binding sub-class, each
         // published under the code the evidence behind this catalog states the operation
-        // of, at the rate that sub-class is published at ([`ACME_API_REQUEST_RATE`], the
-        // figure the credential row above is stated at member for member).
-        acm_api_request_rate("DeleteAcmeExternalAccountBinding", ACME_API_REQUEST_RATE)
+        // of, at the rate the endpoint's writes are published at.
+        acm_api_request_rate("DeleteAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-A25FF1B0"),
-        acm_api_request_rate("CreateAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-A7230D7D"),
-        acm_api_request_rate("RevokeAcmeExternalAccountBinding", ACME_API_REQUEST_RATE)
+        acm_api_request_rate("CreateAcmeEndpoint", ACME_WRITE_REQUEST_RATE).code("L-A7230D7D"),
+        acm_api_request_rate("RevokeAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-C71B9553"),
-        acm_api_request_rate("ListAcmeDomainValidations", ACME_API_REQUEST_RATE)
+        // The domain-validation LISTING, the row of the read sub-class the recorded
+        // listing matches member for member and whose rate the rest of that sub-class is
+        // published at.
+        acm_api_request_rate("ListAcmeDomainValidations", ACME_READ_REQUEST_RATE)
             .code("L-DD60D132"),
         // The LISTING of an ACME endpoint's external account bindings, the row of the
-        // sub-class whose window, call count, sentence, adjustability and rate the evidence
+        // sub-class whose window, call count, sentence and adjustability the evidence
         // behind this catalog states member for member.
-        acm_api_request_rate("ListAcmeExternalAccountBindings", ACME_API_REQUEST_RATE)
+        acm_api_request_rate("ListAcmeExternalAccountBindings", ACME_READ_REQUEST_RATE)
             .code("L-E9F88106"),
-        acm_api_request_rate("ListAcmeEndpoints", ACME_API_REQUEST_RATE).code("L-EF1F514F"),
+        acm_api_request_rate("ListAcmeEndpoints", ACME_READ_REQUEST_RATE).code("L-EF1F514F"),
     ]
 }

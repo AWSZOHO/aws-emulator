@@ -90,7 +90,7 @@ const ROWS: &[PublishedRow] = &[
         "acm",
         "L-08DCE28B",
         "Rate of DescribeAcmeEndpoint API requests",
-        50.0,
+        30.0,
     )
     .describe("The maximum number of DescribeAcmeEndpoint API requests per second.")
     .period(1, "SECOND")
@@ -99,7 +99,7 @@ const ROWS: &[PublishedRow] = &[
         "acm",
         "L-62A479C6",
         "Rate of DeleteAcmeEndpoint API requests",
-        50.0,
+        20.0,
     )
     .describe("The maximum number of DeleteAcmeEndpoint API requests per second.")
     .period(1, "SECOND")
@@ -108,7 +108,7 @@ const ROWS: &[PublishedRow] = &[
         "acm",
         "L-E9F88106",
         "Rate of ListAcmeExternalAccountBindings API requests",
-        50.0,
+        30.0,
     )
     .describe("The maximum number of ListAcmeExternalAccountBindings API requests per second.")
     .period(1, "SECOND")

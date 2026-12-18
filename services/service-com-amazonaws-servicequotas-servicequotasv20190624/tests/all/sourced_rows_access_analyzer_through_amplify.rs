@@ -133,7 +133,7 @@ fn rows() -> Vec<Row> {
                 "acm",
                 "L-74BB4A99",
                 "Rate of CreateAcmeDomainValidation API requests",
-                50.0,
+                5.0,
             )
         },
         // acm-pca — the one row of this service's rate class AWS publishes as

@@ -48,7 +48,8 @@ fn aco_automation_throttle_rate(api_name: &str, requests_per_second: f64) -> Quo
 /// `L-20A8A678`, `L-218E92FD`, `L-4B1FBD72`, `L-9C9922D2` and `L-AB8958E4` it states
 /// member for member, the event-rollback row `L-2539D2A5`, whose rate and
 /// adjustability it states too, and the account-associating and tag rows `L-3544C985`,
-/// `L-E01808BF` and `L-EE46E8BA`, whose rate it states as well) — so it is the rate that
+/// `L-E01808BF` and `L-EE46E8BA`, and the event-STARTING row `L-E8A3BF3D`, whose rate it
+/// states as well) — so it is the rate that
 /// class is published at for the operations below rather than one row's own limit. A row
 /// whose OPERATION the evidence
 /// does not name is still not published: without the operation its code is published for,
@@ -128,6 +129,9 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
                 "Maximum number of automation events that can be InProgress or \
                  RollbackInProgress status per account in the current region.",
             ),
+        // The automation-EVENT start, published under the code the recorded listing states
+        // the operation and the rate of.
+        throttle("StartAutomationEvent").code("L-E8A3BF3D"),
         // The TAG-reading throttle, published under the code the recorded listing states the
         // operation and the rate of.
         throttle("ListTagsForResource").code("L-EE46E8BA"),

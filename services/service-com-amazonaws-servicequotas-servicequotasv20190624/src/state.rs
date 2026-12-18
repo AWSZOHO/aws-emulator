@@ -4125,12 +4125,24 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
                 quota("Workflow executions per domain", 100000.0),
             ],
         ),
+        service("textract", "Amazon Textract", textract_quotas()),
         service("timestream", "Amazon Timestream", timestream_quotas()),
         service(
             "transfer",
             "AWS Transfer Family",
             vec![quota("Servers per Region", 50.0)],
         ),
+        service(
+            "trustedadvisor",
+            "AWS Trusted Advisor",
+            trusted_advisor_quotas(),
+        ),
+        service(
+            "verifiedpermissions",
+            "Amazon Verified Permissions",
+            verified_permissions_quotas(),
+        ),
+        service("voiceid", "Amazon Connect Voice ID", voice_id_quotas()),
         service(
             "vpc",
             "Amazon Virtual Private Cloud (Amazon VPC)",

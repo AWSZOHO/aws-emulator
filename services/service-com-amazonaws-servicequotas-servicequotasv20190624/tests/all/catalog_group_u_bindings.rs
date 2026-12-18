@@ -51,7 +51,7 @@ fn rows() -> Vec<PublishedRow> {
             "acm",
             "L-12943EEB",
             "Rate of DescribeAcmeAccount API requests",
-            50.0,
+            30.0,
         )
         .describe("The maximum number of DescribeAcmeAccount API requests per second.")
         .period(1, "SECOND")
@@ -64,7 +64,7 @@ fn rows() -> Vec<PublishedRow> {
             "acm",
             "L-67CE8F15",
             "Rate of ChangeAccountKey requests (public CA)",
-            50.0,
+            20.0,
         )
         .describe(
             "The maximum number of ChangeAccountKey requests per second to an ACME endpoint \
@@ -76,7 +76,7 @@ fn rows() -> Vec<PublishedRow> {
             "acm",
             "L-4C8B8B5F",
             "Rate of RevokeCertificate requests (Public CA)",
-            50.0,
+            1.0,
         )
         .describe(
             "The maximum number of RevokeCertificate requests per second to an ACME endpoint \

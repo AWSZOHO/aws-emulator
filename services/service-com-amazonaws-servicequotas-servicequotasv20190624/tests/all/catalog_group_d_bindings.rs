@@ -124,7 +124,7 @@ fn rows() -> Vec<Row> {
                 "acm",
                 "L-4C8B8B5F",
                 "Rate of RevokeCertificate requests (Public CA)",
-                50.0,
+                1.0,
             )
         },
         // The same class with the CA qualifier as AWS publishes it on this row's NAME — in
@@ -141,7 +141,7 @@ fn rows() -> Vec<Row> {
                 "acm",
                 "L-67CE8F15",
                 "Rate of ChangeAccountKey requests (public CA)",
-                50.0,
+                20.0,
             )
         },
         // The service's other published rate form, named for the API alone.
@@ -153,7 +153,7 @@ fn rows() -> Vec<Row> {
                 "acm",
                 "L-EF1F514F",
                 "Rate of ListAcmeEndpoints API requests",
-                50.0,
+                30.0,
             )
         },
         // acm-pca — the second row of this service's rate class AWS publishes as
@@ -469,10 +469,24 @@ fn aco_automation_rate_sentence(quota_name: &str) -> Option<String> {
 }
 
 /// The sentence AWS Agent Registry publishes for a row of its rate class.
+///
+/// Two rows of the class publish a further CLAUSE after the class's own sentence, carving
+/// out the KEYWORD searches the registry counts against a quota of their own: the clause
+/// follows the class's sentence rather than replacing it, so the class rule still holds for
+/// the row's opening sentence.
 fn agent_registry_rate_sentence(quota_name: &str) -> Option<String> {
     let api = quota_name.strip_suffix(" requests per second")?;
+    let opening =
+        format!("The maximum number of {api} API requests per second per account per Region");
+    let carved_out = match api {
+        "InvokeRegistryMcp" => {
+            "KEYWORD searches using the search_discoverable_registry_records_paginated tool"
+        }
+        "SearchDiscoverableRegistryRecords" => "Requests with searchType KEYWORD",
+        _ => return Some(opening),
+    };
     Some(format!(
-        "The maximum number of {api} API requests per second per account per Region"
+        "{opening}. {carved_out} are excluded, as they have their own quota."
     ))
 }
 

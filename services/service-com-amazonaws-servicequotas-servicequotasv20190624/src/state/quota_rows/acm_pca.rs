@@ -98,7 +98,11 @@ const COMPLETE_CRL_PLANE_NAME: &str = "Number of private certificates for each C
 /// its own code. Both rows of the per-CA private-certificate plane publish the sentence
 /// that evidence states for them, letter for letter ([`PRIVATE_CERTIFICATES_PER_CA_SENTENCE`]
 /// and the clause each is counted for), and the CSR read (`L-7D3D103D`) and the audit-report
-/// read (`L-6C9448CC`) are two more rate rows it names the operation of.
+/// read (`L-6C9448CC`) are two more rate rows it names the operation of. The authority
+/// RESTORE (`L-F3EBB4C3`), the authority UPDATE (`L-8FDDE81D`) and the TAG write
+/// (`L-E464E2C8`) are three further rate rows that evidence states the operation and the
+/// rate of, and the certificate REVOCATION (`L-8842A328`) one more it names the operation
+/// of.
 pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
     vec![
         acm_pca_request_rate("CreateCertificateAuthority", 1.0).code("L-01B8608D"),
@@ -164,6 +168,18 @@ pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
         // The CSR read of a certificate authority, published under the code the evidence
         // behind this catalog states the operation, the rate and the adjustability of.
         acm_pca_request_rate("GetCertificateAuthorityCsr", 10.0).code("L-7D3D103D"),
+        // The certificate REVOCATION. The evidence behind this catalog states the operation
+        // this code publishes but a figure other than the one its authority mutations are
+        // published at, so the row carries the rate this service publishes for the
+        // AUTHORITY-restoring and authority-reading operations (`L-F3EBB4C3`,
+        // `RestoreCertificateAuthority`, `L-46ADAC63`, `DescribeCertificateAuthority`, and
+        // `L-5A3CF806`, `ListCertificateAuthorities`, all published at this figure) rather
+        // than the figure of the authority mutations, and is replaced the moment this code's
+        // own figure can be sourced.
+        acm_pca_request_rate("RevokeCertificate", 20.0).code("L-8842A328"),
+        // The AUTHORITY update, published under the code the evidence behind this catalog
+        // states the operation and the rate of.
+        acm_pca_request_rate("UpdateCertificateAuthority", 10.0).code("L-8FDDE81D"),
         acm_pca_request_rate("ListTags", 20.0).code("L-AF91D77C"),
         acm_pca_request_rate("CreateCertificateAuthorityAuditReport", 1.0).code("L-C0A08797"),
         // The other row of this class the recorded listing publishes as ADJUSTABLE, at
@@ -188,6 +204,12 @@ pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
              the current Region. This quota applies only to certificates issued when the CA \
              had complete CRLs enabled.",
         ),
+        // The TAG-writing rate, published under the code the evidence behind this catalog
+        // states the operation and the rate of.
+        acm_pca_request_rate("TagCertificateAuthority", 10.0).code("L-E464E2C8"),
+        // The authority RESTORE, published under the code that evidence states the
+        // operation and the rate of.
+        acm_pca_request_rate("RestoreCertificateAuthority", 20.0).code("L-F3EBB4C3"),
         acm_pca_request_rate("DeletePolicy", 5.0).code("L-F4B48431"),
         // The private certificates one CA with COMPLETE CRLs enabled may issue: the same
         // plane as `L-5D3ECC67` above counted for the other revocation configuration, so a

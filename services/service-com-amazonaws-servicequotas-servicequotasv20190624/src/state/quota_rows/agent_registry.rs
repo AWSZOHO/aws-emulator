@@ -17,9 +17,10 @@ const AGENT_REGISTRY_USAGE_SERVICE: &str = "Agent Registry";
 /// class: the `QuotaName` is the operation's name followed by `requests per second`, the
 /// value is counted in `Count/Second`, the window is one second, the usage metric is
 /// that operation's `AWS/Usage` `CallCount` ([`call_count_metric`]), and the
-/// `Description` is the sentence the class is published with, which names the account
-/// and the Region the rate is counted on. Those are the quota's PUBLISHED members, so
-/// one constructor fills them and two rows of the class cannot drift apart.
+/// `Description` opens on the sentence the class is published with
+/// ([`agent_registry_rate_sentence`]), which names the account and the Region the rate is
+/// counted on. Those are the quota's PUBLISHED members, so one constructor fills them and
+/// two rows of the class cannot drift apart.
 ///
 /// SOURCE: the recorded default-quota listing of `agent-registry`, which this catalog's
 /// `L-7F384C37` row is cited from — including that row's published sentence, stated
@@ -28,7 +29,9 @@ const AGENT_REGISTRY_USAGE_SERVICE: &str = "Agent Registry";
 ///
 /// The per-second LIMIT and `Adjustable` are NOT facts of the class: each belongs to the
 /// one operation the row is published for, so both are stated per row
-/// ([`AGENT_REGISTRY_REQUEST_RATE`], [`agent_registry_quotas`]).
+/// ([`AGENT_REGISTRY_REQUEST_RATE`], [`agent_registry_quotas`]). Neither is the whole
+/// `Description`: a row whose own published sentence carries a further clause states it
+/// per row ([`agent_registry_carve_out_sentence`]).
 fn agent_registry_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
     quota(
         format!("{api_name} requests per second"),
@@ -37,9 +40,32 @@ fn agent_registry_request_rate(api_name: &str, requests_per_second: f64) -> Quot
     .unit("Count/Second")
     .period(1, "SECOND")
     .metric(call_count_metric(AGENT_REGISTRY_USAGE_SERVICE, api_name))
-    .describe(&format!(
-        "The maximum number of {api_name} API requests per second per account per Region"
-    ))
+    .describe(&agent_registry_rate_sentence(api_name))
+}
+
+/// The sentence the registry publishes for a row of its request-rate class: the operation
+/// the rate throttles, and the account-and-Region plane its requests are counted on.
+///
+/// It is stated here rather than inside [`agent_registry_request_rate`] because two rows of
+/// the class publish it followed by a CARVE-OUT sentence naming the requests that are
+/// counted against a quota of their own, and those rows word that opening from this one
+/// function rather than from a second copy of it.
+fn agent_registry_rate_sentence(api_name: &str) -> String {
+    format!("The maximum number of {api_name} API requests per second per account per Region")
+}
+
+/// The sentence the registry adds to the rate row of an operation whose KEYWORD requests
+/// are counted against a quota of their own: the opening sentence of the class, then the
+/// clause that carves those requests out.
+///
+/// SOURCE: the recorded default-quota listing of `agent-registry`, which states exactly
+/// this carve-out at the end of the sentences of `L-7F384C37` and `L-255B1802`, each after
+/// its own opening sentence, with the requests named as each of the two rows names them.
+fn agent_registry_carve_out_sentence(api_name: &str, carved_out: &str) -> String {
+    format!(
+        "{}. {carved_out} are excluded, as they have their own quota.",
+        agent_registry_rate_sentence(api_name)
+    )
 }
 
 /// The requests per second each of the three rows below is published at.
@@ -121,7 +147,15 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
             "SearchDiscoverableRegistryRecords",
             AGENT_REGISTRY_REQUEST_RATE,
         )
-        .code("L-255B1802"),
+        .code("L-255B1802")
+        // The KEYWORD searches of this operation are counted against the quota the
+        // `InvokeRegistryMcp` keyword-search row below publishes, so the row's published
+        // sentence carves them out — the recorded listing states that carve-out under this
+        // code, worded for the requests this operation names them by.
+        .describe(&agent_registry_carve_out_sentence(
+            "SearchDiscoverableRegistryRecords",
+            "Requests with searchType KEYWORD",
+        )),
         agent_registry_request_rate("ListRegistryRecords", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-2ECDF0F2")
             // One of the rate rows this registry publishes as NOT adjustable, as the
@@ -166,8 +200,25 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         )
         .code("L-6E19E834")
         .fixed(),
+        // The KEYWORD-SEARCH share of the registry's MCP invocation rate: the quota the two
+        // carve-out sentences of this catalog name as the one those searches are counted
+        // against, published under the code the recorded listing states its name, its unit
+        // and its rate under. Its own published sentence is not among that listing's data,
+        // so the row carries the sentence of its own CLASS around the quota's own subject —
+        // a choice of this catalog rather than a published fact, replaced the moment the
+        // row's own sentence can be sourced.
+        agent_registry_request_rate("InvokeRegistryMcp KEYWORD search", 50.0).code("L-7AB80D39"),
         agent_registry_request_rate("InvokeRegistryMcp", AGENT_REGISTRY_REQUEST_RATE)
-            .code("L-7F384C37"),
+            .code("L-7F384C37")
+            // The KEYWORD searches made through the registry's own search tool are counted
+            // against the keyword-search quota above, so this row's published sentence
+            // carves them out — the recorded listing states that carve-out under this code,
+            // naming the tool those searches are made with.
+            .describe(&agent_registry_carve_out_sentence(
+                "InvokeRegistryMcp",
+                "KEYWORD searches using the search_discoverable_registry_records_paginated \
+                 tool",
+            )),
         // The TAG-reading rate, published under the code the recorded listing states the
         // operation, the rate and the adjustability of.
         agent_registry_request_rate("ListTagsForResource", AGENT_REGISTRY_REQUEST_RATE)
@@ -189,6 +240,14 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         agent_registry_request_rate("CreateRegistryRecord", 5.0)
             .code("L-85B05706")
             .fixed(),
+        // The registry-record QUARANTINE, published under the code the recorded listing
+        // states the operation and the adjustability of. That listing states no figure this
+        // catalog can cite for the row, so it carries the rate of its own CLASS
+        // ([`AGENT_REGISTRY_REQUEST_RATE`], the figure every sourced row of the class but
+        // the registry's own operations publishes) rather than a number chosen here, and it
+        // is replaced the moment this code's own figure can be sourced.
+        agent_registry_request_rate("QuarantineRegisteredWorkload", AGENT_REGISTRY_REQUEST_RATE)
+            .code("L-C39ACAB3"),
         // The two rows below are published at the class's rate and, like the rows above
         // them, as NOT adjustable.
         agent_registry_request_rate("UpdateRegistryRecordStatus", AGENT_REGISTRY_REQUEST_RATE)

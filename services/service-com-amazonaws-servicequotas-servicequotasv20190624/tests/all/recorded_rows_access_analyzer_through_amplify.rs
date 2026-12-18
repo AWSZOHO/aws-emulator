@@ -146,7 +146,8 @@ fn rows() -> Vec<Row> {
             metric: None,
         },
         // The agent-registry rate row, whose published sentence names the account and
-        // the Region the rate is counted on.
+        // the Region the rate is counted on, then carves out the KEYWORD searches that are
+        // counted against the registry's keyword-search quota instead.
         Row {
             service_code: "agent-registry",
             quota_code: "L-7F384C37",
@@ -156,7 +157,9 @@ fn rows() -> Vec<Row> {
             adjustable: true,
             description: Some(
                 "The maximum number of InvokeRegistryMcp API requests per second per account \
-                 per Region",
+                 per Region. KEYWORD searches using the \
+                 search_discoverable_registry_records_paginated tool are excluded, as they \
+                 have their own quota.",
             ),
             period: Some((1, "SECOND")),
             metric: Some(("CallCount", "Agent Registry", "InvokeRegistryMcp", "API")),

@@ -174,6 +174,21 @@ const CLASSES: &[Class] = &[
         metered: true,
         usage_service: "Certificate Manager",
     },
+    // The same service's rate published under the `Throttle rate limit for <api>` name
+    // form, which names the throttled operation after the phrase rather than before it;
+    // its sentence states the operation's own per-second rate without the `API` qualifier
+    // its name does not carry, over the same window and with the same call count.
+    Class {
+        service_code: "acm",
+        name_prefix: "Throttle rate limit for ",
+        name_suffix: "",
+        name_plane: "",
+        sentence: "The maximum number of {} requests per second.",
+        fixed_sentence: "The maximum number of {} requests per second.",
+        period: Some((1, "SECOND")),
+        metered: true,
+        usage_service: "Certificate Manager",
+    },
     // AWS Private CA words its per-operation rate as the requests an account may perform
     // in a Region each second, and publishes no metric block for it.
     Class {
@@ -423,6 +438,46 @@ fn sentence(class: &Class, subject: &str, adjustable: bool) -> String {
     template.replace("{}", subject)
 }
 
+/// The rows of a class whose published sentence carries a further CLAUSE after the
+/// class's own, naming requests that are counted against a quota of their own:
+/// `(ServiceCode, QuotaName, the clause)`.
+///
+/// The clause is published AFTER the class's sentence rather than instead of it, so the
+/// class rule still holds for the row's opening sentence and only the carve-out is stated
+/// per row.
+///
+/// SOURCE: AWS's published Service Quotas data for the service code, as
+/// `src/state/quota_rows/agent_registry.rs` carries it: the registry carves the KEYWORD
+/// searches that have a quota of their own out of the two rates they would otherwise count
+/// against, and words that carve-out for the requests each of the two rows names them by.
+const CARVE_OUT_ROWS: &[(&str, &str, &str)] = &[
+    (
+        "agent-registry",
+        "InvokeRegistryMcp requests per second",
+        "KEYWORD searches using the search_discoverable_registry_records_paginated tool are \
+         excluded, as they have their own quota.",
+    ),
+    (
+        "agent-registry",
+        "SearchDiscoverableRegistryRecords requests per second",
+        "Requests with searchType KEYWORD are excluded, as they have their own quota.",
+    ),
+];
+
+/// The whole sentence a row of a class publishes: the class's own, and the carve-out clause
+/// for a row that carries one.
+fn published_sentence(class: &Class, quota_name: &str, subject: &str, adjustable: bool) -> String {
+    let opening = sentence(class, subject, adjustable);
+    match CARVE_OUT_ROWS
+        .iter()
+        .find(|(code, name, _)| *code == class.service_code && *name == quota_name)
+    {
+        Some((_, _, clause)) if opening.ends_with('.') => format!("{opening} {clause}"),
+        Some((_, _, clause)) => format!("{opening}. {clause}"),
+        None => opening,
+    }
+}
+
 /// Every row of every class reports the class's own sentence, window and call count for
 /// the subject its name states.
 #[tokio::test]
@@ -447,7 +502,7 @@ async fn every_row_of_a_class_reports_that_class_facts_for_its_own_subject() {
             let adjustable = row["Adjustable"] == json!(true);
             assert_eq!(
                 row["Description"],
-                json!(sentence(class, subject, adjustable)),
+                json!(published_sentence(class, name, subject, adjustable)),
                 "case {case}: expected the sentence the service publishes for the class with \
                  this row's own subject named in it, got {row}"
             );
@@ -723,7 +778,12 @@ async fn an_applied_read_of_a_class_row_reports_the_same_class_facts() {
                 ),
                 (
                     json!(name),
-                    json!(sentence(class, subject, row["Adjustable"] == json!(true))),
+                    json!(published_sentence(
+                        class,
+                        name,
+                        subject,
+                        row["Adjustable"] == json!(true)
+                    )),
                     row["Value"].clone()
                 ),
                 "case {case}: the applied read resolves the same class row, got {applied}"

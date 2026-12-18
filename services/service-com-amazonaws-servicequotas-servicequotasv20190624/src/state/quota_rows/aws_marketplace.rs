@@ -48,6 +48,9 @@ pub(in crate::state) fn aws_marketplace_quotas() -> Vec<QuotaRow> {
         marketplace_discovery_throttle("L-68F80CEA", "GetProduct", 5.0),
         marketplace_discovery_throttle("L-96311249", "SearchListings", 10.0),
         marketplace_discovery_throttle("L-9ED59CF3", "GetOfferSet", 5.0),
+        // The listing-ATTRIBUTE listing, published under the code the recorded listing
+        // states the throttled operation and the calls of.
+        marketplace_discovery_throttle("L-CA828333", "ListListingAttributes", 5.0),
         marketplace_discovery_throttle("L-CD4DC1E4", "GetOffer", 5.0),
         marketplace_discovery_throttle("L-DF8B8977", "ListFulfillmentOptions", 5.0),
     ]

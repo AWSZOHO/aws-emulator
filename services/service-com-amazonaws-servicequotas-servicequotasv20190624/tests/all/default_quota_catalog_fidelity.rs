@@ -122,7 +122,7 @@ fn rows() -> Vec<Row> {
             service_code: "acm",
             quota_code: "L-DD60D132",
             quota_name: "Rate of ListAcmeDomainValidations API requests",
-            value: 50.0,
+            value: 30.0,
             unit: "None",
             adjustable: true,
             description: None,
@@ -371,6 +371,11 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("ses", "SES"),
     ("sns", "SNS"),
     ("timestream", "Timestream"),
+    // No source available here states the display name `AWS/Usage` publishes AWS Trusted
+    // Advisor's call counts under, so the catalog publishes the service's own display name
+    // for it — a choice of the catalog rather than a published fact, which is why this entry
+    // names it rather than citing a recording.
+    ("trustedadvisor", "AWS Trusted Advisor"),
     ("vpc", "EC2"),
     // `AWS/Usage` publishes AWS WAF's API call counts under the model's id and its
     // RESOURCE counts under the product's own name, which is what the recorded
