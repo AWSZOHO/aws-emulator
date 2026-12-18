@@ -205,8 +205,8 @@ pub const INVALID_PAGINATION_KEY_MESSAGE: &str = "Invalid pagination key.";
 /// InvalidParameterValueException` with `message` exactly this.
 pub const INVALID_DURABLE_MARKER_MESSAGE: &str = "Invalid Marker";
 
-/// What `ListFunctions` and `ListCodeSigningConfigs` refuse a `Marker` they did not issue
-/// with.
+/// What `ListFunctions`, `ListCodeSigningConfigs` and `ListFunctionsByCodeSigningConfig`
+/// refuse a `Marker` they did not issue with.
 ///
 /// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] and
 /// [`INVALID_PAGINATION_KEY_MESSAGE`] — a value this listing never handed back names no place
@@ -219,11 +219,24 @@ pub const INVALID_DURABLE_MARKER_MESSAGE: &str = "Invalid Marker";
 /// `lambda.list-functions-unissued-marker-rejected` and
 /// `lambda.code-signing-config-listing-unissued-marker-rejected`, where `ListFunctions` and
 /// `ListCodeSigningConfigs` with a `Marker` this service never issued are answered
-/// `400 InvalidParameterValueException` with `message` exactly this.
+/// `400 InvalidParameterValueException` with `message` exactly this; and corpus
+/// `simparity-wire-aws-v1`, fixture
+/// `list-functions-by-code-signing-config-bounds-marker-and-missing-config`, step `task#6`,
+/// where `ListFunctionsByCodeSigningConfig` with such a `Marker` is answered the same
+/// status and sentence.
 #[must_use]
 pub fn invalid_marker_value_message(marker: &str) -> String {
-    format!("Invalid marker value: {marker}")
+    format!("{INVALID_MARKER_VALUE_PREFIX}{marker}")
 }
+
+/// The FIXED text of [`invalid_marker_value_message`], which the caller's own value follows.
+///
+/// Stated apart from the sentence because a reader that has only the rendered body — the
+/// renderer that names the class of a fault on it
+/// ([`crate::service::fault_class`]) — recognises the refusal by the text it opens with,
+/// the one part of it that is not the request's.
+pub const INVALID_MARKER_VALUE_PREFIX: &str = "Invalid marker value: ";
+
 
 /// What an operation that RESOLVES the function version its request names says it could not
 /// FIND: the fixed `Function not found: ` followed by the function's own ARN spelled AT that

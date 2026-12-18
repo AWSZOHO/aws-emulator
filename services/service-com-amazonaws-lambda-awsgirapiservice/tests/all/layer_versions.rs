@@ -1125,10 +1125,12 @@ async fn delete_layer_version_removes_only_the_version_it_names() {
 
 /// The operation is `@idempotent`, so deleting a version the store does not hold is a
 /// success that removes nothing: the post-condition already holds. It also creates
-/// nothing by being asked, and refuses a `LayerName` that names no layer.
+/// nothing by being asked, and refuses a `LayerName` that names no layer, and a version
+/// number below the first one a publish assigns — a number that names no version that
+/// could exist, which `@idempotent` settles nothing about.
 ///
 /// The rows differ along what is missing: the layer (by name and by ARN), the version
-/// number (one past the last, the member's own default of 0, a much later one).
+/// number (one past the last, a much later one).
 #[tokio::test]
 async fn delete_layer_version_is_idempotent_on_a_version_the_store_does_not_hold() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -1141,7 +1143,6 @@ async fn delete_layer_version_is_idempotent_on_a_version_the_store_does_not_hold
         ("unknown layer", "absent".to_string(), 1),
         ("unknown layer by ARN", layer_arn("absent"), 1),
         ("one past the last version", "kept".to_string(), 2),
-        ("the VersionNumber default", "kept".to_string(), 0),
         ("a much later version", "kept".to_string(), 99),
     ];
 
@@ -1177,17 +1178,12 @@ async fn delete_layer_version_is_idempotent_on_a_version_the_store_does_not_hold
             "CodeSha256",
             Some(json!(expected_code_sha256(&archive))),
         );
-        // And nothing was created: the version the row named is still not readable. A
-        // number below the first version a publish assigns names no version that could
-        // exist, so the READ of such a number is refused as the input error it is (400)
-        // rather than looked up and reported absent (404); either way the row's version is
-        // not one this layer holds.
+        // And nothing was created: the version the row named is still not readable.
         let absent = get_layer_version(&router, reference, *version).await;
-        let unreadable = if *version < 1 { 400 } else { 404 };
         assert_eq!(
             absent.status,
-            unreadable,
-            "case {case:?}: expected the deleted version to stay unreadable ({unreadable}), \
+            404,
+            "case {case:?}: expected the deleted version to stay unreadable (404), \
              got {} {}",
             absent.status,
             absent.text()
@@ -1210,6 +1206,43 @@ async fn delete_layer_version_is_idempotent_on_a_version_the_store_does_not_hold
         refused.status,
         refused.text()
     );
+
+    // A version number below the first one a publish assigns names no version in any
+    // account or Region, so the caller has to change it before the call can name anything:
+    // it is refused as the input error it is, and the layer still holds what it held. The
+    // rows are the member's own default, a negative number and the extreme of its width.
+    for (case, version) in [
+        ("the VersionNumber default", 0),
+        ("a negative version number", -1),
+        ("the lowest number the member admits", i64::MIN),
+    ] {
+        let answer = delete_layer_version(&router, "kept", version).await;
+        assert_eq!(
+            (
+                answer.status,
+                answer
+                    .json()
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            ),
+            (
+                400,
+                Some("Layer Version Cannot be less than 1".to_string())
+            ),
+            "case {case:?}: expected the number below the first to be refused, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        let read = get_layer_version(&router, "kept", 1).await;
+        assert_eq!(
+            read.status,
+            200,
+            "case {case:?}: expected the published version to survive, got {} {}",
+            read.status,
+            read.text()
+        );
+    }
 }
 
 /// One row of the renumbering table: how many versions the layer holds before the

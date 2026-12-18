@@ -12,8 +12,10 @@
 //! the configuration's own 404 rather than an empty list.
 //!
 //! The reported ARNs are ordered by the ARN itself, which is both the only member this
-//! operation reports and therefore the pagination token: one page of at most `MaxItems`
-//! entries starting at the first function ordered after the caller's `Marker`.
+//! operation reports and therefore the position a page continues from: one page of at most
+//! `MaxItems` entries starting at the first function ordered after the position the
+//! caller's `Marker` carries, inside a token this store minted
+//! ([`crate::state::page_marker`]).
 //!
 //! This operation only reports: nothing it answers is written anywhere.
 //!
@@ -191,6 +193,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clamp(1, MAX_FUNCTION_ARNS_PER_PAGE);
 
         let store = state.lock();
+        // Taken off the store before the entries it reports are read: `PageTokenKey` is
+        // `Copy`, so this page's own marker is minted under this store's secret while the
+        // entries are being walked.
+        let page_token_key = store.page_token_key;
+
+        // `Marker` is "the pagination token that's returned by a previous request", so the
+        // only values this listing continues from are the ones it handed back: the position
+        // travels inside a token THIS store minted (see [`crate::state::page_marker`]), and a
+        // value it did not issue names no place in the order at all. It is refused rather than
+        // paged from, because a listing that treated an unissued token as 'past the end' would
+        // answer an EMPTY page and tell a client paginating with a corrupted or foreign token
+        // that no function uses this configuration.
+        //
+        // The refusal is the MODELLED parameter error, not the boundary walk's: `Marker`
+        // carries no modelled constraint for that walk to decide
+        // (`smithy_query(query="operation", operation="ListFunctionsByCodeSigningConfig")` —
+        // `Marker` is a plain `String` on `httpQuery`, and `InvalidParameterValueException` is
+        // the 400 the operation binds), so what refuses it is this service's own reading of
+        // the value, with the sentence this listing words for a marker it did not issue — the
+        // one that QUOTES the value the request carried
+        // ([`crate::state::invalid_marker_value_message`]).
+        let start_after = match input.marker.as_deref() {
+            Some(marker) => Some(
+                crate::state::marker_cursor(&page_token_key, marker).ok_or_else(|| {
+                    invalid_parameter(crate::state::invalid_marker_value_message(marker))
+                })?,
+            ),
+            None => None,
+        };
 
         // No clock-owed transition is materialised first because none can reach what this
         // call reads: a function's code-signing association is set only by a request, and
@@ -223,10 +254,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut arns = store.code_signing_config_users(&input.code_signing_config_arn);
         arns.sort();
 
-        // The marker is the ARN of the last function the previous page reported, so the
-        // next page starts at the first function ordered after it and no function is ever
-        // reported twice.
-        let start = match input.marker.as_deref() {
+        // The marker names the last function the previous page reported, so the next page
+        // starts at the first function ordered after it and no function is ever reported
+        // twice.
+        let start = match start_after.as_deref() {
             Some(marker) => arns
                 .iter()
                 .position(|arn| arn.as_str() > marker)
@@ -241,9 +272,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListFunctionsByCodeSigningConfigOutput {
             // "The pagination token that's included if more results are available" — so
-            // it is absent on the last page, and it is the ARN of the last function THIS
-            // page reported, which is what the next page continues after.
-            next_marker: page.last().filter(|_| truncated).cloned(),
+            // it is absent on the last page, and it carries the ARN of the last function
+            // THIS page reported, which is what the next page continues after, inside a
+            // token this store minted.
+            next_marker: page
+                .last()
+                .filter(|_| truncated)
+                .map(|arn| crate::state::minted_marker(&page_token_key, arn)),
             function_arns: Some(page.to_vec()),
         })
     }
@@ -257,3 +292,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// therefore both the page size a caller that names no `MaxItems` gets and the ceiling on
 /// the one who does.
 const MAX_FUNCTION_ARNS_PER_PAGE: usize = 10_000;
+
+/// The modelled 400 this listing refuses a request it cannot satisfy with.
+fn invalid_parameter(message: String) -> ListFunctionsByCodeSigningConfigError {
+    ListFunctionsByCodeSigningConfigErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            r#type: None,
+            message: Some(message),
+        },
+    )
+    .into()
+}
+

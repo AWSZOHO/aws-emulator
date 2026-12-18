@@ -101,6 +101,13 @@ struct NamesNoClass {
     operation: &'static str,
     /// The error shape it is answered as, as the model names it.
     shape: &'static str,
+    /// The FIXED text the sentence opens with, for an operation that answers ONE shape with
+    /// several refusals and only some of them name no class; `None` matches every refusal
+    /// of that shape from that operation.
+    ///
+    /// It is the fixed half of the sentence alone, never a value the request carried, so a
+    /// row matches the refusal however the caller's own text completes it.
+    states: Option<&'static str>,
 }
 
 /// Every refusal of this service that carries its message ALONE, one row each.
@@ -116,19 +123,23 @@ struct NamesNoClass {
 /// `lambda-resource-policy-revision-mismatch`,
 /// `lambda-resource-policy-conditional-update-and-stale-revision` and
 /// `lambda-resource-policy-precondition-conflict`) — the refusal of the CODE-SIGNING
-/// CONFIGURATION a request addresses by its ARN, and the PARAMETER refusal of
-/// `ListVersionsByFunction`. The same shape raised by another operation of this service —
-/// the `RevisionId` precondition of `AddPermission` and `RemovePermission`, recorded WITH the
-/// member, and the parameter refusal of the sibling listings, recorded with it too — is not
-/// matched by these rows, which is why a row names the operation as well as the shape.
+/// CONFIGURATION a request addresses by its ARN, the unissued-`Marker` refusal of the
+/// listing that addresses one, and the PARAMETER refusal of `ListVersionsByFunction`. The
+/// same shape raised by another operation of this service — the `RevisionId` precondition of
+/// `AddPermission` and `RemovePermission`, recorded WITH the member, and the parameter
+/// refusal of the sibling listings, recorded with it too — is not matched by these rows,
+/// which is why a row names the operation as well as the shape, and names the sentence too
+/// where one operation answers one shape both ways.
 const NAMES_NO_CLASS: &[NamesNoClass] = &[
     NamesNoClass {
         operation: "PutResourcePolicy",
         shape: "PreconditionFailedException",
+        states: None,
     },
     NamesNoClass {
         operation: "DeleteResourcePolicy",
         shape: "PreconditionFailedException",
+        states: None,
     },
     // The refusal of the CODE-SIGNING CONFIGURATION the request addresses: the four
     // operations that take a configuration as their own resource bind `CodeSigningConfigArn`
@@ -147,22 +158,40 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
     NamesNoClass {
         operation: "GetCodeSigningConfig",
         shape: "ResourceNotFoundException",
+        states: None,
     },
     NamesNoClass {
         operation: "UpdateCodeSigningConfig",
         shape: "ResourceNotFoundException",
+        states: None,
     },
     NamesNoClass {
         operation: "DeleteCodeSigningConfig",
         shape: "ResourceNotFoundException",
+        states: None,
     },
     NamesNoClass {
         operation: "DeleteCodeSigningConfig",
         shape: "ResourceConflictException",
+        states: None,
     },
     NamesNoClass {
         operation: "ListFunctionsByCodeSigningConfig",
         shape: "ResourceNotFoundException",
+        states: None,
+    },
+    // The refusal of a `Marker` `ListFunctionsByCodeSigningConfig` did not issue, recorded
+    // with its message alone (corpus `simparity-wire-aws-v1`, fixture
+    // `list-functions-by-code-signing-config-bounds-marker-and-missing-config`, step
+    // `task#6`, where a `Marker` this service never issued is answered
+    // `400 InvalidParameterValueException` with no `Type` member at all). The row names the
+    // SENTENCE as well, because this listing's other parameter refusals — the page size
+    // outside the modelled range among them — are recorded WITH the member, as the sibling
+    // listings' refusals of the same shape are.
+    NamesNoClass {
+        operation: "ListFunctionsByCodeSigningConfig",
+        shape: "InvalidParameterValueException",
+        states: Some(crate::state::INVALID_MARKER_VALUE_PREFIX),
     },
     // The PARAMETER refusal of `ListVersionsByFunction`, recorded with its message alone
     // (corpus `simparity-wire-aws-v1`, fixture
@@ -175,6 +204,7 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
     NamesNoClass {
         operation: "ListVersionsByFunction",
         shape: "InvalidParameterValueException",
+        states: None,
     },
     // The PARAMETER refusal of `PutRuntimeManagementConfig`, recorded with its message alone
     // (corpus `simparity-wire-aws-v1`, fixture `lambda-runtime-version-arn-pattern`, step
@@ -186,6 +216,7 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
     NamesNoClass {
         operation: "PutRuntimeManagementConfig",
         shape: "InvalidParameterValueException",
+        states: None,
     },
     // The PARAMETER refusal of `InvokeWithResponseStream`, recorded with its message alone
     // (corpus `simparity-wire-aws-v1`, fixture
@@ -199,6 +230,7 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
     NamesNoClass {
         operation: "InvokeWithResponseStream",
         shape: "InvalidParameterValueException",
+        states: None,
     },
 ];
 
@@ -234,9 +266,13 @@ fn names_no_class(operation: &str, body: &Value) -> bool {
     {
         return true;
     }
-    NAMES_NO_CLASS
-        .iter()
-        .any(|refusal| refusal.operation == operation && refusal.shape == shape)
+    NAMES_NO_CLASS.iter().any(|refusal| {
+        refusal.operation == operation
+            && refusal.shape == shape
+            && refusal.states.is_none_or(|fixed| {
+                reported_message(body).is_some_and(|stated| stated.starts_with(fixed))
+            })
+    })
 }
 
 /// The class of fault a response at `status` reports, or `None` for a status that reports
@@ -449,19 +485,32 @@ mod tests {
 
     /// The refusals recorded WITHOUT the member keep their message alone, and the SAME
     /// error shape raised by any other operation still names its class — one row per
-    /// listed refusal, plus the operations that share its shape and its status.
+    /// listed refusal, plus the operations that share its shape and its status, plus the
+    /// refusal a listed SENTENCE does not match.
     #[test]
     fn a_refusal_recorded_without_the_member_keeps_its_message_alone() {
         /// A shape no row of [`NAMES_NO_CLASS`] names, for the rows that check a refusal
         /// the table does not match.
         const OTHER_SHAPE: &str = "TooManyRequestsException";
 
-        let mut cases: Vec<(String, &str, &str, Option<&str>)> = Vec::new();
+        /// The sentence a row that names none of its own is driven with.
+        const REVISION_TEXT: &str = "The value of RevisionId provided doesn't match the \
+                                     policy's latest revision ID.";
+
+        // (case, the operation that answered, the shape, the message, the class expected)
+        let mut cases: Vec<(String, &str, &str, String, Option<&str>)> = Vec::new();
         for refusal in NAMES_NO_CLASS {
+            // A row that names a sentence is driven with that sentence, completed by a
+            // value the caller might have sent, because the fixed half is what it matches.
+            let stated = match refusal.states {
+                Some(fixed) => format!("{fixed}a-value-the-caller-sent"),
+                None => REVISION_TEXT.to_string(),
+            };
             cases.push((
                 format!("{} answering {}", refusal.operation, refusal.shape),
                 refusal.operation,
                 refusal.shape,
+                stated,
                 None,
             ));
             // The same operation answering another shape, and another operation answering
@@ -471,8 +520,23 @@ mod tests {
                 format!("{} answering another shape", refusal.operation),
                 refusal.operation,
                 OTHER_SHAPE,
+                REVISION_TEXT.to_string(),
                 Some(USER_FAULT),
             ));
+            // And a row that names a sentence matches THAT refusal alone: the same
+            // operation and shape saying anything else names its class.
+            if refusal.states.is_some() {
+                cases.push((
+                    format!(
+                        "{} answering {} about anything else",
+                        refusal.operation, refusal.shape
+                    ),
+                    refusal.operation,
+                    refusal.shape,
+                    REVISION_TEXT.to_string(),
+                    Some(USER_FAULT),
+                ));
+            }
         }
         // One operation per listed shape that is NOT listed with it: the permission
         // operations take the same revision precondition, and the function-scoped
@@ -495,12 +559,11 @@ mod tests {
                 format!("{operation} answering {shape}"),
                 operation,
                 shape,
+                REVISION_TEXT.to_string(),
                 Some(USER_FAULT),
             ));
         }
-        for (case, operation, shape, expected) in cases {
-            let text = "The value of RevisionId provided doesn't match the policy's latest \
-                        revision ID.";
+        for (case, operation, shape, text, expected) in cases {
             let body = format!(r#"{{"__type":"{shape}","message":"{text}"}}"#);
             let answered = with_fault_class(operation, response(412, &body));
             let document = decoded(answered.body().bytes().expect("an in-memory body"));
@@ -511,7 +574,7 @@ mod tests {
             );
             assert_eq!(
                 document.get("message").and_then(Value::as_str),
-                Some(text),
+                Some(text.as_str()),
                 "case {case:?}: the message must survive, got {document}"
             );
         }

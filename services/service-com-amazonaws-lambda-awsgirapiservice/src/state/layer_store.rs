@@ -95,12 +95,15 @@ pub const LAYER_VERSION_BELOW_FIRST_MESSAGE: &str = "Layer Version Cannot be les
 /// difference.
 ///
 /// ONE reading of the member, shared by every operation that addresses a layer version by
-/// its number: the version READ (`GetLayerVersion`) and the three policy operations through
+/// its number: the version READ (`GetLayerVersion`), the version DELETE
+/// (`DeleteLayerVersion`) and the three policy operations through
 /// [`crate::state::resolve_layer_version`] /
-/// [`crate::state::resolve_layer_version_ref`]. `DeleteLayerVersion` is `@idempotent` and
-/// answers its modelled 204 for every version it does not hold, so it has nothing to refuse;
-/// `GetLayerVersionByArn` takes no number at all — it reads one out of an ARN whose own
-/// pattern admits only digits.
+/// [`crate::state::resolve_layer_version_ref`]. The delete is `@idempotent`, which settles
+/// what a version that COULD exist and does not is answered with — its modelled 204, the
+/// post-condition already holding — and settles nothing about a number that names no
+/// version in any account or Region: that value has to change before the call can name
+/// anything, so it is refused here too. `GetLayerVersionByArn` takes no number at all — it
+/// reads one out of an ARN whose own pattern admits only digits.
 pub fn layer_version_at_or_above_first(version_number: i64) -> Result<(), String> {
     if version_number < FIRST_LAYER_VERSION {
         return Err(LAYER_VERSION_BELOW_FIRST_MESSAGE.to_string());

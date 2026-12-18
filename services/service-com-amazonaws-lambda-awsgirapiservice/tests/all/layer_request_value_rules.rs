@@ -139,16 +139,22 @@ fn permission_body() -> Value {
 /// Every operation of this service that addresses a layer version BY NUMBER, for the
 /// version segment `version` of the layer `name`.
 ///
-/// `DeleteLayerVersion` is deliberately absent from the number-range rows: it is
-/// `@idempotent` (`smithy_query(query="operation", operation="DeleteLayerVersion")`) and
-/// answers its modelled 204 for every version it does not hold, so it has nothing to
-/// refuse. It IS among the coercion rows, because a version segment that is no number at
-/// all never reaches it.
+/// `DeleteLayerVersion` is among them: `@idempotent`
+/// (`smithy_query(query="operation", operation="DeleteLayerVersion")`) settles what a
+/// version that COULD exist and does not is answered with — its modelled 204 — and settles
+/// nothing about a number that names no version at all, which the caller has to change
+/// before the call can name anything.
 fn version_number_calls(name: &str, version: &str) -> Vec<Call> {
     vec![
         Call {
             case: "GetLayerVersion",
             method: "GET",
+            uri: format!("/2018-10-31/layers/{name}/versions/{version}"),
+            body: Value::Null,
+        },
+        Call {
+            case: "DeleteLayerVersion",
+            method: "DELETE",
             uri: format!("/2018-10-31/layers/{name}/versions/{version}"),
             body: Value::Null,
         },
@@ -195,16 +201,6 @@ async fn a_uri_value_that_cannot_become_its_modelled_type_is_refused_as_a_protoc
     for call in version_number_calls(HELD, "latest") {
         rows.push((call, "latest".to_string(), "Long"));
     }
-    rows.push((
-        Call {
-            case: "DeleteLayerVersion",
-            method: "DELETE",
-            uri: format!("/2018-10-31/layers/{HELD}/versions/latest"),
-            body: Value::Null,
-        },
-        "latest".to_string(),
-        "Long",
-    ));
     // The ways a long label can fail to convert, on the read the issue recorded.
     for value in ["v1", "1.5", "-", "9223372036854775808", "one"] {
         rows.push((
@@ -339,9 +335,10 @@ async fn a_uri_value_that_cannot_become_its_modelled_type_is_refused_as_a_protoc
 /// which is what lets a caller tell "fix your input" from "not published yet".
 ///
 /// The rows differ along the number (zero, negative, far negative, the extreme of the
-/// member's own width) and the operation (the read, and all three layer-version policy
-/// operations). The last rows are numbers that CAN name a version — the one published and
-/// one the layer does not hold — which must be answered about the resource instead.
+/// member's own width) and the operation (the read, the version DELETE, and all three
+/// layer-version policy operations). The last rows are numbers that CAN name a version —
+/// the one published and one the layer does not hold — which must be answered about the
+/// resource instead.
 #[tokio::test]
 async fn a_layer_version_number_below_the_first_is_refused_before_the_lookup() {
     let (_engine, router) = emulator_holding_a_layer().await;
@@ -380,14 +377,13 @@ async fn a_layer_version_number_below_the_first_is_refused_before_the_lookup() {
 
     // A number that CAN name a version is answered about the resource: the sentence above
     // never appears for one. The numbers here name no version this layer holds, so no row
-    // changes anything either.
+    // changes anything either, and a success with no body at all carries no sentence.
     for version in ["2", "9223372036854775807"] {
         for call in version_number_calls(HELD, version) {
             let label = format!("{} at version {version}", call.case);
             let answer = json_call(&router, call.method, &call.uri, &call.body).await;
-            assert_ne!(
-                message(&answer).as_deref(),
-                Some(BELOW_FIRST_VERSION),
+            assert!(
+                !text(&answer).contains(BELOW_FIRST_VERSION),
                 "case {label:?}: a number that can name a version must not be refused as \
                  one below the first, got {}",
                 text(&answer)

@@ -8,9 +8,10 @@
 //! function-level code-signing association names the configuration the request addresses
 //! — exactly the functions `GetFunctionCodeSigningConfig` reports that configuration for,
 //! no more and no fewer — in a stable order (by the function ARN, the only member
-//! reported and therefore the pagination token), one page of at most `MaxItems` entries
-//! starting after the `Marker` the previous page answered and carrying a `NextMarker`
-//! only while functions remain; an ARN naming a configuration this account does not hold
+//! reported and therefore the position a page continues from), one page of at most
+//! `MaxItems` entries starting after the position the previous page's `Marker` carries and
+//! carrying a `NextMarker` only while functions remain, which is a token this listing
+//! minted rather than the position itself, so a value it never issued is refused; an ARN naming a configuration this account does not hold
 //! is the configuration's own 404 rather than an empty page; and the call changes nothing
 //! a later caller sees.
 //!
@@ -21,8 +22,9 @@
 //! addressed, how the association came to be (stated on `CreateFunction`, set by
 //! `PutFunctionCodeSigningConfig`, replaced, removed again), whether the function has
 //! published versions, the page size (each published bound of `MaxItems`, sizes between
-//! and no size at all) and where the page starts (no marker, a marker naming a function, a
-//! marker before every function, a marker past every one).
+//! and no size at all) and where the page starts (no marker, each marker the listing itself
+//! issued, and values it never issued — a bare function ARN, one ordered before every
+//! function, one ordered past every one, and a token of the minted spelling).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -679,13 +681,13 @@ async fn list_functions_by_code_signing_config_pages_over_every_function() {
 
             match page.next_marker() {
                 Some(next) => {
-                    // A marker is answered only while functions remain, and it is the key
-                    // of the last entry this page reported.
-                    assert_eq!(
-                        Some(next.clone()),
-                        arns.last().cloned(),
-                        "case {label:?}: expected the marker to be the last entry of the \
-                         page, got {next:?} after {arns:?}"
+                    // A marker is a token this listing minted for the position it ended
+                    // on, so it is never the position itself — a client cannot read a
+                    // function ARN out of it, and cannot assemble one either.
+                    assert!(
+                        !arns.contains(&next),
+                        "case {label:?}: expected an opaque token rather than the position \
+                         it continues after, got {next:?} after {arns:?}"
                     );
                     assert!(
                         seen.len() < expected.len(),
@@ -719,41 +721,78 @@ async fn list_functions_by_code_signing_config_starts_the_page_after_the_marker(
          {held:?}"
     );
 
-    // A marker naming a function this configuration holds: the page starts at the first
-    // function ordered after it, so that function is not reported twice.
-    for (index, arn) in held.iter().enumerate() {
-        let page = list_functions(&router, config, &format!("?Marker={arn}")).await;
-        let remaining: Vec<String> = held[index + 1..].to_vec();
+    // The token a page hands back carries the position that page ended on, so following it
+    // starts at the first function ordered after it and walks the whole listing with
+    // nothing repeated and nothing skipped.
+    let mut marker: Option<String> = None;
+    for arn in held {
+        let query = match marker.as_deref() {
+            Some(issued) => format!("?MaxItems=1&Marker={issued}"),
+            None => "?MaxItems=1".to_string(),
+        };
+        let page = list_functions(&router, config, &query).await;
         assert_eq!(
             (page.status, page.function_arns()),
-            (200, remaining.clone()),
-            "case marker {arn:?}: expected {remaining:?} after it, got {} {}",
+            (200, vec![arn.clone()]),
+            "case the page after {marker:?}: expected only {arn:?}, got {} {}",
             page.status,
             page.text()
         );
+        marker = page.next_marker();
     }
-
-    // A marker ordered BEFORE every function names none of them, and the page still
-    // starts at the first function after it: the whole ordered sequence.
-    let before = list_functions(&router, config, "?Marker=arn:aws:lambda:").await;
     assert_eq!(
-        (before.status, before.function_arns()),
-        (200, held.clone()),
-        "case a marker before every function: expected {held:?}, got {} {}",
-        before.status,
-        before.text()
+        marker, None,
+        "case the last page: expected no marker once every function was reported, got \
+         {marker:?}"
     );
 
-    // A marker ordered AFTER every function leaves nothing to report, and nothing to
-    // continue after either.
-    let after = list_functions(&router, config, "?Marker=zzz-past-every-function").await;
-    assert_eq!(
-        (after.status, after.function_arns(), after.next_marker()),
-        (200, Vec::new(), None),
-        "case a marker past every function: expected an empty page and no marker, got {} {}",
-        after.status,
-        after.text()
-    );
+    // A `Marker` this listing never issued names no place in its order at all, whatever it
+    // is spelled like and wherever the value would fall in the order, so it is refused with
+    // the sentence that quotes it rather than paged from: a listing that read an unissued
+    // token as 'past the end' would answer an empty page and tell a client paginating with
+    // a corrupted or foreign token that no function uses this configuration.
+    for (case, value) in [
+        ("a bare function ARN", held[0].clone()),
+        (
+            "a value ordered before every function",
+            "arn:aws:lambda:".to_string(),
+        ),
+        (
+            "a value ordered past every function",
+            "zzz-past-every-function".to_string(),
+        ),
+        (
+            "a hexadecimal token this store did not mint",
+            "ab".repeat(40),
+        ),
+    ] {
+        let answer = list_functions(&router, config, &format!("?Marker={value}")).await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code(),
+                answer.string("message")
+            ),
+            (
+                400,
+                "InvalidParameterValueException".to_string(),
+                Some(format!("Invalid marker value: {value}"))
+            ),
+            "case {case}: expected the unissued marker to be refused, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        // AWS's body for THIS refusal carries its message alone — the class of the fault
+        // every other refusal of this service names is absent from it
+        // (`crate::service::fault_class`), while this listing's page-size refusal does
+        // name it (`code_signing_config_refusal_fault_class`).
+        assert_eq!(
+            answer.string("Type"),
+            None,
+            "case {case}: expected the refusal to carry its message alone, got {}",
+            answer.text()
+        );
+    }
 }
 
 #[tokio::test]
@@ -787,19 +826,26 @@ async fn list_functions_by_code_signing_config_refuses_a_page_size_outside_the_m
         );
     }
 
-    // Each published bound is served: the minimum answers one function and a marker, the
-    // maximum answers all three and none.
+    // Each published bound is served: the minimum answers one function and a marker to
+    // continue after it, the maximum answers all three and none.
     let smallest = list_functions(&router, &config, &format!("?MaxItems={MAX_ITEMS_MIN}")).await;
     assert_eq!(
-        (
-            smallest.status,
-            smallest.function_arns(),
-            smallest.next_marker()
-        ),
-        (200, expected[..1].to_vec(), Some(expected[0].clone())),
-        "case MaxItems at the minimum: expected the first function and its marker, got {} {}",
+        (smallest.status, smallest.function_arns()),
+        (200, expected[..1].to_vec()),
+        "case MaxItems at the minimum: expected the first function, got {} {}",
         smallest.status,
         smallest.text()
+    );
+    let continued = smallest
+        .next_marker()
+        .expect("a page that reported one of three functions carries a marker");
+    assert_eq!(
+        list_functions(&router, &config, &format!("?Marker={continued}"))
+            .await
+            .function_arns(),
+        expected[1..].to_vec(),
+        "case MaxItems at the minimum: expected the marker to continue after the first \
+         function, got {continued:?}"
     );
     let largest = list_functions(&router, &config, &format!("?MaxItems={MAX_ITEMS_MAX}")).await;
     assert_eq!(

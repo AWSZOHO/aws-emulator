@@ -189,6 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = crate::state::layer_name_in(&input.layer_name, &region)
             .map_err(invalid_parameter)?;
 
+        // "The version number" addresses one of the versions a publish assigned, and those
+        // are numbered from the first one upwards, so a number below it names no version
+        // that could exist anywhere: the value is refused as the input error it is, ahead of
+        // the removal, rather than treated as a version this store does not hold (see
+        // [`crate::state::layer_version_at_or_above_first`]).
+        //
+        // `@idempotent` says what a DELETE of a version that could exist and does not
+        // answers — the post-condition already holds — and says nothing about a value that
+        // names no version at all: the caller has to change the number before the call can
+        // ever name anything, which is why it is refused here and not absorbed into the 204.
+        crate::state::layer_version_at_or_above_first(input.version_number)
+            .map_err(invalid_parameter)?;
+
         // Whose layer the request named is decided before anything is removed: a layer of
         // another account is reachable only through ITS OWN permissions policy, which this
         // endpoint does not hold (see `crate::state::layer_authorization`).
