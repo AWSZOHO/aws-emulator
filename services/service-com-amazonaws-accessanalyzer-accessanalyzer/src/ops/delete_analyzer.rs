@@ -170,6 +170,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Removing the analyzer removes the archive rules nested under it: they are
         // stored ON the analyzer record, so no rule outlives its analyzer.
         if state.analyzers.remove(&input.analyzer_name).is_none() {
+            // Nothing is stored under that name. A `clientToken` that a COMPLETED delete
+            // of this analyzer recorded makes this call that same delete retried, so it
+            // reports the success the first one did and has no second effect; a token no
+            // completed delete recorded names nothing that was ever deleted, so it is
+            // refused with the modelled 404 the way a call carrying no token is.
+            if input
+                .client_token
+                .as_deref()
+                .and_then(|token| state.delete_analyzer_tokens.get(token))
+                .is_some_and(|recorded| *recorded == input.analyzer_name)
+            {
+                return Ok(DeleteAnalyzerOutput);
+            }
             return Err(DeleteAnalyzerErrorModeled::ResourceNotFoundException(
                 crate::state::analyzer_not_found(&input.analyzer_name),
             )
@@ -180,6 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state
             .create_analyzer_tokens
             .forget_where(|recorded| recorded.analyzer_name == input.analyzer_name);
+        if let Some(token) = input.client_token {
+            // What makes the retry above resolvable: the delete that completed is recorded
+            // against the token it carried. First result wins and the store is bounded
+            // (oldest record evicted first), as in every other token store.
+            state
+                .delete_analyzer_tokens
+                .remember(token, input.analyzer_name);
+        }
 
         Ok(DeleteAnalyzerOutput)
     }

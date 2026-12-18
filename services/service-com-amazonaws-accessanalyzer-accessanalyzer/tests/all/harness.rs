@@ -196,6 +196,17 @@ impl Emulator {
         self.send("DELETE", &format!("/analyzer/{name}"), None).await
     }
 
+    /// `DELETE /analyzer/{analyzerName}?clientToken=…` — the same call carrying the
+    /// operation's `@idempotencyToken` member, which it takes as an `@httpQuery` entry.
+    pub async fn delete_analyzer_with_token(&self, name: &str, client_token: &str) -> Reply {
+        self.send(
+            "DELETE",
+            &format!("/analyzer/{name}?clientToken={}", label(client_token)),
+            None,
+        )
+        .await
+    }
+
     pub async fn list_analyzers(&self, query: &str) -> Reply {
         self.send("GET", &format!("/analyzer{query}"), None).await
     }
@@ -240,6 +251,26 @@ impl Emulator {
         self.send(
             "DELETE",
             &format!("/analyzer/{analyzer}/archive-rule/{rule}"),
+            None,
+        )
+        .await
+    }
+
+    /// `DELETE /analyzer/{analyzerName}/archive-rule/{ruleName}?clientToken=…` — the same
+    /// call carrying the operation's `@idempotencyToken` member, which it takes as an
+    /// `@httpQuery` entry.
+    pub async fn delete_archive_rule_with_token(
+        &self,
+        analyzer: &str,
+        rule: &str,
+        client_token: &str,
+    ) -> Reply {
+        self.send(
+            "DELETE",
+            &format!(
+                "/analyzer/{analyzer}/archive-rule/{rule}?clientToken={}",
+                label(client_token)
+            ),
             None,
         )
         .await

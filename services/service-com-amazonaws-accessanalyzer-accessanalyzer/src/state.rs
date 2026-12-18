@@ -548,6 +548,13 @@ pub struct ComAmazonawsAccessanalyzerAccessanalyzerState {
     /// to the `jobId` it produced, so a retry of the SAME request answers with the first
     /// job instead of generating a second policy. Bounded; see [`ClientTokens`].
     pub start_policy_generation_tokens: ClientTokens<String>,
+    /// `DeleteAnalyzer` idempotency: the `clientToken` of a COMPLETED delete mapped to the
+    /// `analyzerName` it removed, so a retry of that same request answers success again
+    /// instead of reporting the analyzer it already removed as missing. A token no
+    /// completed delete recorded names nothing that was deleted, so a call carrying one
+    /// against an analyzer this account does not hold is still refused. Bounded; see
+    /// [`ClientTokens`].
+    pub delete_analyzer_tokens: ClientTokens<String>,
 }
 
 impl ComAmazonawsAccessanalyzerAccessanalyzerState {
@@ -610,6 +617,17 @@ pub struct CreatedAnalyzerToken {
     pub arn: String,
 }
 
+/// What a recorded `CreateArchiveRule` `clientToken` resolves to: the whole create the
+/// token stands for, so a later call carrying it is a RETRY only when it asks for the
+/// same rule with the same criteria.
+#[derive(Debug, Clone)]
+pub struct CreatedArchiveRuleToken {
+    /// The `ruleName` the token was first used with.
+    pub rule_name: String,
+    /// The `filter` that create stored under that name.
+    pub filter: HashMap<String, Criterion>,
+}
+
 /// A stored analyzer: the state `AnalyzerSummary` is rebuilt from.
 #[derive(Debug, Clone)]
 pub struct Analyzer {
@@ -644,10 +662,11 @@ pub struct Analyzer {
     /// paging reason as `analyzers`).
     pub archive_rules: BTreeMap<String, ArchiveRule>,
     /// `CreateArchiveRule` idempotency, scoped to this analyzer the way the operation
-    /// is: the `clientToken` of a completed create mapped to the `ruleName` it
-    /// produced, so a retry of the SAME request answers success instead of a conflict.
+    /// is: the `clientToken` of a completed create mapped to the REQUEST it recorded, so
+    /// a retry of the SAME request answers success instead of a conflict while a request
+    /// that reuses the token for different criteria is not a retry at all.
     /// Bounded; see [`ClientTokens`].
-    pub archive_rule_tokens: ClientTokens<String>,
+    pub archive_rule_tokens: ClientTokens<CreatedArchiveRuleToken>,
     /// The access previews created against this analyzer, keyed by their
     /// `accessPreviewId`. Stored ON the analyzer record, the way `archive_rules` is,
     /// because every preview-scoped operation (`GetAccessPreview`,

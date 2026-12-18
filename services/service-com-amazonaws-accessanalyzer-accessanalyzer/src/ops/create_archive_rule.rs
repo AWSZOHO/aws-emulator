@@ -186,20 +186,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // A repeated `clientToken` naming the same rule is the SAME create retried, not
-        // a second create of an existing rule: it answers success, the way the first
-        // call did, instead of conflicting with the rule that call made.
+        // A `clientToken` records the create it completed, so a later call carrying it is
+        // the SAME create retried only when it asks for the same rule with the same
+        // criteria: that replay answers success and stores nothing, while a call that
+        // reuses the token — or just the name — for DIFFERENT criteria is a second,
+        // colliding definition of the rule and falls through to the conflict below.
         if input
             .client_token
             .as_deref()
             .and_then(|token| analyzer.archive_rule_tokens.get(token))
-            .is_some_and(|recorded| *recorded == input.rule_name)
+            .is_some_and(|recorded| {
+                recorded.rule_name == input.rule_name && recorded.filter == input.filter
+            })
         {
             return Ok(CreateArchiveRuleOutput);
         }
 
         if analyzer.archive_rules.contains_key(&input.rule_name) {
-            // Fixed text; the rule name travels in the modelled `resourceId`.
+            // Fixed text; the rule name travels in the modelled `resourceId`. The rule
+            // already stored under that name keeps the criteria it was created with.
             return Err(CreateArchiveRuleErrorModeled::ConflictException(
                 crate::state::archive_rule_name_conflict(&input.rule_name),
             )
@@ -224,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.rule_name.clone(),
             crate::state::ArchiveRule {
                 rule_name: input.rule_name.clone(),
-                filter: input.filter,
+                filter: input.filter.clone(),
                 created_at: now,
                 // A rule that was never updated reports its creation time as its
                 // `updatedAt`, which the model requires.
@@ -233,8 +238,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Some(token) = input.client_token {
             // First result wins, and the store is bounded (oldest record evicted first),
-            // so a token already recorded keeps the rule it recorded.
-            analyzer.archive_rule_tokens.remember(token, input.rule_name);
+            // so a token already recorded keeps the create it recorded.
+            analyzer.archive_rule_tokens.remember(
+                token,
+                crate::state::CreatedArchiveRuleToken {
+                    rule_name: input.rule_name,
+                    filter: input.filter,
+                },
+            );
         }
 
         Ok(CreateArchiveRuleOutput)

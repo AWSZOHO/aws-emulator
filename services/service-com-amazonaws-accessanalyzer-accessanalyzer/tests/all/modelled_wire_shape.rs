@@ -513,17 +513,22 @@ async fn a_deleted_archive_rule_is_gone_from_every_reader() {
             "case {case:?}: the refusal must carry a message, got {after:?}"
         );
 
-        // Deleting it again finds nothing to delete, and says so with the same modelled
-        // refusal rather than reporting a second success.
+        // Deleting it again finds nothing left to delete, and the `@idempotent` operation
+        // reports the same success the first delete did rather than refusing work that is
+        // already done.
         let again = emulator.delete_archive_rule(analyzer, rule).await;
         assert_eq!(
-            again.status, 404,
-            "case {case:?}: deleting an absent rule must be a 404, got {again:?}"
+            again.status, 200,
+            "case {case:?}: deleting an absent rule must answer 200, got {again:?}"
         );
         assert_eq!(
-            again.code(),
-            "ResourceNotFoundException",
-            "case {case:?}: the second delete must name the modelled error, got {again:?}"
+            again.body_bytes, 0,
+            "case {case:?}: the repeat carries no body, got {again:?}"
+        );
+        let unchanged = emulator.get_archive_rule(analyzer, rule).await;
+        assert_eq!(
+            unchanged.status, 404,
+            "case {case:?}: the repeat must leave the rule absent, got {unchanged:?}"
         );
 
         // The listing drops exactly the deleted rule and keeps the rest.

@@ -1163,3 +1163,448 @@ async fn the_archive_rule_store_is_bounded() {
         "a refused create must store nothing, got {absent:?}"
     );
 }
+
+/// The fixed `ConflictException` message a `CreateArchiveRule` naming a rule the analyzer
+/// already holds is refused with, as the recorded refusal words it. Entirely fixed text:
+/// it names no request value, and the rule asked for travels in `resourceId`.
+const ARCHIVE_RULE_EXISTS: &str = "Archive rule with the same name already exists";
+
+/// The fixed `ResourceNotFoundException` message for an analyzer this account does not
+/// hold, as the recorded refusal words it.
+const ANALYZER_NOT_FOUND: &str = "Analyzer not found";
+
+/// The fixed `ResourceNotFoundException` message for an archive rule the analyzer does not
+/// hold, as the recorded refusal words it.
+const ARCHIVE_RULE_NOT_FOUND: &str = "Archive rule not found";
+
+/// The `message` a refusal carries, or the empty string when it carries none.
+fn refusal_message(reply: &Reply) -> &str {
+    reply
+        .member("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// RULE: a `ruleName` an analyzer already holds belongs to the criteria it was created
+/// with — `CreateArchiveRule` answers a no-op success only for a REPLAY of the create its
+/// `clientToken` recorded (the same rule with the same `filter`), and every other create of
+/// a stored name is refused with the modelled `ConflictException` (HTTP 409) while the
+/// stored rule keeps the filter it was created with.
+///
+/// The rows differ along HOW the second request's criteria differ from the first's: not at
+/// all (the replay), a changed value, a changed comparator over the same values, an added
+/// criterion, a dropped criterion, a longer value list and a value test turned into an
+/// existence test. Each row drives its own rule name on one analyzer, and the recorded
+/// `resourceType`/`isPublic` pair is one row.
+#[tokio::test]
+async fn a_rule_name_belongs_to_the_criteria_it_was_created_with() {
+    let emulator = Emulator::new();
+    let created = emulator
+        .create_analyzer(json!({"analyzerName": "rule_owner", "type": "ACCOUNT"}))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the fixture create must succeed, got {created:?}"
+    );
+
+    // (what the row varies, the filter the rule is created with, the filter the second
+    //  create asks for, whether that second create is a replay of the first).
+    let rows: Vec<(&str, Value, Value, bool)> = vec![
+        (
+            "the identical request replayed",
+            json!({"resourceType": {"eq": ["AWS::SQS::Queue"]}, "isPublic": {"eq": ["false"]}}),
+            json!({"resourceType": {"eq": ["AWS::SQS::Queue"]}, "isPublic": {"eq": ["false"]}}),
+            true,
+        ),
+        (
+            "a changed criterion value",
+            json!({"resourceType": {"eq": ["AWS::SQS::Queue"]}, "isPublic": {"eq": ["false"]}}),
+            json!({"resourceType": {"eq": ["AWS::SQS::Queue"]}, "isPublic": {"eq": ["true"]}}),
+            false,
+        ),
+        (
+            "a changed comparator over the same values",
+            json!({"principal.AWS": {"eq": ["111122223333"]}}),
+            json!({"principal.AWS": {"neq": ["111122223333"]}}),
+            false,
+        ),
+        (
+            "an added criterion",
+            json!({"resourceType": {"eq": ["AWS::Lambda::Function"]}}),
+            json!({"resourceType": {"eq": ["AWS::Lambda::Function"]}, "isPublic": {"eq": ["true"]}}),
+            false,
+        ),
+        (
+            "a dropped criterion",
+            json!({"resourceType": {"eq": ["AWS::S3::Bucket"]}, "isPublic": {"eq": ["true"]}}),
+            json!({"resourceType": {"eq": ["AWS::S3::Bucket"]}}),
+            false,
+        ),
+        (
+            "a longer value list",
+            json!({"resourceType": {"eq": ["AWS::S3::Bucket"]}}),
+            json!({"resourceType": {"eq": ["AWS::S3::Bucket", "AWS::SQS::Queue"]}}),
+            false,
+        ),
+        (
+            "a value test turned into an existence test",
+            json!({"error": {"exists": true}}),
+            json!({"error": {"exists": false}}),
+            false,
+        ),
+    ];
+
+    for (index, (case, first, second, replay)) in rows.iter().enumerate() {
+        let rule = format!("Rule{index}");
+        let token = format!("create-token-{index}");
+
+        let stored = emulator
+            .create_archive_rule(
+                "rule_owner",
+                json!({"ruleName": rule, "filter": first, "clientToken": token}),
+            )
+            .await;
+        assert_eq!(
+            (stored.status, stored.code()),
+            (200, ""),
+            "case {case:?}: the first create must succeed, got {stored:?}"
+        );
+
+        let again = emulator
+            .create_archive_rule(
+                "rule_owner",
+                json!({"ruleName": rule, "filter": second, "clientToken": token}),
+            )
+            .await;
+        if *replay {
+            assert_eq!(
+                (again.status, again.code()),
+                (200, ""),
+                "case {case:?}: a replay of the recorded request must answer 200, got {again:?}"
+            );
+            assert_eq!(
+                again.body_bytes, 0,
+                "case {case:?}: the replay answers the same empty body the create did, got {again:?}"
+            );
+        } else {
+            assert_eq!(
+                (again.status, again.code()),
+                (409, "ConflictException"),
+                "case {case:?}: a changed definition of a stored rule must conflict, got {again:?}"
+            );
+            assert_eq!(
+                refusal_message(&again),
+                ARCHIVE_RULE_EXISTS,
+                "case {case:?}: expected the fixed text {ARCHIVE_RULE_EXISTS:?}, got {:?}",
+                refusal_message(&again)
+            );
+            assert_eq!(
+                again.member("resourceId").and_then(Value::as_str),
+                Some(rule.as_str()),
+                "case {case:?}: the refusal must report the rule asked for, got {again:?}"
+            );
+            // The collision is in the criteria, not in the token: a fresh token asking for
+            // the same changed definition collides the same way.
+            let untokened = emulator
+                .create_archive_rule("rule_owner", json!({"ruleName": rule, "filter": second}))
+                .await;
+            assert_eq!(
+                (untokened.status, untokened.code()),
+                (409, "ConflictException"),
+                "case {case:?}: the same changed definition without a token must conflict, got {untokened:?}"
+            );
+        }
+
+        // Whichever answer it got, the stored rule is still the one the FIRST create made.
+        let read = emulator.get_archive_rule("rule_owner", &rule).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the stored rule must still read back, got {read:?}"
+        );
+        assert_eq!(
+            read.member("archiveRule")
+                .and_then(|summary| summary.get("filter")),
+            Some(first),
+            "case {case:?}: the stored filter must be the one the first create stored, got {read:?}"
+        );
+    }
+}
+
+/// RULE: `DeleteAnalyzer` is `@idempotent` and its `clientToken` carries
+/// `@idempotencyToken`, so a retry of a delete that already completed — the same token
+/// against the analyzer that delete removed — answers the same success and has no second
+/// effect, while a delete naming an analyzer this account does not hold under any other
+/// token is refused with the modelled `ResourceNotFoundException` (HTTP 404).
+///
+/// The rows differ along the analyzer the delete names (its `type`, and so which published
+/// limit it counts against) and the form of the token, since neither is what decides the
+/// answer.
+#[tokio::test]
+async fn a_replayed_analyzer_delete_answers_the_success_the_first_one_did() {
+    let emulator = Emulator::new();
+    // (what the row varies, the analyzer, its type, the token the first delete carries).
+    let rows: &[(&str, &str, &str, &str)] = &[
+        (
+            "an account analyzer, a uuid token",
+            "acct_analyzer",
+            "ACCOUNT",
+            "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+        ),
+        (
+            "an organization analyzer, a one-character token",
+            "org_analyzer",
+            "ORGANIZATION",
+            "t",
+        ),
+        (
+            "an unused-access analyzer, a token that reads like a retry counter",
+            "unused_analyzer",
+            "ACCOUNT_UNUSED_ACCESS",
+            "teardown-attempt-2",
+        ),
+    ];
+
+    for (case, name, analyzer_type, token) in rows {
+        let created = emulator
+            .create_analyzer(json!({"analyzerName": name, "type": analyzer_type}))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the fixture create must succeed, got {created:?}"
+        );
+
+        let deleted = emulator.delete_analyzer_with_token(name, token).await;
+        assert_eq!(
+            (deleted.status, deleted.code()),
+            (200, ""),
+            "case {case:?}: the first delete must succeed, got {deleted:?}"
+        );
+        let gone = emulator.get_analyzer(name).await;
+        assert_eq!(
+            (gone.status, gone.code()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: the deleted analyzer must be gone, got {gone:?}"
+        );
+        assert_eq!(
+            refusal_message(&gone),
+            ANALYZER_NOT_FOUND,
+            "case {case:?}: expected the fixed text {ANALYZER_NOT_FOUND:?}, got {:?}",
+            refusal_message(&gone)
+        );
+
+        // The retry: the same request again, as an SDK retry or a redriven teardown step
+        // sends it. It answers the success the first call did, as often as it is repeated.
+        for attempt in 1..=2 {
+            let replay = emulator.delete_analyzer_with_token(name, token).await;
+            assert_eq!(
+                (replay.status, replay.code()),
+                (200, ""),
+                "case {case:?} retry {attempt}: a replayed delete must answer 200, got {replay:?}"
+            );
+            assert_eq!(
+                replay.body_bytes, 0,
+                "case {case:?} retry {attempt}: the replay carries no body, got {replay:?}"
+            );
+            let listed = emulator.list_analyzers("").await;
+            assert!(
+                !listed_names(&listed).contains(&name.to_string()),
+                "case {case:?} retry {attempt}: the replay must have no second effect, got {:?}",
+                listed_names(&listed)
+            );
+        }
+
+        // A delete of the same gone analyzer that is NOT that retry addresses nothing: a
+        // token no completed delete recorded, a token belonging to another analyzer's
+        // delete, and no token at all are all refused.
+        let foreign_token = if *name == rows[0].1 { rows[1].3 } else { rows[0].3 };
+        let others: Vec<(&str, Reply)> = vec![
+            (
+                "a fresh token",
+                emulator
+                    .delete_analyzer_with_token(name, "a-token-never-used-before")
+                    .await,
+            ),
+            (
+                "another analyzer's token",
+                emulator.delete_analyzer_with_token(name, foreign_token).await,
+            ),
+            ("no token at all", emulator.delete_analyzer(name).await),
+        ];
+        for (variant, reply) in &others {
+            assert_eq!(
+                (reply.status, reply.code()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?} with {variant:?}: a delete that is not the recorded retry must be refused, got {reply:?}"
+            );
+            assert_eq!(
+                refusal_message(reply),
+                ANALYZER_NOT_FOUND,
+                "case {case:?} with {variant:?}: expected the fixed text {ANALYZER_NOT_FOUND:?}, got {:?}",
+                refusal_message(reply)
+            );
+            assert_eq!(
+                reply.member("resourceId").and_then(Value::as_str),
+                Some(*name),
+                "case {case:?} with {variant:?}: the refusal must report the analyzer asked for, got {reply:?}"
+            );
+        }
+
+        // Those refusals did not consume the record: the retry still resolves.
+        let still = emulator.delete_analyzer_with_token(name, token).await;
+        assert_eq!(
+            (still.status, still.code()),
+            (200, ""),
+            "case {case:?}: the recorded retry must keep answering 200, got {still:?}"
+        );
+    }
+
+    // And a name no analyzer of this account was ever created under is refused whatever
+    // token it carries: a token records a delete that HAPPENED, nothing more.
+    let never = emulator
+        .delete_analyzer_with_token("never_created", rows[0].3)
+        .await;
+    assert_eq!(
+        (never.status, never.code()),
+        (404, "ResourceNotFoundException"),
+        "a name never created must be refused whatever token the call carries, got {never:?}"
+    );
+}
+
+/// RULE: `DeleteArchiveRule` is `@idempotent`, so a delete naming a rule the analyzer does
+/// not hold is already satisfied — it answers the same empty 200 the first delete did and
+/// changes nothing — while a delete under an analyzer this account does not hold addresses
+/// nothing at all and is still refused with the modelled `ResourceNotFoundException`.
+///
+/// The rows differ along WHICH repeat is sent (the bare delete, one carrying the first
+/// call's `clientToken`, one carrying a fresh token) and along a rule name the analyzer
+/// never held, and each row re-checks that the analyzer's other rule still reads and lists.
+#[tokio::test]
+async fn deleting_an_archive_rule_that_is_already_gone_reports_the_same_success() {
+    let emulator = Emulator::new();
+    let created = emulator
+        .create_analyzer(json!({"analyzerName": "rule_teardown", "type": "ACCOUNT"}))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the fixture create must succeed, got {created:?}"
+    );
+
+    // Two rules on one analyzer: one the teardown deletes, one it must leave alone.
+    let kept_filter = json!({"principal.AWS": {"eq": ["111122223333"]}});
+    for (rule, filter) in [
+        ("Doomed", json!({"resourceType": {"eq": ["AWS::Lambda::Function"]}})),
+        ("Kept", kept_filter.clone()),
+    ] {
+        let stored = emulator
+            .create_archive_rule("rule_teardown", json!({"ruleName": rule, "filter": filter}))
+            .await;
+        assert_eq!(
+            stored.status, 200,
+            "case {rule:?}: the fixture rule must be created, got {stored:?}"
+        );
+    }
+
+    let first = emulator
+        .delete_archive_rule_with_token("rule_teardown", "Doomed", "teardown-token")
+        .await;
+    assert_eq!(
+        (first.status, first.code()),
+        (200, ""),
+        "the first delete must succeed, got {first:?}"
+    );
+    let gone = emulator.get_archive_rule("rule_teardown", "Doomed").await;
+    assert_eq!(
+        (gone.status, gone.code()),
+        (404, "ResourceNotFoundException"),
+        "reading the deleted rule must be refused, got {gone:?}"
+    );
+    assert_eq!(
+        refusal_message(&gone),
+        ARCHIVE_RULE_NOT_FOUND,
+        "expected the fixed text {ARCHIVE_RULE_NOT_FOUND:?}, got {:?}",
+        refusal_message(&gone)
+    );
+
+    let repeats: Vec<(&str, Reply)> = vec![
+        (
+            "the delete repeated with the same clientToken",
+            emulator
+                .delete_archive_rule_with_token("rule_teardown", "Doomed", "teardown-token")
+                .await,
+        ),
+        (
+            "the delete repeated with a fresh clientToken",
+            emulator
+                .delete_archive_rule_with_token("rule_teardown", "Doomed", "another-teardown-token")
+                .await,
+        ),
+        (
+            "the delete repeated with no clientToken",
+            emulator.delete_archive_rule("rule_teardown", "Doomed").await,
+        ),
+        (
+            "a rule name the analyzer never held",
+            emulator
+                .delete_archive_rule("rule_teardown", "NeverHeld")
+                .await,
+        ),
+    ];
+    for (case, reply) in &repeats {
+        assert_eq!(
+            (reply.status, reply.code()),
+            (200, ""),
+            "case {case:?}: a delete with nothing left to do must answer 200, got {reply:?}"
+        );
+        assert_eq!(
+            reply.body_bytes, 0,
+            "case {case:?}: the repeat carries no body, got {reply:?}"
+        );
+
+        // It changed nothing: the rule stays absent, and the sibling still reads.
+        let still_gone = emulator.get_archive_rule("rule_teardown", "Doomed").await;
+        assert_eq!(
+            still_gone.status, 404,
+            "case {case:?}: the deleted rule must stay absent, got {still_gone:?}"
+        );
+        let sibling = emulator.get_archive_rule("rule_teardown", "Kept").await;
+        assert_eq!(
+            sibling.status, 200,
+            "case {case:?}: the sibling rule must still read, got {sibling:?}"
+        );
+        assert_eq!(
+            sibling
+                .member("archiveRule")
+                .and_then(|summary| summary.get("filter")),
+            Some(&kept_filter),
+            "case {case:?}: the sibling must keep its own criteria, got {sibling:?}"
+        );
+        let listed = emulator.list_archive_rules("rule_teardown", "").await;
+        assert_eq!(
+            listed_rule_names(&listed),
+            vec!["Kept".to_string()],
+            "case {case:?}: the listing must carry exactly the undeleted rule, got {listed:?}"
+        );
+    }
+
+    // The boundary: the analyzer is the parent of the path, so a delete under one this
+    // account does not hold is still the modelled 404 — and it names the ANALYZER.
+    let missing = emulator
+        .delete_archive_rule("no_such_analyzer", "Doomed")
+        .await;
+    assert_eq!(
+        (missing.status, missing.code()),
+        (404, "ResourceNotFoundException"),
+        "a delete under an unknown analyzer must be refused, got {missing:?}"
+    );
+    assert_eq!(
+        refusal_message(&missing),
+        ANALYZER_NOT_FOUND,
+        "expected the fixed text {ANALYZER_NOT_FOUND:?}, got {:?}",
+        refusal_message(&missing)
+    );
+    assert_eq!(
+        missing.member("resourceId").and_then(Value::as_str),
+        Some("no_such_analyzer"),
+        "the refusal must report the analyzer asked for, got {missing:?}"
+    );
+}

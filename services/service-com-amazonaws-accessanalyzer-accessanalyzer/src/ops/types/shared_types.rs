@@ -299,7 +299,10 @@ pub struct InlineArchiveRule {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.accessanalyzer#Criterion")]
-#[derive(Debug, Clone, Default)]
+// Comparable, because a request that names an EXISTING archive rule has to be told apart
+// from a replay of the call that created it, and what tells them apart is whether the
+// criteria are the same ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Criterion {
     pub eq: Option<Vec<String>>,
     pub neq: Option<Vec<String>>,

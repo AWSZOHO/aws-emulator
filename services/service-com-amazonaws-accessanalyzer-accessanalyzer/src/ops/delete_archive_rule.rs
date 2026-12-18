@@ -168,9 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        // Each refusal carries a fixed text and reports WHICH resource was missing in the
-        // modelled `resourceId`/`resourceType` members, so an absent analyzer and an
-        // absent rule are told apart by `resourceType`, not by prose.
+        // The analyzer is the parent of the path, and a call under one this account does
+        // not hold addresses nothing at all: that refusal carries a fixed text and reports
+        // WHICH resource was missing in the modelled `resourceId`/`resourceType` members,
+        // so an absent analyzer is told from an absent rule by `resourceType`, not by
+        // prose.
         let analyzer = state.analyzers.get_mut(&input.analyzer_name).ok_or_else(|| {
             DeleteArchiveRuleErrorModeled::ResourceNotFoundException(
                 crate::state::analyzer_not_found(&input.analyzer_name),
@@ -179,17 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The rule leaves state here, which is what makes the delete observable: every
         // later read of it resolves nothing and answers the modelled 404.
-        if analyzer.archive_rules.remove(&input.rule_name).is_none() {
-            return Err(DeleteArchiveRuleErrorModeled::ResourceNotFoundException(
-                crate::state::archive_rule_not_found(&input.rule_name),
-            )
-            .into());
-        }
+        //
+        // A rule the analyzer no longer holds leaves this call nothing to do, and the
+        // operation is `@idempotent`: the repeat reports the success the first delete did
+        // rather than refusing work that is already done, and changes nothing — the rule
+        // stays absent and the analyzer's other rules are untouched.
+        analyzer.archive_rules.remove(&input.rule_name);
         // The rule name is free again, so a create of it must not resolve through the
         // idempotency record of the create that made the deleted one.
         analyzer
             .archive_rule_tokens
-            .forget_where(|recorded| recorded == &input.rule_name);
+            .forget_where(|recorded| recorded.rule_name == input.rule_name);
 
         Ok(DeleteArchiveRuleOutput)
     }
