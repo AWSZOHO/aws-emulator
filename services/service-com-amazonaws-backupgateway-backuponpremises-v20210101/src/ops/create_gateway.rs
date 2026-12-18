@@ -84,12 +84,14 @@
 //! * `ValidationException` (HTTP 400) — the refusal for an `ActivationKey` that names no
 //!   activation this service issued for the region the request was addressed to and has not
 //!   yet redeemed, `ErrorCode` [`crate::state::ACTIVATION_KEY_NOT_FOUND`]. The same shape
-//!   with no `ErrorCode` member at all — the sentence names the offending member and value
-//!   instead — answers the rule on the request's own BODY, an AWS tag pair `Tags` carries
-//!   that this service may not persist, a reserved key, a value with a space or more tags
-//!   than a resource may carry ([`crate::state::tag_map`]), and this emulator's own store
-//!   ceiling ([`crate::state::MAX_STORED_GATEWAYS`]) once the store holds that many
-//!   gateways.
+//!   with no `ErrorCode` member at all answers two further conditions: the rule on the
+//!   request's own BODY, an AWS tag pair `Tags` carries that this service may not persist, a
+//!   reserved key, a value with a space or more tags than a resource may carry
+//!   ([`crate::state::tag_map`]), whose sentence names the offending member and the value it
+//!   refused; and this emulator's own store ceiling ([`crate::state::MAX_STORED_GATEWAYS`])
+//!   once the store holds that many gateways, whose sentence states that ceiling and names
+//!   no member, the condition being a fact of the store rather than of a member of the
+//!   request.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -204,6 +206,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // can both pass a ceiling check that only one of them should.
         let mut store = state.lock();
 
+        // WHO this call is attributed to, read off the SIGNED REQUEST and never off its
+        // body: a created gateway carries it on the record (as `aws:createdBy`) and every
+        // outcome below states it, so a refusal is attributed to a principal exactly as a
+        // create is.
+        let created_by = crate::state::request_created_by(ctx.parts());
+
         // The `ActivationKey` is RESOLVED against the activations this service has issued
         // and not yet redeemed. A key is minted only by the activation handshake of a
         // deployed appliance (`crate::service`'s activation channel), so a key nothing
@@ -216,6 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tracing::info!(
                 operation = "CreateGateway",
                 region = %region,
+                created_by = %created_by,
                 outcome = "refused",
                 reason = crate::state::ACTIVATION_KEY_NOT_FOUND,
                 "refused a create whose activation key names no activation"
@@ -227,6 +236,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         if store.gateway_count() >= crate::state::MAX_STORED_GATEWAYS {
+            tracing::info!(
+                operation = "CreateGateway",
+                region = %region,
+                created_by = %created_by,
+                outcome = "refused",
+                reason = "store ceiling",
+                "refused a create at this emulator's gateway-store ceiling"
+            );
             return Err(CreateGatewayErrorModeled::ValidationException(ValidationException {
                 error_code: None,
                 message: Some(format!(
@@ -260,17 +277,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // WHO created the record and WHEN — the creator read off the SIGNED REQUEST and
             // never off its body, which a later tag read reports as `aws:createdBy`.
             crate::state::Creation {
-                by: crate::state::request_created_by(ctx.parts()),
+                by: created_by.clone(),
                 at: ::std::time::SystemTime::now(),
             },
         );
 
         // The record of a state-changing call: which gateway was minted, in which region,
-        // by redeeming an activation. The KEY is never recorded — it is a credential.
+        // by whom, by redeeming an activation. The KEY is never recorded — it is a
+        // credential.
         tracing::info!(
             operation = "CreateGateway",
             region = %region,
             gateway_arn = %created.arn,
+            created_by = %created_by,
             outcome = "created",
             "redeemed an activation and created a gateway"
         );

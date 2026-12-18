@@ -78,11 +78,13 @@
 //!   `smithy_query(query="operation",operation="ImportHypervisorConfiguration")` lists for
 //!   this operation by merging the errors this SERVICE models for every one of them, and
 //!   which `extra_errors` below therefore widens the generated enum with. Answered with no
-//!   `ErrorCode` member at all — the sentence names the offending member and value instead —
-//!   for the two conditions this import refuses: an AWS tag pair `Tags` carries that this
-//!   service may not persist, a reserved key, a value with a space or more tags than a
-//!   resource may carry ([`crate::state::tag_map`]), and this emulator's own store ceiling
-//!   ([`crate::state::MAX_STORED_HYPERVISORS`]) once the store holds that many hypervisors.
+//!   `ErrorCode` member at all for the two conditions this import refuses: an AWS tag pair
+//!   `Tags` carries that this service may not persist, a reserved key, a value with a space
+//!   or more tags than a resource may carry ([`crate::state::tag_map`]), whose sentence names
+//!   the offending member and the value it refused; and this emulator's own store ceiling
+//!   ([`crate::state::MAX_STORED_HYPERVISORS`]) once the store holds that many hypervisors,
+//!   whose sentence states that ceiling and names no member, the condition being a fact of
+//!   the store rather than of a member of the request.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -98,6 +100,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // here — hence the `ImportHypervisorConfigurationError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
+// `extra_errors` widens the set with the errors this SERVICE models for every operation
+// (`smithy_query(query="service_info")` -> `common_errors`) but that
+// `ImportHypervisorConfiguration` does not repeat in its own `errors` list; both shapes are
+// declared in `types::shared_types`. The common `ValidationException` is the one shape a
+// refusal of this import carries — for the two conditions the census above states it for —
+// while the two the model declares for this operation name conditions nothing here decides,
+// so no path of the handler constructs either.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#ImportHypervisorConfiguration",
     extra_errors = ["ValidationException", "InternalServerException"]
@@ -197,10 +206,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // freshly minted ARN, whatever `Name` or `Host` another record already carries.
         let mut store = state.lock();
 
+        // WHO this call is attributed to, read off the SIGNED REQUEST and never off its
+        // body: an accepted import carries it on the record and every outcome below states
+        // it, so a refusal is attributed to a principal exactly as a mint is.
+        let created_by = crate::state::request_created_by(ctx.parts());
+
         if store.hypervisor_count() >= crate::state::MAX_STORED_HYPERVISORS {
             // Not an AWS quota: the emulator's own store ceiling, refused the way the
             // sibling `CreateGateway` refuses its own (`MAX_STORED_GATEWAYS`) so one
             // service answers one way for the one condition.
+            tracing::info!(
+                operation = "ImportHypervisorConfiguration",
+                region = %region,
+                created_by = %created_by,
+                outcome = "refused",
+                reason = "store ceiling",
+                "refused an import at this emulator's hypervisor-store ceiling"
+            );
             return Err(ImportHypervisorConfigurationErrorModeled::ValidationException(
                 ValidationException {
                     error_code: None,
@@ -224,6 +246,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::StoredCredential` describes, which is all this service ever asks
         // of a stored credential and is reported by no response member, so the value
         // itself is retained nowhere.
+        // WHO the record is attributed to, read off the SIGNED REQUEST and never off its
+        // body: the record carries it and the log below states it.
         let imported = store.import_hypervisor(
             &region,
             crate::state::HypervisorConfiguration {
@@ -243,9 +267,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // WHO created the record and WHEN — the creator read off the SIGNED REQUEST and
             // never off its body, which a later tag read reports as `aws:createdBy`.
             crate::state::Creation {
-                by: crate::state::request_created_by(ctx.parts()),
+                by: created_by.clone(),
                 at: ::std::time::SystemTime::now(),
             },
+        );
+
+        // The record of a state-changing call: which hypervisor was minted, in which region,
+        // by whom, as the service records every outcome of this operation. The
+        // configuration's `Username` and `Password` are never recorded — they are
+        // credentials — and neither is any tag value.
+        tracing::info!(
+            operation = "ImportHypervisorConfiguration",
+            region = %region,
+            hypervisor_arn = %imported.arn,
+            created_by = %created_by,
+            outcome = "imported",
+            "imported a hypervisor configuration"
         );
 
         Ok(ImportHypervisorConfigurationOutput {

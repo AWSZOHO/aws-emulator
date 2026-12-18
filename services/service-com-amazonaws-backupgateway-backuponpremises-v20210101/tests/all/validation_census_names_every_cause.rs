@@ -75,7 +75,7 @@ const ABSENT_ID: &str = "xx-0000000000000777";
 
 /// The phrase a census states a condition that carries NO `ErrorCode` member with, so that
 /// the absence of a code is documented rather than merely left out.
-const NO_ERROR_CODE: &str = "no `ErrorCode`";
+pub(crate) const NO_ERROR_CODE: &str = "no `ErrorCode`";
 
 /// One condition this service answers the common `ValidationException` with.
 struct Cause {
@@ -117,9 +117,11 @@ const SEEDED_ACTIVATION_KEY: &str = "SEEDED-ACTIVATION-KEY";
 
 /// Bring the gateway store to [`MAX_STORED_GATEWAYS`], the ceiling `CreateGateway` answers
 /// at once the store holds that many.
-fn fill_the_gateway_store(fixture: &Fixture) {
-    let state =
-        service_state(&*fixture.engine).expect("the in-memory engine must expose this state");
+///
+/// Reached through the ENGINE rather than through this suite's own fixture, for the reason
+/// [`fill_hypervisor_store`] is.
+pub(crate) fn fill_gateway_store(engine: &Arc<engine::InMemoryEngine>) {
+    let state = service_state(&**engine).expect("the in-memory engine must expose this state");
     let mut store = state.lock();
     while store.gateway_count() < MAX_STORED_GATEWAYS {
         store.create_gateway(
@@ -136,11 +138,19 @@ fn fill_the_gateway_store(fixture: &Fixture) {
     }
 }
 
+/// [`fill_gateway_store`], as a row of this suite's table reaches it.
+fn fill_the_gateway_store(fixture: &Fixture) {
+    fill_gateway_store(&fixture.engine);
+}
+
 /// Bring the hypervisor store to [`MAX_STORED_HYPERVISORS`], the ceiling
 /// `ImportHypervisorConfiguration` answers at once the store holds that many.
-fn fill_the_hypervisor_store(fixture: &Fixture) {
-    let state =
-        service_state(&*fixture.engine).expect("the in-memory engine must expose this state");
+///
+/// Reached through the ENGINE rather than through this suite's own fixture, so a sibling
+/// suite that drives the same ceiling fills the store the one way — what a seeded record
+/// carries cannot differ between them.
+pub(crate) fn fill_hypervisor_store(engine: &Arc<engine::InMemoryEngine>) {
+    let state = service_state(&**engine).expect("the in-memory engine must expose this state");
     let mut store = state.lock();
     while store.hypervisor_count() < MAX_STORED_HYPERVISORS {
         store.import_hypervisor(
@@ -162,10 +172,15 @@ fn fill_the_hypervisor_store(fixture: &Fixture) {
     }
 }
 
+/// [`fill_hypervisor_store`], as a row of this suite's table reaches it.
+fn fill_the_hypervisor_store(fixture: &Fixture) {
+    fill_hypervisor_store(&fixture.engine);
+}
+
 /// One tag pair more than [`MAX_TAGS_PER_RESOURCE`] lets a resource carry, each pair
 /// breaking NEITHER tag-pair rule — so what refuses the request is the per-resource ceiling,
 /// which is judged against the tags the resource already carries rather than off a pair.
-fn pairs_past_the_tag_ceiling() -> Value {
+pub(crate) fn pairs_past_the_tag_ceiling() -> Value {
     Value::Array(
         (0..=MAX_TAGS_PER_RESOURCE)
             .map(|index| {
