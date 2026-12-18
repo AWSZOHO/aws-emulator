@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The questions a DOMAIN create settles about its request BEFORE it stores anything, and
-//! the sentences it refuses each of them with.
+//! The questions a DOMAIN create or update settles about its request BEFORE it stores
+//! anything, and the sentences it refuses each of them with.
 //!
-//! Two facts a domain create settles here, in request order, so neither is worded twice:
+//! Three facts such a request settles here, in request order, so none of them is worded
+//! twice:
 //!
 //! * the members the service itself requires, which the model leaves optional
 //!   ([`required_member_message`]);
+//! * whether the roles the request hands this service are the caller's own account's to hand
+//!   over at all ([`first_foreign_pass_role`]);
 //! * the IAM roles the domain would be RUN AS, which the service has to assume
 //!   ([`first_unassumable_role`]).
 //!
@@ -42,6 +45,36 @@ pub const DOMAIN_EXECUTION_ROLE_MEMBER: &str = "domainExecutionRole";
 #[must_use]
 pub fn required_member_message(member: &str) -> String {
     ::aws_smithy_schema_server::missing_member_message(member)
+}
+
+/// How a request that hands this service a role the caller's own account does not hold is
+/// refused.
+///
+/// `iam:PassRole` is granted by the account that HOLDS the role, so a value naming a role
+/// outside the caller's account is one no principal of that account can hand over, whatever
+/// the role itself trusts — and a value that names no role at all names none of this
+/// account's either. Fixed text with no variable part: nothing the caller sent and nothing
+/// from the store appears in it.
+pub const CROSS_ACCOUNT_PASS_ROLE_MESSAGE: &str = "Cross-account pass role is not allowed.";
+
+/// The FIRST of `role_arns` that names no role of THIS account, or `None` when every one of
+/// them does.
+///
+/// Decided from the VALUE alone and before IAM is asked anything, because that is the half of
+/// a pass this account settles by itself: which role of this account an ARN names is the one
+/// reading every emulated service shares
+/// ([`service_common::iam_role::role_name`](::service_common::iam_role::role_name)), and a
+/// value that names none of them — a string that is no ARN at all, an ARN of another account,
+/// of another IAM entity type, or one carrying a Region — is a role this account cannot hand
+/// over. The roles are read in the order the request carries them, so the refusal names the
+/// same role whichever other roles the request also names.
+#[must_use]
+pub fn first_foreign_pass_role<'role>(
+    role_arns: impl IntoIterator<Item = &'role str>,
+) -> Option<&'role str> {
+    role_arns
+        .into_iter()
+        .find(|role_arn| ::service_common::iam_role::role_name(role_arn).is_none())
 }
 
 /// How a domain create words a role it cannot assume: the role ARN AS THE CALLER SENT IT,
@@ -92,7 +125,7 @@ pub async fn first_unassumable_role<'role>(
 
 #[cfg(test)]
 mod tests {
-    use super::{required_member_message, unable_to_assume_role_message};
+    use super::{first_foreign_pass_role, required_member_message, unable_to_assume_role_message};
 
     /// RULE: the refusal of an absent required member is the AWS validation envelope over
     /// one `Member must not be null` clause naming that member — so the member name is the
@@ -110,6 +143,88 @@ mod tests {
                 "case {member:?}: expected {expected:?}, got {message:?}"
             );
         }
+    }
+
+    /// RULE: a value names a role this account can hand over only when it is an IAM role ARN
+    /// of this account; the rows differ along HOW a value fails to be one — it is no ARN, it
+    /// names another account, another partition's other account, another entity type, or
+    /// carries a Region — and along the forms of this account's own role ARNs, which are
+    /// handed over whatever path they carry.
+    #[test]
+    fn only_a_role_arn_of_this_account_is_one_this_account_can_hand_over() {
+        let account = ::engine::emulator_account_id();
+        let cases: Vec<(&str, String, bool)> = vec![
+            (
+                "a value that is no ARN at all",
+                "not-a-role-arn".to_string(),
+                true,
+            ),
+            ("an empty value", String::new(), true),
+            (
+                "another account's role ARN",
+                "arn:aws:iam::123456789012:role/their-role".to_string(),
+                true,
+            ),
+            (
+                "another partition's ARN of another account's role",
+                "arn:aws-us-gov:iam::123456789012:role/their-role".to_string(),
+                true,
+            ),
+            (
+                "this account's ARN of a USER rather than a role",
+                format!("arn:aws:iam::{account}:user/ada"),
+                true,
+            ),
+            (
+                "an IAM ARN carrying a Region, which names no IAM resource",
+                format!("arn:aws:iam:us-east-1:{account}:role/exec"),
+                true,
+            ),
+            (
+                "another service's ARN of this account",
+                format!("arn:aws:datazone:us-east-1:{account}:domain/dzd_x"),
+                true,
+            ),
+            (
+                "this account's role ARN",
+                format!("arn:aws:iam::{account}:role/exec"),
+                false,
+            ),
+            (
+                "this account's role ARN under a path",
+                format!("arn:aws:iam::{account}:role/service-role/nested/exec"),
+                false,
+            ),
+            (
+                "this account's role ARN in another partition",
+                format!("arn:aws-us-gov:iam::{account}:role/exec+name=x"),
+                false,
+            ),
+        ];
+        for (case, value, foreign) in &cases {
+            let actual = first_foreign_pass_role([value.as_str()]);
+            assert_eq!(
+                actual.is_some(),
+                *foreign,
+                "case {case:?}: expected foreign == {foreign}, got {actual:?}"
+            );
+        }
+
+        // Several roles at once: the FIRST value the request carries that names no role of
+        // this account is the one reported, and a request whose roles all do carries none.
+        let held = format!("arn:aws:iam::{account}:role/exec");
+        let foreign = "arn:aws:iam::123456789012:role/their-role";
+        let reported = first_foreign_pass_role([held.as_str(), foreign, "not-a-role-arn"]);
+        assert_eq!(
+            reported,
+            Some(foreign),
+            "expected the first value naming no role of this account, got {reported:?}"
+        );
+        let none = first_foreign_pass_role([held.as_str(), held.as_str()]);
+        assert_eq!(
+            none, None,
+            "expected no refusal where every role is this account's, got {none:?}"
+        );
     }
 
     /// RULE: a role this service cannot assume is reported by the ARN the request sent,

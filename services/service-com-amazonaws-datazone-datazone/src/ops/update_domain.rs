@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDomain
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDomain`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDomain::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates the PERSISTED domain from [`crate::state`]: a member the request carries replaces
+//! the stored value and a member it omits leaves the stored value untouched, so the next
+//! `GetDomain` reports the last successful update.
+//!
+//! Before anything is read or written, the roles the request hands this service are settled:
+//! a `domainExecutionRole` or `serviceRole` naming no role of the caller's own account is a
+//! role no principal of that account can pass, which is refused with the modelled
+//! `AccessDeniedException` ([`crate::state::CROSS_ACCOUNT_PASS_ROLE_MESSAGE`]) — before the
+//! value's SHAPE is judged, which is why those two members carry `skip_validation` (see
+//! [`super::types::update_domain_types`]). A role of this account this emulator's own IAM
+//! answers cannot be assumed is then refused exactly as `CreateDomain` refuses it.
+//!
+//! `clientToken` is the operation's `@idempotencyToken` and nothing is remembered for it:
+//! this is an `@idempotent` PUT whose members are stored as sent, so a repeat of the same
+//! request leaves the domain in the same state and answers the same.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +186,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDomain` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDomainErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDomain"))
+        use crate::state::{
+            caller_region, date_time, domain_not_found_message, first_foreign_pass_role,
+            first_unassumable_role, now_ms, single_sign_on_output, unable_to_assume_role_message,
+            StoredSingleSignOn, CROSS_ACCOUNT_PASS_ROLE_MESSAGE, DOMAIN_SCOPE_DENIED_MESSAGE,
+        };
+
+        // The roles this update would make the domain run AS, in the order the request
+        // carries them. Settled before the store is touched, and with no store guard held,
+        // because a request this service will not take a role from describes no update.
+        let passed_roles: Vec<&str> = input
+            .domain_execution_role
+            .iter()
+            .chain(input.service_role.iter())
+            .map(String::as_str)
+            .collect();
+        // WHOSE role it is comes first: a value naming no role of the caller's own account
+        // is one no principal of that account can hand over, whatever the value's shape, so
+        // it is refused here rather than reported as a malformed ARN.
+        if first_foreign_pass_role(passed_roles.iter().copied()).is_some() {
+            return Err(UpdateDomainErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: CROSS_ACCOUNT_PASS_ROLE_MESSAGE.to_string(),
+            })
+            .into());
+        }
+        let region = caller_region(ctx);
+        // Then whether this account's own IAM says the role can be assumed at all — the one
+        // resolution `CreateDomain` puts a caller-supplied role through, so a role stored by
+        // an update is admitted on the same grounds as a role stored by a create.
+        if let Some(unassumable) = first_unassumable_role(ctx, &region, passed_roles).await {
+            return Err(UpdateDomainErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: unable_to_assume_role_message(unassumable),
+            })
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateDomainErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST, and the identifier THIS call carries is the domain
+        // scope itself: a permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the update is denied instead of
+        // being answered with an existence report — the answer `GetDomain` and `DeleteDomain`
+        // give the same identifier. The denial of a domain-level request says nothing
+        // further; see `DOMAIN_SCOPE_DENIED_MESSAGE`.
+        if !store.authorizes_domain(&input.identifier) {
+            return Err(UpdateDomainErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: DOMAIN_SCOPE_DENIED_MESSAGE.to_string(),
+            })
+            .into());
+        }
+
+        // A domain name is unique within the account, so a rename to a name another live
+        // domain already holds is REFUSED — the rule `CreateDomain` refuses a duplicate
+        // create on, applied to the rename. A domain re-asserting its own name is not a
+        // clash with itself. Decided before anything is written, so a refused rename leaves
+        // the stored domain exactly as it was.
+        let name_clash = input.name.as_deref().is_some_and(|name| {
+            store
+                .live_domain_named(name)
+                .is_some_and(|clash| clash.id != input.identifier)
+        });
+        if name_clash {
+            return Err(UpdateDomainErrorModeled::ConflictException(ConflictException {
+                message: crate::state::DUPLICATE_DOMAIN_NAME_MESSAGE.to_string(),
+            })
+            .into());
+        }
+
+        // A domain a delete has already taken is no longer a domain to update: the caller
+        // still holds a permission on the identifier, so what is reported is existence.
+        let domain = store.live_domain_mut(&input.identifier).ok_or_else(|| {
+            UpdateDomainErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: domain_not_found_message(&input.identifier),
+            })
+        })?;
+
+        // A member the request carries replaces the stored value; a member it omits leaves
+        // the stored value untouched. The members this operation does not take — the
+        // domain's id, its ARN, its root domain unit, its KMS key, its version, its tags and
+        // its status — are not its to change.
+        if let Some(name) = input.name {
+            domain.name = name;
+        }
+        if let Some(description) = input.description {
+            domain.description = Some(description);
+        }
+        if let Some(domain_execution_role) = input.domain_execution_role {
+            domain.domain_execution_role = domain_execution_role;
+        }
+        if let Some(service_role) = input.service_role {
+            domain.service_role = Some(service_role);
+        }
+        // A domain always HAS a single sign-on configuration, so an update naming one
+        // stores it member by member and fills what it left out with what that member then
+        // means — the same reading `CreateDomain` gives the member.
+        if let Some(single_sign_on) = input.single_sign_on {
+            domain.single_sign_on = StoredSingleSignOn::requested(
+                single_sign_on.r#type,
+                single_sign_on.user_assignment,
+                single_sign_on.idc_instance_arn,
+            );
+        }
+        // The write is what moves the instant the domain was last written, which is what
+        // lets a client that re-reads the domain detect this change.
+        domain.last_updated_at_ms = now;
+
+        // Read back off the stored record, so this answer and the next `GetDomain` report
+        // one domain.
+        Ok(UpdateDomainOutput {
+            id: domain.id.clone(),
+            root_domain_unit_id: Some(domain.root_domain_unit_id.clone()),
+            description: domain.description.clone(),
+            single_sign_on: Some(single_sign_on_output(&domain.single_sign_on)),
+            domain_execution_role: Some(domain.domain_execution_role.clone()),
+            service_role: domain.service_role.clone(),
+            name: Some(domain.name.clone()),
+            last_updated_at: Some(date_time(domain.last_updated_at_ms)),
+        })
     }
 }

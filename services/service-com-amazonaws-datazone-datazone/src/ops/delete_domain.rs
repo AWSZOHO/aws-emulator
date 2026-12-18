@@ -2,17 +2,20 @@
 
 //! @op DeleteDomain
 //!
-//! Starts deleting a PERSISTED domain: the stored record moves to `DELETING`, which is
-//! the status this call reports, and the domain — together with every project stored
-//! under it — disappears once the clock passes the instant recorded in `status_due_ms`
-//! (see `crate::state::settle_clock`). After that, `GetDomain` answers
-//! `ResourceNotFoundException` and `ListDomains` no longer lists it.
+//! Deletes a PERSISTED domain: the stored record moves to `DELETED`, the TERMINAL status
+//! this call reports, and the domain — together with every project stored under it — is
+//! reaped once the clock passes the instant recorded in `status_due_ms` (see
+//! `crate::state::settle_clock`). After that, `GetDomain` answers the domain-scope denial
+//! and `ListDomains` no longer lists it; until then the deleted domain reads back with the
+//! `DELETED` status this call reported, which is one of the statuses `GetDomain` reports
+//! (`smithy_query(query="operation",operation="GetDomain")`).
 //!
 //! The `skipDeletionCheck` / `cascadeDelete` flags ask for the child entities to go
 //! with the domain, which is what this emulator always does, so neither changes the
 //! outcome. `clientToken` makes the call idempotent, and that idempotency needs no
-//! stored token: a repeat while the deletion is still in flight is recognised by the
-//! domain's own `DELETING` status and answers the same without restarting it.
+//! stored token: a repeat of a delete the domain already carries is recognised by the
+//! domain's own `DELETED` status and answers the same without moving the instant the
+//! record is reaped.
 //!
 //! ## Shape of an operation
 //!
@@ -168,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{now_ms, DOMAIN_STATUS_DELETING, LIFECYCLE_SETTLE_MS};
+        use crate::state::{now_ms, DOMAIN_STATUS_DELETED, LIFECYCLE_SETTLE_MS};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteDomainErrorModeled::InternalServerException(InternalServerException {
@@ -203,11 +206,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // A repeat of a delete already in flight reports the same status without
-        // moving the instant the deletion completes. The domain's own status is what
-        // makes the call idempotent, so no `clientToken` is remembered here.
-        if domain.status != DOMAIN_STATUS_DELETING {
-            domain.status = DOMAIN_STATUS_DELETING.to_string();
+        // A repeat of a delete the domain already carries reports the same status without
+        // moving the instant its record is reaped. The domain's own status is what makes the
+        // call idempotent, so no `clientToken` is remembered here.
+        //
+        // The status stored is the TERMINAL one this call reports: the deletion is done as
+        // far as the caller is concerned, and what the clock still owes is only the reaping
+        // of the record ([`crate::state::settle_clock`]).
+        if domain.status != DOMAIN_STATUS_DELETED {
+            domain.status = DOMAIN_STATUS_DELETED.to_string();
             domain.last_updated_at_ms = now;
             domain.status_due_ms = Some(now + LIFECYCLE_SETTLE_MS);
         }

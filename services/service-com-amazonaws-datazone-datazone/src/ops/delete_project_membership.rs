@@ -154,7 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             member_ref, membership_key, now_ms, resolve_membership_principal,
-            DOMAIN_STATUS_DELETING,
+            DOMAIN_STATUS_DELETED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domains
             .get_mut(&input.domain_identifier)
-            .filter(|d| d.status != DOMAIN_STATUS_DELETING)
+            .filter(|d| d.status != DOMAIN_STATUS_DELETED)
             .ok_or_else(|| {
                 DeleteProjectMembershipErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

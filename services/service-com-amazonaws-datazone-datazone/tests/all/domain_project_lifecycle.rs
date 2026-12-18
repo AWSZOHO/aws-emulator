@@ -13,11 +13,11 @@
 //! 2. A listing is scoped, filtered and paginated over the stored map, and a page
 //!    token round-trips every stored key exactly once.
 //! 3. A delete is observable by the next call.
-//! 4. A domain is `AVAILABLE` from the call that creates it, and the one lifecycle step
-//!    this emulator leaves in flight — the `DELETING` a delete puts it in — lands once the
-//!    clock passes the span the emulator chose, and not before.
+//! 4. A domain is `AVAILABLE` from the call that creates it, and the delete moves it to the
+//!    terminal `DELETED` the delete reports, whose record the clock then reaps once it has
+//!    passed the span the emulator chose, and not before.
 
-use crate::harness::{Emulator, SETTLED};
+use crate::harness::Emulator;
 use serde_json::{json, Value};
 
 /// `DomainId`'s modelled pattern, `^dzd[-_][a-zA-Z0-9_-]{1,36}$`
@@ -914,33 +914,32 @@ async fn deleting_a_domain_takes_its_projects_with_it() {
     );
     assert_eq!(
         deleted.s("status"),
-        "DELETING",
-        "DeleteDomain must report the status the deletion starts in, got {:?}",
+        "DELETED",
+        "DeleteDomain must report the terminal status the delete reaches, got {:?}",
         deleted.s("status")
     );
 
-    // While the deletion is in flight the domain still reports DELETING, and a repeat
-    // of the call answers the same without restarting anything.
+    // The record is kept for a moment after the delete is reported, and reads back with
+    // that same terminal status; a repeat of the call answers the same without moving the
+    // instant it is reaped.
     let during = dz.call("GET", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         (during.status, during.s("status").as_str()),
-        (200, "DELETING"),
-        "a domain being deleted must report DELETING, got {} {:?}",
+        (200, "DELETED"),
+        "a deleted domain must report DELETED, got {} {:?}",
         during.status,
         during.body
     );
     let repeat = dz.call("DELETE", &format!("/v2/domains/{domain}"), None).await;
     assert_eq!(
         (repeat.status, repeat.s("status").as_str()),
-        (202, "DELETING"),
+        (202, "DELETED"),
         "a repeated DeleteDomain must answer the same, got {} {:?}",
         repeat.status,
         repeat.body
     );
 
-    tokio::time::sleep(SETTLED).await;
-
-    let gone = dz.call("GET", &format!("/v2/domains/{domain}"), None).await;
+    let gone = dz.await_domain_gone(&domain).await;
     assert_eq!(
         (gone.status, gone.error_code.as_str()),
         (403, "AccessDeniedException"),

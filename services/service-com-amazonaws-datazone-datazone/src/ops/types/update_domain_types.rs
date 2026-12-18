@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-datazone-datazone.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.datazone#UpdateDomainInput")]
+// `domainExecutionRole` and `serviceRole` carry `skip_validation`: this service settles
+// whether the caller may hand it the role a request names BEFORE it judges the value's
+// shape, so a value that names no role of the caller's own account is refused by the
+// HANDLER with this operation's modelled `AccessDeniedException` (403,
+// `crate::state::CROSS_ACCOUNT_PASS_ROLE_MESSAGE`) rather than reported as a `@pattern` by
+// the boundary walk, which runs before any handler and could only answer 400. Every other
+// member of this shape is still validated at the boundary, and `skip_validation` drops only
+// these two members' own constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.datazone#UpdateDomainInput",
+    skip_validation = ["domainExecutionRole", "serviceRole"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateDomainInput {
     pub identifier: String,

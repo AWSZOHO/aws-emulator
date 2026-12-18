@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            membership_from_request, now_ms, MembershipRefusal, DOMAIN_STATUS_DELETING,
+            membership_from_request, now_ms, MembershipRefusal, DOMAIN_STATUS_DELETED,
             MAX_MEMBERSHIPS_PER_PROJECT,
         };
 
@@ -185,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domains
             .get_mut(&input.domain_identifier)
-            .filter(|d| d.status != DOMAIN_STATUS_DELETING)
+            .filter(|d| d.status != DOMAIN_STATUS_DELETED)
             .ok_or_else(|| {
                 CreateProjectMembershipErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

@@ -155,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             metadata_generation_run_not_cancelable_message, now_ms, ResourceKind,
-            DOMAIN_STATUS_DELETING,
+            DOMAIN_STATUS_DELETED,
         };
         let _ = ctx;
 
@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domains
             .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
             .ok_or_else(|| {
                 CancelMetadataGenerationRunErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

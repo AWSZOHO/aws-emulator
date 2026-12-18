@@ -4,7 +4,7 @@
 //!
 //! Reports the PERSISTED domain from [`crate::state`]. It is a reporting operation: the
 //! only write it makes is materialising a lifecycle step the clock already owed
-//! (`CREATING` -> `AVAILABLE`, a finished `DELETING` -> gone), which was due at this
+//! (a deleted domain's record being reaped), which was due at this
 //! instant whether or not anybody called.
 //!
 //! ## Shape of an operation

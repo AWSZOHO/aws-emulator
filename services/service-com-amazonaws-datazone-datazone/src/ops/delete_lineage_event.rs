@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETING};
+        use crate::state::{not_permitted_message, now_ms, ResourceKind, DOMAIN_STATUS_DELETED};
         let _ = ctx;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let removed = store
             .domains
             .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
             .and_then(|domain| domain.lineage_events.remove(&input.identifier))
             .ok_or_else(|| {
                 DeleteLineageEventErrorModeled::ResourceNotFoundException(

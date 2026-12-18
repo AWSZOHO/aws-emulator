@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             glossary_not_disabled_message, not_permitted_message, now_ms, ResourceKind,
-            DOMAIN_STATUS_DELETING, GLOSSARY_HAS_TERMS_MESSAGE, GLOSSARY_STATUS_DISABLED,
+            DOMAIN_STATUS_DELETED, GLOSSARY_HAS_TERMS_MESSAGE, GLOSSARY_STATUS_DISABLED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -202,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domains
             .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
             .ok_or_else(|| {
                 DeleteGlossaryErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: ResourceKind::Domain.not_found_message(),

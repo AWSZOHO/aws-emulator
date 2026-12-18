@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             deletion_prevented_message, form_type_not_disabled_message, graph_object, now_ms,
-            ResourceKind, DOMAIN_STATUS_DELETING, FORM_TYPE_STATUS_DISABLED, GRAPH_TAG_FORM_TYPE,
+            ResourceKind, DOMAIN_STATUS_DELETED, FORM_TYPE_STATUS_DISABLED, GRAPH_TAG_FORM_TYPE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -202,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domains
             .get_mut(&input.domain_identifier)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)
             .ok_or_else(|| {
                 DeleteFormTypeErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: ResourceKind::Domain.not_found_message(),

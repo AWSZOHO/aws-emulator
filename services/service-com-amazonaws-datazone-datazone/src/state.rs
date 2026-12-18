@@ -9,8 +9,8 @@
 //! # Time and clock-owed transitions
 //!
 //! Instants are kept as milliseconds since the Unix epoch ([`now_ms`]) and rendered
-//! with [`date_time`]. A domain AWS answers `DELETING` disappears once the clock passes
-//! the instant recorded in `status_due_ms` — materialised by
+//! with [`date_time`]. A domain a delete has moved to `DELETED` is reaped once the clock
+//! passes the instant recorded in `status_due_ms` — materialised by
 //! [`ComAmazonawsDatazoneDatazoneState::settle_clock`], which every handler calls first.
 //! No handler ever sleeps for it.
 
@@ -222,22 +222,25 @@ pub use asset_types::*;
 mod managed_asset_types;
 pub use managed_asset_types::*;
 
-/// The span the emulator takes to finish a domain lifecycle step AWS reports as
-/// in-progress (`DELETING` -> gone).
+/// The span the emulator takes to finish a lifecycle step it reports as in progress (a
+/// listing being published becoming `ACTIVE`), and the span a domain a delete has reported
+/// `DELETED` is still readable for before its record is reaped.
 ///
-/// AWS does not document how long it takes, so this is a CHOSEN span. It is
+/// AWS does not document how long either takes, so this is a CHOSEN span. It is
 /// deliberately non-zero: a caller that polls immediately after the call must still
-/// observe the in-progress status the real service reports.
+/// observe the state the real service reports.
 pub const LIFECYCLE_SETTLE_MS: i64 = 300;
 
 /// `DomainStatus` values this emulator uses (model enum `com.amazonaws.datazone#DomainStatus`:
 /// AVAILABLE | CREATING | CREATION_FAILED | DELETED | DELETING | DELETION_FAILED).
 ///
 /// A domain is AVAILABLE from the call that creates it — the create's own answer reports it
-/// ready — and DELETING from the call that deletes it until the deletion lands, so those are
-/// the two statuses a stored domain holds.
+/// ready — and DELETED from the call that deletes it, which is the TERMINAL status that call
+/// reports, so those are the two statuses a stored domain holds. A deleted domain is still
+/// read for the span its record is kept ([`LIFECYCLE_SETTLE_MS`]); nothing treats it as a
+/// domain resources can be created in or deleted from, and the record is then reaped.
 pub const DOMAIN_STATUS_AVAILABLE: &str = "AVAILABLE";
-pub const DOMAIN_STATUS_DELETING: &str = "DELETING";
+pub const DOMAIN_STATUS_DELETED: &str = "DELETED";
 
 /// The `ProjectStatus` a project AWS has finished creating carries (model enum
 /// `com.amazonaws.datazone#ProjectStatus`: ACTIVE | DELETING | UPDATING | DELETE_FAILED).
@@ -470,8 +473,8 @@ pub struct Domain {
     pub tags: BTreeMap<String, String>,
     pub created_at_ms: i64,
     pub last_updated_at_ms: i64,
-    /// When the status this domain currently reports stops being true: the instant
-    /// `DELETING` becomes gone. `None` for a settled domain, which is every domain that is
+    /// When the status this domain currently reports stops being true: the instant a
+    /// `DELETED` record is reaped. `None` for a settled domain, which is every domain that is
     /// not being deleted.
     pub status_due_ms: Option<i64>,
     /// The projects stored in this domain, so they go with it when it is deleted.
@@ -3691,7 +3694,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     }
 
     /// Materialise every domain lifecycle step the clock already owes at `now`: a
-    /// `DELETING` domain whose span has elapsed disappears together with its projects, a
+    /// `DELETED` domain whose span has elapsed is reaped together with its projects, a
     /// `CREATING` listing whose span has elapsed becomes `ACTIVE`, an asset ownership
     /// transfer whose span has elapsed lands, and a subscription the subscriber withdrew
     /// whose span has elapsed leaves the domain.
@@ -3709,9 +3712,9 @@ impl ComAmazonawsDatazoneDatazoneState {
             let Some(domain) = self.domains.get_mut(&id) else {
                 continue;
             };
-            if domain.status == DOMAIN_STATUS_DELETING {
-                // The deletion the earlier DeleteDomain call started has completed: the
-                // domain and the projects under it are gone.
+            if domain.status == DOMAIN_STATUS_DELETED {
+                // The deletion the earlier DeleteDomain call reported has been kept long
+                // enough: the domain and the projects under it are gone.
                 self.domains.remove(&id);
             } else {
                 // No other status a stored domain holds carries a due instant.
@@ -3818,11 +3821,11 @@ impl ComAmazonawsDatazoneDatazoneState {
         self.domains.contains_key(domain_identifier)
     }
 
-    /// The domain `id`, when it exists and is not already being deleted.
+    /// The domain `id`, when it exists and a delete has not taken it.
     pub fn live_domain(&self, id: &str) -> Option<&Domain> {
         self.domains
             .get(id)
-            .filter(|d| d.status != DOMAIN_STATUS_DELETING)
+            .filter(|d| d.status != DOMAIN_STATUS_DELETED)
     }
 
     /// [`Self::live_domain`] for an operation that WRITES inside the domain it resolved,
@@ -3830,7 +3833,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     pub fn live_domain_mut(&mut self, id: &str) -> Option<&mut Domain> {
         self.domains
             .get_mut(id)
-            .filter(|d| d.status != DOMAIN_STATUS_DELETING)
+            .filter(|d| d.status != DOMAIN_STATUS_DELETED)
     }
 
     /// The domain unit `unit_id` stored in domain `domain_id`, when both exist.
@@ -3851,7 +3854,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     pub fn live_asset_mut(&mut self, domain_id: &str, asset_id: &str) -> Option<&mut Asset> {
         self.domains
             .get_mut(domain_id)
-            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)?
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETED)?
             .assets
             .get_mut(asset_id)
     }
@@ -3905,7 +3908,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     pub fn live_domain_named(&self, name: &str) -> Option<&Domain> {
         self.domains
             .values()
-            .find(|d| d.name == name && d.status != DOMAIN_STATUS_DELETING)
+            .find(|d| d.name == name && d.status != DOMAIN_STATUS_DELETED)
     }
 
     /// The tag set of the resource `arn` names, when this emulator stores that
@@ -3915,7 +3918,7 @@ impl ComAmazonawsDatazoneDatazoneState {
     /// stored resource that carries one is reachable by exactly the ARN its own
     /// create/get reports — and a resource in a non-terminal status is still stored,
     /// so it is still taggable until its delete completes. That is deliberately the
-    /// reach of `GetDomain`, which reports a `DELETING` domain and its tags rather
+    /// reach of `GetDomain`, which reports a `DELETED` domain and its tags rather
     /// than 404ing on it, so the tagging operations and the resource's own reader
     /// agree on which resources exist; [`Self::live_domain`] is the narrower lookup,
     /// for operations that must not hang a NEW resource off a dying domain.
