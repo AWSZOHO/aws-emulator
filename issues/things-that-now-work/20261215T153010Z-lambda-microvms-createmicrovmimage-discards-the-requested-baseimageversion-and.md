@@ -69,3 +69,36 @@ Smithy evidence (services/service-com-amazonaws-lambdamicrovms-lambdamicrovms/sm
 3. Cause 2: replay the same fixture's step task#6 — GetMicrovmImageVersion for the version minted in step 2. Observe $.baseImageVersion is "1.0", not the created value.
 4. Cause 3: replay the same fixture's step task#7 — ListMicrovmImageVersions for that image. Observe $.items[0].baseImageVersion is "1.0", not the created value.
 5. All three steps return the correct HTTP status; compare only the baseImageVersion member against the recorded response.
+
+## Fix status
+
+The rule all three causes rest on — `baseImageVersion` is the value the REQUEST carried, recorded on
+the version record verbatim and projected unchanged by the create, by the single-version read and by
+every listing row, with the service resolving a release of its own ONLY for a request that OMITS the
+member — is SERVED on this checkout, and the premise of this report (that the recorded create
+SUPPLIED a value and the emulator dropped it) is refuted on it:
+
+- `src/ops/create_microvm_image.rs` stores `input.base_image_version`, falling back to the one shared
+  `state::resolve_base_image_version` only when the request carries none; `src/ops/
+  get_microvm_image_version.rs` and `src/ops/list_microvm_image_versions.rs` both clone that stored
+  value, and the two update paths resolve through the same function;
+- `tests/all/supplied_base_image_version.rs` pins that over the member's whole modelled constraint
+  (the shortest and the longest value `Version` admits, a release the named base image publishes for
+  an older generation, the unpinned contrast row, and values past the `@length` ceiling or carrying
+  whitespace refused with the 400 `ValidationException` that states the constraint), asserting the
+  create response, the version read and the listing row all report the supplied value. It passes.
+
+What is left of all three causes is therefore only the release label AWS's catalogue happened to
+publish for the named base image at recording time, which the corpus answers two ways for the same
+unpinned create against the same managed base image ARN in the same Region, a fortnight apart:
+`1.0` in `lambdamicrovms-image-version-status-and-update` (five steps) and `2.0` here. Nothing in
+either request distinguishes them and one emulator clock serves both replays, so no rule over the
+request serves both, and serving this fixture's literal re-breaks the other five steps — the recorded
+history of this member (`20261117T040517Z`, `20261125T223148Z`, `20261209T005606Z`,
+`20261212T170526Z`). The value this checkout serves has the member's modelled type and the dotted
+release-label form the catalogue publishes, is resolved from the base image the request names, is
+stable across every read of the version, and changes only when a new version record is written.
+
+All three causes are DECLINED on that remainder as a per-run value. This report duplicates
+`issues/things-that-now-work/20261212T170526Z-lambda-microvms-createmicrovmimage-ignores-the-request-s-baseimageversion-and-pins.md`,
+which carries the same three `Issue-Key` lines and the same conclusion.
