@@ -906,14 +906,16 @@ pub enum MessagePart<'a> {
 /// carried, rendered so it satisfies the `@length` of the `Message` member that carries it
 /// ([`ERROR_MESSAGE_MAX_LENGTH`]).
 ///
-/// The fixed text is kept whole, and whatever it leaves of the budget is shared equally
-/// between the echoes; each echo is then held to its share by the tree's one elision
-/// (`service_common::validation::echo_held_to`), which keeps a character-boundary-safe
-/// prefix of the value and names the whole value's byte count, exactly as the request
-/// boundary's own walk does — so a caller sees one elision convention whichever side judged
-/// the value. The share is counted in BYTES, which a character-counted `@length` can only
-/// be larger than, so a value carrying multi-byte characters is held more tightly rather
-/// than less.
+/// The fixed text is kept whole, and whatever it leaves of the budget is divided between
+/// the echoes by the tree's one division of it
+/// (`service_common::validation::echoes_held_within`), which serves the shortest echo first
+/// — so an echo needing less than an equal share leaves the rest to the ones that state
+/// more — and holds each to its share by the tree's one elision, keeping a
+/// character-boundary-safe prefix of the value and naming the whole value's byte count,
+/// exactly as the request boundary's own walk does; so a caller sees one elision convention
+/// whichever side judged the value. The share is counted in BYTES, which a
+/// character-counted `@length` can only be larger than, so a value carrying multi-byte
+/// characters is held more tightly rather than less.
 ///
 /// Needed because an echoed member's own bound does not bound the sentence that carries
 /// it: a member whose maximum is as large as the message member's (`BlockToken` is
@@ -933,27 +935,77 @@ pub fn fitted_message(parts: &[MessagePart<'_>]) -> String {
             MessagePart::Echoed(_) => None,
         })
         .sum();
-    let echoes = parts
+    let echoes: Vec<&str> = parts
         .iter()
-        .filter(|part| matches!(part, MessagePart::Echoed(_)))
-        .count();
+        .filter_map(|part| match part {
+            MessagePart::Echoed(value) => Some(*value),
+            MessagePart::Fixed(_) => None,
+        })
+        .collect();
     // A template whose own text fills the budget leaves no room for the value it echoes:
     // caught here, at test time, rather than shipped as a sentence that cannot carry one.
     debug_assert!(
         fixed < ERROR_MESSAGE_MAX_LENGTH,
         "a refusal template must leave room for the value it echoes"
     );
-    let share = ERROR_MESSAGE_MAX_LENGTH.saturating_sub(fixed) / echoes.max(1);
+    let held =
+        ::service_common::validation::echoes_held_within(ERROR_MESSAGE_MAX_LENGTH, fixed, &echoes);
+    let mut held = held.into_iter();
     let mut message = String::new();
     for part in parts {
         match part {
             MessagePart::Fixed(text) => message.push_str(text),
-            MessagePart::Echoed(value) => {
-                message.push_str(&::service_common::validation::echo_held_to(value, share));
+            MessagePart::Echoed(_) => {
+                if let Some(echo) = held.next() {
+                    message.push_str(&echo);
+                }
             }
         }
     }
     message
+}
+
+/// The sentence an IAM decision refuses a request with, rendered so it satisfies the
+/// `@length` of the `Message` member that carries it ([`ERROR_MESSAGE_MAX_LENGTH`]).
+///
+/// The WORDING is the tree's one statement of this refusal
+/// (`service_common::iam_authorization::not_authorized_by_identity_policy`, whose `reason`
+/// clauses that module states beside it), and none of its text is spelled here. What this
+/// adds is the FIT, because the sentence is worded around two values the REQUEST carried:
+/// the principal the credential it signed with speaks for, and the ARN of the resource it
+/// addressed — whose Region half this service reads off that credential's own scope
+/// ([`kms_reference::request_region`]) and which is therefore held to no bound of its own.
+/// So the sentence is as long as the request makes it, which is exactly the case
+/// [`fitted_message`] exists for, and an IAM decision this service takes IN-PROCESS is a
+/// sentence it words itself rather than a dependency's relayed one — the one exemption from
+/// the fit (see [`kms_reference`]).
+///
+/// How much the sentence's own prose takes is measured by rendering it with both echoes
+/// EMPTY, so the wording stays in the single place that states it and the measurement
+/// cannot drift from it; what the prose leaves is then divided between the two echoes by
+/// the same division [`fitted_message`] renders through.
+pub fn unauthorized_action_message(
+    principal: &str,
+    action: &str,
+    resource: &str,
+    reason: &str,
+) -> String {
+    let prose = ::service_common::iam_authorization::not_authorized_by_identity_policy(
+        "", action, "", reason,
+    )
+    .len();
+    let held = ::service_common::validation::echoes_held_within(
+        ERROR_MESSAGE_MAX_LENGTH,
+        prose,
+        &[principal, resource],
+    );
+    // One held echo per echo handed in, in the order they were handed in.
+    let mut held = held.into_iter();
+    let principal = held.next().unwrap_or_default();
+    let resource = held.next().unwrap_or_default();
+    ::service_common::iam_authorization::not_authorized_by_identity_policy(
+        &principal, action, &resource, reason,
+    )
 }
 
 /// The widths of the hex suffix of a snapshot id the service accepts: the original

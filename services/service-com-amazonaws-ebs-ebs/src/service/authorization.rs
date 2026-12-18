@@ -30,7 +30,10 @@
 //! 3. **the decision** — [`::service_common::iam_authorization`], the tree's ONE evaluation
 //!    of those documents against `(action, resource)`, and the SENTENCE a refusal carries,
 //!    which is that module's `not_authorized_by_identity_policy` and the reason clauses
-//!    beside it, so nothing of IAM's wording is spelled here.
+//!    beside it, so nothing of IAM's wording is spelled here. That sentence is worded
+//!    around values the REQUEST carried, so it reaches the caller through this crate's one
+//!    fit of such a sentence to the `@length` of the `Message` member that carries it
+//!    ([`crate::state::unauthorized_action_message`]).
 //!
 //! Only the store LOOKUPS live here; neither the collection nor the decision does. The
 //! lookups stay in this service crate because the IAM service crate depends on
@@ -271,7 +274,12 @@ impl Caller {
         } else {
             iam::no_permissions_boundary_allows(action)
         };
-        Some(iam::not_authorized_by_identity_policy(
+        // The sentence is worded around two values the REQUEST carried — the principal its
+        // credential speaks for and the ARN it addressed, Region included — so it is
+        // rendered through the fit every refusal this service words around a request value
+        // goes through, which is what keeps it inside the `@length` of the `Message` member
+        // carrying it however long those values are.
+        Some(crate::state::unauthorized_action_message(
             &self.arn, action, resource, &reason,
         ))
     }
