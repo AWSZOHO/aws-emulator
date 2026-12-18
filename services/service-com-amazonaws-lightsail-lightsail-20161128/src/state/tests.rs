@@ -1162,3 +1162,326 @@ fn both_gui_sessions_are_named_after_the_computers_image() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The members a read publishes that no request carried: where a snapshot is
+// held, the support code of the resource behind a record, and the fingerprint
+// of a key pair.
+//
+// The integration suites drive these over the wire, one operation at a time;
+// what is asserted here is the STORE's own side of each rule — the invariant the
+// one helper or the one insert holds every record to, whichever handler built it
+// and whichever read (singular or plural) later projects it.
+// ---------------------------------------------------------------------------
+
+/// Record ids of the shape this store mints, standing in for the ids two creates
+/// would have minted: a rule over records is checked on more than one.
+const RECORD_IDS: &[(&str, &str)] = &[
+    ("the first record", "ee7a658b-bc96-4f5a-5df7-69a2bf323b95"),
+    ("a second record", "50c78de6-e535-df7f-38de-9a68f12fa6bd"),
+];
+
+/// Whether `value` is `octets` lowercase hexadecimal octets joined by `:` — the
+/// form a key pair fingerprint is published in.
+fn is_colon_hex_octets(value: &str, octets: usize) -> bool {
+    let fields: Vec<&str> = value.split(':').collect();
+    fields.len() == octets
+        && fields.iter().all(|field| {
+            field.len() == 2 && field.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        })
+}
+
+/// A disk snapshot record as a handler builds one, located at `location`.
+fn disk_snapshot_built_at(name: &str, id: &str, location: StoredLocation) -> StoredDiskSnapshot {
+    StoredDiskSnapshot {
+        name: name.to_string(),
+        arn: disk_snapshot_arn(&location.region_name, id),
+        support_code: support_code(&backing_snapshot_id(id)),
+        created_at_ms: CREATED_AT_MS,
+        size_in_gb: 8,
+        state: DISK_SNAPSHOT_STATE_PENDING,
+        due: None,
+        source: DiskSnapshotSource::Disk {
+            name: format!("{name}-source"),
+            arn: disk_arn(&location.region_name, id),
+        },
+        is_from_auto_snapshot: false,
+        tags: Vec::new(),
+        location,
+    }
+}
+
+/// An instance snapshot record as a handler builds one, located at `location`.
+fn instance_snapshot_built_at(
+    name: &str,
+    id: &str,
+    location: StoredLocation,
+) -> StoredInstanceSnapshot {
+    StoredInstanceSnapshot {
+        name: name.to_string(),
+        arn: instance_snapshot_arn(&location.region_name, id),
+        support_code: support_code(&backing_image_id(id)),
+        created_at_ms: CREATED_AT_MS,
+        size_in_gb: 20,
+        state: INSTANCE_SNAPSHOT_STATE_PENDING,
+        due: None,
+        from_instance_name: format!("{name}-source"),
+        from_instance_arn: instance_arn(&location.region_name, id),
+        from_blueprint_id: "amazon_linux_2023".to_string(),
+        from_bundle_id: "nano_3_0".to_string(),
+        from_attached_disks: Vec::new(),
+        is_from_auto_snapshot: false,
+        tags: Vec::new(),
+        location,
+    }
+}
+
+/// RULE: a snapshot is held by its REGION and not by one zone of it, so the
+/// record stored for it reports the zone-independent scope — and the read
+/// projection every snapshot read answers from serves that stored scope —
+/// whatever location the handler that took it built the record with, and
+/// whichever source's zone that location came from.
+///
+/// The rows span the locations a handler can hand an insert: the zone a source
+/// resource lives in, in two Regions; a Region already named as a whole; and a
+/// Region named in both members, which is how a record of the Region's own work
+/// is located. The source stays named by the record, which is where a client
+/// reads the zone that source lives in.
+#[test]
+fn a_stored_snapshot_is_held_by_its_region_whatever_location_it_was_built_with() {
+    // (case, the location a handler built the record with, its Region)
+    let rows: [(&str, StoredLocation, &str); 4] = [
+        (
+            "the zone the source disk lives in",
+            StoredLocation::zonal("us-west-2a", "us-west-2"),
+            "us-west-2",
+        ),
+        (
+            "another zone, in another Region",
+            StoredLocation::zonal("us-east-1b", "us-east-1"),
+            "us-east-1",
+        ),
+        (
+            "the Region as a whole already",
+            StoredLocation::regional("eu-central-1"),
+            "eu-central-1",
+        ),
+        (
+            "the Region named in both members",
+            StoredLocation::region_scoped("ap-south-1"),
+            "ap-south-1",
+        ),
+    ];
+
+    for (case, built, region) in rows {
+        let mut store = ComAmazonawsLightsailLightsail20161128State::default();
+        let (_, id) = RECORD_IDS[0];
+
+        store.insert_disk_snapshot(disk_snapshot_built_at("a-disk-snapshot", id, built.clone()));
+        store.insert_instance_snapshot(instance_snapshot_built_at(
+            "an-instance-snapshot",
+            id,
+            built.clone(),
+        ));
+
+        let disk_snapshot = store
+            .disk_snapshot("a-disk-snapshot")
+            .unwrap_or_else(|| panic!("case {case}: expected the disk snapshot to be stored"))
+            .view();
+        let instance_snapshot = store
+            .instance_snapshot("an-instance-snapshot")
+            .unwrap_or_else(|| panic!("case {case}: expected the instance snapshot to be stored"))
+            .view();
+
+        for (kind, location, source, expected_source) in [
+            (
+                "a disk snapshot",
+                disk_snapshot.location.clone(),
+                disk_snapshot.from_disk_name.clone(),
+                "a-disk-snapshot-source",
+            ),
+            (
+                "an instance snapshot",
+                instance_snapshot.location.clone(),
+                instance_snapshot.from_instance_name.clone(),
+                "an-instance-snapshot-source",
+            ),
+        ] {
+            let location = location
+                .unwrap_or_else(|| panic!("case {case}: expected {kind} to report a location"));
+            assert_eq!(
+                location.availability_zone.as_deref(),
+                Some(AVAILABILITY_ZONE_ALL),
+                "case {case}: expected {kind} to be held by every zone of its Region, got \
+                 {location:?}"
+            );
+            assert_eq!(
+                location.region_name.as_deref(),
+                Some(region),
+                "case {case}: expected {kind} to keep the Region it was built in, got {location:?}"
+            );
+            assert_eq!(
+                source.as_deref(),
+                Some(expected_source),
+                "case {case}: expected {kind} to go on naming the source it was taken of, got \
+                 {source:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a resource's support code names the AWS resource that BACKS it — the
+/// account the service holds that resource in and the identifier it has there,
+/// in the long-id form that service issues ids in — so it carries neither the
+/// caller's account id nor the Lightsail record's own id, one record always
+/// reports the same code, and no two records share one.
+///
+/// The rows are every kind of backing resource this store identifies by an id of
+/// its own, each over two record ids.
+#[test]
+fn a_support_code_names_the_backing_resource_and_never_the_record() {
+    /// How many hexadecimal characters follow a backing resource id's type
+    /// prefix, the long-id form ([`backing_volume_id`] and its siblings).
+    const BACKING_ID_HEX: usize = 17;
+    /// How many digits an AWS account id carries.
+    const ACCOUNT_ID_DIGITS: usize = 12;
+
+    /// One kind of backing resource: the case, the type prefix its id carries,
+    /// and the helper that mints that id for a record.
+    type Kind = (&'static str, &'static str, fn(&str) -> String);
+
+    let kinds: [Kind; 5] = [
+        ("the volume a disk is", "vol", backing_volume_id),
+        (
+            "the volume snapshot a disk snapshot is",
+            "snap",
+            backing_snapshot_id,
+        ),
+        ("the machine an instance runs as", "i", backing_instance_id),
+        (
+            "the image an instance snapshot is",
+            "ami",
+            backing_image_id,
+        ),
+        (
+            "the store a bucket is held in",
+            "bucket",
+            backing_bucket_store_id,
+        ),
+    ];
+
+    let mut codes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (kind, prefix, mint) in kinds {
+        for (record, id) in RECORD_IDS {
+            let case = format!("{kind}, {record}");
+            let backing = mint(id);
+            let code = support_code(&backing);
+
+            let (account, named) = code.split_once('/').unwrap_or_else(|| {
+                panic!("case {case}: expected an account and a resource, got {code:?}")
+            });
+            assert!(
+                account.len() == ACCOUNT_ID_DIGITS
+                    && account.chars().all(|c| c.is_ascii_digit()),
+                "case {case}: expected a {ACCOUNT_ID_DIGITS}-digit account, got {code:?}"
+            );
+            assert_ne!(
+                account,
+                ::engine::EMULATOR_ACCOUNT_ID,
+                "case {case}: the backing resource is held in an account of the service's own, \
+                 not the caller's, got {code:?}"
+            );
+            assert_eq!(
+                named, backing,
+                "case {case}: expected the code to name this record's backing resource, got \
+                 {code:?}"
+            );
+            assert!(
+                !code.contains(id),
+                "case {case}: the record's own id belongs to its arn and to nothing else, got \
+                 {code:?} beside the id {id:?}"
+            );
+
+            let hex = named.strip_prefix(&format!("{prefix}-")).unwrap_or_else(|| {
+                panic!("case {case}: expected an id of type {prefix:?}, got {named:?}")
+            });
+            assert!(
+                hex.len() == BACKING_ID_HEX
+                    && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+                "case {case}: expected {BACKING_ID_HEX} hexadecimal characters after the type \
+                 prefix, got {named:?}"
+            );
+
+            assert_eq!(
+                support_code(&mint(id)),
+                code,
+                "case {case}: expected one record to report one support code"
+            );
+            assert!(
+                codes.insert(code.clone()),
+                "case {case}: expected a support code no other record holds, got the \
+                 already-used {code:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a key pair's fingerprint is a DIGEST of the key's DER-encoded public
+/// half, published as colon-separated lowercase hexadecimal octets — one value
+/// per key rather than per record — and the digest a pair's provenance fixes:
+/// the pair this service MINTED is published under the minted rule, and the same
+/// public half brought back in through an import is published under the imported
+/// one, which is a different digest of the same key.
+#[test]
+fn a_key_pair_fingerprint_is_the_digest_of_its_public_half() {
+    /// The octets each published digest carries: a SHA-1 is 20 bytes long and an
+    /// MD5 16, which is what tells the minted rule's value from the imported
+    /// rule's ([`MintedKeyPairMaterial::fingerprint`],
+    /// [`imported_public_key_fingerprint`]).
+    const MINTED_OCTETS: usize = 20;
+    /// See [`MINTED_OCTETS`].
+    const IMPORTED_OCTETS: usize = 16;
+
+    let mut minted_fingerprints: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    // Two keys, so the rule is checked on more than one minted pair: a digest
+    // the key determines is not a constant.
+    for case in ["the first minted key pair", "a second minted key pair"] {
+        let material = MintedKeyPairMaterial::mint()
+            .unwrap_or_else(|| panic!("case {case}: expected a minted key pair"));
+        assert!(
+            is_colon_hex_octets(&material.fingerprint, MINTED_OCTETS),
+            "case {case}: expected {MINTED_OCTETS} colon-separated hex octets, got {:?}",
+            material.fingerprint
+        );
+
+        // The digest is taken over the KEY: the public half as it is reported
+        // publishes the value that key determines, under the rule an imported
+        // pair is fingerprinted by.
+        let imported = imported_public_key_fingerprint(&material.public_key).unwrap_or_else(|| {
+            panic!(
+                "case {case}: expected the reported public half to carry a key, got {:?}",
+                material.public_key
+            )
+        });
+        assert!(
+            is_colon_hex_octets(&imported, IMPORTED_OCTETS),
+            "case {case}: expected {IMPORTED_OCTETS} colon-separated hex octets, got {imported:?}"
+        );
+        assert_eq!(
+            imported_public_key_fingerprint(&material.public_key).as_deref(),
+            Some(imported.as_str()),
+            "case {case}: expected one key to publish one fingerprint"
+        );
+        assert_ne!(
+            imported, material.fingerprint,
+            "case {case}: the two rules are different digests of the same key"
+        );
+        assert!(
+            minted_fingerprints.insert(material.fingerprint.clone()),
+            "case {case}: expected each minted key to publish its own fingerprint, got the \
+             already-used {:?}",
+            material.fingerprint
+        );
+    }
+}
