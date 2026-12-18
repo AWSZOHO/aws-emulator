@@ -671,10 +671,30 @@ pub fn undecodable_next_token_message(next_token: &str) -> String {
 pub fn next_token_offset(next_token: Option<&str>) -> Result<usize, String> {
     match next_token {
         None => Ok(0),
-        Some(token) => token
-            .parse::<usize>()
-            .map_err(|_| undecodable_next_token_message(token)),
+        Some(token) => {
+            serialised_position(token).ok_or_else(|| undecodable_next_token_message(token))
+        }
     }
+}
+
+/// The position `token` carries, or `None` for a value this service could not have
+/// serialised a position as.
+///
+/// A position leaves this service as the decimal rendering of the index the next page
+/// starts at, which is ASCII digits and nothing else: no sign, no padding, no separator,
+/// and no leading zero in front of a non-zero value. Every other spelling of the same
+/// number is a different value, and so no more a token of this service's issuing than a
+/// word is — a form check rather than an integer parse, since Rust's unsigned `FromStr`
+/// also accepts a leading `+` and arbitrary leading zeros, forms this service never hands
+/// out. A run of digits too long to be a position of any list is no position either.
+fn serialised_position(token: &str) -> Option<usize> {
+    if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if token.len() > 1 && token.starts_with('0') {
+        return None;
+    }
+    token.parse::<usize>().ok()
 }
 
 /// Whether `offset` is a position this service could have issued a token for over a list
@@ -2898,4 +2918,70 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
         .map(|scope| scope.region)
         .filter(|region| !region.is_empty())
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
+#[cfg(test)]
+mod pagination_token_form_tests {
+    use super::*;
+
+    /// Every position this service can serialise round-trips through the token it writes:
+    /// what a handler renders with `to_string()` is what [`next_token_offset`] recovers,
+    /// for the first position, a small one, a page-sized one and a large one.
+    #[test]
+    fn a_serialised_position_round_trips_through_its_token() {
+        for offset in [0_usize, 1, 7, 100, 4096, 123_456_789] {
+            let token = offset.to_string();
+            let recovered = next_token_offset(Some(&token));
+            assert_eq!(
+                recovered,
+                Ok(offset),
+                "case {token:?}: expected the position {offset} back, got {recovered:?}"
+            );
+        }
+    }
+
+    /// A value that is not this service's own rendering of a position carries no position,
+    /// whatever number a reader that parses an integer would read out of it: the table
+    /// spans the forms an integer parse accepts but this service never writes (a sign, a
+    /// zero pad, a run of digits past any position) beside the forms it already refused.
+    #[test]
+    fn a_value_of_another_form_carries_no_position() {
+        let cases: Vec<(&str, String)> = vec![
+            ("a word", "page-two".to_string()),
+            ("the empty value", String::new()),
+            ("a negative position", "-1".to_string()),
+            ("a position carrying a plus sign", "+1".to_string()),
+            ("the first position carrying a plus sign", "+0".to_string()),
+            ("a position padded with a zero", "01".to_string()),
+            ("a position padded with two zeros", "001".to_string()),
+            ("the first position padded with a zero", "00".to_string()),
+            ("a position padded with a space", " 1".to_string()),
+            ("a position followed by a space", "1 ".to_string()),
+            ("a decimal position", "1.5".to_string()),
+            ("a hexadecimal position", "0x1".to_string()),
+            ("a position with a thousands separator", "1,000".to_string()),
+            ("a position with a digit separator", "1_000".to_string()),
+            ("a run of digits longer than any position", "9".repeat(40)),
+            ("a value that is not ASCII", "jeton-contrôlé".to_string()),
+        ];
+        for (case, token) in cases {
+            let refused = next_token_offset(Some(&token));
+            assert_eq!(
+                refused,
+                Err(undecodable_next_token_message(&token)),
+                "case {case:?}: expected {token:?} to be refused as undecodable, got {refused:?}"
+            );
+        }
+    }
+
+    /// A request carrying no `nextToken` asks for the first page rather than being refused.
+    #[test]
+    fn an_absent_token_starts_at_the_first_item() {
+        let first = next_token_offset(None);
+        assert_eq!(
+            first,
+            Ok(0),
+            "case \"no token\": expected the first position, got {first:?}"
+        );
+    }
 }

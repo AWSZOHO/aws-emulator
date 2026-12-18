@@ -220,8 +220,14 @@ async fn fixture(emulator: &Emulator) -> Fixture {
 /// The values a `nextToken` can take that this service could not have issued, differing
 /// along the form and size of the rejected value — not a position at all (a word, a
 /// base64-looking blob of another service's making, a decimal, a signed number, a padded
-/// number, a long value, a non-ASCII value) and a position past the end of every list the
-/// fixture holds.
+/// number, a long value, a non-ASCII value), another spelling of a position the fixture's
+/// lists do hold (signed, zero-padded, separated, too long to be any position), and a
+/// position past the end of every list the fixture holds.
+///
+/// A token this service issues is the decimal rendering of the index the next page starts
+/// at, so a spelling of the same number that rendering never produces is a value of
+/// another form, exactly like a word is: `+1` and `01` name position 1 to a reader that
+/// parses an integer, and name nothing to a service that recovers its own serialisation.
 fn unissued_tokens() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -238,6 +244,13 @@ fn unissued_tokens() -> Vec<(&'static str, String)> {
         ("a hexadecimal position", "0x1".to_string()),
         ("a value that is not ASCII", "jeton-contrôlé".to_string()),
         ("a value 2048 bytes long", "z".repeat(2048)),
+        ("a position carrying a plus sign", "+1".to_string()),
+        ("the first position carrying a plus sign", "+0".to_string()),
+        ("a position padded with a zero", "01".to_string()),
+        ("a position padded with two zeros", "001".to_string()),
+        ("the first position padded with a zero", "00".to_string()),
+        ("a position with a thousands separator", "1,000".to_string()),
+        ("a run of digits longer than any position", "9".repeat(40)),
         (
             "a position past the end of every list the plan has",
             "99999".to_string(),
