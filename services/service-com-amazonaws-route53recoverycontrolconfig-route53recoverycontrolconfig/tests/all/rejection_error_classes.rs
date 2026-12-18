@@ -23,7 +23,11 @@
 //! * a caller-supplied resource ARN is read for its SYNTAX before anything resolves it: a
 //!   value that is not a well-formed ARN is malformed input — `ValidationException` (400),
 //!   `ARN format is invalid: <value>.` — and the not-found class is reserved for a
-//!   WELL-FORMED ARN that addresses nothing.
+//!   WELL-FORMED ARN that addresses nothing;
+//! * a well-formed ARN's resource path is a run of `<type>/<id>` pairs, and every reading
+//!   this service makes of that path — the kind gate, the ids a routing control's own
+//!   refusal names, the noun the tagging surface's not-found sentence states — reads the
+//!   same pairs.
 
 use std::time::Duration;
 
@@ -1235,4 +1239,212 @@ async fn the_sentence_echoes_the_submitted_value_decoded() {
              {answer:?}"
         );
     }
+}
+
+/// The sentence an operation that ADDRESSES one kind of resource refuses an ARN naming
+/// another kind with, restated here independently of the service's own code.
+fn malformed_arn(arn: &str) -> String {
+    format!("Malformed Arn {arn}")
+}
+
+/// The shared not-found sentence, restated the same way: the noun of the kind that was
+/// looked up and the ARN the request carried.
+fn no_record(noun: &str, arn: &str) -> String {
+    format!("No record corresponding to {noun} Arn({arn})")
+}
+
+/// The sentence `DescribeRoutingControl` refuses an ARN addressing no stored routing
+/// control with, restated the same way: the id path the ARN nests names the control, and
+/// its control panel's id names the panel.
+fn describe_routing_control_not_found(panel_id: &str, control_id: &str) -> String {
+    format!("Routing control {panel_id}{control_id} does not exist in control panel {panel_id}")
+}
+
+/// The sentence `UpdateRoutingControl` refuses such an ARN with, restated the same way: the
+/// control's own id, the fixed text, then its control panel's id.
+fn update_routing_control_not_found(panel_id: &str, control_id: &str) -> String {
+    format!("{control_id}not found in {panel_id}")
+}
+
+/// One resource path this table drives: the ARN under test, the answers the two operations
+/// that ADDRESS a routing control give it, and the noun the kind-agnostic tagging surface
+/// names it by in its not-found sentence.
+struct PathCase {
+    case: &'static str,
+    arn: String,
+    refusal_status: u16,
+    refusal_code: &'static str,
+    describe_message: String,
+    update_message: String,
+    noun: &'static str,
+}
+
+/// A row whose path addresses no routing control: the kind gate of each operation that
+/// addresses one refuses it as malformed input ahead of any lookup, so both state the same
+/// sentence.
+fn malformed_row(case: &'static str, arn: String, noun: &'static str) -> PathCase {
+    PathCase {
+        case,
+        refusal_status: 400,
+        refusal_code: "ValidationException",
+        describe_message: malformed_arn(&arn),
+        update_message: malformed_arn(&arn),
+        arn,
+        noun,
+    }
+}
+
+/// RULE: a nested resource is appended to its parent's resource field, so a resource ARN's
+/// path is a run of `<type>/<id>` pairs — and every reading this service makes of that path
+/// reads the same pairs: the KIND gate an operation addressing one kind of resource applies
+/// ahead of any lookup, the ids `DescribeRoutingControl` names a missing control and its
+/// control panel by, and the resource noun the kind-agnostic tagging surface states in its
+/// not-found sentence.
+///
+/// The rows span what the pairing generalises over: how many pairs the path carries (one,
+/// two, three), which type each names (the four this service mints and one it does not), a
+/// path with an odd number of segments (a type no id follows), a path with an empty segment,
+/// and another vendor's ARN carrying one of this service's paths. Each row drives
+/// `DescribeRoutingControl` and `UpdateRoutingControl` — each of which reads the path twice
+/// in one request, once for its kind gate and once for its own refusal sentence, and the two
+/// sentences differ — and `ListTagsForResource`, which reads it for the noun alone, so a
+/// reading that drifted from the others shows up as a changed answer.
+#[tokio::test]
+async fn a_resource_path_is_read_as_type_id_pairs_by_every_reader_of_it() {
+    let router = router();
+
+    // A real tree exists throughout, so an answer is about the ARN the request carried and
+    // not about an empty store.
+    let cluster = create_cluster(&router, json!({ "ClusterName": "path-pairs" })).await;
+    let cluster_arn = cluster["ClusterArn"].as_str().unwrap_or_default().to_string();
+    let panel = create_control_panel(
+        &router,
+        json!({ "ClusterArn": cluster_arn, "ControlPanelName": "path-pairs-panel" }),
+    )
+    .await;
+    let panel_arn = panel["ControlPanelArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let control = create_routing_control(
+        &router,
+        json!({
+            "ClusterArn": cluster_arn,
+            "ControlPanelArn": panel_arn,
+            "RoutingControlName": "path-pairs-control"
+        }),
+    )
+    .await;
+    let control_arn = control["RoutingControlArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // Two ids that are never minted, filling the pairs of the unstored paths below.
+    let panel_id = "7f9ac0b2-4bd5-4e1d-9c3a-11b0e8a5d6f4";
+    let control_id = "ABCDEF01-2345-6789-ABCD-EF0123456789";
+    let unstored_panel = format!("{ARN_PREFIX}controlpanel/{panel_id}");
+
+    let rows: Vec<PathCase> = vec![
+        malformed_row(
+            "one pair naming a cluster",
+            format!("{ARN_PREFIX}cluster/{control_id}"),
+            "cluster",
+        ),
+        malformed_row(
+            "one pair naming a control panel",
+            unstored_panel.clone(),
+            "control panel",
+        ),
+        PathCase {
+            case: "two pairs naming a routing control",
+            arn: format!("{unstored_panel}/routingcontrol/{control_id}"),
+            refusal_status: 404,
+            refusal_code: "ResourceNotFoundException",
+            describe_message: describe_routing_control_not_found(panel_id, control_id),
+            update_message: update_routing_control_not_found(panel_id, control_id),
+            noun: "routing control",
+        },
+        malformed_row(
+            "three pairs: a routing control's path with a further pair appended",
+            format!("{unstored_panel}/routingcontrol/{control_id}/somethingelse/{control_id}"),
+            "resource",
+        ),
+        malformed_row(
+            "two pairs naming a safety rule",
+            format!("{unstored_panel}/safetyrule/{control_id}"),
+            "safety rule",
+        ),
+        malformed_row(
+            "one pair naming a type this service does not mint",
+            format!("{ARN_PREFIX}somethingelse/{control_id}"),
+            "resource",
+        ),
+        malformed_row(
+            "an odd number of segments: a type no id follows",
+            format!("{unstored_panel}/routingcontrol"),
+            "routing control",
+        ),
+        malformed_row(
+            "an empty id segment",
+            format!("{ARN_PREFIX}controlpanel//routingcontrol/{control_id}"),
+            "routing control",
+        ),
+        malformed_row(
+            "another vendor's ARN carrying this service's path",
+            format!("arn:aws:s3::000000000000:cluster/{control_id}"),
+            "cluster",
+        ),
+    ];
+
+    for row in &rows {
+        let PathCase {
+            case,
+            arn,
+            refusal_status,
+            refusal_code,
+            describe_message,
+            update_message,
+            noun,
+        } = row;
+        for (operation, expected) in [
+            ("DescribeRoutingControl", describe_message),
+            ("UpdateRoutingControl", update_message),
+        ] {
+            let (status, answer) = with_arn(&router, operation, arn).await;
+            let actual = message(&answer);
+            assert_eq!(
+                (status, error_code(&answer).as_str(), actual.as_str()),
+                (*refusal_status, *refusal_code, expected.as_str()),
+                "case {operation} with {case} ({arn}): expected {refusal_status} \
+                 {refusal_code} {expected:?}, got {status} {answer:?}"
+            );
+        }
+
+        let (status, answer) = with_arn(&router, "ListTagsForResource", arn).await;
+        let actual = message(&answer);
+        let expected = no_record(noun, arn);
+        assert_eq!(
+            (status, error_code(&answer).as_str(), actual.as_str()),
+            (404, "ResourceNotFoundException", expected.as_str()),
+            "case ListTagsForResource with {case} ({arn}): expected 404 \
+             ResourceNotFoundException {expected:?}, got {status} {answer:?}"
+        );
+    }
+
+    // The same readings still SERVE a stored resource: the minted path passes the kind gate
+    // and resolves, through the read and the tagging surface alike.
+    let (status, answer) = with_arn(&router, "DescribeRoutingControl", &control_arn).await;
+    assert_eq!(
+        (status, answer["RoutingControl"]["RoutingControlArn"].as_str()),
+        (200, Some(control_arn.as_str())),
+        "case a stored routing control ({control_arn}): expected DescribeRoutingControl 200 \
+         answering it, got {status} {answer:?}"
+    );
+    let (status, answer) = with_arn(&router, "ListTagsForResource", &control_arn).await;
+    assert_eq!(
+        status, 200,
+        "case a stored routing control ({control_arn}): expected ListTagsForResource 200, got \
+         {status} {answer:?}"
+    );
 }

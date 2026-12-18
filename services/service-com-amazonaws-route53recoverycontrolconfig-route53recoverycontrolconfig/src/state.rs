@@ -1226,19 +1226,45 @@ pub fn routing_control_update_not_found_message(arn: &str) -> String {
     format!("{routing_control_id}not found in {control_panel_id}")
 }
 
+/// The `<type>/<id>` pairs the resource path `resource` spells, in order.
+///
+/// A nested resource is appended to its parent's resource field, so a resource path's
+/// segments alternate `<type>/<id>`: a top-level resource's path is one pair
+/// (`cluster/<id>`), and a nested one's is its parent's pair followed by its own
+/// (`controlpanel/<id>/routingcontrol/<id>`) — the paths every create of this service mints
+/// ([`Store::mint_id`] appends the new id to its parent's ARN).
+///
+/// The path is reported exactly as it is spelled, with no judgement passed on it: a
+/// trailing type that no id follows — a path with an odd number of segments — is a pair
+/// whose id is `None`, and an empty segment is an empty string. What a reader makes of
+/// those is the reader's own, so the three that read this alternation
+/// ([`nested_routing_control_ids`], [`ResourceKind::of`] and [`noun_for_arn`]) share the
+/// segment reading and keep their own mappings and tolerances.
+fn resource_path_pairs<'a>(
+    resource: &'a str,
+) -> impl Iterator<Item = (&'a str, Option<&'a str>)> + 'a {
+    let mut segments = resource.split('/');
+    ::std::iter::from_fn(move || {
+        let resource_type = segments.next()?;
+        Some((resource_type, segments.next()))
+    })
+}
+
 /// The `(control panel id, routing control id)` an ARN nesting a routing control inside a
 /// control panel carries, or `None` for an ARN that nests no routing control.
 fn nested_routing_control_ids(arn: &str) -> Option<(&str, &str)> {
     let parsed = ::service_common::arn::parse(arn)?;
-    // A nested resource is appended to its parent's resource field, so the segments
-    // alternate `<type>/<id>`: a routing control's ARN carries its control panel's type
-    // and id, then its own.
-    let segments: Vec<&str> = parsed.resource.split('/').collect();
-    let ["controlpanel", control_panel_id, "routingcontrol", routing_control_id] =
-        segments.as_slice()
-    else {
+    // Such an ARN carries its control panel's pair and then its own, and nothing else.
+    let mut pairs = resource_path_pairs(parsed.resource);
+    let ("controlpanel", Some(control_panel_id)) = pairs.next()? else {
         return None;
     };
+    let ("routingcontrol", Some(routing_control_id)) = pairs.next()? else {
+        return None;
+    };
+    if pairs.next().is_some() {
+        return None;
+    }
     Some((control_panel_id, routing_control_id))
 }
 
@@ -1341,13 +1367,16 @@ impl ResourceKind {
         if parsed.vendor != ARN_SERVICE {
             return None;
         }
-        // A nested resource is appended to its parent's resource field, so the segments
-        // alternate `<type>/<id>`: every id names something, so none of them is empty.
-        let segments: Vec<&str> = parsed.resource.split('/').collect();
-        if !segments.len().is_multiple_of(2) || segments.iter().any(|segment| segment.is_empty()) {
-            return None;
+        // Every id names something, so a path of this service's is whole `<type>/<id>`
+        // pairs and no segment of it is empty.
+        let mut types: Vec<&str> = Vec::new();
+        for (resource_type, id) in resource_path_pairs(parsed.resource) {
+            let id = id?;
+            if resource_type.is_empty() || id.is_empty() {
+                return None;
+            }
+            types.push(resource_type);
         }
-        let types: Vec<&str> = segments.iter().step_by(2).copied().collect();
         EVERY_RESOURCE_KIND
             .iter()
             .copied()
@@ -1709,9 +1738,10 @@ pub fn noun_for_arn(arn: &str) -> &'static str {
     let Some(parsed) = ::service_common::arn::parse(arn) else {
         return RESOURCE_NOUN;
     };
-    // A nested resource is appended to its parent's resource field, so the segments
-    // alternate `<type>/<id>` and the kind is the LAST type segment.
-    let kind = parsed.resource.split('/').step_by(2).last().unwrap_or_default();
+    // The kind is the LAST type the path names, whatever does or does not follow it.
+    let kind = resource_path_pairs(parsed.resource)
+        .last()
+        .map_or("", |(resource_type, _id)| resource_type);
     match kind {
         "cluster" => CLUSTER_NOUN,
         "controlpanel" => CONTROL_PANEL_NOUN,
