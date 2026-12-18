@@ -1003,6 +1003,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// cannot move a status that was not already due. It walks one region's ordered
     /// range — bounded by that region's quota — never the whole store, so the work one
     /// request does under the state lock does not grow with what other callers stored.
+    /// The clock is read ONCE here and that one instant decides every change this settle
+    /// materialises, so changes owed at the same instant land together rather than one per
+    /// reading: a second reading could fall on the other side of a due instant and leave a
+    /// caller looking at half of a transition.
     pub fn settle_due_transitions(&mut self, region: &str) {
         let now = Instant::now();
         // A record whose pending change is its REMOVAL leaves the store here: the
@@ -1095,7 +1099,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         // And the storage autoscaling they owe: an instance that has been low on storage for
         // the window has its `AllocatedStorage` raised, which is a change the CLOCK made due
         // ([`Self::settle_storage_autoscaling`]).
-        self.settle_storage_autoscaling(region);
+        self.settle_storage_autoscaling(region, now);
         let mut gone: Vec<RegionalKey> = Vec::new();
         for (key, snapshot) in self
             .db_cluster_snapshots

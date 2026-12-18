@@ -296,10 +296,13 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// instants have already crossed, so an instance that ran out of room while no request was
     /// in flight is raised the moment the next one arrives — exactly as it would have been had
     /// a request been in flight all along.
-    pub(super) fn settle_storage_autoscaling(&mut self, region: &str) {
+    /// `now` is the instant the settle it belongs to is judged at, taken from the caller
+    /// rather than read again, so one settle decides every change it materialises against one
+    /// reading of the clock.
+    pub(super) fn settle_storage_autoscaling(&mut self, region: &str, now: Instant) {
         self.settle_instance_storage_capacity(region);
         let observed = self.observed_storage(region);
-        self.apply_storage_autoscaling(region, &observed, Instant::now());
+        self.apply_storage_autoscaling(region, &observed, now);
     }
 
     /// Hold the engine behind each DB instance of `region` to the storage that instance HAS

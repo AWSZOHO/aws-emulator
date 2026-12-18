@@ -516,8 +516,16 @@ impl DbInstanceRecord {
     /// Apply a change whose due instant has passed. Returns whether the record is now
     /// gone — an accepted delete that has run its course — so the caller drops it from
     /// the store.
+    ///
+    /// EVERY change this settle materialises is judged against the one instant `now` names,
+    /// the reading its caller took for the whole store
+    /// ([`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions`]). Two changes owed at the
+    /// same instant therefore land together: the settings an immediate modification staged and
+    /// the `modifying` status the instance carries until they are in force are owed from the
+    /// same instant, so a caller never reads an instance that is `available` with that change
+    /// still pending, nor one that has applied it while still `modifying`.
     pub(super) fn settle(&mut self, now: Instant) -> bool {
-        self.settle_deferred_modification();
+        self.settle_deferred_modification(now);
         // The option group the instance is provisioned with is attached as part of that
         // provisioning, owed from the instant the call that started it was accepted, so it
         // is applied here — on the first call after that one
@@ -612,8 +620,14 @@ impl DbInstanceRecord {
     /// Nothing is applied before then: a modification staged for a window that has not come
     /// round stays pending however often the instance is read — except the log-export delta,
     /// whose own documented instant is read here too.
-    fn settle_deferred_modification(&mut self) {
-        let now = Instant::now();
+    ///
+    /// `now` is the instant the settle it belongs to is judged at, taken from the caller and
+    /// never read again here: a modification the caller asked for "as soon as possible" and
+    /// the `modifying` status it put the instance in are owed at the SAME instant, so reading
+    /// the clock a second time could place that instant between the two readings and apply one
+    /// without the other — leaving the instance reporting nothing pending while it is still
+    /// `modifying`, a pair no caller may observe apart ([`Self::settle`]).
+    fn settle_deferred_modification(&mut self, now: Instant) {
         let due = self
             .deferred_modification
             .as_ref()
@@ -1631,6 +1645,297 @@ impl DbInstanceRecord {
             // a reservation; absent for an instance that uses no reserved capacity.
             db_capacity_reservation_identifier: self.db_capacity_reservation_identifier.clone(),
             ..DBInstance::default()
+        }
+    }
+}
+
+/// One stored DB instance in the state `CreateDBInstance` leaves a settled one in: `available`,
+/// owing the clock nothing and with nothing staged, which is the state every modification is
+/// made FROM.
+///
+/// `pub(super)` so the suites of this service's state build an instance to drive a rule over
+/// through this one fixture rather than through a second copy of the record's field list.
+#[cfg(test)]
+pub(super) fn settled_db_instance_for_tests(identifier: &str) -> DbInstanceRecord {
+    DbInstanceRecord {
+        identifier: identifier.to_string(),
+        region: "us-west-2".to_string(),
+        dbi_resource_id: "db-BBBBBBBBBBBBBBBBBBBBBBBBBB".to_string(),
+        endpoint_host: "bbbbbbbbbbbb".to_string(),
+        db_instance_class: "db.t3.micro".to_string(),
+        engine: "postgres".to_string(),
+        engine_version: None,
+        db_capacity_reservation_identifier: None,
+        status: DB_INSTANCE_STATUS_AVAILABLE.to_string(),
+        pending_status: None,
+        automatic_restart_time: None,
+        master_credential_supplied: true,
+        ready_at: Instant::now(),
+        db_name: None,
+        allocated_storage: Some(20),
+        max_allocated_storage: None,
+        master_username: Some("pgadmin".to_string()),
+        master_user_password: None,
+        master_user_secret: None,
+        endpoint_port: 5432,
+        promotion_tier: DEFAULT_PROMOTION_TIER,
+        served_endpoint: None,
+        vpc_interface: None,
+        multi_az: false,
+        secondary_availability_zone: None,
+        pending_failover: false,
+        storage_type: "gp3".to_string(),
+        storage_encrypted: false,
+        kms_key_id: None,
+        iops: None,
+        license_model: None,
+        availability_zone: "us-west-2a".to_string(),
+        backup_retention_period: 1,
+        preferred_backup_window: None,
+        preferred_maintenance_window: None,
+        publicly_accessible: false,
+        auto_minor_version_upgrade: true,
+        copy_tags_to_snapshot: false,
+        deletion_protection: false,
+        db_subnet_group_name: None,
+        db_parameter_group_name: None,
+        db_parameter_group_attached_at: None,
+        option_group_name: None,
+        option_group_applies_at: None,
+        vpc_security_group_ids: Vec::new(),
+        db_security_group_names: Vec::new(),
+        db_cluster_identifier: None,
+        read_replica_source_db_instance_identifier: None,
+        read_replica_source_db_cluster_identifier: None,
+        read_replica_db_instance_identifiers: Vec::new(),
+        replica_mode: None,
+        domain: None,
+        ca_certificate_identifier: DEFAULT_CA_CERTIFICATE_IDENTIFIER.to_string(),
+        monitoring_interval: 0,
+        monitoring_role_arn: None,
+        performance_insights_enabled: false,
+        performance_insights_kms_key_id: None,
+        performance_insights_retention_period: None,
+        iam_database_authentication_enabled: false,
+        database_insights_mode: DEFAULT_DATABASE_INSIGHTS_MODE.to_string(),
+        dedicated_log_volume: false,
+        customer_owned_ip_enabled: false,
+        network_type: DEFAULT_NETWORK_TYPE.to_string(),
+        backup_target: DEFAULT_BACKUP_TARGET.to_string(),
+        engine_lifecycle_support: DEFAULT_ENGINE_LIFECYCLE_SUPPORT.to_string(),
+        storage_throughput: 125,
+        instance_create_time: now_as_wire_timestamp(),
+        engine_started_at: now_as_wire_timestamp(),
+        tags: Vec::new(),
+        associated_roles: Vec::new(),
+        deferred_modification: None,
+        engine_log: InstanceLog::default(),
+        enabled_cloudwatch_logs_exports: Vec::new(),
+        general_query_log: InstanceLog::default(),
+        recovery_points: Vec::new(),
+        activity_stream_policy: None,
+        activity_stream: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One row of the staged-setting table: a setting a modification stages for an instance,
+    /// and how the instance reads once that setting is in force.
+    ///
+    /// The rows span the shapes the modelled `PendingModifiedValues` holds — a string, an
+    /// integer, a boolean and the port — because WHICH setting is staged cannot change when a
+    /// staged modification lands.
+    struct StagedSetting {
+        case: &'static str,
+        stage: fn(&mut DeferredModification),
+        /// Whether the instance is RUNNING under the staged value.
+        applied: fn(&DbInstanceRecord) -> bool,
+        /// Whether the reported structure identifies this setting as a change that will be
+        /// applied — the subelement that carries it.
+        reported: fn(&PendingModifiedValues) -> bool,
+    }
+
+    const STAGED_SETTINGS: &[StagedSetting] = &[
+        StagedSetting {
+            case: "the DB instance class",
+            stage: |staged| staged.db_instance_class = Some("db.t3.small".to_string()),
+            applied: |record| record.db_instance_class == "db.t3.small",
+            reported: |values| values.db_instance_class.as_deref() == Some("db.t3.small"),
+        },
+        StagedSetting {
+            case: "allocated storage",
+            stage: |staged| staged.allocated_storage = Some(40),
+            applied: |record| record.allocated_storage == Some(40),
+            reported: |values| values.allocated_storage == Some(40),
+        },
+        StagedSetting {
+            case: "a Multi-AZ deployment",
+            stage: |staged| staged.multi_az = Some(true),
+            applied: |record| record.multi_az,
+            reported: |values| values.multi_az == Some(true),
+        },
+        StagedSetting {
+            case: "the port the engine accepts connections on",
+            stage: |staged| staged.port = Some(15433),
+            applied: |record| record.endpoint_port == 15433,
+            reported: |values| values.port == Some(15433),
+        },
+    ];
+
+    /// One row of the clock table: where the instant a settle is judged at falls relative to
+    /// the instant the change is owed at, and whether the change is due there.
+    struct SettleAt {
+        case: &'static str,
+        /// Seconds from the due instant, negative for a settle before it.
+        from_due: i64,
+        due: bool,
+    }
+
+    /// The settle instants the rule is read over: well before the change is owed, the moment
+    /// before it, the exact instant, the moment after, and long after.
+    const SETTLE_INSTANTS: &[SettleAt] = &[
+        SettleAt {
+            case: "a settle well before the change is owed",
+            from_due: -600,
+            due: false,
+        },
+        SettleAt {
+            case: "a settle a moment before the change is owed",
+            from_due: -1,
+            due: false,
+        },
+        SettleAt {
+            case: "a settle at the instant the change is owed",
+            from_due: 0,
+            due: true,
+        },
+        SettleAt {
+            case: "a settle a moment after the change is owed",
+            from_due: 1,
+            due: true,
+        },
+        SettleAt {
+            case: "a settle long after the change is owed",
+            from_due: 600,
+            due: true,
+        },
+    ];
+
+    /// RULE: every change one settle materialises is judged against the ONE instant that settle
+    /// was given, so the settings a modification asked for "as soon as possible" and the
+    /// `modifying` status the instance carries until they are in force — both owed at the same
+    /// instant — land together: no settle leaves the instance reporting nothing pending while
+    /// it is still `modifying`, nor `available` with the change still pending.
+    #[test]
+    fn a_settle_judges_a_staged_modification_and_the_status_it_drives_at_one_instant() {
+        // The instant both changes are owed at lies ahead of the clock this process reads, so a
+        // settle that read the clock for itself instead of taking the instant it was given
+        // would find the modification not yet due and settle only the status.
+        let due_at = Instant::now() + Duration::from_secs(3600);
+        for setting in STAGED_SETTINGS {
+            for at in SETTLE_INSTANTS {
+                let mut record = settled_db_instance_for_tests("emu-settle-clock");
+                let mut staged = DeferredModification {
+                    apply_at: Some(due_at),
+                    ..DeferredModification::default()
+                };
+                (setting.stage)(&mut staged);
+                record.deferred_modification = Some(staged);
+                record.status = DB_INSTANCE_STATUS_MODIFYING.to_string();
+                record.pending_status = Some(PendingStatus {
+                    change: PendingChange::Status(DB_INSTANCE_STATUS_AVAILABLE.to_string()),
+                    due_at,
+                });
+                let settle_at = if at.from_due < 0 {
+                    due_at - Duration::from_secs(at.from_due.unsigned_abs())
+                } else {
+                    due_at + Duration::from_secs(at.from_due.unsigned_abs())
+                };
+                let gone = record.settle(settle_at);
+                let case = format!("{}, {}", setting.case, at.case);
+                assert!(
+                    !gone,
+                    "case {case:?}: a modification settles no instance out of the store, \
+                     got gone = {gone}"
+                );
+                // The element is reported on every envelope, so what says a change is pending
+                // is the SUBELEMENT that identifies it.
+                let values = record
+                    .pending_modified_values()
+                    .unwrap_or_else(|| panic!("case {case:?}: the element is always reported"));
+                let pending = (setting.reported)(&values);
+                let status = record.status.clone();
+                // The pair, which is what the rule is about: an instance reports a change as
+                // pending for exactly as long as it reports itself `modifying`.
+                assert_eq!(
+                    pending,
+                    status == DB_INSTANCE_STATUS_MODIFYING,
+                    "case {case:?}: pending and modifying must hold together, got pending = \
+                     {pending} with status {status:?} and {values:?}"
+                );
+                let applied = (setting.applied)(&record);
+                assert_eq!(
+                    applied, at.due,
+                    "case {case:?}: expected the staged value applied = {}, got {applied}",
+                    at.due
+                );
+                let expected_status = if at.due {
+                    DB_INSTANCE_STATUS_AVAILABLE
+                } else {
+                    DB_INSTANCE_STATUS_MODIFYING
+                };
+                assert_eq!(
+                    status, expected_status,
+                    "case {case:?}: expected the instance to report {expected_status:?}, got \
+                     {status:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE, read the other way round: a modification left for the maintenance window is owed
+    /// at no instant at all, so no settle applies it however far the clock has run — the
+    /// instance goes on reporting it as pending, and goes on running under the values it has.
+    #[test]
+    fn a_modification_left_for_the_window_is_applied_by_no_settle() {
+        let later = Instant::now() + Duration::from_secs(365 * 24 * 60 * 60);
+        for setting in STAGED_SETTINGS {
+            let mut record = settled_db_instance_for_tests("emu-settle-window");
+            // The instance keeps no window at all here, so no reading of the calendar can make
+            // the settle below one a window came round for: the only instant that could apply
+            // this modification is the one `ApplyImmediately` records, and it records none.
+            record.preferred_maintenance_window = None;
+            let mut staged = DeferredModification::default();
+            (setting.stage)(&mut staged);
+            record.deferred_modification = Some(staged);
+            let gone = record.settle(later);
+            assert!(
+                !gone,
+                "case {:?}: a staged modification settles no instance out of the store, got \
+                 gone = {gone}",
+                setting.case
+            );
+            let applied = (setting.applied)(&record);
+            assert!(
+                !applied,
+                "case {:?}: a modification no window has come round for is applied by no \
+                 settle, got applied = {applied}",
+                setting.case
+            );
+            let values = record.pending_modified_values().unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the element is always reported",
+                    setting.case
+                )
+            });
+            assert!(
+                (setting.reported)(&values),
+                "case {:?}: it is still reported as pending, got {values:?}",
+                setting.case
+            );
         }
     }
 }
