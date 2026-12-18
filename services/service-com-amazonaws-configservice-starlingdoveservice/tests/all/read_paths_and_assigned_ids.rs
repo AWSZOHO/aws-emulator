@@ -343,7 +343,7 @@ fn groups(
 }
 
 #[tokio::test]
-async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits() {
+async fn a_conformance_pack_summary_reports_every_admitted_source_holding_a_pack() {
     // Rows differ along what the aggregated account holds and along the request's own
     // Filters: the counts are over the conformance packs of the sources the aggregator takes
     // in and the filters admit, so a source is a row only while it HOLDS a pack — a scope
@@ -359,10 +359,10 @@ async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits()
         holds_a_rule: bool,
         /// The `Filters` the request carries, if any.
         filters: Option<Value>,
-        /// Whether a row is expected for this account's source: every source the
-        /// aggregator takes in and the filters admit is one, whether or not it holds a
-        /// pack, because the summary COUNTS the scope's packs rather than enumerating
-        /// them.
+        /// Whether a row is expected for this account's source: a source the aggregator
+        /// takes in and the filters admit is one only while a conformance pack is
+        /// aggregated under it, because a row is the roll-up OF the packs the scope
+        /// holds.
         reported: bool,
     }
 
@@ -408,14 +408,14 @@ async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits()
             holds_a_pack: false,
             holds_a_rule: true,
             filters: None,
-            reported: true,
+            reported: false,
         },
         Case {
             case: "nothing in the account",
             holds_a_pack: false,
             holds_a_rule: false,
             filters: None,
-            reported: true,
+            reported: false,
         },
     ];
 

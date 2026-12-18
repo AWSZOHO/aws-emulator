@@ -10,10 +10,11 @@
 //! `NON_COMPLIANT`, where a pack's own roll-up is the roll-up of the Config rules it
 //! deployed (noncompliant if any of them is, compliant if at least one is and none is
 //! not, and neither count when no rule places it either way), and echoes the key it
-//! grouped by. A source the aggregator does not aggregate and a source the request's
-//! `Filters` exclude contribute no group at all, while a source the aggregator DOES take in
-//! is a group whether or not it holds a conformance pack — the summary is a count roll-up over
-//! the aggregated scope, so a scope holding none is a group with both counts at zero — and the
+//! grouped by. A source the aggregator does not aggregate, a source the request's
+//! `Filters` exclude and a source holding no conformance pack at all contribute no group
+//! at all — a group is the roll-up OF the packs aggregated under it, so it is reported
+//! only once at least one pack is, and the counts' zero is what a group that exists
+//! reports for a verdict none of its packs carries — and the
 //! request is refused for an aggregator that does not exist, for a
 //! `GroupByKey` no published value names, for a `NextToken` this operation did not issue
 //! and for a `Limit` outside the published range.
@@ -585,106 +586,138 @@ async fn reports_only_the_sources_the_aggregator_and_the_filters_admit() {
     }
 }
 
-/// RULE over the COUNT the aggregated scope holds: a source the aggregator takes in and the
-/// filters admit is one group whatever that source holds, so the counts a group reports walk
-/// from zero upwards — a scope with no conformance pack at all is a row of zeroes rather than
-/// no row.
+/// RULE over what the aggregated scope HOLDS: a source the aggregator takes in and the
+/// filters admit is a group only while at least one conformance pack is aggregated under
+/// it, and then its two counts roll the verdicts of the packs it holds up; a scope
+/// holding no pack at all is reported as NO group rather than as a row of zeroes, because
+/// a row stands for packs that were aggregated and the counts' zero only says which
+/// verdict none of an existing group's packs carries.
 ///
 /// The rows differ along how many packs the scope holds and how each of them rolls up, which
 /// is what the two counts generalise over; the grouped reading of the same scope is asked
-/// beside each of them, so the row is reported whether or not the request named a
+/// beside each of them, so the projection is the same whether or not the request named a
 /// `GroupByKey`.
 #[tokio::test]
-async fn an_aggregated_source_is_one_group_for_every_number_of_packs_it_holds() {
-    // (case, the packs the scope holds, the counts the group reports)
-    let rows: Vec<(&str, Vec<PackSpec>, (i64, i64))> = vec![
-        ("no conformance pack at all", Vec::new(), (0, 0)),
-        (
-            "one compliant pack",
-            vec![pack("only-compliant", vec![vec![COMPLIANT]])],
-            (1, 0),
-        ),
-        (
-            "one compliant and one noncompliant pack",
-            vec![
+async fn a_source_is_a_group_only_while_it_holds_a_conformance_pack() {
+    /// One row: the packs the aggregated scope holds, and the counts the group reports —
+    /// `None` where no group is reported at all.
+    struct Row {
+        row: &'static str,
+        specs: Vec<PackSpec>,
+        expected: Option<(i64, i64)>,
+    }
+
+    let rows = vec![
+        Row {
+            row: "no conformance pack at all",
+            specs: Vec::new(),
+            expected: None,
+        },
+        Row {
+            row: "one compliant pack",
+            specs: vec![pack("only-compliant", vec![vec![COMPLIANT]])],
+            expected: Some((1, 0)),
+        },
+        Row {
+            row: "one compliant and one noncompliant pack",
+            specs: vec![
                 pack("alpha-compliant", vec![vec![COMPLIANT]]),
                 pack("beta-noncompliant", vec![vec![NON_COMPLIANT]]),
             ],
-            (1, 1),
-        ),
-        (
-            "two packs no rule places either way",
-            vec![
+            expected: Some((1, 1)),
+        },
+        Row {
+            row: "two packs no rule places either way",
+            specs: vec![
                 pack("alpha-unplaced", vec![vec![NOT_APPLICABLE]]),
                 pack("beta-unplaced", vec![vec![NOT_APPLICABLE]]),
             ],
-            (0, 0),
-        ),
+            expected: Some((0, 0)),
+        },
     ];
 
-    for (case, specs, expected) in rows {
+    for Row {
+        row,
+        specs,
+        expected,
+    } in rows
+    {
         let emulator = Emulator::in_region(HOME_REGION);
-        deploy_packs(case, &emulator, &specs).await;
+        deploy_packs(row, &emulator, &specs).await;
         put_whole_account_aggregator(&emulator).await;
 
-        // The ungrouped reading: one row for the aggregated scope, naming no group.
-        let body = emulator
-            .ok(
-                "GetAggregateConformancePackComplianceSummary",
-                &summary_request(),
-            )
-            .await;
-        let group = only_group(case, &body, None);
-        assert_eq!(
-            (group.compliant, group.non_compliant),
-            expected,
-            "case {case:?}: expected the counts {expected:?}, got {group:?}"
-        );
-
-        // And the grouped reading of the same scope: the same counts, under the account the
-        // group is named by.
+        // The same scope read both ways: ungrouped, where a row names no group, and
+        // grouped by account, where it is named by the source account.
         let mut grouped = summary_request();
         grouped["GroupByKey"] = json!(ACCOUNT_ID);
-        let body = emulator
-            .ok("GetAggregateConformancePackComplianceSummary", &grouped)
-            .await;
         let named = account();
-        let group = only_group(case, &body, Some(named.as_str()));
-        assert_eq!(
-            (group.compliant, group.non_compliant),
-            expected,
-            "case {case:?}: expected the grouped counts {expected:?}, got {group:?}"
-        );
+        let readings: [(&str, Value, Option<&str>); 2] = [
+            ("ungrouped", summary_request(), None),
+            ("grouped by account", grouped, Some(named.as_str())),
+        ];
+
+        for (reading, request, group_name) in readings {
+            let case = format!("{row}, {reading}");
+            let body = emulator
+                .ok("GetAggregateConformancePackComplianceSummary", &request)
+                .await;
+            match expected {
+                Some(counts) => {
+                    let group = only_group(&case, &body, group_name);
+                    assert_eq!(
+                        (group.compliant, group.non_compliant),
+                        counts,
+                        "case {case:?}: expected the counts {counts:?}, got {group:?}"
+                    );
+                }
+                None => {
+                    let groups = reported(&case, &body);
+                    assert!(
+                        groups.is_empty(),
+                        "case {case:?}: expected no group for a scope holding no conformance \
+                         pack, got {groups:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
 #[tokio::test]
-async fn reports_a_zero_count_row_for_an_aggregated_account_with_no_conformance_packs() {
+async fn reports_no_group_for_an_aggregated_account_with_no_conformance_packs() {
     let emulator = Emulator::in_region(HOME_REGION);
     put_whole_account_aggregator(&emulator).await;
 
-    let body = emulator
-        .ok(
-            "GetAggregateConformancePackComplianceSummary",
-            &summary_request(),
-        )
-        .await;
-    // "The count of compliant and noncompliant conformance packs" is a COUNT over the
-    // aggregated scope, so a source the aggregator takes in is a group whether or not it
-    // holds a pack: an empty scope counts zero of each. The documented empty result page
-    // is what a scope with no SOURCE in it leaves — a source the aggregator does not take
-    // in, or one the filters exclude.
-    let group = only_group("no packs to summarise", &body, None);
-    assert_eq!(
-        (group.compliant, group.non_compliant),
-        (0, 0),
-        "no packs to summarise: expected both counts at zero, got {group:?}"
-    );
-    assert_eq!(
-        body["GroupByKey"].as_str(),
-        Some(ACCOUNT_ID),
-        "no packs to summarise: expected the GroupByKey to be reported, got {body}"
-    );
+    // Every published group key, and the request that names none: a scope with nothing
+    // aggregated under it leaves the empty result page whichever identity the groups
+    // would have been named by.
+    for group_by_key in [None, Some(ACCOUNT_ID), Some(AWS_REGION)] {
+        let case = format!("no packs to summarise, grouped by {group_by_key:?}");
+        let mut request = summary_request();
+        if let Some(key) = group_by_key {
+            request["GroupByKey"] = json!(key);
+        }
+        let body = emulator
+            .ok("GetAggregateConformancePackComplianceSummary", &request)
+            .await;
+        // A group is the roll-up of the conformance packs aggregated under it, so a scope
+        // holding none has nothing to roll up: the answer is the empty result page this
+        // operation documents, not a fabricated row whose counts are both zero.
+        let groups = reported(&case, &body);
+        assert!(
+            groups.is_empty(),
+            "case {case:?}: expected an empty result page, got {groups:?}"
+        );
+        assert_eq!(
+            body["GroupByKey"].as_str(),
+            Some(group_by_key.unwrap_or(ACCOUNT_ID)),
+            "case {case:?}: expected the GroupByKey to be reported, got {body}"
+        );
+        assert!(
+            body.get("NextToken").is_none_or(Value::is_null),
+            "case {case:?}: expected no NextToken for an empty result page, got {body}"
+        );
+    }
 }
 
 #[tokio::test]
