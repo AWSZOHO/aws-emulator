@@ -15,8 +15,13 @@
 //! 3. the clause of a value outside an ENUM's admitted set states the position and the
 //!    admitted set and no value, with the set listed in ASCENDING order over its values
 //!    whatever order the model declares them in;
-//! 4. every other constraint class keeps the framework's clause, the value it submitted
-//!    included — so rules 2 and 3 are classes, not a blanket.
+//! 4. the clause of a value outside a declared LENGTH states the position and the bound it
+//!    crossed and no value, whichever bound it is and however large the value — so a
+//!    refusal never reproduces the caller's own payload;
+//! 5. every other constraint class keeps the framework's clause, the value it submitted
+//!    included — so rules 2, 3 and 4 are classes, not a blanket (pinned on the renderer
+//!    itself in `service::validation`, since this model declares no other bounded input
+//!    member to drive it through).
 //!
 //! Each row's expected clause is cited from the model
 //! (`smithy_query(query="operation",operation=…)` for which member is `@required` and
@@ -82,10 +87,9 @@ fn enum_clause(member_path: &str, listed: &str) -> String {
     )
 }
 
-/// The clause every other class is stated with: the framework's own, value and all
-/// (rule 4).
-fn valued_clause(submitted: &str, member_path: &str, requirement: &str) -> String {
-    format!("Value '{submitted}' at '{member_path}' failed to satisfy constraint: {requirement}")
+/// The clause a value outside a declared LENGTH is stated with (rule 4).
+fn bounded_clause(member_path: &str, requirement: &str) -> String {
+    format!("Value at '{member_path}' failed to satisfy constraint: {requirement}")
 }
 
 /// One row: a request whose single fault is structural, and the whole message it is
@@ -285,7 +289,7 @@ async fn a_value_outside_an_enum_is_refused_with_the_ascending_set_and_no_value(
 }
 
 #[tokio::test]
-async fn every_other_constraint_class_keeps_the_value_it_submitted() {
+async fn a_length_refusal_states_the_bound_and_no_value() {
     // `PolicyName` is `@length` 1..64 and `Policy` `@length` 1..
     // (`smithy_query(query="operation",operation="PutIdentityPolicy")`), the only
     // bounded input members this model declares.
@@ -299,8 +303,7 @@ async fn every_other_constraint_class_keeps_the_value_it_submitted() {
                 field("PolicyName", too_long.clone()),
                 field("Policy", "{\"Version\":\"2012-10-17\"}"),
             ],
-            message: one_error(&valued_clause(
-                &too_long,
+            message: one_error(&bounded_clause(
                 "policyName",
                 "Member must have length less than or equal to 64",
             )),
@@ -313,8 +316,7 @@ async fn every_other_constraint_class_keeps_the_value_it_submitted() {
                 field("PolicyName", ""),
                 field("Policy", "{\"Version\":\"2012-10-17\"}"),
             ],
-            message: one_error(&valued_clause(
-                "",
+            message: one_error(&bounded_clause(
                 "policyName",
                 "Member must have length greater than or equal to 1",
             )),
@@ -327,8 +329,7 @@ async fn every_other_constraint_class_keeps_the_value_it_submitted() {
                 field("PolicyName", "allow-send"),
                 field("Policy", ""),
             ],
-            message: one_error(&valued_clause(
-                "",
+            message: one_error(&bounded_clause(
                 "policy",
                 "Member must have length greater than or equal to 1",
             )),

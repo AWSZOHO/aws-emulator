@@ -2499,6 +2499,76 @@ fn is_kms_key_arn(value: &str) -> bool {
     })
 }
 
+/// The resource type an IAM role's ARN addresses
+/// (`arn:<partition>:iam::<account>:role/<path><name>`), which its path and name
+/// follow.
+const IAM_ROLE_RESOURCE_TYPE: &str = "role";
+
+/// The longest NAME IAM holds a role under: every IAM operation that takes a role
+/// name bounds it at 64 characters (`CreateRole$RoleName`, `GetRole$RoleName`), so
+/// a longer segment is no name IAM could have minted.
+pub const MAX_IAM_ROLE_NAME: usize = 64;
+
+/// Whether `value` is the ARN of an IAM ROLE — one IAM itself could hold.
+///
+/// A receipt action's role member documents what the value is: "the ARN of the IAM
+/// role to be used by Amazon Simple Email Service while writing to the Amazon S3
+/// bucket, optionally encrypting your mail … and publishing to the Amazon SNS topic"
+/// (`S3Action$IamRoleArn`), and the role an action names is the ONLY authority SES
+/// acts under for it ("if an IAM role ARN is provided, the role (and only the role)
+/// is used to access all the given resources"). So the value has to name a role, and
+/// IAM holds a role under a NAME and a PATH: a name of at most
+/// [`MAX_IAM_ROLE_NAME`] characters and a path in IAM's published path form
+/// (`service_common::iam_entity_path`, IAM's own `pathType`). A value outside those
+/// bounds names no role IAM could hold, whatever else it looks like.
+///
+/// The ARN's own shape — the `iam` vendor, the `role` resource type, the empty
+/// Region field every IAM ARN carries — is the shared reading of a role ARN this
+/// service already makes for its other role members
+/// ([`::service_common::arn::IAM_ROLE`]).
+///
+/// Read on the ARN alone: whether the role EXISTS, and what its policies allow, is
+/// IAM's own state, which this service does not hold — the same split every other
+/// ARN member of this service is read under ([`is_kms_key_arn`]).
+#[must_use]
+pub fn is_iam_role_arn(value: &str) -> bool {
+    if !::service_common::arn::IAM_ROLE.admits(value) {
+        return false;
+    }
+    let Some(arn) = ::service_common::arn::parse(value) else {
+        return false;
+    };
+    // An IAM ARN is partition-global: IAM writes no Region into one, so a value
+    // carrying one names no IAM resource.
+    if !arn.region.is_empty() {
+        return false;
+    }
+    // What follows the resource type is the path and the name together, opening with
+    // the `/` every IAM path opens with; the name is the last segment.
+    let Some(path_and_name) = arn.resource.strip_prefix(IAM_ROLE_RESOURCE_TYPE) else {
+        return false;
+    };
+    let Some(last_separator) = path_and_name.rfind('/') else {
+        return false;
+    };
+    let (path, name) = path_and_name.split_at(last_separator + 1);
+    ::service_common::iam_entity_path::is_published_form(path)
+        && !name.is_empty()
+        && name.chars().count() <= MAX_IAM_ROLE_NAME
+}
+
+/// How Amazon SES words the refusal of an `S3Action` whose `IamRoleArn` names no IAM
+/// role: a fixed sentence that reproduces no part of the value it rejected.
+pub const INVALID_S3_ACTION_ROLE_ARN_MESSAGE: &str = "Invalid role ARN";
+
+/// How Amazon SES words the refusal of a `ConnectAction` whose `IAMRoleARN` names no
+/// IAM role — the same fault on the sibling member, which SES states with the value
+/// it rejected.
+#[must_use]
+pub fn invalid_connect_action_role_arn_message(role_arn: &str) -> String {
+    format!("Invalid Role ARN: {role_arn}")
+}
+
 /// Why one action of a receipt rule is an action SES could never take, keyed by
 /// the refusal it is reported as.
 ///
@@ -2539,7 +2609,8 @@ pub enum ReceiptActionDefect {
 /// own copy of them. What is decided is the form of the values the action's
 /// members name: a member the model documents as the ARN of a resource of another
 /// service must name a resource of THAT service ([`is_sns_topic_arn`],
-/// [`LAMBDA_FUNCTION_ARN`], [`is_kms_key_arn`]), an `S3Action` must name a bucket,
+/// [`LAMBDA_FUNCTION_ARN`], [`is_kms_key_arn`], [`is_iam_role_arn`]), an `S3Action`
+/// must name a bucket,
 /// and a member documenting the charset its value takes must be inside it
 /// ([`is_header_name`], [`is_header_value`]). Whether the resources those values
 /// name EXIST, and whether SES may act on them, is the other service's own state
@@ -2583,6 +2654,18 @@ fn receipt_action_defect(
     }
 
     if let Some(s3_action) = &action.s3_action {
+        // The ROLE the action names is read first, and on the request alone: it is
+        // the authority Amazon SES would act under for every resource the action
+        // addresses, so a value naming no role is the caller's own parameter fault
+        // whatever the destinations it addresses hold — the bucket is not what is
+        // wrong with it.
+        if let Some(role_arn) = &s3_action.iam_role_arn {
+            if !is_iam_role_arn(role_arn) {
+                return Some(ReceiptActionDefect::InvalidParameter {
+                    message: INVALID_S3_ACTION_ROLE_ARN_MESSAGE.to_string(),
+                });
+            }
+        }
         if s3_action.bucket_name.trim().is_empty() {
             return Some(ReceiptActionDefect::S3Configuration {
                 bucket: s3_action.bucket_name.clone(),
@@ -2626,6 +2709,15 @@ fn receipt_action_defect(
         if !is_header_value(&add_header_action.header_value) {
             return Some(ReceiptActionDefect::InvalidParameter {
                 message: invalid_header_value_message(&add_header_action.header_value),
+            });
+        }
+    }
+    // The other action that names the role Amazon SES acts under, read the same way
+    // and refused in the sentence SES states for THAT member.
+    if let Some(connect_action) = &action.connect_action {
+        if !is_iam_role_arn(&connect_action.iam_role_arn) {
+            return Some(ReceiptActionDefect::InvalidParameter {
+                message: invalid_connect_action_role_arn_message(&connect_action.iam_role_arn),
             });
         }
     }

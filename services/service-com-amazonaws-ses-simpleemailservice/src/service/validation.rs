@@ -24,11 +24,14 @@
 //!    offending member, joined with `; ` in the order the walk found them — the
 //!    framework's own, so it cannot drift;
 //! 3. a clause states the value the member held, its dotted path and the requirement it
-//!    failed — EXCEPT for the two classes whose clause states the position and the
+//!    failed — EXCEPT for the classes whose clause states the position and the
 //!    REQUIREMENT alone ([`states_the_value`]): an ABSENT member, which held no value to
-//!    report, and a value outside an enum's admitted set, where that set is the whole of
-//!    what a caller needs in order to resubmit. Both are decided by the violation's CLASS,
-//!    so each holds for every member of every operation carrying that constraint;
+//!    report, a value outside an enum's admitted set, where that set is the whole of
+//!    what a caller needs in order to resubmit, and a value outside a declared LENGTH,
+//!    where the requirement is the bound and the value is the caller's own payload —
+//!    which for a member bounded in the hundreds of kilobytes is a document no refusal
+//!    reproduces. All three are decided by the violation's CLASS, so each holds for every
+//!    member of every operation carrying that constraint;
 //! 4. an enum clause states the admitted VALUE SET and the position —
 //!    `Value at '<path>' failed to satisfy constraint: Member must satisfy enum value set:
 //!    [ … ]`. The set's MEMBERSHIP is the model's; the ORDER it is listed in is ASCENDING
@@ -76,13 +79,17 @@ fn listed(values: &[String]) -> Vec<String> {
 
 /// Whether a clause of this violation's class states the value the member held (rule 3).
 ///
-/// The two exceptions are classes, not members: an ABSENT member held nothing to report,
-/// and an enum rejection's clause carries the admitted set, which is what a caller acts
-/// on.
+/// The exceptions are classes, not members: an ABSENT member held nothing to report, an
+/// enum rejection's clause carries the admitted set, which is what a caller acts on, and a
+/// LENGTH rejection's clause carries the bound that was crossed, which is the whole of what
+/// the caller has to act on — the value itself is the payload the caller already holds.
 fn states_the_value(kind: &ViolationKind) -> bool {
     !matches!(
         kind,
-        ViolationKind::MissingRequiredMember | ViolationKind::EnumValue(_)
+        ViolationKind::MissingRequiredMember
+            | ViolationKind::EnumValue(_)
+            | ViolationKind::MinLength(_)
+            | ViolationKind::MaxLength(_)
     )
 }
 
@@ -210,6 +217,57 @@ mod tests {
             let expected = format!(
                 "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
                  Member must satisfy enum value set: {stated}"
+            );
+            assert_eq!(
+                refused.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refused.message
+            );
+        }
+    }
+
+    /// A value outside a declared LENGTH is stated with the position and the bound that
+    /// was crossed, and never with the payload it rejected — whichever bound it is, whatever
+    /// the member and however large the value.
+    #[test]
+    fn a_length_rejection_states_the_bound_and_no_value() {
+        // The rows differ along what the rule generalises over: which bound was crossed,
+        // the member path (a top-level member and one nested in a list element), and how
+        // large the rejected value is.
+        let payload = "p".repeat(262_145);
+        for (case, path, kind, submitted, requirement) in [
+            (
+                "a top-level member past its maximum",
+                "templateData",
+                ViolationKind::MaxLength(262_144),
+                payload.as_str(),
+                "Member must have length less than or equal to 262144",
+            ),
+            (
+                "a nested member past its maximum",
+                "destinations.1.member.replacementTemplateData",
+                ViolationKind::MaxLength(262_144),
+                payload.as_str(),
+                "Member must have length less than or equal to 262144",
+            ),
+            (
+                "a member short of its minimum",
+                "policyName",
+                ViolationKind::MinLength(1),
+                "",
+                "Member must have length greater than or equal to 1",
+            ),
+        ] {
+            let refused = refusal(&Refusal::Invalid(vec![Violation {
+                path: path.to_string(),
+                kind,
+                value: Some(submitted.to_string()),
+                sensitive: false,
+            }]))
+            .expect("a structural refusal is stated");
+            let expected = format!(
+                "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+                 {requirement}"
             );
             assert_eq!(
                 refused.message, expected,
