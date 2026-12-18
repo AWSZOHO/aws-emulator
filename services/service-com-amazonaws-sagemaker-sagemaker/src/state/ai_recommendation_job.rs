@@ -10,9 +10,12 @@
 //! statuses it moves through, the span the clock owes that move at, and the reason a run
 //! nothing performed ends with.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::{AIRecommendation, Tag};
+use crate::ops::types::{
+    AIRecommendation, AIRecommendationComputeSpec, AIRecommendationPerformanceTarget, Tag,
+};
 
 use super::ComAmazonawsSagemakerSagemakerState;
 
@@ -148,6 +151,151 @@ pub fn ai_recommendation_job_not_running(name: &str, status: &str) -> String {
 /// the refusal is a 400 `ValidationException` carrying this sentence.
 pub fn ai_recommendation_job_not_deletable(status: &str) -> String {
     format!("Cannot delete job in '{status}' state. Stop the job first.")
+}
+
+/// The `AIRecommendationMetric` members recommendations can only be RANKED by, i.e. the
+/// ones a `Target` is refused on: "A `Target` on `throughput` or `cost` is rejected there;
+/// use `requests-per-second` or `cost-per-million-tokens`"
+/// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Target")`).
+pub const AI_RECOMMENDATION_RANKING_ONLY_METRICS: &[&str] = &["cost", "throughput"];
+
+/// The `AIRecommendationMetric` members that exist only as a numeric performance target,
+/// so a constraint naming one MUST carry a `Target`: "You can use the last three
+/// [`request-latency-ms`, `requests-per-second`, `cost-per-million-tokens`] where numeric
+/// performance targets are enabled, and you must set a `Target` on them"
+/// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Metric")`). They
+/// are also the metrics a job carrying `AdapterSource` cannot be constrained on at all:
+/// "Numeric targets can't be combined with `AdapterSource` (LoRA adapters) yet: such a
+/// request with a constraint on another metric is rejected"
+/// (`…,member="Target"`). `ttft-ms` is in neither list: it ranks with or without a
+/// `Target`.
+pub const AI_RECOMMENDATION_TARGET_ONLY_METRICS: &[&str] = &[
+    "cost-per-million-tokens",
+    "request-latency-ms",
+    "requests-per-second",
+];
+
+/// Why `CreateAIRecommendationJob` cannot accept this `PerformanceTarget`, or `None` when
+/// the service can apply every constraint in it.
+///
+/// A constraint the service documents as rejected is refused AT CREATE ("A rejection is a
+/// 400 at create",
+/// `smithy_query(query="doc",shape="AIRecommendationConstraint",member="Target")`) rather
+/// than stored and replayed as a target nothing could ever be judged against. The
+/// operation models no bad-request error of its own, so the caller sees the 400
+/// `ValidationException` this sentence is carried in.
+///
+/// `has_adapter_source` is whether the request carries `AdapterSource`, which decides
+/// which refusals apply: numeric performance targets are not combined with LoRA adapters,
+/// so there a constraint on a target-only metric is rejected outright and a `Target` on
+/// one of the remaining metrics is kept unapplied — and `Stat` "is required whenever
+/// `Target` is set" there
+/// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Stat")`).
+pub fn ai_recommendation_performance_target_refusal(
+    performance_target: &AIRecommendationPerformanceTarget,
+    has_adapter_source: bool,
+) -> Option<String> {
+    let mut numeric_targets = 0usize;
+    for (index, constraint) in performance_target.constraints.iter().enumerate() {
+        let metric = constraint.metric.as_str();
+        let target_only = AI_RECOMMENDATION_TARGET_ONLY_METRICS.contains(&metric);
+        let member = format!("PerformanceTarget.Constraints[{index}]");
+        if has_adapter_source {
+            if target_only {
+                return Some(format!(
+                    "{member}.Metric {metric:?} cannot be combined with AdapterSource: a \
+                     numeric performance target is not supported with LoRA adapters."
+                ));
+            }
+            if constraint.target.is_some() && constraint.stat.is_none() {
+                return Some(format!(
+                    "{member}.Stat is required whenever Target is set on a job with \
+                     AdapterSource."
+                ));
+            }
+            continue;
+        }
+        match constraint.target {
+            Some(target) => {
+                if AI_RECOMMENDATION_RANKING_ONLY_METRICS.contains(&metric) {
+                    return Some(format!(
+                        "{member}.Target cannot be set on the metric {metric:?}: use \
+                         requests-per-second or cost-per-million-tokens instead."
+                    ));
+                }
+                if target <= 0.0 || target.is_nan() {
+                    return Some(format!(
+                        "{member}.Target must be positive, but it is {target}."
+                    ));
+                }
+                numeric_targets += 1;
+            }
+            None if target_only => {
+                return Some(format!(
+                    "{member}.Target must be set on the metric {metric:?}."
+                ));
+            }
+            None => {}
+        }
+    }
+    // "One numeric target is supported for now" — a second one has nothing to rank the
+    // recommendations that meet it by, so the request is refused rather than half applied.
+    (numeric_targets > 1).then(|| {
+        format!(
+            "PerformanceTarget.Constraints carries {numeric_targets} constraints with a \
+             Target, but one numeric performance target is supported."
+        )
+    })
+}
+
+/// Why `CreateAIRecommendationJob` cannot accept this `ComputeSpec`, or `None` when every
+/// instance type it names can be considered.
+///
+/// `InstanceTypes` admits "up to 3 instance types, each at most once"
+/// (`smithy_query(query="doc",shape="AIRecommendationComputeSpec",member="InstanceTypes")`;
+/// the count is the modelled `len 0..3`, the uniqueness is not expressible in the model),
+/// and an accelerator cap selects the instances it applies to: "Each instance type may
+/// appear at most once and, when `InstanceTypes` is set, must be one of them"
+/// (`…,shape="AIRecommendationResourceLimits",member="AcceleratorLimits"`). A duplicate or
+/// an unselectable cap is refused at create rather than stored as a limit that silently
+/// applies to nothing.
+pub fn ai_recommendation_compute_spec_refusal(
+    compute_spec: &AIRecommendationComputeSpec,
+) -> Option<String> {
+    let instance_types = compute_spec.instance_types.as_deref().unwrap_or_default();
+    let mut considered = BTreeSet::new();
+    for instance_type in instance_types {
+        if !considered.insert(instance_type.as_str()) {
+            return Some(format!(
+                "ComputeSpec.InstanceTypes names the instance type {instance_type:?} more \
+                 than once: each instance type may appear at most once."
+            ));
+        }
+    }
+
+    let capped = compute_spec
+        .resource_limits
+        .as_ref()
+        .and_then(|limits| limits.accelerator_limits.as_deref())
+        .unwrap_or_default();
+    let mut selected = BTreeSet::new();
+    for limit in capped {
+        let instance_type = limit.selector.instance_type.as_str();
+        if !selected.insert(instance_type) {
+            return Some(format!(
+                "ComputeSpec.ResourceLimits.AcceleratorLimits selects the instance type \
+                 {instance_type:?} more than once: each instance type may appear at most \
+                 once."
+            ));
+        }
+        if !considered.is_empty() && !considered.contains(instance_type) {
+            return Some(format!(
+                "ComputeSpec.ResourceLimits.AcceleratorLimits selects the instance type \
+                 {instance_type:?}, which ComputeSpec.InstanceTypes does not name."
+            ));
+        }
+    }
+    None
 }
 
 /// An AI recommendation job created by `CreateAIRecommendationJob`, as

@@ -15,6 +15,12 @@
 //! `Failed` status with `crate::state::NO_RECOMMENDATION_RUNTIME_REASON` — never a
 //! `Completed` status or an invented `Recommendations` list.
 //!
+//! What it DOES decide is admission: a `PerformanceTarget` constraint or an accelerator
+//! cap the service documents as rejected is refused with a 400 at create (see
+//! [`crate::state::ai_recommendation_performance_target_refusal`] and
+//! [`crate::state::ai_recommendation_compute_spec_refusal`]) rather than stored and
+//! replayed.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -213,6 +219,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
+
+        // A `PerformanceTarget` constraint or an accelerator cap the service documents as
+        // rejected is refused HERE — "A rejection is a 400 at create"
+        // (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Target")`)
+        // — rather than stored and replayed as a target or a limit nothing could ever be
+        // judged against. This operation models no bad-request error of its own, so the
+        // channel is the same 400 `ValidationException` the missing output location above
+        // is refused with, and the sentences live beside the job's other refusals in
+        // `crate::state`.
+        if let Some(reason) = crate::state::ai_recommendation_performance_target_refusal(
+            &input.performance_target,
+            input.adapter_source.is_some(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+        if let Some(reason) = input
+            .compute_spec
+            .as_ref()
+            .and_then(crate::state::ai_recommendation_compute_spec_refusal)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+
         let mut store = state.lock();
         // `AIRecommendationJobName`'s doc: "The name must be unique within your Amazon
         // Web Services account in the current Amazon Web Services Region." A name already

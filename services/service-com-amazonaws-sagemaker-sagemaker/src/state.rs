@@ -156,13 +156,16 @@ use crate::ops::types::{
 pub mod ai_recommendation_job;
 
 pub use ai_recommendation_job::{
-    ai_recommendation_job_not_deletable, ai_recommendation_job_not_found,
-    ai_recommendation_job_not_running, AIRecommendationJob, AI_RECOMMENDATION_JOB_ENDS_AFTER,
-    AI_RECOMMENDATION_JOB_ENTITY, AI_RECOMMENDATION_JOB_KIND, AI_RECOMMENDATION_JOB_QUOTA,
-    AI_RECOMMENDATION_JOB_STOPS_AFTER, AI_RECOMMENDATION_OPTIMIZE_MODEL_DEFAULT,
+    ai_recommendation_compute_spec_refusal, ai_recommendation_job_not_deletable,
+    ai_recommendation_job_not_found, ai_recommendation_job_not_running,
+    ai_recommendation_performance_target_refusal, AIRecommendationJob,
+    AI_RECOMMENDATION_JOB_ENDS_AFTER, AI_RECOMMENDATION_JOB_ENTITY, AI_RECOMMENDATION_JOB_KIND,
+    AI_RECOMMENDATION_JOB_QUOTA, AI_RECOMMENDATION_JOB_STOPS_AFTER,
+    AI_RECOMMENDATION_OPTIMIZE_MODEL_DEFAULT, AI_RECOMMENDATION_RANKING_ONLY_METRICS,
     AI_RECOMMENDATION_STATE_PENDING, AI_RECOMMENDATION_STATUS_FAILED,
     AI_RECOMMENDATION_STATUS_IN_PROGRESS, AI_RECOMMENDATION_STATUS_STOPPED,
-    AI_RECOMMENDATION_STATUS_STOPPING, NO_RECOMMENDATION_RUNTIME_REASON,
+    AI_RECOMMENDATION_STATUS_STOPPING, AI_RECOMMENDATION_TARGET_ONLY_METRICS,
+    NO_RECOMMENDATION_RUNTIME_REASON,
 };
 
 /// The model-customization job slice: the record `CreateJob` persists, the lookup every

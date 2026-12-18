@@ -58,6 +58,8 @@ pub struct AIRecommendation {
     pub ai_benchmark_job_arn: Option<String>,
     pub expected_performance: Option<Vec<AIRecommendationPerformanceMetric>>,
     pub adapter_details: Option<AIRecommendationAdapterDetails>,
+    pub target_evaluations: Option<Vec<AIRecommendationTargetEvaluation>>,
+    pub estimated_cost: Option<AIRecommendationEstimatedCost>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationOptimizationDetail")]
@@ -93,6 +95,7 @@ pub struct AIRecommendationDeploymentConfiguration {
     pub copy_count_per_instance: Option<i32>,
     pub environment_variables: Option<std::collections::HashMap<String, String>>,
     pub min_cpu_memory_required_in_mb: Option<i32>,
+    pub routing_config: Option<AIRecommendationRoutingConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationDeploymentS3Channel")]
@@ -100,6 +103,12 @@ pub struct AIRecommendationDeploymentConfiguration {
 pub struct AIRecommendationDeploymentS3Channel {
     pub channel_name: Option<String>,
     pub uri: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationRoutingConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationRoutingConfig {
+    pub routing_strategy: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationPerformanceMetric")]
@@ -116,5 +125,38 @@ pub struct AIRecommendationPerformanceMetric {
 pub struct AIRecommendationAdapterDetails {
     pub model_package_arns: Vec<AIAdapterModelPackageEntry>,
     pub s3_uris: Vec<AIAdapterS3Entry>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationTargetEvaluation")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationTargetEvaluation {
+    pub metric: String,
+    pub stat: Option<String>,
+    pub target: f32,
+    pub value: f64,
+    pub result: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationEstimatedCost")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationEstimatedCost {
+    pub hourly_price: f64,
+    pub cost_per_million_tokens: f64,
+    pub currency: String,
+    pub price_source: AIRecommendationPriceSource,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationPriceSource")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationPriceSource {
+    pub service_code: String,
+    pub filters: Vec<AIRecommendationPriceFilter>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationPriceFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationPriceFilter {
+    pub field: String,
+    pub value: String,
 }
 

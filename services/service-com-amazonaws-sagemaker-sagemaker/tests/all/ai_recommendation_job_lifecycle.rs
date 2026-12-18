@@ -113,16 +113,21 @@ fn create_body(name: &str, members: &Value) -> Value {
 
 /// The round-trip table. Rows differ along the axes the round-trip rule generalises
 /// over: which optional members are present (`InferenceSpecification`, `ComputeSpec`,
-/// `AdapterSource`, `OptimizeModel`, `Tags`, `OutputConfig`'s own optional members), the
+/// `AdapterSource`, `OptimizeModel`, `Tags`, `OutputConfig`'s and `ComputeSpec`'s own
+/// optional members), the
 /// enum member chosen out of each published catalog (`AIRecommendationMetric`'s
-/// `ttft-ms`, `throughput` and `cost`; `AIRecommendationInferenceFramework`'s `LMI` and
+/// `ttft-ms`, `throughput`, `cost`, `request-latency-ms`, `requests-per-second` and
+/// `cost-per-million-tokens`; `AIRecommendationStat`'s `p99`;
+/// `AIRecommendationInferenceFramework`'s `LMI` and
 /// `VLLM`; `AIRecommendationInstanceType` and `AICapacityReservationPreference` entries
 /// — all from `smithy_query(query="shape",…)`), which member of the `ModelSource` and
 /// `AdapterSource` unions is filled and how many entries its list carries (1 and the
 /// modelled maximum of 10, and 1 and the modelled maximum of 3 instance types), whether
 /// the workload configuration is named by name or by ARN, the form of an S3 URI (`s3://`
 /// and `https://`, both admitted by `S3Uri`'s modelled pattern
-/// `^(https|s3)://([^/]+)/?(.*)$`), the number of performance constraints, and how many
+/// `^(https|s3)://([^/]+)/?(.*)$`), the number of performance constraints, whether a
+/// constraint carries a numeric `Target` (and at the published bounds of
+/// `AIRecommendationTargetValue` and `AIRecommendationGpuCount`), and how many
 /// tags there are (0, 1 and the modelled `TagList` maximum of 50).
 fn round_trip_rows() -> Vec<Row> {
     vec![
@@ -174,7 +179,7 @@ fn round_trip_rows() -> Vec<Row> {
             }),
         },
         Row {
-            case: "every published performance metric constrained at once",
+            case: "every metric that ranks without a target, constrained at once",
             members: json!({
                 "PerformanceTarget": {
                     "Constraints": [
@@ -182,6 +187,79 @@ fn round_trip_rows() -> Vec<Row> {
                         { "Metric": "throughput" },
                         { "Metric": "cost" },
                     ],
+                },
+            }),
+        },
+        Row {
+            case: "a numeric ttft-ms target at an explicit stat",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "ttft-ms", "Stat": "p99", "Target": 250.0 }],
+                },
+            }),
+        },
+        Row {
+            case: "a numeric request-latency-ms target with the stat left to its default",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "request-latency-ms", "Target": 1500.0 }],
+                },
+            }),
+        },
+        Row {
+            case: "a numeric requests-per-second target beside a ranking metric",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [
+                        { "Metric": "requests-per-second", "Target": 12.5 },
+                        { "Metric": "cost" },
+                    ],
+                },
+            }),
+        },
+        Row {
+            case: "a numeric cost-per-million-tokens target at the modelled maximum",
+            members: json!({
+                // `AIRecommendationTargetValue`'s modelled range is 0..1000000000
+                // (smithy_query shape=AIRecommendationConstraint).
+                "PerformanceTarget": {
+                    "Constraints": [
+                        { "Metric": "cost-per-million-tokens", "Target": 1000000000.0 },
+                    ],
+                },
+            }),
+        },
+        Row {
+            case: "accelerator caps on each instance type considered",
+            members: json!({
+                "ComputeSpec": {
+                    "InstanceTypes": ["ml.g7.2xlarge", "ml.p5e.48xlarge"],
+                    "ResourceLimits": {
+                        "AcceleratorLimits": [
+                            {
+                                "Selector": { "InstanceType": "ml.g7.2xlarge" },
+                                // `AIRecommendationGpuCount`'s modelled range is 1..8000.
+                                "MaxAcceleratorDevices": 1,
+                            },
+                            {
+                                "Selector": { "InstanceType": "ml.p5e.48xlarge" },
+                                "MaxAcceleratorDevices": 8000,
+                            },
+                        ],
+                    },
+                },
+            }),
+        },
+        Row {
+            case: "an accelerator cap with no instance types to narrow",
+            members: json!({
+                "ComputeSpec": {
+                    "ResourceLimits": {
+                        "AcceleratorLimits": [{
+                            "Selector": { "InstanceType": "ml.g7e.48xlarge" },
+                            "MaxAcceleratorDevices": 16,
+                        }],
+                    },
                 },
             }),
         },
@@ -221,6 +299,15 @@ fn round_trip_rows() -> Vec<Row> {
         Row {
             case: "ten LoRA adapters (the modelled maximum) named by S3 URI",
             members: json!({ "AdapterSource": { "S3Uris": adapter_s3_uris(10) } }),
+        },
+        Row {
+            case: "a LoRA adapter job whose ttft-ms target carries the required stat",
+            members: json!({
+                "AdapterSource": { "S3Uris": adapter_s3_uris(1) },
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "ttft-ms", "Stat": "p90", "Target": 400.0 }],
+                },
+            }),
         },
         Row {
             case: "model optimization explicitly disallowed",
@@ -1070,4 +1157,371 @@ async fn deleting_a_job_releases_it_and_frees_its_name() {
              got {recreated:?}"
         );
     }
+}
+
+/// One row of an admission table: a case name, the members it adds to a minimal request,
+/// and whether the service can apply what those members ask for.
+struct Admission {
+    case: &'static str,
+    members: Value,
+    accepted: bool,
+}
+
+/// Drive an admission table through `CreateAIRecommendationJob` and assert each row's
+/// documented outcome: a row the service can apply answers 200 and reads back exactly
+/// what it asked for, and a row it documents as rejected answers 400
+/// `ValidationException` — the only bad-request channel this operation has — and stores
+/// nothing, so the name it used still read-misses.
+async fn assert_admission(rows: &[Admission]) {
+    let emulator = Emulator::new();
+    seed_workload_config(&emulator, "us-east-1").await;
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let name = format!("rec-admission-{index}");
+        let body = create_body(&name, &row.members);
+        let (status, created) = emulator.call("CreateAIRecommendationJob", &body).await;
+
+        if row.accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the create to answer 200 for a target the service \
+                 applies, got {status} with {created:?}"
+            );
+            let (status, read) = describe(&emulator, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the accepted job to be readable, got {status} \
+                 with {read:?}"
+            );
+            for member in ["PerformanceTarget", "ComputeSpec", "AdapterSource"] {
+                assert_eq!(
+                    read.get(member),
+                    body.get(member),
+                    "case {case:?}: expected {member} to round-trip, got {:?}",
+                    read.get(member)
+                );
+            }
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the create to answer 400 for a request the service \
+             documents as rejected, got {status} with {created:?}"
+        );
+        assert_eq!(
+            error_code(&created),
+            "ValidationException",
+            "case {case:?}: expected the bad-request ValidationException code rather than a \
+             modelled resource failure, got {created:?}"
+        );
+        let (status, read) = describe(&emulator, &name).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the refused job to be absent, got {status} with {read:?}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceNotFound",
+            "case {case:?}: expected the modelled ResourceNotFound code, got {read:?}"
+        );
+    }
+}
+
+/// RULE: `CreateAIRecommendationJob` accepts a performance constraint only where the
+/// service can apply it, and refuses the combinations its documentation states are
+/// rejected with a 400 at create rather than storing a target nothing could be judged
+/// against — a `Target` on a metric recommendations are only RANKED by (`throughput`,
+/// `cost`), a metric that exists only as a numeric target (`request-latency-ms`,
+/// `requests-per-second`, `cost-per-million-tokens`) carrying none, a `Target` that is not
+/// positive, more than one numeric target, a numeric-target metric on a job with
+/// `AdapterSource`, and a `Target` on such a job with no `Stat`
+/// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Target"|"Metric"|"Stat")`).
+///
+/// Rows differ along the axis the rule generalises over: which metric of the published
+/// `AIRecommendationMetric` catalog the constraint names, whether it carries a `Target`
+/// and a `Stat`, how many constraints carry one, and whether the request carries
+/// `AdapterSource`.
+#[tokio::test]
+async fn a_performance_target_the_service_cannot_apply_is_refused() {
+    let one_adapter = json!({ "S3Uris": adapter_s3_uris(1) });
+    let rows = vec![
+        Admission {
+            case: "ttft-ms ranked with no target",
+            members: json!({
+                "PerformanceTarget": { "Constraints": [{ "Metric": "ttft-ms" }] },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a ttft-ms target with the stat left to its documented default",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "ttft-ms", "Target": 300.0 }],
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a request-latency-ms target at an explicit stat",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{
+                        "Metric": "request-latency-ms",
+                        "Stat": "p95",
+                        "Target": 2000.0,
+                    }],
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a requests-per-second target beside two ranking metrics",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [
+                        { "Metric": "requests-per-second", "Target": 8.0 },
+                        { "Metric": "throughput" },
+                        { "Metric": "cost" },
+                    ],
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a cost-per-million-tokens target",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "cost-per-million-tokens", "Target": 4.75 }],
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a LoRA adapter job ranked by cost alone",
+            members: json!({
+                "AdapterSource": one_adapter.clone(),
+                "PerformanceTarget": { "Constraints": [{ "Metric": "cost" }] },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a LoRA adapter job whose cost target keeps its stat unapplied",
+            members: json!({
+                "AdapterSource": one_adapter.clone(),
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "cost", "Stat": "average", "Target": 2.0 }],
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a target on throughput, which recommendations are only ranked by",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "throughput", "Stat": "average", "Target": 50.0 }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "a target on cost, which recommendations are only ranked by",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "cost", "Target": 3.0 }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "request-latency-ms with no target",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "request-latency-ms", "Stat": "p50" }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "requests-per-second with no target",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "requests-per-second" }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "cost-per-million-tokens with no target",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "cost-per-million-tokens" }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "a target of zero, which is not positive",
+            members: json!({
+                // 0 is inside `AIRecommendationTargetValue`'s modelled range 0..1000000000,
+                // so the refusal is this rule's and not the schema's.
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "ttft-ms", "Target": 0.0 }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "two numeric targets, where one is supported",
+            members: json!({
+                "PerformanceTarget": {
+                    "Constraints": [
+                        { "Metric": "request-latency-ms", "Target": 1000.0 },
+                        { "Metric": "requests-per-second", "Target": 10.0 },
+                    ],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "a numeric-target metric on a LoRA adapter job",
+            members: json!({
+                "AdapterSource": one_adapter.clone(),
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "requests-per-second", "Target": 10.0 }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "a numeric-target metric with no target on a LoRA adapter job",
+            members: json!({
+                "AdapterSource": one_adapter.clone(),
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "cost-per-million-tokens" }],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "a target with no stat on a LoRA adapter job",
+            members: json!({
+                "AdapterSource": one_adapter.clone(),
+                "PerformanceTarget": {
+                    "Constraints": [{ "Metric": "ttft-ms", "Target": 400.0 }],
+                },
+            }),
+            accepted: false,
+        },
+    ];
+
+    assert_admission(&rows).await;
+}
+
+/// RULE: `CreateAIRecommendationJob` accepts a `ComputeSpec` only where every instance
+/// type it names can be considered — `InstanceTypes` carries each instance type at most
+/// once, and an `AcceleratorLimits` cap names each instance type at most once and, when
+/// `InstanceTypes` is set, one that it names
+/// (`smithy_query(query="doc",shape="AIRecommendationComputeSpec",member="InstanceTypes")`
+/// and `…,shape="AIRecommendationResourceLimits",member="AcceleratorLimits"`) — and
+/// refuses anything else with a 400 at create rather than storing a cap that applies to no
+/// instance type the job considers.
+///
+/// Rows differ along the axis the rule generalises over: whether `InstanceTypes` is set,
+/// how many entries each list carries, whether an entry repeats, and whether a cap selects
+/// an instance type the job considers.
+#[tokio::test]
+async fn a_compute_specification_naming_an_unconsidered_instance_type_is_refused() {
+    let rows = vec![
+        Admission {
+            case: "distinct instance types with no accelerator cap",
+            members: json!({
+                "ComputeSpec": { "InstanceTypes": ["ml.g5.xlarge", "ml.g7e.2xlarge"] },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a cap on each instance type considered",
+            members: json!({
+                "ComputeSpec": {
+                    "InstanceTypes": ["ml.g5.xlarge", "ml.g7e.2xlarge"],
+                    "ResourceLimits": {
+                        "AcceleratorLimits": [
+                            {
+                                "Selector": { "InstanceType": "ml.g5.xlarge" },
+                                "MaxAcceleratorDevices": 4,
+                            },
+                            {
+                                "Selector": { "InstanceType": "ml.g7e.2xlarge" },
+                                "MaxAcceleratorDevices": 2,
+                            },
+                        ],
+                    },
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "a cap with no instance types to narrow",
+            members: json!({
+                "ComputeSpec": {
+                    "ResourceLimits": {
+                        "AcceleratorLimits": [{
+                            "Selector": { "InstanceType": "ml.p5.48xlarge" },
+                            "MaxAcceleratorDevices": 8,
+                        }],
+                    },
+                },
+            }),
+            accepted: true,
+        },
+        Admission {
+            case: "an instance type named twice",
+            members: json!({
+                "ComputeSpec": {
+                    "InstanceTypes": ["ml.g5.xlarge", "ml.g6.xlarge", "ml.g5.xlarge"],
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "two caps on one instance type",
+            members: json!({
+                "ComputeSpec": {
+                    "InstanceTypes": ["ml.g5.xlarge"],
+                    "ResourceLimits": {
+                        "AcceleratorLimits": [
+                            {
+                                "Selector": { "InstanceType": "ml.g5.xlarge" },
+                                "MaxAcceleratorDevices": 4,
+                            },
+                            {
+                                "Selector": { "InstanceType": "ml.g5.xlarge" },
+                                "MaxAcceleratorDevices": 8,
+                            },
+                        ],
+                    },
+                },
+            }),
+            accepted: false,
+        },
+        Admission {
+            case: "a cap on an instance type the job does not consider",
+            members: json!({
+                "ComputeSpec": {
+                    "InstanceTypes": ["ml.g5.xlarge"],
+                    "ResourceLimits": {
+                        "AcceleratorLimits": [{
+                            "Selector": { "InstanceType": "ml.g6.xlarge" },
+                            "MaxAcceleratorDevices": 4,
+                        }],
+                    },
+                },
+            }),
+            accepted: false,
+        },
+    ];
+
+    assert_admission(&rows).await;
 }

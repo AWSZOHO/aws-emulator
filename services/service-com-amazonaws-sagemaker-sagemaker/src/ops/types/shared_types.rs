@@ -260,6 +260,8 @@ pub struct AIRecommendationPerformanceTarget {
 #[derive(Debug, Clone, Default)]
 pub struct AIRecommendationConstraint {
     pub metric: String,
+    pub stat: Option<String>,
+    pub target: Option<f32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationInferenceSpecification")]
@@ -273,6 +275,7 @@ pub struct AIRecommendationInferenceSpecification {
 pub struct AIRecommendationComputeSpec {
     pub instance_types: Option<Vec<String>>,
     pub capacity_reservation_config: Option<AICapacityReservationConfig>,
+    pub resource_limits: Option<AIRecommendationResourceLimits>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AICapacityReservationConfig")]
@@ -280,6 +283,25 @@ pub struct AIRecommendationComputeSpec {
 pub struct AICapacityReservationConfig {
     pub capacity_reservation_preference: Option<String>,
     pub ml_reservation_arns: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationResourceLimits")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationResourceLimits {
+    pub accelerator_limits: Option<Vec<AIRecommendationAcceleratorLimit>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationAcceleratorLimit")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationAcceleratorLimit {
+    pub selector: AIRecommendationNodeSelector,
+    pub max_accelerator_devices: i32,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AIRecommendationNodeSelector")]
+#[derive(Debug, Clone, Default)]
+pub struct AIRecommendationNodeSelector {
+    pub instance_type: String,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.sagemaker#AIAdapterSource")]
@@ -4649,6 +4671,10 @@ pub const A_I_BENCHMARK_JOB_STATUS_VALUES: &[&str] = &["Completed", "Failed", "I
 pub const A_I_CAPACITY_RESERVATION_PREFERENCE_VALUES: &[&str] = &["capacity-reservations-only"];
 
 
+/// The values `AIRecommendationCurrency` accepts on the wire.
+pub const A_I_RECOMMENDATION_CURRENCY_VALUES: &[&str] = &["USD"];
+
+
 /// The values `AIRecommendationInferenceFramework` accepts on the wire.
 pub const A_I_RECOMMENDATION_INFERENCE_FRAMEWORK_VALUES: &[&str] = &["LMI", "VLLM"];
 
@@ -4662,11 +4688,27 @@ pub const A_I_RECOMMENDATION_JOB_STATUS_VALUES: &[&str] = &["Completed", "Failed
 
 
 /// The values `AIRecommendationMetric` accepts on the wire.
-pub const A_I_RECOMMENDATION_METRIC_VALUES: &[&str] = &["cost", "throughput", "ttft-ms"];
+pub const A_I_RECOMMENDATION_METRIC_VALUES: &[&str] = &["cost", "cost-per-million-tokens", "request-latency-ms", "requests-per-second", "throughput", "ttft-ms"];
 
 
 /// The values `AIRecommendationOptimizationType` accepts on the wire.
 pub const A_I_RECOMMENDATION_OPTIMIZATION_TYPE_VALUES: &[&str] = &["KernelTuning", "SpeculativeDecoding"];
+
+
+/// The values `AIRecommendationRoutingStrategy` accepts on the wire.
+pub const A_I_RECOMMENDATION_ROUTING_STRATEGY_VALUES: &[&str] = &["LEAST_OUTSTANDING_REQUESTS", "RANDOM"];
+
+
+/// The values `AIRecommendationStat` accepts on the wire.
+pub const A_I_RECOMMENDATION_STAT_VALUES: &[&str] = &["average", "max", "min", "p50", "p90", "p95", "p99"];
+
+
+/// The values `AIRecommendationTargetEvaluationMetric` accepts on the wire.
+pub const A_I_RECOMMENDATION_TARGET_EVALUATION_METRIC_VALUES: &[&str] = &["concurrency", "cost", "cost-per-million-tokens", "request-latency-ms", "requests-per-second", "throughput", "ttft-ms"];
+
+
+/// The values `AIRecommendationTargetResult` accepts on the wire.
+pub const A_I_RECOMMENDATION_TARGET_RESULT_VALUES: &[&str] = &["MET", "NOT_MET"];
 
 
 /// The values `AccessControlStatus` accepts on the wire.
