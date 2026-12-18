@@ -970,24 +970,35 @@ async fn an_unknown_store_job_or_reference_is_not_found() {
     );
 
     // And a store no registry holds has no job collection at all, for the start as much as
-    // for the reads.
+    // for the reads. The id is resolved against the registry, so the width of the id and the
+    // store the request reached are what decide it: a start against a store this emulator
+    // DOES hold is the accepted import above.
     let absent = "9".repeat(min);
-    let (status, body) = start_import(
-        &emulator,
-        &absent,
-        &json!({ "roleArn": ROLE_ARN, "sources": [source.request()] }),
-    )
-    .await;
-    assert_eq!(
-        status, 404,
-        "case \"a start against an unheld store\": expected 404, got {body:?}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "ResourceNotFoundException",
-        "case \"a start against an unheld store\": expected ResourceNotFoundException, \
-         got {body:?}"
-    );
+    for (case, store) in [
+        ("a start against an unheld store", absent.clone()),
+        ("a start against a store id of the widest form", "9".repeat(max)),
+    ] {
+        let (status, body) = start_import(
+            &emulator,
+            &store,
+            &json!({ "roleArn": ROLE_ARN, "sources": [source.request()] }),
+        )
+        .await;
+        assert_eq!(status, 404, "case {case:?}: expected 404, got {body:?}");
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {body:?}"
+        );
+        // Entirely fixed text: the refusal names the kind of store and nothing of the
+        // request. Source: the sentence every reference-store lookup of this service answers
+        // that condition with.
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some("The specified reference store does not exist."),
+            "case {case:?}: expected the missing-reference-store sentence, got {body:?}"
+        );
+    }
     let (status, body) = get_import_job(&emulator, &absent, &job_id).await;
     assert_eq!(
         status, 404,

@@ -939,10 +939,8 @@ const TAGGING_NOT_FOUND_SENTENCE: &str = "Resource was not found";
 
 /// Assert `id` names no run group any reader of this service holds: the read and a further
 /// delete answer the modelled 404 with the sentence that condition is worded with, and the
-/// tag reader of its ARN refuses the request with the tagging path's own fixed sentence, so
-/// the record is gone rather than merely hidden from one reader. The two paths deliberately
-/// do not answer alike: the resource's own readers state the resource-level 404, the
-/// ARN-addressed tagging path a request-level 400.
+/// tag reader of its ARN answers that same not-found status with the tagging path's own fixed
+/// sentence and code, so the record is gone rather than merely hidden from one reader.
 async fn assert_gone(router: &MultiServiceRouter, case: &str, id: &str, arn: &str) {
     for (reader, expected, (status, body)) in [
         (
@@ -974,8 +972,8 @@ async fn assert_gone(router: &MultiServiceRouter, case: &str, id: &str, arn: &st
 
     let (status, body) = list_tags(router, arn).await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected 400 from ListTagsForResource for a deleted group, got {body:?}"
+        status, 404,
+        "case {case:?}: expected 404 from ListTagsForResource for a deleted group, got {body:?}"
     );
     assert_eq!(
         error_code(&body),

@@ -2324,13 +2324,12 @@ async fn list_read_sets_narrows_on_every_filter_member() {
             selects: &[],
         },
         FilterCase {
-            case: "a sample three read sets share",
-            filter: json!({ "sampleId": "sample-one" }),
-            selects: &[
-                "a single-source FASTQ",
-                "a FASTQ with a named origin",
-                "a UBAM",
-            ],
+            // A sample is identified within its subject, so `sampleId` narrows a listing
+            // only together with `subjectId`: the pair is how a sample is named here (see
+            // `read_set_listing_filter_rules`).
+            case: "a sample and the subject it belongs to",
+            filter: json!({ "subjectId": "subject-beta", "sampleId": "sample-one" }),
+            selects: &["a FASTQ with a named origin"],
         },
         FilterCase {
             case: "a subject two read sets share",
@@ -2374,13 +2373,21 @@ async fn list_read_sets_narrows_on_every_filter_member() {
             selects: every_row,
         },
         FilterCase {
-            case: "two members that agree on one read set",
-            filter: json!({ "name": "a UBAM", "sampleId": "sample-one" }),
+            case: "three members that agree on one read set",
+            filter: json!({
+                "name": "a UBAM",
+                "subjectId": "subject-gamma",
+                "sampleId": "sample-one",
+            }),
             selects: &["a UBAM"],
         },
         FilterCase {
-            case: "two members that agree on none",
-            filter: json!({ "name": "a UBAM", "sampleId": "sample-two" }),
+            case: "three members that agree on none",
+            filter: json!({
+                "name": "a UBAM",
+                "subjectId": "subject-alpha",
+                "sampleId": "sample-two",
+            }),
             selects: &[],
         },
         FilterCase {

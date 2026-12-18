@@ -1,84 +1,54 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH of this API's planes is serving the request, for the wording that is a fact about
-//! the OPERATION rather than about the constraint it refused.
+//! The layer every modelled operation of this service is served through, and the media type
+//! this API's READ/WRITE DATA PLANE labels a stored file's bytes with.
 //!
-//! This model serves three sets of operations on three endpoints of their own, as each
-//! operation's `@endpoint` host prefix states: the READ/WRITE DATA PLANE on `storage-`
-//! ([`DATA_PLANE`]), and the control planes on `control-storage-` and `workflows-`. The
-//! data plane's refusals are worded differently from the control planes'
-//! ([`super::validation`]), and the member path a refusal carries cannot tell the two apart:
-//! `id` is a path label of the data plane's read set read AND of half the control plane's
-//! reads, so a decision keyed on the member name alone states one plane's refusal the other
-//! plane's way.
+//! # Why a layer at all
+//!
+//! Two of this service's answers depend on WHICH operation the request addressed, and neither
+//! seam that produces them is handed the request:
+//!
+//! * a boundary refusal is worded by the plane that serves the operation
+//!   ([`super::planes`]), and `Service::override_refusal` sees the violations alone;
+//! * the two reads whose body is a stored file's bytes are labelled with the media type this
+//!   API's storage endpoint announces rather than with the one the payload's blob implies
+//!   ([`super::payload_media_type`]).
+//!
+//! A third needs the whole rendered response: this API's tagging plane answers a resource its
+//! ARN resolves to and this service does not hold with the modelled `ValidationException` at
+//! the NOT-FOUND status ([`crate::state::TAGGING_RESOURCE_NOT_FOUND_STATUS`]), a pair no
+//! `@httpError` expresses, so the status is restated once the walk has rendered that error
+//! ([`answered_as_this_api_answers_it`]).
 //!
 //! None of the plumbing that closes that gap is this service's:
 //! [`service_common::restated_refusal`] is the fleet's one home for it, and
-//! [`DATA_PLANE_LAYER`] is its wrapper, handed back from `Service::override_operation` for a
-//! request the data plane serves. It serves the modelled operation the generated routing
-//! table names — so the framework keeps the whole deserialize → validate → handle →
-//! serialize walk and every status, code and word it answers with — with the served
-//! operation in scope for the run, read back by [`served_data_plane_input`] when the refusal
-//! seam is asked for the words.
+//! [`SERVED_OPERATION_LAYER`] is its wrapper, handed back from `Service::override_operation`
+//! for every request this service's routing table names an operation for. It serves that very
+//! operation — so the framework keeps the whole deserialize → validate → handle → serialize
+//! walk and every status, code and word it answers with — with the served operation in scope
+//! for the run, read back by [`super::planes`] when the refusal seam is asked for the words.
 //!
-//! The layer carries this service's other per-operation answer too, because the request it
-//! announces for is served here: the media type a stored file's bytes are labelled with
-//! ([`super::payload_media_type`]), which only the data plane's two payload reads produce.
+//! It is NOT a re-route and it holds no operation of its own: the operation it delegates to is
+//! the one the generated routing table names for the request.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_schema::Schema;
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use service_common::restated_refusal::{served_operation, RestatedRefusalOperation};
-
-/// The operations this model serves on its own `storage-` endpoint — the read/write data
-/// plane, as opposed to the `control-storage-` and `workflows-` control planes — beside the
-/// generated INPUT schema each one's request bindings are read from.
-///
-/// Source: the `@endpoint` trait of each operation
-/// (`smithy_query(query="operation", operation="<op>")` reports it as
-/// `endpoint.hostPrefix`). Sorted by operation name, which [`serves_the_data_plane`] relies
-/// on for `binary_search` and `the_data_plane_is_sorted` pins.
-pub(crate) const DATA_PLANE: &[(&str, &Schema)] = &[
-    (
-        "CompleteMultipartReadSetUpload",
-        crate::ops::types::COMPLETE_MULTIPART_READ_SET_UPLOAD_INPUT_SCHEMA,
-    ),
-    ("GetReadSet", crate::ops::types::GET_READ_SET_INPUT_SCHEMA),
-    ("GetReference", crate::ops::types::GET_REFERENCE_INPUT_SCHEMA),
-    (
-        "UploadReadSetPart",
-        crate::ops::types::UPLOAD_READ_SET_PART_INPUT_SCHEMA,
-    ),
-];
-
-/// Whether `routing_key` names an operation of this API's data plane ([`DATA_PLANE`]).
-pub(crate) fn serves_the_data_plane(routing_key: &str) -> bool {
-    DATA_PLANE
-        .binary_search_by_key(&routing_key, |(operation, _)| operation)
-        .is_ok()
-}
-
-/// The input schema of the DATA PLANE operation serving this request, or `None` when the
-/// request being served is a control plane's — or when there is no served operation at all,
-/// which is the refusal the router raises before an operation is reached.
-pub(crate) fn served_data_plane_input() -> Option<&'static Schema> {
-    let served = served_operation()?;
-    DATA_PLANE
-        .binary_search_by_key(&served.as_str(), |(operation, _)| operation)
-        .ok()
-        .map(|found| DATA_PLANE[found].1)
-}
 
 /// `resp` as this service answers it, for a request the layer below served: the media type
 /// this API's storage endpoint labels a stored file's bytes with, on the two reads that
-/// answer with one ([`super::payload_media_type`]).
+/// answer with one ([`super::payload_media_type`]), and the status this API's tagging plane
+/// answers a missing resource at, on the refusal that noted those words
+/// ([`crate::state::tagging_resource_not_found`]).
 ///
-/// The words a refusal travels with are already in the body the walk rendered, so nothing is
-/// noted and nothing is restated here.
-fn with_this_services_media_type(
+/// Every other answer — every status, header and body byte of it — is handed back exactly as
+/// the walk rendered it: `noted` is empty unless this service's own code put the words there,
+/// and the media type is replaced only on a blob payload the renderer labelled from its type.
+fn answered_as_this_api_answers_it(
     req: &RtRequest,
     resp: RtResponse,
-    _noted: Option<String>,
+    noted: Option<String>,
 ) -> RtResponse {
+    let resp = at_the_tagging_planes_not_found_status(resp, noted.as_deref());
     match served_operation() {
         Some(served) if super::payload_media_type::answers_with_a_file_payload(&served) => {
             super::payload_media_type::ANNOUNCED_FILE_PAYLOAD.announce_for(req, resp)
@@ -87,68 +57,80 @@ fn with_this_services_media_type(
     }
 }
 
-/// The layer every data-plane operation of this service is served through: the fleet's
-/// wrapper, which puts the served operation in scope for the whole run (read back by
-/// [`served_data_plane_input`]) and answers what the run rendered through
-/// [`with_this_services_media_type`].
+/// `resp` at the status this API's tagging plane answers a missing resource at, when `noted`
+/// says that is the refusal the walk rendered; `resp` untouched otherwise.
 ///
-/// A `static` so the reference `Service::override_operation` hands back outlives the call,
-/// and one value for the whole process because the wrapper holds nothing per service but
-/// that one function.
-pub(crate) static DATA_PLANE_LAYER: RestatedRefusalOperation =
-    RestatedRefusalOperation::new(with_this_services_media_type);
+/// Only the status line moves: the error code, the message and every header the renderer wrote
+/// are the modelled ones, which is what makes this a status the model cannot express rather
+/// than an answer written here.
+fn at_the_tagging_planes_not_found_status(mut resp: RtResponse, noted: Option<&str>) -> RtResponse {
+    if noted != Some(crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE) {
+        return resp;
+    }
+    if let Ok(status) = StatusCode::try_from(crate::state::TAGGING_RESOURCE_NOT_FOUND_STATUS) {
+        *resp.status_mut() = status;
+    }
+    resp
+}
+
+/// The layer every modelled operation of this service is served through: the fleet's wrapper,
+/// which puts the served operation in scope for the whole run and answers what that run
+/// rendered through [`answered_as_this_api_answers_it`].
+///
+/// A `static` so the reference `Service::override_operation` hands back outlives the call, and
+/// one value for the whole process because the wrapper holds nothing per service but that one
+/// function.
+pub(crate) static SERVED_OPERATION_LAYER: RestatedRefusalOperation =
+    RestatedRefusalOperation::new(answered_as_this_api_answers_it);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_smithy_types::body::SdkBody;
 
-    /// RULE: the data plane is the set of operations the model serves on its own `storage-`
-    /// endpoint. The rows span all four of them, both control planes' reads and writes, and
-    /// an operation of the workflows plane.
+    /// One rendered response at `status`.
+    fn response(status: u16) -> RtResponse {
+        RtResponse::new(
+            StatusCode::try_from(status).expect("a test status"),
+            SdkBody::from("{}"),
+        )
+    }
+
+    /// Outside a served operation there is no operation's wording or labelling to apply — the
+    /// refusal the router raises before an operation is reached.
+    #[tokio::test]
+    async fn no_served_operation_names_no_operation_at_all() {
+        assert!(
+            served_operation().is_none(),
+            "expected no served operation outside a served request"
+        );
+    }
+
+    /// RULE: only the refusal that noted the tagging plane's missing-resource words is
+    /// answered at that plane's not-found status; every other answer keeps the status the walk
+    /// rendered.
     #[test]
-    fn only_a_storage_endpoint_operation_serves_the_data_plane() {
-        // (the operation, whether the model serves it on the `storage-` endpoint)
-        let rows: &[(&str, bool)] = &[
-            ("GetReadSet", true),
-            ("GetReference", true),
-            ("UploadReadSetPart", true),
-            ("CompleteMultipartReadSetUpload", true),
-            ("GetReadSetMetadata", false),
-            ("ListReadSetUploadParts", false),
-            ("GetReferenceStore", false),
-            ("DeleteReferenceStore", false),
-            ("CreateMultipartReadSetUpload", false),
-            ("StartRun", false),
+    fn only_the_tagging_planes_missing_resource_refusal_is_restated() {
+        // (the words noted for the request, the status the walk rendered, the status answered)
+        let rows: &[(Option<&str>, u16, u16)] = &[
+            (
+                Some(crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE),
+                400,
+                crate::state::TAGGING_RESOURCE_NOT_FOUND_STATUS,
+            ),
+            (Some("some other refusal of this service"), 400, 400),
+            (None, 400, 400),
+            (None, 204, 204),
+            (None, 200, 200),
         ];
-        for (operation, serves) in rows {
+        for (noted, rendered, expected) in rows {
+            let answered = at_the_tagging_planes_not_found_status(response(*rendered), *noted)
+                .status()
+                .as_u16();
             assert_eq!(
-                serves_the_data_plane(operation),
-                *serves,
-                "case {operation:?}: expected serves_the_data_plane = {serves}"
+                answered, *expected,
+                "case {noted:?}/{rendered}: expected {expected}, got {answered}"
             );
         }
-    }
-
-    /// [`DATA_PLANE`] is searched by `binary_search`, which a list out of order answers
-    /// wrongly for.
-    #[test]
-    fn the_data_plane_is_sorted() {
-        let names: Vec<&str> = DATA_PLANE.iter().map(|(operation, _)| *operation).collect();
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        assert_eq!(
-            names, sorted,
-            "expected the data plane's operations sorted, got {names:?}"
-        );
-    }
-
-    /// Outside a served operation there is no operation's wording to apply, so no input is
-    /// in hand — the refusal the router raises before an operation is reached.
-    #[tokio::test]
-    async fn no_served_operation_names_no_data_plane_input() {
-        assert!(
-            served_data_plane_input().is_none(),
-            "expected no data-plane input outside a served operation"
-        );
     }
 }

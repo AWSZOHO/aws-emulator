@@ -195,15 +195,16 @@ async fn a_deleted_reference_store_and_the_tags_it_held_are_reclaimed() {
 
         // And every implemented reader of the id, or of the ARN naming it, now answers the
         // refusal that resource's absence calls for — the tags went with the record. The
-        // tagging path refuses an ARN it resolves to nothing on the REQUEST (HTTP 400
-        // `ValidationException`), which `tagging_a_reclaimed_resource` pins the wording of;
-        // what matters here is that the retired store's ARN is one of them.
+        // tagging path answers an ARN it resolves to nothing at the not-found status with
+        // the modelled `ValidationException` this path states that condition with, which
+        // `tagging_a_reclaimed_resource` pins the wording of; what matters here is that the
+        // retired store's ARN is one of them.
         let (status, body) = get_reference_store(&router, &id).await;
         assert_store_not_found(case, "GetReferenceStore", status, &body);
         let (status, body) = list_tags(&router, &arn).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400 from ListTagsForResource on the retired store's arn, \
+            status, 404,
+            "case {case:?}: expected 404 from ListTagsForResource on the retired store's arn, \
              got {body:?}"
         );
         assert_eq!(

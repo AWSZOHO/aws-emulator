@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        if let Some(why) = crate::state::tag_bounds_rejection(input.tags.as_ref()) {
+        if let Some(why) = crate::state::tag_rejection(input.tags.as_ref(), crate::state::tag_key_origin(ctx)) {
             crate::state::audit(
                 Self::NAME,
                 ctx,

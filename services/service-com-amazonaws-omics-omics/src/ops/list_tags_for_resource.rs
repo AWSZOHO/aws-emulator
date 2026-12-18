@@ -7,10 +7,11 @@
 //! changes here, so two reads of one resource answer identically.
 //!
 //! An ARN that names no resource of this service is refused as invalid; one that resolves
-//! to a resource this emulator does not hold is refused on the REQUEST, with the modelled
-//! `ValidationException` and the one sentence this path words that condition with (see
+//! to a resource this emulator does not hold is answered with the modelled
+//! `ValidationException` and the one sentence this path words that condition with, at the
+//! not-found status this API's tagging plane answers it at (see
 //! [`crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE`]), the same way the two tagging
-//! mutations refuse it. A
+//! mutations answer it. A
 //! resource carrying no tags is answered with an empty map, which is what the `@required`
 //! `tags` member asks for.
 //!
@@ -195,18 +196,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now_ms);
 
         // An ARN that DOES name a resource of this service but resolves to no record here
-        // is refused on the request by this path, under the same rule the two tagging
-        // mutations resolve an ARN by.
+        // is the resource being MISSING, answered at the not-found status with the one
+        // sentence and the one code this path states that condition with, under the same
+        // rule the two tagging mutations resolve an ARN by.
         let tags = store.resource_tags(&input.resource_arn).ok_or_else(|| {
             crate::state::audit(
                 Self::NAME,
                 ctx,
-                crate::state::AuditOutcome::ValidationRefused,
+                crate::state::AuditOutcome::NotFound,
                 Some(&input.resource_arn),
             );
-            ListTagsForResourceErrorModeled::ValidationException(ValidationException {
-                message: crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-            })
+            ListTagsForResourceErrorModeled::ValidationException(
+                crate::state::tagging_resource_not_found(),
+            )
         })?;
         let reported = tags
             .iter()

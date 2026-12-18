@@ -11,11 +11,12 @@
 //! address names, so a fetch after an update reads the updated content and no fetch changes
 //! anything a later caller sees.
 //!
-//! The plane declares NO auth scheme of its own, so the emulator's front door holds a fetch to
-//! the credential the announced URL carries: the address is PRESIGNED, a presigned request
-//! carries its SigV4 credential in the QUERY rather than in an `Authorization` header, and the
-//! emulator verifies every request signature itself — so the signature, its expiry and the
-//! method and path it was minted for are checked before any content is served.
+//! The plane declares the SIGNATURE SCHEME the emulator verifies ([`README_AUTH_SCHEMES`]), so
+//! the front door holds a fetch to the credential the announced URL carries: the address is
+//! PRESIGNED, a presigned request carries its SigV4 credential in the QUERY rather than in an
+//! `Authorization` header, and the emulator verifies every request signature itself — so the
+//! signature, its expiry and the method and path it was minted for are checked before any
+//! content is served.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
@@ -27,6 +28,11 @@ use std::sync::Arc;
 /// Not a modelled operation name — the fetch names none — so it reads as what it is: the
 /// serving of the README address a read of a workflow announced.
 const AUDIT_NAME: &str = "GetWorkflowReadmeContent";
+
+/// The signature scheme a fetch of this address is verified under: the one this emulator's
+/// front door verifies, which is the scheme every modelled operation of this model declares
+/// (`smithy_query(query="service_info")` reports `authSchemes: [sigv4]`).
+const README_AUTH_SCHEMES: &[&str] = &["aws.auth#sigv4"];
 
 /// What this plane answers for an address no README content is held for.
 ///
@@ -60,6 +66,15 @@ impl<Eng> WorkflowReadmes<Eng> {
 }
 
 impl<Eng: Send + Sync + 'static> ErasedOperation for WorkflowReadmes<Eng> {
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // A request to this address names no modelled operation, so the router has none to
+        // read the schemes from and falls back to this one. Naming it is what makes the
+        // router verify the signature the announced URL carries in its query before this
+        // plane serves anything: an unsigned fetch of the address is refused by the front
+        // door, not served.
+        Some(README_AUTH_SCHEMES)
+    }
+
     fn run<'r>(
         &'r self,
         _svc: &'r dyn Service,
@@ -122,9 +137,6 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for WorkflowReadmes<Eng> {
             readme_response(&content, with_body)
         })
     }
-
-    // No `auth_schemes` answer of its own: see the module's own header for why this plane
-    // declares none and what the front door therefore checks before it serves anything.
 }
 
 /// Serve one README's content: its own bytes, under its own length and media type.

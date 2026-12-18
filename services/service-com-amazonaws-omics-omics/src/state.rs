@@ -35,7 +35,7 @@ use crate::ops::types::{
     DefinitionRepositoryDetails, ETag, ExportReadSet, ExportReadSetDetail, FileInformation,
     ImportReadSetSourceItem, ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access,
     ReferenceFiles, SequenceInformation, SequenceStoreS3Access, ShareDetails, SourceFiles,
-    SseConfig, WorkflowParameter,
+    SseConfig, ValidationException, WorkflowParameter,
 };
 
 /// What this service derives from the bytes of a read set it ingested: the per-file
@@ -537,6 +537,18 @@ pub const READ_SET_PART_SOURCE2_NEEDS_FASTQ_MESSAGE: &str =
 /// delete has already taken away.
 pub const READ_SET_NOT_FOUND_MESSAGE: &str = "The specified readset does not exist.";
 
+/// What a read set listing answers when the filter it was given names a SAMPLE without the
+/// SUBJECT that sample belongs to.
+///
+/// A read set's sample is identified within its subject, so `sampleId` narrows a listing only
+/// in combination with `subjectId` and a filter carrying the one without the other selects
+/// nothing the service can resolve: it is refused as an invalid filter rather than quietly
+/// listing read sets the filter does not describe. Entirely FIXED text — the refusal names
+/// the two filter members and nothing the request carried for them.
+pub const READ_SET_FILTER_SAMPLE_WITHOUT_SUBJECT_MESSAGE: &str =
+    "The specified filter is invalid. Cannot have a sampleId filter without an associated \
+     subjectId";
+
 /// How this service states that the read set a data read reached holds no such file or no
 /// such part — a part number past the parts the file was uploaded in, or a file the read
 /// set does not hold at all.
@@ -570,12 +582,39 @@ pub fn resource_arn_not_found_message(resource_arn: &str) -> String {
 /// resolves to a resource of this service that no record here holds — an id nothing holds,
 /// an id held in another Region or account, or one a delete has already reclaimed.
 ///
-/// The three tagging operations share one path and refuse this condition on the REQUEST
-/// (HTTP 400 `ValidationException`), not as the resource-level 404 the resource's own
-/// reader answers for the very same resource, so the two paths deliberately do not answer
-/// alike. The sentence is FIXED text: it echoes no ARN, name or id back, so every
-/// operation and every kind of resource states it identically.
+/// The three tagging operations share one path and state this condition with the modelled
+/// `ValidationException` — the code a client reads off the error — answered at
+/// [`TAGGING_RESOURCE_NOT_FOUND_STATUS`] rather than at the status that error's own
+/// `@httpError` binds, which is the pair this API's tagging plane answers a missing resource
+/// with. The sentence is FIXED text: it echoes no ARN, name or id back, so every operation
+/// and every kind of resource states it identically.
 pub const TAGGING_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+/// The HTTP status the ARN-addressed tagging path answers
+/// [`TAGGING_RESOURCE_NOT_FOUND_MESSAGE`] at.
+///
+/// A resource the request's ARN resolves to and this service does not hold is the resource
+/// being MISSING, so the answer carries the not-found status every reader of that resource
+/// answers with, while the error code stays the `ValidationException` this path states the
+/// condition with. No `@httpError` expresses that pair — `ValidationException` binds 400 —
+/// so the status is restated where this service answers a served request
+/// ([`crate::service`]'s serving layer) rather than chosen by the error shape.
+pub const TAGGING_RESOURCE_NOT_FOUND_STATUS: u16 = 404;
+
+/// The modelled error the ARN-addressed tagging path states a missing resource with, NOTED
+/// as the answer this service gives for the request being served.
+///
+/// One function for all three tagging operations, so the sentence, the code and the status
+/// cannot disagree between them. The note is read back by the serving layer, which answers
+/// the refusal at [`TAGGING_RESOURCE_NOT_FOUND_STATUS`]: `Service` has no seam for a status
+/// an error shape's `@httpError` does not bind, and the operation being served is the only
+/// place that knows which refusal this is.
+pub fn tagging_resource_not_found() -> ValidationException {
+    ::service_common::restated_refusal::note_refusal(TAGGING_RESOURCE_NOT_FOUND_MESSAGE);
+    ValidationException {
+        message: TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
 
 /// What a tagging call answers when the tags it would add take the resource past
 /// [`MAX_TAGS`].
@@ -3049,11 +3088,81 @@ fn defines_parameter(
 /// refuse an oversized one and this is where the bound lives. Every operation that
 /// stores tags applies this one rule, each rendering the refusal as its own modelled
 /// `ValidationException`.
-pub fn tag_bounds_rejection(tags: Option<&HashMap<String, String>>) -> Option<String> {
-    let count = tags.map_or(0, HashMap::len);
+///
+/// `origin` decides the OTHER half: the `aws:` namespace is reserved for AWS, so a key in it
+/// is refused to a CALLER and travels on the in-process path AWS sets such keys from
+/// ([`tag_key_origin`]).
+pub fn tag_rejection(
+    tags: Option<&HashMap<String, String>>,
+    origin: TagKeyOrigin,
+) -> Option<String> {
+    let tags = tags?;
+    // A key in the namespace AWS reserves for itself is refused whatever else the map
+    // carries, because the ceiling is about how many tags the resource ends up with and this
+    // is about one key the request may not state at all.
+    if origin == TagKeyOrigin::Caller && tags.keys().any(|key| names_the_reserved_namespace(key))
+    {
+        return Some(RESERVED_TAG_KEY_MESSAGE.to_string());
+    }
+    let count = tags.len();
     (count > MAX_TAGS).then(|| {
         format!("tags carries {count} entries, more than the {MAX_TAGS} this service accepts")
     })
+}
+
+/// Which path a tag-set write arrived on, which is what decides whether a key in the reserved
+/// `aws:` namespace may be stored ([`tag_rejection`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyOrigin {
+    /// A request a CLIENT made, arriving from a socket. A key in the reserved namespace is
+    /// AWS's own, so such a request may not write one.
+    Caller,
+    /// A request another emulated service made in-process, on behalf of a resource it owns —
+    /// the path the tags AWS sets from inside itself arrive on, which no client's request can
+    /// be. A key in the reserved namespace travels on it.
+    Service,
+}
+
+/// Where the tag keys this request names came from.
+///
+/// The namespace [`RESERVED_TAG_KEY_PREFIX`] names belongs to AWS: a requester may not set a
+/// key in it, which is what [`RESERVED_TAG_KEY_MESSAGE`] says. But those tags EXIST — AWS's own
+/// services write them, through no public API — so the reservation is a rule about WHO states
+/// the key rather than about the key alone. In this emulator one service reaches another ONLY
+/// through the in-process callback, and the signal is the
+/// [`::smithy_server_runtime::CallbackRecursionDepth`] request EXTENSION the framework's
+/// callback transport stamps on every such call: an extension never travels over the wire, so
+/// nothing a client can send — on any socket, with any credential — sets it. It is the same
+/// framework signal the other service crates that hold this namespace read.
+pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> TagKeyOrigin {
+    match ctx
+        .parts()
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+    {
+        Some(_) => TagKeyOrigin::Service,
+        None => TagKeyOrigin::Caller,
+    }
+}
+
+/// The prefix of the tag key namespace AWS reserves for itself, matched without regard to
+/// case, as the sentence that refuses it says.
+const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// What every tag-writing operation of this service answers for a tag key in the reserved
+/// namespace.
+///
+/// Entirely FIXED text: the refusal names neither the key nor the resource, so one sentence
+/// stands for every operation that writes tags and for every key it refuses.
+pub const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+
+/// Whether `key` sits in the tag namespace AWS reserves ([`RESERVED_TAG_KEY_PREFIX`]).
+///
+/// The comparison ignores case, so no spelling of the prefix gets a key into that namespace.
+pub fn names_the_reserved_namespace(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
 }
 
 /// The region this request was signed for, from its SigV4 credential scope; the

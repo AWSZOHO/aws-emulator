@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         for source in &input.sources {
-            if let Some(why) = crate::state::tag_bounds_rejection(source.tags.as_ref()) {
+            if let Some(why) = crate::state::tag_rejection(source.tags.as_ref(), crate::state::tag_key_origin(ctx)) {
                 crate::state::audit(
                     Self::NAME,
                     ctx,

@@ -18,10 +18,13 @@
 //! * every kind's tags read back through `ListTagsForResource` and through the resource's
 //!   own `Get`, which answers from the same record;
 //! * one resource's tags are its own: tagging or untagging another leaves them alone;
-//! * an ARN naming no resource of this service at all is refused as invalid, and so is one
+//! * an ARN naming no resource of this service at all is refused as invalid, while one
 //!   naming a resource this emulator does not hold — an id nothing holds, or a held id in
-//!   another Region or account — which this ARN-addressed path refuses on the request with
-//!   its own fixed sentence, from each of the three operations;
+//!   another Region or account — is answered at the not-found status, from each of the three
+//!   operations;
+//! * a tag key in the namespace AWS reserves for itself is refused to a CLIENT and written
+//!   nowhere, while the in-process path another emulated service provisions on — which no
+//!   client's request can be — may write one;
 //! * the documented tags-per-resource ceiling is a quota: a merge past it is refused and
 //!   leaves the resource's tags as they were, while giving a key already there a new value
 //!   needs no room.
@@ -31,7 +34,7 @@ use std::collections::BTreeMap;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_omics_omics::state::MAX_TAGS;
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{CallbackRecursionDepth, MultiServiceRouter};
 
 use crate::private_workflow_runs::{
     call, created_id, emulator, error_code, start_run, start_run_body, tag_map,
@@ -51,6 +54,19 @@ const TAG_MUTATION_STATUS: u16 = 204;
 /// Source: the sentence this service's tagging path answers that condition with,
 /// `state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE`.
 const TAGGING_NOT_FOUND_SENTENCE: &str = "Resource was not found";
+
+/// The status that refusal is answered at and the error code it travels with: this API's
+/// tagging plane answers a missing resource at the not-found status, with the
+/// `ValidationException` this path states the condition with.
+/// Source: `state::TAGGING_RESOURCE_NOT_FOUND_STATUS` beside that sentence.
+const TAGGING_NOT_FOUND_ANSWER: (u16, &str) = (404, "ValidationException");
+
+/// The sentence every tag-writing operation of this service states for a tag key in the
+/// namespace AWS reserves. Entirely FIXED text: neither the key nor the resource appears in
+/// it.
+/// Source: `state::RESERVED_TAG_KEY_MESSAGE`.
+const RESERVED_TAG_KEY_SENTENCE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
 
 /// Percent-encode `value` the way an AWS SDK encodes a non-greedy `@httpLabel` or a query
 /// value: everything outside RFC 3986's unreserved set is escaped, so an ARN's `:` and `/`
@@ -99,6 +115,43 @@ async fn untag_resource(
         None,
     )
     .await
+}
+
+/// `POST /tags/{resourceArn}` as the IN-PROCESS path another emulated service provisions on:
+/// the same request a client makes, carrying the [`CallbackRecursionDepth`] extension the
+/// framework's callback transport stamps on every in-process call. An extension never travels
+/// over the wire, so no client can send one.
+async fn tag_resource_as_a_service(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+    tags: &Value,
+) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("/tags/{}", encode(resource_arn)))
+        .header("host", format!("omics.{REGION}.amazonaws.com"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDOMICSTEST/20260101/{REGION}/omics/aws4_request, \
+                 SignedHeaders=host, Signature=0000"
+            ),
+        )
+        .header("content-type", "application/json")
+        .extension(CallbackRecursionDepth(1))
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(&json!({ "tags": tags })).expect("serialize the request body"),
+        ))
+        .expect("a well-formed test request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let raw = response.into_body();
+    let body = if raw.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&raw).unwrap_or(Value::Null)
+    };
+    (status, body)
 }
 
 /// A tag map as the request body carries it.
@@ -503,7 +556,7 @@ async fn an_arn_naming_no_resource_of_this_service_is_refused() {
 }
 
 #[tokio::test]
-async fn an_arn_naming_a_resource_this_emulator_does_not_hold_is_refused_on_the_request() {
+async fn an_arn_naming_a_resource_this_emulator_does_not_hold_is_answered_as_not_found() {
     let router = emulator();
     let rows = taggable_resources(&router).await;
 
@@ -551,14 +604,16 @@ async fn an_arn_naming_a_resource_this_emulator_does_not_hold_is_refused_on_the_
             ("ListTagsForResource", list_tags(&router, resource_arn).await),
             ("UntagResource", untag_resource(&router, resource_arn, &["env"]).await),
         ] {
+            let (expected_status, expected_code) = TAGGING_NOT_FOUND_ANSWER;
             assert_eq!(
-                status, 400,
-                "case {case:?} / {operation}: expected 400, got {status} with {body:?}"
+                status, expected_status,
+                "case {case:?} / {operation}: expected {expected_status}, got {status} with \
+                 {body:?}"
             );
             assert_eq!(
                 error_code(&body),
-                "ValidationException",
-                "case {case:?} / {operation}: expected ValidationException, got {body:?}"
+                expected_code,
+                "case {case:?} / {operation}: expected {expected_code}, got {body:?}"
             );
             assert_eq!(
                 body.get("message").and_then(Value::as_str),
@@ -567,6 +622,153 @@ async fn an_arn_naming_a_resource_this_emulator_does_not_hold_is_refused_on_the_
                  missing-resource sentence, got {body:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn a_tag_key_in_the_reserved_namespace_is_refused_and_written_nowhere() {
+    let router = emulator();
+    let rows = taggable_resources(&router).await;
+
+    // The namespace is `aws:` matched WITHOUT regard to case, so every spelling of the
+    // prefix is refused, whatever follows it and whatever else the map carries. A key that
+    // merely mentions `aws` elsewhere, or spells the prefix without its colon, is a
+    // customer's own key and is accepted.
+    // Source: `state::RESERVED_TAG_KEY_MESSAGE` and the prefix it names.
+    let reserved = [
+        ("the prefix as AWS writes it", vec![("aws:cost-centre", "1")]),
+        ("the prefix in capitals", vec![("AWS:cost-centre", "1")]),
+        ("the prefix in mixed case", vec![("Aws:CreatedBy", "omics")]),
+        ("nothing after the prefix", vec![("aws:", "")]),
+        (
+            "a reserved key beside a customer's own",
+            vec![("env", "test"), ("aws:service", "omics")],
+        ),
+    ];
+    let accepted = [
+        ("a key merely containing aws", vec![("my-aws-tag", "1")]),
+        ("the prefix without its colon", vec![("awsome", "1")]),
+        ("the prefix inside the key", vec![("team:aws:core", "1")]),
+    ];
+
+    for row in &rows {
+        for (case, pairs) in &reserved {
+            let (status, body) = tag_resource(&router, &row.arn, &tags_body(pairs)).await;
+            assert_eq!(
+                status, 400,
+                "case {:?} / {case:?}: expected 400, got {status} with {body:?}",
+                row.case
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {:?} / {case:?}: expected ValidationException, got {body:?}",
+                row.case
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(RESERVED_TAG_KEY_SENTENCE),
+                "case {:?} / {case:?}: expected the reserved-tag-key sentence, got {body:?}",
+                row.case
+            );
+            assert_eq!(
+                tags_listed(&router, row.case, &row.arn).await,
+                BTreeMap::new(),
+                "case {:?} / {case:?}: a refused request must write no tag at all",
+                row.case
+            );
+        }
+
+        for (case, pairs) in &accepted {
+            let (status, body) = tag_resource(&router, &row.arn, &tags_body(pairs)).await;
+            assert_eq!(
+                status, TAG_MUTATION_STATUS,
+                "case {:?} / {case:?}: expected a customer's own key to be accepted, got \
+                 {status} with {body:?}",
+                row.case
+            );
+            let keys: Vec<&str> = pairs.iter().map(|(key, _)| *key).collect();
+            let (status, body) = untag_resource(&router, &row.arn, &keys).await;
+            assert_eq!(
+                status, TAG_MUTATION_STATUS,
+                "case {:?} / {case:?}: expected {TAG_MUTATION_STATUS} from UntagResource, \
+                 got {status} with {body:?}",
+                row.case
+            );
+        }
+    }
+
+    // The namespace is closed to a CLIENT, not to the tags AWS sets from inside itself: the
+    // in-process path another emulated service provisions on — which no client's request can
+    // be — writes one, and the resource reports it back.
+    for (case, pairs) in &reserved {
+        let (status, body) =
+            tag_resource_as_a_service(&router, &rows[0].arn, &tags_body(pairs)).await;
+        assert_eq!(
+            status, TAG_MUTATION_STATUS,
+            "case {case:?} / in-process: expected {TAG_MUTATION_STATUS} on the path AWS sets \
+             these keys from, got {status} with {body:?}"
+        );
+        let listed = tags_listed(&router, rows[0].case, &rows[0].arn).await;
+        for (key, value) in pairs {
+            assert_eq!(
+                listed.get(*key).map(String::as_str),
+                Some(*value),
+                "case {case:?} / in-process: expected {key:?} to be held, got {listed:?}"
+            );
+        }
+        let keys: Vec<&str> = pairs.iter().map(|(key, _)| *key).collect();
+        let (status, body) = untag_resource(&router, &rows[0].arn, &keys).await;
+        assert_eq!(
+            status, TAG_MUTATION_STATUS,
+            "case {case:?} / in-process: expected {TAG_MUTATION_STATUS} from UntagResource, \
+             got {status} with {body:?}"
+        );
+    }
+
+    // The namespace is closed to every operation that WRITES tags, not to `TagResource`
+    // alone: a create carrying one is refused with the same sentence and mints nothing.
+    for (case, uri, body) in [
+        (
+            "CreateRunGroup",
+            "/runGroup",
+            json!({
+                "requestId": "reserved-tag-group",
+                "name": "reserved",
+                "tags": { "aws:cost-centre": "1" },
+            }),
+        ),
+        (
+            "CreateSequenceStore",
+            "/sequencestore",
+            json!({ "name": "reserved", "tags": { "AWS:cost-centre": "1" } }),
+        ),
+        (
+            "CreateReferenceStore",
+            "/referencestore",
+            json!({ "name": "reserved", "tags": { "Aws:CreatedBy": "omics" } }),
+        ),
+    ] {
+        let (status, answer) = call(&router, "POST", uri, Some(&body)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {answer:?}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {answer:?}"
+        );
+        assert_eq!(
+            answer.get("message").and_then(Value::as_str),
+            Some(RESERVED_TAG_KEY_SENTENCE),
+            "case {case:?}: expected the reserved-tag-key sentence, got {answer:?}"
+        );
+        assert_eq!(
+            answer.get("arn"),
+            None,
+            "case {case:?}: a refused create must mint no resource, got {answer:?}"
+        );
     }
 }
 

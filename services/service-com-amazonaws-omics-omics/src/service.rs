@@ -48,12 +48,12 @@
 //! this service's constraint-violation messages differ from the framework's by are stated
 //! there, for a constraint CLASS rather than for an operation or a member.
 //!
-//! `override_operation` is taken for the two reasons stated in [`data_plane`]: a refusal of
-//! this API's READ/WRITE DATA PLANE is worded differently from a control plane's, which the
-//! member path a refusal carries cannot tell apart, and the reads whose body is a stored
-//! file's bytes are labelled with the media type this API's storage endpoint announces
-//! rather than with the one the payload's blob implies ([`payload_media_type`]). It is NOT a
-//! re-route — the operation served is the one the generated routing table names.
+//! `override_operation` is taken for the two reasons stated in [`data_plane`]: a boundary
+//! refusal is worded by the PLANE that serves the operation ([`planes`]), which the member
+//! path a refusal carries cannot tell apart, and the reads whose body is a stored file's
+//! bytes are labelled with the media type this API's storage endpoint announces rather than
+//! with the one the payload's blob implies ([`payload_media_type`]). It is NOT a re-route —
+//! the operation served is the one the generated routing table names.
 //!
 //! It is taken for one request the routing table names NO operation for as well: a fetch of
 //! the README address a workflow read reports for a README export, which this emulator serves
@@ -65,8 +65,11 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
-/// Which of this API's planes is serving the request, and the layer that puts it in scope.
+/// The layer every modelled operation is served through, which puts it in scope.
 mod data_plane;
+
+/// Which of this API's planes serves the request, and how that plane words a refusal.
+mod planes;
 
 /// The media type a read answering with a stored file's bytes labels that body with.
 mod payload_media_type;
@@ -133,22 +136,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // own run performs — so the request this claims and the operation it delegates to
         // cannot drift apart. The operation it names is the one served: the layer runs that
         // very walk with the served operation in scope, so this service's refusal wording
-        // can be the data plane's own, and owns ONE response header, the media type a stored
-        // file's bytes are labelled with (see [`data_plane`]). Only this API's data plane is
-        // claimed; every control-plane key resolves to `None` here, so every other request
-        // walks the generated table exactly as before.
+        // can be the serving PLANE's own ([`planes`]), and owns ONE response header, the
+        // media type a stored file's bytes are labelled with (see [`data_plane`]). Every
+        // modelled operation is served through it, because every plane of this API words a
+        // refusal its own way; a request the routing table names no operation for is not
+        // claimed here and is answered exactly as before.
         // A fetch of a README address this service announced names no modelled operation at
         // all, so there is no routing key to resolve for it: the plane that serves the
-        // content is named here. Every method addressed to one reaches that plane, which
-        // decides the method itself — a read is served and anything else is refused as a
-        // method — rather than falling through to the router's answer for an unrouted request.
+        // content is named here, and it declares the signature scheme the front door holds
+        // that fetch to ([`workflow_readmes`]). Every method addressed to one reaches that
+        // plane, which decides the method itself — a read is served and anything else is
+        // refused as a method — rather than falling through to the router's answer for an
+        // unrouted request.
         if workflow_readmes::addresses_readme_content(req) {
             return Some(&self.readmes as &dyn ErasedOperation);
         }
         let definition = self.definition();
         let key = definition.wire_protocol(req).protocol().routing_key(req).ok()?;
-        (data_plane::serves_the_data_plane(key) && definition.routing_table().get(key).is_some())
-            .then_some(&data_plane::DATA_PLANE_LAYER as &dyn ErasedOperation)
+        definition
+            .routing_table()
+            .get(key)
+            .map(|_| &data_plane::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

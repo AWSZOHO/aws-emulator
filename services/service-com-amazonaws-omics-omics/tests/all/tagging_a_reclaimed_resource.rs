@@ -3,13 +3,13 @@
 //! End-to-end HTTP tests for the refusal the ARN-addressed tagging path answers when the
 //! resource its `resourceArn` resolves to is not one this service holds any more.
 //!
-//! The rule under test: the three operations bound to `/tags/{resourceArn}` refuse an ARN
+//! The rule under test: the three operations bound to `/tags/{resourceArn}` answer an ARN
 //! that names a resource of this service which no record here holds — above all one a
-//! delete has already reclaimed — on the REQUEST, with HTTP 400 `ValidationException`
-//! whose message is one sentence of entirely fixed text, while the resource's OWN reader
-//! answers the very same resource with its resource-level HTTP 404
-//! `ResourceNotFoundException`. The two paths deliberately do not answer alike, so a
-//! caller distinguishing "bad input" from "resource gone" sees what the real service says.
+//! delete has already reclaimed — with the modelled `ValidationException` and one sentence of
+//! entirely fixed text, at the NOT-FOUND status (404) that this API's tagging plane answers a
+//! missing resource at — the status the resource's OWN reader answers the very same resource
+//! with, while the code and the sentence stay this path's own. A caller distinguishing "bad
+//! input" from "resource gone" therefore sees what the real service says.
 //!
 //! The cases below vary along everything the rule generalises over — which KIND of
 //! resource was reclaimed (and so which shape of ARN is presented, including a version
@@ -29,10 +29,15 @@ use crate::private_workflow_runs::{
 /// this service does not hold. Entirely fixed text: it carries no ARN, name or id, so one
 /// sentence serves every operation and every kind of resource.
 ///
-/// Source: the recorded `ValidationException` of a tagging call against the ARN of a
+/// Source: the recorded refusal of a tagging call against the ARN of a
 /// resource already deleted — written out here rather than read from the emulator's own
 /// constant, so the test pins the wording independently.
 const TAGGING_NOT_FOUND_SENTENCE: &str = "Resource was not found";
+
+/// The status that refusal is answered at, and the error code it travels with: the tagging
+/// plane answers a missing resource at the not-found status while the code stays the
+/// `ValidationException` this path states the condition with.
+const TAGGING_NOT_FOUND_ANSWER: (u16, &str) = (404, "ValidationException");
 
 /// The status a successful `TagResource` / `UntagResource` answers: both model no output
 /// member and declare `@http(code: 204)`.
@@ -115,16 +120,17 @@ struct Reclaimed {
     reader: String,
 }
 
-/// Assert `status`/`body` is the tagging path's missing-resource refusal.
+/// Assert `status`/`body` is the tagging path's missing-resource answer.
 fn assert_tagging_refusal(case: &str, operation: &str, status: u16, body: &Value) {
+    let (expected_status, expected_code) = TAGGING_NOT_FOUND_ANSWER;
     assert_eq!(
-        status, 400,
-        "case {case:?} / {operation}: expected 400, got {status} with {body:?}"
+        status, expected_status,
+        "case {case:?} / {operation}: expected {expected_status}, got {status} with {body:?}"
     );
     assert_eq!(
         error_code(body),
-        "ValidationException",
-        "case {case:?} / {operation}: expected ValidationException, got {body:?}"
+        expected_code,
+        "case {case:?} / {operation}: expected {expected_code}, got {body:?}"
     );
     assert_eq!(
         body.get("message").and_then(Value::as_str),
@@ -239,7 +245,7 @@ async fn reclaimed_resources(router: &MultiServiceRouter) -> Vec<Reclaimed> {
 }
 
 #[tokio::test]
-async fn every_tagging_operation_refuses_a_reclaimed_resources_arn_on_the_request() {
+async fn every_tagging_operation_answers_a_reclaimed_resources_arn_as_not_found() {
     let router = emulator();
     let rows = reclaimed_resources(&router).await;
 
@@ -266,8 +272,9 @@ async fn a_reclaimed_resources_own_reader_still_answers_the_resource_level_refus
     let rows = reclaimed_resources(&router).await;
 
     // The same resource, addressed by its own id instead of by its ARN: the reader states
-    // the resource-level 404, which is what makes the tagging path's 400 a different
-    // answer rather than the same one worded twice.
+    // the resource-level 404 with its own code and sentence, and the tagging path answers the
+    // same status for the same missing resource, with the code and sentence that path states
+    // it with.
     for row in &rows {
         let (status, body) = call(&router, "GET", &row.reader, None).await;
         assert_eq!(
@@ -284,11 +291,17 @@ async fn a_reclaimed_resources_own_reader_still_answers_the_resource_level_refus
         );
 
         let (tag_status, tag_body) = list_tags(&router, &row.arn).await;
-        assert_ne!(
+        assert_eq!(
             tag_status, status,
-            "case {:?}: expected the tagging path and {} to answer different statuses, \
-             both gave {status} ({tag_body:?})",
+            "case {:?}: expected the tagging path and {} to answer the same status, got \
+             {tag_status} against {status} ({tag_body:?})",
             row.case, row.reader
+        );
+        assert_eq!(
+            tag_body.get("message").and_then(Value::as_str),
+            Some(TAGGING_NOT_FOUND_SENTENCE),
+            "case {:?}: expected the tagging path's own sentence, got {tag_body:?}",
+            row.case
         );
     }
 }

@@ -224,7 +224,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tags.as_ref(),
             input.default_run_setting.run_tags.as_ref(),
         ] {
-            if let Some(why) = crate::state::tag_bounds_rejection(tags) {
+            if let Some(why) = crate::state::tag_rejection(tags, crate::state::tag_key_origin(ctx))
+            {
                 return Err(refuse_validation(why));
             }
         }
@@ -249,7 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         for setting in &settings {
-            if let Some(why) = crate::state::tag_bounds_rejection(setting.run_tags.as_ref()) {
+            if let Some(why) = crate::state::tag_rejection(
+                setting.run_tags.as_ref(),
+                crate::state::tag_key_origin(ctx),
+            ) {
                 return Err(refuse_validation(why));
             }
         }

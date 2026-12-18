@@ -127,6 +127,17 @@ fn decode_page_token(token: &str) -> Result<u64, ListReadSetsError> {
     })
 }
 
+/// Whether `filter` carries a SAMPLE without the SUBJECT that sample belongs to, which is
+/// the one combination of this filter's members the service does not accept
+/// ([`crate::state::READ_SET_FILTER_SAMPLE_WITHOUT_SUBJECT_MESSAGE`]).
+///
+/// A member the filter leaves out narrows nothing, so this says nothing about a filter that
+/// names neither, and nothing about one naming `subjectId` alone: a subject narrows a
+/// listing on its own, a sample does not.
+fn names_a_sample_without_its_subject(filter: Option<&ReadSetFilter>) -> bool {
+    filter.is_some_and(|filter| filter.sample_id.is_some() && filter.subject_id.is_none())
+}
+
 /// Whether `read_set` satisfies every member `filter` names.
 ///
 /// Each member narrows the listing on its own and a member the filter leaves out narrows
@@ -257,6 +268,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the omics sequence store registry is unavailable".to_string(),
             })
         })?;
+
+        // A sample is identified WITHIN a subject, so a filter naming the one without the
+        // other describes no read set this store could resolve and is refused as an invalid
+        // filter before anything is listed — a request refused on its own input, answered
+        // whether or not the store it names is one this emulator holds.
+        if names_a_sample_without_its_subject(input.filter.as_ref()) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(ListReadSetsErrorModeled::ValidationException(ValidationException {
+                message: crate::state::READ_SET_FILTER_SAMPLE_WITHOUT_SUBJECT_MESSAGE.to_string(),
+            })
+            .into());
+        }
 
         let page_size = input
             .max_results

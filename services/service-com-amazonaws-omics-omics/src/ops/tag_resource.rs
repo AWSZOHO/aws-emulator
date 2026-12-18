@@ -9,11 +9,14 @@
 //! call does to a resource that is already tagged.
 //!
 //! An ARN that names no resource of this service is refused as invalid; one that resolves
-//! to a resource this emulator does not hold is refused on the REQUEST, with the modelled
-//! `ValidationException` and the one sentence this path words that condition with (see
-//! [`crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE`]) rather than with the
-//! resource-level 404 the resource's own reader answers; and a merge that would take the
-//! resource past the documented tags-per-resource ceiling is refused with the modelled
+//! to a resource this emulator does not hold is answered with the modelled
+//! `ValidationException` and the one sentence this path words that condition with, at the
+//! not-found status this API's tagging plane answers it at (see
+//! [`crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE`] and
+//! [`crate::state::TAGGING_RESOURCE_NOT_FOUND_STATUS`]); a tag key in the namespace AWS
+//! reserves for itself is refused on the REQUEST with the modelled `ValidationException`
+//! (see [`crate::state::tag_rejection`]); and a merge that would take the resource past the
+//! documented tags-per-resource ceiling is refused with the modelled
 //! `ServiceQuotaExceededException`, leaving the resource's tags as they were.
 //!
 //! ## Shape of an operation
@@ -170,8 +173,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `resourceArn`'s 1..150 length and `^arn:.+$` pattern, and the `tags` map's
         // 0..50 size with its keys' and values' lengths, are modelled constraints the
         // centralized walk has already refused anything outside of. What is left to this
-        // handler is WHICH resource the ARN names.
-        //
+        // handler is the one requirement on a tag KEY the model does not carry — the
+        // namespace AWS reserves for itself, refused under the one rule every tag-writing
+        // operation of this crate applies — and WHICH resource the ARN names.
+        if let Some(why) =
+            crate::state::tag_rejection(Some(&input.tags), crate::state::tag_key_origin(ctx))
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
+                message: why,
+            })
+            .into());
+        }
+
         // A value that is no ARN of a resource of this service — another vendor's ARN, or
         // one naming no resource id — addresses nothing this API could resolve, so it is
         // refused on the input rather than reported as a resource that happens to be
@@ -198,19 +217,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An ARN that DOES name a resource of this service but resolves to no record here
         // — an id nothing holds, an id held in another Region or account, or a resource a
-        // delete has already reclaimed — is refused on the request by this path, which is
-        // what distinguishes it from the resource's own reader answering the same resource
-        // with its resource-level 404.
+        // delete has already reclaimed — is the resource being MISSING, so it is answered at
+        // the not-found status, with the one sentence and the one code this path states that
+        // condition with ([`crate::state::tagging_resource_not_found`] notes the answer the
+        // serving layer restates the status of).
         let Some(tags) = store.resource_tags_mut(&input.resource_arn) else {
             crate::state::audit(
                 Self::NAME,
                 ctx,
-                crate::state::AuditOutcome::ValidationRefused,
+                crate::state::AuditOutcome::NotFound,
                 Some(&input.resource_arn),
             );
-            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
-                message: crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-            })
+            return Err(TagResourceErrorModeled::ValidationException(
+                crate::state::tagging_resource_not_found(),
+            )
             .into());
         };
 

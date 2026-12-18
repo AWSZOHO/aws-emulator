@@ -12,11 +12,12 @@
 //!    because the message is where a caller reads the expression its value had to satisfy,
 //!    and the pair is how Smithy turns a find into a whole-string match rather than part of
 //!    the character grammar;
-//! 2. the clause of a parameter the READ/WRITE DATA PLANE reads off the request line — the
-//!    query parameters of the operations this model serves on its `storage-` endpoint —
-//!    names the member and the requirement and NO value, whatever constraint class was
-//!    broken, while every control-plane parameter keeps quoting the value the request
-//!    carried, whatever class IT broke and whichever binding carried it;
+//! 2. the clause of a parameter refused by an operation of the RUN AND WORKFLOW PLANE —
+//!    the operations this model serves on its `workflows-` endpoint — quotes the value the
+//!    request carried, whatever constraint class was broken and whichever binding carried
+//!    it, while every OTHER plane of this API names the member and the requirement and NO
+//!    value. This model is served on five endpoints, one per plane, as each operation's
+//!    `@endpoint` host prefix states, and those planes do not word that clause alike;
 //! 3. an enumerated type's admissible values are listed in the order the front door walks
 //!    its own table of them — a table keyed on each value's own text — and not in the order
 //!    the model declares them, over the value set the SERVICE publishes rather than the one
@@ -25,19 +26,18 @@
 //!    value.
 //!
 //! The rows therefore vary along everything each rule generalises over: the operation, the
-//! member, the binding the value arrived in (`@httpLabel`, `@httpQuery`, a body member and a
-//! member of a nested structure), the expression's own shape, the constraint class, which
-//! end of a range was broken, and which enumerated type was named — including operations,
-//! types and members the issue that prompted these tests never cited. The envelope and the
-//! clause frame are written out here rather than read from the emulator's own helpers, so
-//! the test pins the wording independently of the code that produces it.
+//! plane serving it, the member, the binding the value arrived in (`@httpLabel`,
+//! `@httpQuery`, a body member and a member of a nested structure), the expression's own
+//! shape, the constraint class, which end of a range was broken, and which enumerated type
+//! was named — including operations, types and members the issue that prompted these tests
+//! never cited. The envelope and the clause frame are written out here rather than read from
+//! the emulator's own helpers, so the test pins the wording independently of the code that
+//! produces it.
 //!
-//! Two groups of rows are the RULE's consequence rather than a case any recording of this
-//! API covers, and are pinned so the rule's boundary is asserted and not merely described:
-//! `ListRuns.maxResults` (a parameter of the CONTROL plane's own query string, which keeps
-//! quoting the value) and `ListReadSetUploadParts.partSource` (the one member NAME the two
-//! planes share, which a refusal's member path cannot tell apart, so it is stated the data
-//! plane's way wherever it is reached).
+//! One group of rows is the RULE's consequence rather than a case any recording of this API
+//! covers, and is pinned so the rule's boundary is asserted and not merely described:
+//! `ListRuns.maxResults`, a parameter of the run and workflow plane's own query string,
+//! which quotes the value where the same member of another plane's listing does not.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -64,7 +64,8 @@ const PART_NUMBER_RANGE: (i32, i32) = (1, 10_000);
 const RUN_CAPACITY_RANGE: (i64, i64) = (0, 100_000);
 
 /// The published bounds of the modelled page size. Source: the `maxResults` member of
-/// `ListRunsRequest` — `Integer @httpQuery("maxResults") @range(min 1, max 100)`.
+/// `ListRunsRequest`, `ListReferenceStoresRequest` and `ListSequenceStoresRequest` —
+/// `Integer @httpQuery("maxResults") @range(min 1, max 100)` in each.
 const MAX_RESULTS_RANGE: (i64, i64) = (1, 100);
 
 /// The one-violation envelope AWS states a constraint refusal in.
@@ -195,6 +196,42 @@ async fn started_run_batch(
 /// `GET /run?maxResults=<n>` — a page size the CONTROL plane reads off the query string.
 async fn listed_runs(router: &MultiServiceRouter, max_results: i64) -> (u16, Value) {
     call(router, "GET", &format!("/run?maxResults={max_results}"), None).await
+}
+
+/// `POST /shares` with `resourceOwner` as a body member — a listing of the ANALYTICS plane,
+/// whose required `resourceOwner` targets an enumerated type.
+async fn listed_shares(router: &MultiServiceRouter, resource_owner: &str) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        "/shares",
+        Some(&json!({ "resourceOwner": resource_owner })),
+    )
+    .await
+}
+
+/// `POST /referencestores?maxResults=<n>` — a page size the reference-store CONTROL plane
+/// reads off its own query string.
+async fn listed_reference_stores(router: &MultiServiceRouter, max_results: i64) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        &format!("/referencestores?maxResults={max_results}"),
+        Some(&json!({})),
+    )
+    .await
+}
+
+/// `POST /sequencestores?maxResults=<n>` — the same page size on the other store listing of
+/// that plane.
+async fn listed_sequence_stores(router: &MultiServiceRouter, max_results: i64) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        &format!("/sequencestores?maxResults={max_results}"),
+        Some(&json!({})),
+    )
+    .await
 }
 
 /// `POST /sequencestore/{store}/upload/{upload}/parts` with `partSource` as a BODY member —
@@ -424,8 +461,8 @@ async fn the_value_half_of_a_clause_follows_where_the_service_read_the_value() {
             quoted: None,
             answer: uploaded_part(&router, "SOURCE3", first_part).await,
         },
-        // The control plane quotes the value whatever carried it: a body member, a member of
-        // a nested structure, and a parameter of its OWN query string.
+        // The run and workflow plane quotes the value whatever carried it: a body member, a
+        // member of a nested structure, and a parameter of its OWN query string.
         ValueHalfCase {
             case: "StartRun, a priority below the range",
             path: "priority",
@@ -475,29 +512,57 @@ async fn the_value_half_of_a_clause_follows_where_the_service_read_the_value() {
             .await,
         },
         ValueHalfCase {
-            case: "ListRuns, a page size below the range on the control plane's query string",
+            case: "ListRuns, a page size below the range on the run plane's query string",
             path: "maxResults",
             requirement: at_least(least_page),
             quoted: Some("0"),
             answer: listed_runs(&router, least_page - 1).await,
         },
         ValueHalfCase {
-            case: "ListRuns, a page size above the range on the control plane's query string",
+            case: "ListRuns, a page size above the range on the run plane's query string",
             path: "maxResults",
             requirement: at_most(most_page),
             quoted: Some("101"),
             answer: listed_runs(&router, most_page + 1).await,
         },
-        // The one member NAME the two planes share. A refusal carries only the member path,
-        // so this one cannot be told apart from the data plane's query parameter of the
-        // same name and is stated the data plane's way: pinned here so the deviation from
-        // the rule's own words is deliberate and visible rather than discovered.
+        // The control planes and the analytics plane state the requirement alone, exactly as
+        // the storage data plane does: the decision is the PLANE's, not the binding's, so a
+        // body member, a required enumerated member and a parameter of the plane's own query
+        // string are all stated that way.
         ValueHalfCase {
             case: "ListReadSetUploadParts, a part source no upload takes, as a body member",
             path: "partSource",
             requirement: one_of(&["SOURCE1", "SOURCE2"]),
             quoted: None,
             answer: listed_upload_parts(&router, "SOURCE3").await,
+        },
+        ValueHalfCase {
+            case: "ListReferenceStores, a page size above the range",
+            path: "maxResults",
+            requirement: at_most(most_page),
+            quoted: None,
+            answer: listed_reference_stores(&router, most_page + 1).await,
+        },
+        ValueHalfCase {
+            case: "ListReferenceStores, a page size below the range",
+            path: "maxResults",
+            requirement: at_least(least_page),
+            quoted: None,
+            answer: listed_reference_stores(&router, least_page - 1).await,
+        },
+        ValueHalfCase {
+            case: "ListSequenceStores, the same page size on the other store listing",
+            path: "maxResults",
+            requirement: at_most(most_page),
+            quoted: None,
+            answer: listed_sequence_stores(&router, most_page + 1).await,
+        },
+        ValueHalfCase {
+            case: "ListShares, a resource owner outside the enumerated type",
+            path: "resourceOwner",
+            requirement: one_of(&["SELF", "OTHER"]),
+            quoted: None,
+            answer: listed_shares(&router, "EVERYONE").await,
         },
     ];
 
@@ -511,10 +576,58 @@ async fn the_value_half_of_a_clause_follows_where_the_service_read_the_value() {
         if row.quoted.is_none() {
             assert!(
                 !message.contains("Value '"),
-                "case {:?}: a data-plane parameter's clause quotes no value, got {message:?}",
+                "case {:?}: a clause of this plane quotes no value, got {message:?}",
                 row.case
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn an_absent_required_member_is_stated_the_serving_planes_way() {
+    let router = emulator();
+    // A member the request OMITTED is stated the way its plane states any other value: the
+    // run and workflow plane keeps the `null` the request's shape had, every other plane
+    // names the member and the requirement alone. The rows span both planes and both
+    // bindings an absent member can sit in.
+    let rows = vec![
+        (
+            "ListShares, the required resource owner left out",
+            "Value at 'resourceOwner'",
+            call(&router, "POST", "/shares", Some(&json!({}))).await,
+        ),
+        (
+            "ListReadSetUploadParts, the required part source left out",
+            "Value at 'partSource'",
+            call(
+                &router,
+                "POST",
+                &format!("/sequencestore/{WELL_FORMED_ID}/upload/{WELL_FORMED_ID}/parts"),
+                Some(&json!({})),
+            )
+            .await,
+        ),
+        (
+            "StartRunBatch, the required default run setting left out",
+            "Value null at 'defaultRunSetting'",
+            call(
+                &router,
+                "POST",
+                "/runBatch",
+                Some(&json!({
+                    "requestId": "absent-default-run-setting",
+                    "batchRunSettings": { "s3UriSettings": "s3://omics-emulator-bucket/settings.json" },
+                })),
+            )
+            .await,
+        ),
+    ];
+
+    for (case, clause, (status, body)) in rows {
+        let expected = envelope(&format!(
+            "{clause} failed to satisfy constraint: Member must not be null"
+        ));
+        assert_refusal(case, status, &body, &expected);
     }
 }
 

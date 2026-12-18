@@ -7,14 +7,13 @@
 //! serialization and the modelled-constraint walk — so what is asserted is what a signed AWS
 //! SDK request observes. The HTTP harness is the one `private_workflow_runs` owns.
 //!
-//! The rule under test: on the operations this model serves on its own `storage-` endpoint —
-//! the READ/WRITE DATA PLANE — a constraint refusal names the offending member and the
-//! requirement it broke and NO value, for every parameter that operation reads off the
-//! request line, its `@httpLabel` path labels as well as its `@httpQuery` parameters; the
-//! control planes (`control-storage-` and `workflows-`) keep quoting the value the request
-//! carried, whichever binding carried it. Which plane is serving the request is what decides
-//! it, not the member's name: `id` is a path label of the data plane's read set read AND of
-//! half the control plane's reads, and the two are worded differently.
+//! The rule under test: a constraint refusal names the offending member and the requirement
+//! it broke and NO value — for every parameter, in every binding — on every plane of this API
+//! except the RUN AND WORKFLOW plane (the operations the model serves on its `workflows-`
+//! endpoint), which quotes the value the request carried. Which plane is serving the request
+//! is what decides it, not the member's name or its binding: `id` is a path label of the
+//! storage data plane's read set read, of half the store control planes' reads AND of the run
+//! plane's own reads, and the last is worded differently from the first two.
 //!
 //! The rows therefore vary along everything the rule generalises over: the plane, the
 //! operation, the member, the binding (a path label and a query parameter), the constraint
@@ -135,7 +134,7 @@ async fn completed_upload(
 }
 
 #[tokio::test]
-async fn a_data_plane_request_line_parameter_states_no_value() {
+async fn a_request_line_parameter_states_no_value_outside_the_run_plane() {
     let router = emulator();
     let (min, max) = ID_WIDTH;
     let short = "1".repeat(min - 1);
@@ -206,34 +205,35 @@ async fn a_data_plane_request_line_parameter_states_no_value() {
             quoted: None,
             answer: completed_upload(&router, WELL_FORMED_ID, "upload-70001").await,
         },
-        // The control planes keep quoting the value, including at the SAME member name the
-        // data plane states no value of.
+        // The store control planes state no value either, at the SAME member name and the
+        // same binding: the decision is the plane's, and only the run and workflow plane
+        // quotes the value back.
         Case {
-            case: "GetReferenceStore, the store id on the control plane's path",
+            case: "GetReferenceStore, the store id on the store control plane's path",
             path: "id",
             requirement: must_be_decimal(),
-            quoted: Some("store-70001".to_string()),
+            quoted: None,
             answer: call(&router, "GET", "/referencestore/store-70001", None).await,
         },
         Case {
-            case: "DeleteReferenceStore, the store id on the control plane's path",
+            case: "DeleteReferenceStore, the store id on the store control plane's path",
             path: "id",
             requirement: at_least(min),
-            quoted: Some(short.clone()),
+            quoted: None,
             answer: call(&router, "DELETE", &format!("/referencestore/{short}"), None).await,
         },
         Case {
-            case: "GetSequenceStore, the store id on the control plane's path",
+            case: "GetSequenceStore, the store id on the store control plane's path",
             path: "id",
             requirement: at_most(max),
-            quoted: Some(long.clone()),
+            quoted: None,
             answer: call(&router, "GET", &format!("/sequencestore/{long}"), None).await,
         },
         Case {
-            case: "GetReadSetMetadata, the read set id on the control plane's path",
+            case: "GetReadSetMetadata, the read set id on the store control plane's path",
             path: "id",
             requirement: must_be_decimal(),
-            quoted: Some("readset1234".to_string()),
+            quoted: None,
             answer: call(
                 &router,
                 "GET",
@@ -242,6 +242,7 @@ async fn a_data_plane_request_line_parameter_states_no_value() {
             )
             .await,
         },
+        // The run and workflow plane, at that same member name, quotes it.
         Case {
             case: "GetRun, the run id on the workflows plane's path",
             path: "id",
@@ -280,8 +281,7 @@ async fn a_data_plane_request_line_parameter_states_no_value() {
         if row.quoted.is_none() {
             assert!(
                 !message.contains("Value '"),
-                "case {:?}: a data-plane request-line parameter's clause quotes no value, got \
-                 {message:?}",
+                "case {:?}: a clause of this plane quotes no value, got {message:?}",
                 row.case
             );
         }
