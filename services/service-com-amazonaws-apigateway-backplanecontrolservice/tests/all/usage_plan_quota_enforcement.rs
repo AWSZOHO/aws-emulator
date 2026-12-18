@@ -396,31 +396,46 @@ async fn the_quota_is_counted_per_api_key_so_one_spent_key_does_not_refuse_anoth
 }
 
 #[tokio::test]
-async fn a_key_metered_by_two_plans_is_refused_by_the_tighter_quota() {
-    // One key, two plans over the same api stage: a plan meters each of its keys against its
-    // OWN quota, so the key has to satisfy both and the narrower budget is what cuts it off.
+async fn two_plans_metering_one_key_account_against_their_own_api_stage() {
+    // One key metered by two plans. An API key reaches one api stage through at most one
+    // usage plan (see the `usage_plan_api_stage_exclusivity` suite, which pins that
+    // invariant), so the two plans cover two different api stages — and a plan meters each
+    // of its keys against its OWN quota, so what the key spends at one plan's api stage
+    // leaves the other plan's budget whole.
     let gateway = Gateway::new();
-    let api = metered_api(&gateway, "usage-plan-quota-two-plans").await;
-    let case = "a key metered by a quota of one and a quota of five";
+    let tight_api = metered_api(&gateway, "usage-plan-quota-two-plans-one").await;
+    let wide_api = metered_api(&gateway, "usage-plan-quota-two-plans-two").await;
+    let case = "a key metered by a quota of one on one api stage and five on another";
     let (key_id, key) = api_key(&gateway, case, 20).await;
-    for (name, limit) in [("tight", 1), ("wide", 5)] {
+    for (name, limit, api) in [("tight", 1, &tight_api), ("wide", 5, &wide_api)] {
         metering_plan(
             &gateway,
             name,
             Some(json!({ "limit": limit, "offset": 0, "period": "DAY" })),
             unthrottled(),
-            &api,
+            api,
             &[key_id.as_str()],
         )
         .await;
     }
 
-    let served = send(&gateway, &api, &key).await;
-    assert_served(&served, &format!("{case}: the request both plans admit"));
+    // The plan with a budget of one admits one request to its own api stage and refuses
+    // every later one.
+    let served = send(&gateway, &tight_api, &key).await;
+    assert_served(&served, &format!("{case}: the request the tight plan admits"));
     for sent in 2..=4 {
-        let refused = send(&gateway, &api, &key).await;
-        assert_past_the_quota(&refused, &format!("{case}: request {sent}"));
+        let refused = send(&gateway, &tight_api, &key).await;
+        assert_past_the_quota(&refused, &format!("{case}: tight request {sent}"));
     }
+
+    // The other plan's period is untouched by any of that: the same key still has its five
+    // requests at the api stage that plan covers, and the sixth is refused there.
+    for sent in 1..=5 {
+        let served = send(&gateway, &wide_api, &key).await;
+        assert_served(&served, &format!("{case}: wide request {sent}"));
+    }
+    let refused = send(&gateway, &wide_api, &key).await;
+    assert_past_the_quota(&refused, &format!("{case}: wide request 6"));
 }
 
 #[tokio::test]

@@ -156,6 +156,20 @@ pub fn value_too_short() -> String {
     format!("API Key value should be at least {MIN_VALUE_CHARS} characters")
 }
 
+/// The refusal for a caller-supplied `value` that opens or closes with a space: fixed
+/// text, with nothing of the request in it — the value is a secret and is never quoted
+/// back.
+///
+/// A key value is what a client presents in `x-api-key`, so a padding space is a character
+/// the caller cannot present and the service never issues a key carrying one.
+const VALUE_WITH_PADDING_SPACE: &str =
+    "Invalid API Key value specified. Must not have leading or trailing space.";
+
+/// Whether `value` opens or closes with a space; see [`VALUE_WITH_PADDING_SPACE`].
+fn has_padding_space(value: &str) -> bool {
+    value.starts_with(' ') || value.ends_with(' ')
+}
+
 /// The same refusal at the other end of the published range: `CreateApiKey` words the
 /// maximum differently from the minimum, naming the bound as the SIZE the value exceeds.
 /// Not shared with `ImportApiKeys`, whose per-row warning for an over-long value is its
@@ -345,6 +359,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             if length > MAX_VALUE_CHARS {
                 return Err(bad_request(value_exceeds_maximum()));
+            }
+            // A value is presented verbatim in `x-api-key`, where a leading or trailing
+            // space is invisible and unsendable, so API Gateway refuses one rather than
+            // issuing a key no client could present.
+            if has_padding_space(value) {
+                return Err(bad_request(VALUE_WITH_PADDING_SPACE.to_string()));
             }
         }
 

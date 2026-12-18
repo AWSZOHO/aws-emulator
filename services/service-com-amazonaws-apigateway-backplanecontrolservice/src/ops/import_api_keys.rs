@@ -347,6 +347,10 @@ fn imported_key(
     if length > MAX_VALUE_CHARS {
         return Err(value_too_long());
     }
+    // The edge rule `CreateApiKey` holds a supplied value to — no leading or trailing space
+    // — cannot be broken by a row: every cell of the payload is read with its surrounding
+    // whitespace trimmed off (see [`parse_import`]), so the value a row carries never has
+    // any.
     let name = cell(record, indices, COLUMN_NAME);
     if name.is_empty() {
         return Err(NAME_REQUIRED.to_string());
@@ -646,6 +650,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect()
         };
 
+        // The identifier each surviving row's key is known by: the key the row's value
+        // already names, else one drawn for the record this import will write. Drawn HERE,
+        // before the associations below are resolved, so a warning about a row can name the
+        // key that row carries; drawn through the store's own batch minter
+        // ([`crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState::reserve_ids`]),
+        // so the ids one call assigns to several records are distinct.
+        let mut drawn = store
+            .reserve_ids(resolved.iter().filter(|id| id.is_none()).count())
+            .into_iter();
+        let row_key_ids: Vec<String> = resolved
+            .iter()
+            .map(|id| match id {
+                Some(id) => id.clone(),
+                None => drawn.next().unwrap_or_else(|| store.mint_id()),
+            })
+            .collect();
+
         // Which STORED usage plan each surviving row is to be metered by. Resolved here,
         // against the plans this account really holds, BEFORE anything is written: a
         // `usageplanIds` cell naming a plan that exists is carried over as the
@@ -660,6 +681,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // plan's cap accounts for the rows of this same payload too.
         let mut adding: BTreeMap<String, usize> = BTreeMap::new();
         for (index, key) in creatable.iter().enumerate() {
+            // An API key reaches one API stage through at most ONE usage plan, so the
+            // stages this row's key would be metered on are tracked as the row's plans are
+            // resolved: the plans that already meter the key the row resolves to, and then
+            // each plan the cell names. A plan that would meter the key on a stage another
+            // plan already meters it on is a plan this import cannot add, so the row is
+            // reported and that association is not written — the shared invariant every
+            // association write holds to (`crate::state::metered_elsewhere`).
+            let mut claimed: BTreeMap<(String, String), String> = BTreeMap::new();
+            if let Some(key_id) = resolved.get(index).and_then(Option::as_ref) {
+                for (plan_id, plan) in &store.usage_plans {
+                    if plan.keys.contains_key(key_id) {
+                        for pair in crate::state::metered_api_stages(plan) {
+                            claimed.insert(pair, plan_id.clone());
+                        }
+                    }
+                }
+            }
             // One cell may name a plan twice; a key is metered by a plan at most once.
             for plan_id in key.usage_plan_ids.iter().collect::<BTreeSet<&String>>() {
                 let Some(plan) = store.usage_plans.get(plan_id) else {
@@ -684,6 +722,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(Option::as_ref)
                     .is_some_and(|key_id| plan.keys.contains_key(key_id))
                 {
+                    continue;
+                }
+                let mut overlapping: Option<(String, String)> = None;
+                for pair in crate::state::metered_api_stages(plan) {
+                    match claimed.get(&pair) {
+                        Some(claiming) if claiming != plan_id => {
+                            overlapping = Some(pair);
+                            break;
+                        }
+                        _ => {
+                            claimed.insert(pair, plan_id.clone());
+                        }
+                    }
+                }
+                if let Some((api_id, stage_name)) = overlapping {
+                    // The row asks for a key reaching one API stage through two usage
+                    // plans, which is state no write of this service holds: the plan is
+                    // not added, and the row is reported with the sentence every write
+                    // that would break the invariant states.
+                    warnings.push((
+                        key.row,
+                        skipped_record(
+                            key.row,
+                            &crate::state::usage_plan_cannot_be_added(
+                                plan_id,
+                                row_key_ids.get(index).map(String::as_str),
+                                &api_id,
+                                &stage_name,
+                            ),
+                        ),
+                    ));
                     continue;
                 }
                 let metered = plan.keys.len() + adding.get(plan_id).copied().unwrap_or_default();
@@ -744,6 +813,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ids answered are in that order too: the record the row's value already names,
         // carrying this row's columns, or a new record for a value no stored key carries.
         let mut ids: Vec<String> = Vec::with_capacity(creatable.len());
+        // Which key each surviving row's association names, by row, so an association is
+        // written for the key that row really carries.
+        let mut key_of_row: BTreeMap<usize, String> = BTreeMap::new();
         for (index, key) in creatable.into_iter().enumerate() {
             if let Some(id) = resolved.get(index).and_then(Option::as_ref).cloned() {
                 // The row names a key this account already holds, so the key's identity
@@ -760,10 +832,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The record changed now, so a read reports when it last did.
                     stored.last_updated_date = Some(now);
                 }
-                ids.push(id);
+                ids.push(id.clone());
+                key_of_row.insert(index, id);
                 continue;
             }
-            let id = store.mint_id();
+            let id = row_key_ids
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| store.mint_id());
             let sequence = store.next_sequence();
             store.api_keys.insert(
                 id.clone(),
@@ -788,14 +864,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     sequence,
                 },
             );
-            ids.push(id);
+            ids.push(id.clone());
+            key_of_row.insert(index, id);
         }
 
         // The associations resolved above, written to the plans they named: a usage plan
         // key is the same record `CreateUsagePlanKey` writes, so a later
         // `GetUsagePlanKey` reports an imported key exactly like an added one.
         for (index, plan_id) in associations {
-            let Some(key_id) = ids.get(index).cloned() else {
+            let Some(key_id) = key_of_row.get(&index).cloned() else {
                 continue;
             };
             let sequence = store.next_sequence();

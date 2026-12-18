@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::QUOTA_PERIOD_TYPE_VALUES;
 
 use crate::rest_api_lifecycle::{assert_failure, create_api, string_member, Answer, Gateway};
-use crate::stage_lifecycle::create_deployed_stage;
+use crate::stage_lifecycle::{api_with_a_method, create_deployed_stage};
 use crate::tag_reads_by_arn::{apigateway_arn, encode_label, get_tags};
 
 /// The largest value the modelled `Integer` of `QuotaSettings$limit` / `$offset` carries,
@@ -92,7 +92,10 @@ fn assert_echoed_structure(body: &Value, request: &Value, member: &str, case: &s
 #[tokio::test]
 async fn a_created_usage_plan_is_persisted_and_read_back_member_for_member() {
     let gateway = Gateway::new();
-    let (first, _) = create_api(&gateway, "usage-plan-stages-one").await;
+    // The api carries the `/pets` GET method the per-method throttle rows below key a
+    // limit on: an `apiStages` entry's throttle map names a METHOD of the api the entry
+    // names, so the api has to have it.
+    let (first, _) = api_with_a_method(&gateway, "usage-plan-stages-one").await;
     let (second, _) = create_api(&gateway, "usage-plan-stages-two").await;
     // An API stage must name a stage, so each one these rows associate is deployed first
     // — over the wire, through `CreateDeployment`.
@@ -298,7 +301,7 @@ async fn a_created_usage_plan_is_persisted_and_read_back_member_for_member() {
 #[tokio::test]
 async fn a_usage_plan_s_limits_must_be_values_api_gateway_can_meter() {
     let gateway = Gateway::new();
-    let (api, _) = create_api(&gateway, "usage-plan-limit-bounds").await;
+    let (api, _) = api_with_a_method(&gateway, "usage-plan-limit-bounds").await;
     create_deployed_stage(&gateway, &api, "prod").await;
 
     // A throttle limit is a request rate and a quota count is a number of requests, so

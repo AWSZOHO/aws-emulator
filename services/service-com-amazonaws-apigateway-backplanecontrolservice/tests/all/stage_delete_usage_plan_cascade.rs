@@ -29,7 +29,7 @@
 use serde_json::{json, Value};
 
 use crate::rest_api_lifecycle::{assert_failure, create_api, string_member, Answer, Gateway};
-use crate::stage_lifecycle::{create_deployed_stage, create_deployment, get_stage};
+use crate::stage_lifecycle::{api_with_a_method, create_deployed_stage, create_deployment, get_stage};
 use crate::usage_plan_lifecycle::{create_usage_plan, get_usage_plan};
 
 /// `DeleteStage` for `stage_name` of `api`.
@@ -87,7 +87,9 @@ async fn make_stage(gateway: &Gateway, api: &str, stage_name: &str, deployment: 
 #[tokio::test]
 async fn deleting_a_stage_drops_the_usage_plan_associations_that_named_it() {
     let gateway = Gateway::new();
-    let (api, _) = create_api(&gateway, "stage-delete-cascade").await;
+    // The api carries the `/pets` GET method one row's per-method throttle keys a limit on:
+    // an `apiStages` entry's throttle map names a METHOD of the api the entry names.
+    let (api, _) = api_with_a_method(&gateway, "stage-delete-cascade").await;
     let deployment = create_deployment(
         &gateway,
         &api,

@@ -32,9 +32,62 @@
 use serde_json::{json, Value};
 
 use crate::patch_updates::{op, patch_ok, replace};
-use crate::rest_api_lifecycle::{create_api, string_member, Gateway};
+use crate::rest_api_lifecycle::{create_api, create_resource, string_member, Gateway};
 use crate::stage_lifecycle::create_deployed_stage;
 use crate::usage_plan_lifecycle::{create_usage_plan, get_usage_plan};
+
+/// The methods the rows below key a limit on, as `(the resource path's segments, the
+/// verb)` — the root resource being the empty path.
+///
+/// One entry of an `apiStages` entry's `throttle` map names a METHOD of the api the entry
+/// names, so the api this suite drives carries every method its rows reference; a reference
+/// to a method the api does not have is refused by the create and by the patch alike (see
+/// the sibling `usage_plan_api_stage_exclusivity` suite, which pins that refusal).
+const REFERENCED_METHODS: &[(&[&str], &str)] = &[
+    (&[], "GET"),
+    (&["pets"], "GET"),
+    (&["pets", "mine"], "POST"),
+    (&["pets", "{petId}"], "DELETE"),
+    (&["orders"], "PUT"),
+    (&["orders", "{id}"], "PUT"),
+];
+
+/// An api carrying every method of [`REFERENCED_METHODS`], created over the wire.
+async fn api_with_the_referenced_methods(gateway: &Gateway, name: &str) -> String {
+    let (api, root) = create_api(gateway, name).await;
+    let mut resources: std::collections::BTreeMap<String, String> =
+        [(String::new(), root.clone())].into_iter().collect();
+    for (segments, verb) in REFERENCED_METHODS {
+        let mut parent = root.clone();
+        let mut path = String::new();
+        for segment in *segments {
+            path.push('/');
+            path.push_str(segment);
+            parent = match resources.get(&path) {
+                Some(id) => id.clone(),
+                None => {
+                    let created = create_resource(gateway, &api, &parent, segment).await;
+                    let id = string_member(&created, "id", name);
+                    resources.insert(path.clone(), id.clone());
+                    id
+                }
+            };
+        }
+        let answer = gateway
+            .call(
+                "PUT",
+                &format!("/restapis/{api}/resources/{parent}/methods/{verb}"),
+                Some(json!({ "authorizationType": "NONE" })),
+            )
+            .await;
+        assert_eq!(
+            answer.status, 201,
+            "case PutMethod({path}/{verb}): expected 201, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
+    api
+}
 
 /// The stage every row's association names, deployed through `CreateDeployment`.
 const STAGE: &str = "test";
@@ -209,7 +262,7 @@ fn expected_throttle(throttle: &[(&str, f64, i64)]) -> Value {
 #[tokio::test]
 async fn a_per_method_throttle_is_keyed_by_the_methods_own_reference() {
     let gateway = Gateway::new();
-    let (api, _) = create_api(&gateway, "usage-plan-method-throttle").await;
+    let api = api_with_the_referenced_methods(&gateway, "usage-plan-method-throttle").await;
     // An association must name a stored stage, so the stage every row associates is
     // deployed first — over the wire, through `CreateDeployment`.
     create_deployed_stage(&gateway, &api, STAGE).await;

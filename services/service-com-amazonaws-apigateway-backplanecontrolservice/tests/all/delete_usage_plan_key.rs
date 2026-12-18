@@ -62,6 +62,12 @@ const NOT_FOUND: &str = "NotFoundException";
 /// The stage the metered api is deployed to; one stage drives the gate.
 const STAGE: &str = "prod";
 
+/// A SECOND stage of the same api, which the second plan below covers: an API key reaches
+/// one api stage through at most one usage plan, so two plans that both meter one key cover
+/// two different stages (see the sibling `usage_plan_api_stage_exclusivity` suite, which
+/// pins that invariant).
+const OTHER_STAGE: &str = "beta";
+
 /// The body the key-required `MOCK` method answers, so an admitted call is told apart from
 /// a refused one by its body alone.
 const SERVED: &str = r#"{"served":true}"#;
@@ -107,18 +113,25 @@ async fn metered_api(gateway: &Gateway, name: &str) -> String {
     )
     .await;
     deploy(gateway, &api, STAGE).await;
+    deploy(gateway, &api, OTHER_STAGE).await;
     api
 }
 
 /// A usage plan over one api stage of `api`, answering the plan id: the association that
 /// makes the plan gate traffic on that stage.
-async fn plan_over_stage(gateway: &Gateway, case: &str, api: &str, name: &str) -> String {
+async fn plan_over_stage(
+    gateway: &Gateway,
+    case: &str,
+    api: &str,
+    name: &str,
+    stage: &str,
+) -> String {
     let created = create_usage_plan(
         gateway,
         case,
         json!({
             "name": name,
-            "apiStages": [{ "apiId": api, "stage": STAGE }],
+            "apiStages": [{ "apiId": api, "stage": stage }],
         }),
     )
     .await;
@@ -157,11 +170,17 @@ fn assert_deleted(answer: &Answer, case: &str) {
 /// the text a client reads: the gateway response's `message` for a refusal, the served body
 /// otherwise.
 async fn present(gateway: &Gateway, api: &str, value: &str) -> (u16, String) {
+    present_at(gateway, api, STAGE, value).await
+}
+
+/// The same invoke, addressed at `stage`: the second plan covers the api's other stage, so
+/// what it still meters is read where it meters it.
+async fn present_at(gateway: &Gateway, api: &str, stage: &str, value: &str) -> (u16, String) {
     let answered = invoke(
         gateway,
         api,
         "GET",
-        &format!("/{STAGE}/metered"),
+        &format!("/{stage}/metered"),
         &[("x-api-key", value)],
     )
     .await;
@@ -208,11 +227,12 @@ async fn deleting_a_usage_plan_key_stops_that_plan_metering_that_key_alone() {
     let gateway = Gateway::new();
     let api = metered_api(&gateway, "usage-plan-key-delete").await;
 
-    // Two plans over the SAME api stage, so a key one plan stops metering is told apart
-    // from a key no plan meters at all.
+    // Two plans, each over its OWN api stage, so a key one plan stops metering is told
+    // apart from a key no plan meters at all: one key is metered by both, which no single
+    // stage would admit.
     let mut plans: Vec<String> = Vec::new();
-    for name in ["plan-first", "plan-second"] {
-        plans.push(plan_over_stage(&gateway, name, &api, name).await);
+    for (name, stage) in [("plan-first", STAGE), ("plan-second", OTHER_STAGE)] {
+        plans.push(plan_over_stage(&gateway, name, &api, name, stage).await);
     }
 
     // Three keys metered by the first plan; the middle one is metered by both, which is the
@@ -248,10 +268,10 @@ async fn deleting_a_usage_plan_key_stops_that_plan_metering_that_key_alone() {
             admitted_after: false,
         },
         Row {
-            case: "an association of a key a second plan also meters",
+            case: "an association of a key a second plan meters on another stage",
             plan: 0,
             key: 1,
-            admitted_after: true,
+            admitted_after: false,
         },
         Row {
             case: "the last association of the plan",
@@ -294,6 +314,22 @@ async fn deleting_a_usage_plan_key_stops_that_plan_metering_that_key_alone() {
         assert_eq!(
             answered, expected,
             "case {case}: expected {expected:?} at the gate, got {answered:?}"
+        );
+        // What the OTHER plan meters is untouched by this delete: the key it meters on the
+        // api's other stage is still admitted there until that association goes too.
+        let elsewhere = present_at(&gateway, &api, OTHER_STAGE, &key_value).await;
+        let expected_elsewhere = if metered_key_ids(&gateway, &plans[1], case)
+            .await
+            .contains(&key_id)
+        {
+            (200, SERVED.to_string())
+        } else {
+            (403, FORBIDDEN.to_string())
+        };
+        assert_eq!(
+            elsewhere, expected_elsewhere,
+            "case {case}: expected {expected_elsewhere:?} at the other stage's gate, got \
+             {elsewhere:?}"
         );
     }
 

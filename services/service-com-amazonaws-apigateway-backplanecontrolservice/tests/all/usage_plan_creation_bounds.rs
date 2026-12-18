@@ -31,7 +31,9 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
     MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS,
 };
 
-use crate::rest_api_lifecycle::{assert_failure, create_api, string_member, Gateway};
+use crate::rest_api_lifecycle::{
+    assert_failure, create_api, create_resource, string_member, Gateway,
+};
 use crate::stage_lifecycle::create_deployed_stage;
 use crate::usage_plan_lifecycle::{create_usage_plan, get_usage_plan, tag_map};
 
@@ -41,7 +43,7 @@ fn chars(count: usize) -> String {
 }
 
 /// A per-method throttle map of `count` distinct methods, each carrying limits API Gateway
-/// can meter.
+/// can meter and each naming a method [`methods_for_the_throttle_map`] put on the api.
 fn method_throttle(count: usize) -> Value {
     Value::Object(
         (0..count)
@@ -53,6 +55,34 @@ fn method_throttle(count: usize) -> Value {
             })
             .collect(),
     )
+}
+
+/// Put the `count` methods [`method_throttle`] keys a limit on — `GET` on a resource `/r{n}`
+/// each — on `api`, over the wire.
+///
+/// One entry of an `apiStages` entry's `throttle` map names a METHOD of the api the entry
+/// names, so the map this suite drives at its entry-count bound names methods the api really
+/// has; what is under test here is how many entries the map may carry, not which methods
+/// they name.
+async fn methods_for_the_throttle_map(gateway: &Gateway, api: &str, count: usize) {
+    let read = gateway.call("GET", &format!("/restapis/{api}"), None).await;
+    let root = string_member(&read.body, "rootResourceId", "the api's root resource");
+    for n in 0..count {
+        let created = create_resource(gateway, api, &root, &format!("r{n}")).await;
+        let resource = string_member(&created, "id", "a resource of the throttle map");
+        let answer = gateway
+            .call(
+                "PUT",
+                &format!("/restapis/{api}/resources/{resource}/methods/GET"),
+                Some(json!({ "authorizationType": "NONE" })),
+            )
+            .await;
+        assert_eq!(
+            answer.status, 201,
+            "case PutMethod(/r{n}/GET): expected 201, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
 }
 
 /// How many usage plans the STORE holds, read from the engine the emulator is mounted on.
@@ -175,6 +205,10 @@ async fn a_caller_sized_member_is_accepted_at_its_bound_and_refused_one_past_it(
     // One more stage than the API stage list may carry, so both ends of that bound can be
     // exercised with entries that each name a real stage.
     let stages = deploy_stages(&gateway, MAX_COLLECTION_ENTRIES + 1).await;
+    // The methods the per-method throttle rows key their limits on, on the api the first
+    // of those stages belongs to: one more than the map may carry, so both ends of that
+    // bound name methods the api really has.
+    methods_for_the_throttle_map(&gateway, &stages[0].0, MAX_COLLECTION_ENTRIES + 1).await;
 
     // Rows span every caller-sized member of the request and both kinds of bound it has:
     // a string's character count (`name`, `description`, a tag key, a tag value) and a

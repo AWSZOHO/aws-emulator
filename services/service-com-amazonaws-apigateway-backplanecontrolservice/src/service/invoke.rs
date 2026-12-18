@@ -1953,6 +1953,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                     &stage.stage_name,
                     req,
                     authorizer_key.as_deref(),
+                    matched_path,
+                    &wire_verb(verb),
                 ) {
                     Some(admission) => Some(admission),
                     None => {
@@ -2988,15 +2990,30 @@ fn metered_refusal(
     let now = ::std::time::Instant::now();
     let day = crate::state::usage_day_of(SystemTime::now());
     let mut shed = None;
-    for (plan_id, limits) in &admission.plans {
-        if !store.quota_admits(plan_id, &admission.key_id, day) {
+    for plan in &admission.plans {
+        if !store.quota_admits(&plan.usage_plan_id, &admission.key_id, day) {
             shed = Some(Shed::Quota);
             // The period has nothing left for this key, so this plan's throttle is not
             // asked: the request it would have admitted is one the quota already refused.
             continue;
         }
-        if let Some(limits) = limits {
-            if !store.throttle_admits(plan_id, &admission.key_id, *limits, now) {
+        if let Some(limits) = plan.limits {
+            // A limit the api stage states for THIS METHOD is accounted on that method's
+            // own bucket, so it limits the method it was stated for and no other; the
+            // plan's own throttle is accounted per `(plan, key)` pair.
+            let admits = match plan.method_reference.as_deref() {
+                Some(method) => store.method_throttle_admits(
+                    &plan.usage_plan_id,
+                    &admission.key_id,
+                    method,
+                    limits,
+                    now,
+                ),
+                None => {
+                    store.throttle_admits(&plan.usage_plan_id, &admission.key_id, limits, now)
+                }
+            };
+            if !admits {
                 shed = shed.or(Some(Shed::Throttle));
             }
         }
@@ -3357,11 +3374,11 @@ struct Metered {
     /// credential, reported back to the caller of the api under the `$context.identity`
     /// member AWS publishes it in and nowhere else.
     key_value: String,
-    /// The `(usage plan id, throttle limits)` pairs this call is metered against, the
-    /// limits absent for a plan whose `throttle` declares none. EVERY plan that meters the
-    /// key for this stage is here, whether or not it throttles: a plan's quota counts the
-    /// requests its keys send whatever rate they send them at.
-    plans: Vec<(String, Option<crate::state::ThrottleLimits>)>,
+    /// The plans this call is metered against, each with the limits that apply to it and
+    /// the method those limits were stated for. EVERY plan that meters the key for this
+    /// stage is here, whether or not it throttles: a plan's quota counts the requests its
+    /// keys send whatever rate they send them at.
+    plans: Vec<MeteringPlan>,
 }
 
 impl Metered {
@@ -3403,6 +3420,8 @@ fn api_key_admission(
     stage: &str,
     req: &RtRequest,
     authorizer_key: Option<&str>,
+    resource_path: &str,
+    http_method: &str,
 ) -> Option<Metered> {
     let source = api
         .api_key_source
@@ -3423,7 +3442,7 @@ fn api_key_admission(
         .values()
         .filter(|key| key.value == presented && key.enabled)
         .find_map(|key| {
-            let associating = plans_associating(store, key, api, stage);
+            let associating = plans_associating(store, key, api, stage, resource_path, http_method);
             // The key's own `stageKeys` is the OLDER association, which
             // `CreateApiKey$stageKeys` documents as "DEPRECATED FOR USAGE PLANS -
             // Specifies stages associated with the API key". It is honoured beside the
@@ -3442,37 +3461,73 @@ fn api_key_admission(
         })
 }
 
-/// The usage plans that associate `key` with `stage` of `api`, each with the limits its
-/// `throttle` declares — `None` for a plan that declares none.
+/// The usage plans that associate `key` with `stage` of `api`, each with the limits that
+/// apply to a call of the method `http_method` of `resource_path` — `None` for a plan that
+/// declares none.
 ///
 /// A `UsagePlan` is "used to specify who can access associated API stages", its
 /// `apiStages` name the api and stage its limits apply to, and a `UsagePlanKey` is the
 /// association of one stored API key with one plan. So a client creates the key, a plan
 /// over the api stage, and a plan key — and that key is what the stage admits, metered by
 /// that plan.
+///
+/// WHICH throttle applies is the entry's own per-method map where it states one for the
+/// called method (`crate::state::api_stage_method_limits`): "method level throttling
+/// information for API stage in a usage plan" is the rate THAT method may be called at, so
+/// it is what a call of it is held to, accounted on the method's own bucket, and every other
+/// method of the stage is held to the plan's own `throttle`. The method reference beside the
+/// limits is what says which of the two a call is accounted under
+/// ([`metered_refusal`]).
 fn plans_associating(
     store: &crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState,
     key: &ApiKeyEntry,
     api: &RestApiEntry,
     stage: &str,
-) -> Vec<(String, Option<crate::state::ThrottleLimits>)> {
+    resource_path: &str,
+    http_method: &str,
+) -> Vec<MeteringPlan> {
     store
         .usage_plans
         .values()
-        .filter(|plan| {
-            plan.keys.contains_key(&key.id)
-                && plan.api_stages.iter().any(|api_stage| {
-                    api_stage.api_id.as_deref() == Some(api.id.as_str())
-                        && api_stage.stage.as_deref() == Some(stage)
-                })
-        })
-        .map(|plan| {
-            (
-                plan.id.clone(),
-                crate::state::declared_throttle_limits(plan.throttle.as_ref()),
+        .filter_map(|plan| {
+            let association = plan.api_stages.iter().find(|api_stage| {
+                api_stage.api_id.as_deref() == Some(api.id.as_str())
+                    && api_stage.stage.as_deref() == Some(stage)
+            })?;
+            if !plan.keys.contains_key(&key.id) {
+                return None;
+            }
+            Some(
+                match crate::state::api_stage_method_limits(association, resource_path, http_method)
+                {
+                    Some((method_reference, limits)) => MeteringPlan {
+                        usage_plan_id: plan.id.clone(),
+                        limits: Some(limits),
+                        method_reference: Some(method_reference),
+                    },
+                    None => MeteringPlan {
+                        usage_plan_id: plan.id.clone(),
+                        limits: crate::state::declared_throttle_limits(plan.throttle.as_ref()),
+                        method_reference: None,
+                    },
+                },
             )
         })
         .collect()
+}
+
+/// One usage plan metering a call, and the throttle limits that apply to it.
+#[derive(Debug)]
+struct MeteringPlan {
+    /// The plan whose quota the call counts against.
+    usage_plan_id: String,
+    /// The limits the call's rate is held to, absent for a plan that declares none that
+    /// limits anything.
+    limits: Option<crate::state::ThrottleLimits>,
+    /// The method reference those limits were stated for, when they came from the api
+    /// stage's per-method map rather than from the plan's own `throttle`: the call is then
+    /// accounted on that method's own bucket.
+    method_reference: Option<String>,
 }
 
 /// Where a request parameter a method declares travels on the wire.

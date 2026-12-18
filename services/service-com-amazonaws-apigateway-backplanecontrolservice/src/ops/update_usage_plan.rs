@@ -349,6 +349,8 @@ fn apply_api_stage_throttle_patch(
     entry: &mut UsagePlanEntry,
     patch: &Patch,
     key: &str,
+    apis: &BTreeMap<String, RestApiEntry>,
+    api_id: &str,
 ) -> Result<(), PatchFailure> {
     let association = entry
         .api_stages
@@ -378,6 +380,12 @@ fn apply_api_stage_throttle_patch(
                 return Err(patch.unsupported_path());
             };
             crate::state::bound_chars(&patch.path, &method, MAX_STRING_CHARS)
+                .map_err(PatchFailure::BadRequest)?;
+            // One entry of the map throttles ONE method of the api the association names,
+            // so the reference is resolved against that api's methods before the limit is
+            // written — the same rule the create applies to the map it stores
+            // (`crate::state::resolve_throttled_method`).
+            crate::state::resolve_throttled_method(apis, api_id, &method)
                 .map_err(PatchFailure::BadRequest)?;
             let mut limits = throttle.get(&method).cloned().unwrap_or_default();
             if !throttle.contains_key(&method) {
@@ -419,6 +427,7 @@ fn apply_api_stage_patch(
     patch: &Patch,
     apis: &BTreeMap<String, RestApiEntry>,
     elsewhere: &crate::state::ApiGatewayV2Stages,
+    plans: &BTreeMap<String, UsagePlanEntry>,
 ) -> Result<(), PatchFailure> {
     // One association is addressed either by the op's own `value` (`op=add,
     // path=/apiStages, value=<apiId>:<stage>`) or by the path
@@ -444,13 +453,33 @@ fn apply_api_stage_patch(
         if patch.tokens.get(2).map_or("", String::as_str) != "throttle" {
             return Err(patch.unsupported_path());
         }
-        return apply_api_stage_throttle_patch(entry, patch, &key);
+        return apply_api_stage_throttle_patch(entry, patch, &key, apis, &api_id);
     }
     match patch.op {
         // `add` associates the plan with that stage; associating it twice is the same as
         // associating it once, so the entry is added only when the list does not hold it.
         PatchOpKind::Add => {
             require_stage(apis, &api_id, &stage, elsewhere)?;
+            // An API key reaches one API stage through at most ONE usage plan, so a stage
+            // this plan's own keys already reach through another plan cannot be associated
+            // with it: the limits a request of such a key is metered against would be two
+            // plans'. The shared invariant every association write holds to
+            // (`crate::state::metered_elsewhere`), here over the keys THIS plan meters.
+            if let Some(elsewhere) = crate::state::metered_elsewhere(
+                plans,
+                &entry.id,
+                &entry.keys.keys().cloned().collect(),
+                &[(api_id.clone(), stage.clone())].into_iter().collect(),
+            ) {
+                return Err(PatchFailure::Conflict(
+                    crate::state::usage_plan_cannot_be_added(
+                        &entry.id,
+                        Some(&elsewhere.key_id),
+                        &elsewhere.api_id,
+                        &elsewhere.stage_name,
+                    ),
+                ));
+            }
             if !entry.api_stages.iter().any(|held| api_stage_key(held) == key) {
                 crate::state::bound_entries(
                     &patch.path,
@@ -489,6 +518,7 @@ fn apply_patch(
     patch: &Patch,
     apis: &BTreeMap<String, RestApiEntry>,
     elsewhere: &crate::state::ApiGatewayV2Stages,
+    plans: &BTreeMap<String, UsagePlanEntry>,
 ) -> Result<(), PatchFailure> {
     match patch.member() {
         // A plan always reports a name — `CreateUsagePlanRequest$name` is `@required` —
@@ -504,7 +534,7 @@ fn apply_patch(
         "productCode" => patch_optional_string(&mut entry.product_code, patch, MAX_STRING_CHARS),
         "throttle" => apply_throttle_patch(entry, patch),
         "quota" => apply_quota_patch(entry, patch),
-        "apiStages" => apply_api_stage_patch(entry, patch, apis, elsewhere),
+        "apiStages" => apply_api_stage_patch(entry, patch, apis, elsewhere, plans),
         _ => Err(patch.unsupported_path()),
     }
 }
@@ -619,8 +649,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // untouched, rather than keeping the ops before it.
         {
             let apis = &store.rest_apis;
+            let plans = &store.usage_plans;
             for patch in &patches {
-                apply_patch(&mut updated, patch, apis, &elsewhere).map_err(patch_failure)?;
+                apply_patch(&mut updated, patch, apis, &elsewhere, plans).map_err(patch_failure)?;
             }
         }
 

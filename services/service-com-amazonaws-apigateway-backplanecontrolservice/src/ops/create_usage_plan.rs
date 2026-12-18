@@ -11,7 +11,9 @@
 //! [`crate::state::bound_throttle_settings`] checks, which apply to the plan's own
 //! `throttle` and to the per-method throttle map of every `apiStages` entry alike. An
 //! `apiStages` entry must name a stored stage of a stored API, because that is the stage
-//! the plan's limits apply to.
+//! the plan's limits apply to, and each key of that entry's per-method `throttle` map must
+//! name a method that API has, because a per-method limit on a method the API does not have
+//! throttles nothing (`crate::state::resolve_throttled_method`).
 //!
 //! ## Shape of an operation
 //!
@@ -333,6 +335,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+            // Each entry of the per-method throttle map throttles ONE method of that api,
+            // and a key naming a method the api does not have throttles nothing, so the
+            // reference is resolved against the api's methods before the plan is stored
+            // (`crate::state::resolve_throttled_method`).
+            for method in stage.throttle.iter().flatten().map(|(method, _)| method) {
+                if let Err(message) =
+                    crate::state::resolve_throttled_method(&store.rest_apis, api_id, method)
+                {
+                    return Err(bad_request(message));
+                }
             }
         }
 

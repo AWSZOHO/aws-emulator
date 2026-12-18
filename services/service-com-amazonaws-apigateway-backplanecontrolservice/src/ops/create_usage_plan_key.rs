@@ -10,7 +10,9 @@
 //! other than the one type the model declares valid
 //! ([`crate::state::USAGE_PLAN_KEY_TYPE`]) is a 400 `BadRequestException`, and a key the
 //! plan already meters is a 409 `ConflictException` rather than a second association of
-//! the same pair.
+//! the same pair. A key the addressed plan would then meter on an API stage it already
+//! reaches through ANOTHER plan is that same 409: a key is metered by at most one plan per
+//! API stage (`crate::state::metered_elsewhere`).
 //!
 //! The answered body's `name` and `value` are the API key's own, read from the stored
 //! `ApiKey` record, so a later `UpdateApiKey` of that key's name is reported by this
@@ -236,6 +238,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateUsagePlanKeyErrorModeled::ConflictException(
                 ConflictException {
                     message: Some(crate::state::USAGE_PLAN_KEY_ALREADY_EXISTS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // ... and a key reaches ONE API stage through at most one usage plan: the limits a
+        // request presenting it is metered against are the plan's, so a key on two plans
+        // over one stage has no defined limits at all. The stages the addressed plan
+        // meters are the ones this association would add for the key, checked against the
+        // plans that already meter it — the shared invariant every association write holds
+        // to (`crate::state::metered_elsewhere`) — and nothing is written.
+        let metered_stages = store
+            .usage_plans
+            .get(&input.usage_plan_id)
+            .map(crate::state::metered_api_stages)
+            .ok_or_else(crate::state::state_unavailable)?;
+        if let Some(elsewhere) = crate::state::metered_elsewhere(
+            &store.usage_plans,
+            &input.usage_plan_id,
+            &[input.key_id.clone()].into_iter().collect(),
+            &metered_stages,
+        ) {
+            return Err(CreateUsagePlanKeyErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::usage_plan_cannot_be_added(
+                        &input.usage_plan_id,
+                        Some(&elsewhere.key_id),
+                        &elsewhere.api_id,
+                        &elsewhere.stage_name,
+                    )),
                 },
             )
             .into());

@@ -27,8 +27,10 @@ use service_com_amazonaws_apigateway_backplanecontrolservice::ops::types::QUOTA_
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::MAX_STRING_CHARS;
 
 use crate::patch_updates::{op, patch, patch_ok, replace};
-use crate::rest_api_lifecycle::{assert_failure, create_api, string_member, Answer, Gateway};
-use crate::stage_lifecycle::create_deployed_stage;
+use crate::rest_api_lifecycle::{
+    assert_failure, create_api, create_resource, string_member, Answer, Gateway,
+};
+use crate::stage_lifecycle::{api_with_a_method, create_deployed_stage};
 use crate::usage_plan_lifecycle::{create_usage_plan, get_usage_plan, tag_map};
 
 /// The `UpdateUsagePlan`/`GetUsagePlan` URI for one plan of the account.
@@ -67,7 +69,31 @@ type Row = (String, Value, Vec<Value>, Vec<(&'static str, Value)>);
 #[tokio::test]
 async fn a_patched_usage_plan_member_is_stored_and_read_back() {
     let gateway = Gateway::new();
-    let (first, _) = create_api(&gateway, "update-usage-plan-one").await;
+    // The first api carries the `/pets` GET method the per-method throttle rows below key a
+    // limit on: an `apiStages` entry's throttle map names a METHOD of the api the entry
+    // names, so the api has to have it.
+    let (first, pets) = api_with_a_method(&gateway, "update-usage-plan-one").await;
+    // ... plus the other methods the per-method throttle rows below key a limit on: a
+    // throttle map entry names a METHOD of the api the association names.
+    let nested = string_member(
+        &create_resource(&gateway, &first, &pets, "{petId}").await,
+        "id",
+        "the nested resource",
+    );
+    for (resource, verb) in [(&pets, "POST"), (&nested, "DELETE")] {
+        let answer = gateway
+            .call(
+                "PUT",
+                &format!("/restapis/{first}/resources/{resource}/methods/{verb}"),
+                Some(json!({ "authorizationType": "NONE" })),
+            )
+            .await;
+        assert_eq!(
+            answer.status, 201,
+            "case PutMethod({verb}): expected 201, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
     let (second, _) = create_api(&gateway, "update-usage-plan-two").await;
     // An API stage association must name a stored stage, so each stage a row associates is
     // deployed first — over the wire, through `CreateDeployment`.

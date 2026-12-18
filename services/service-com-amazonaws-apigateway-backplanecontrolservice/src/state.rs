@@ -4845,3 +4845,21 @@ mod custom_domain_arn;
 mod stage_variables;
 pub use stage_variables::*;
 pub use custom_domain_arn::*;
+
+/// The ONE usage plan an API key is metered by on one API stage — the invariant every
+/// association write holds to; re-exported whole, so a handler still reaches each name as
+/// `crate::state::…`.
+mod usage_plan_key_exclusivity;
+pub use usage_plan_key_exclusivity::*;
+
+/// Which METHOD one entry of a usage plan's per-stage throttle map names, and the refusal for
+/// a key naming a method the API does not have; re-exported whole, so a handler still reaches
+/// each name as `crate::state::…`.
+mod api_stage_throttled_method;
+pub use api_stage_throttled_method::*;
+
+/// The throttle a usage plan states for ONE METHOD of one of its API stages, and how a call
+/// of that method is accounted against it; re-exported whole, so a handler still reaches each
+/// name as `crate::state::…`.
+mod usage_plan_method_throttle;
+pub use usage_plan_method_throttle::*;
