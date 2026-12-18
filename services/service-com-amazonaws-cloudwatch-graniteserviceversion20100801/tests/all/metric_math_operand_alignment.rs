@@ -2,13 +2,12 @@
 
 //! How a metric-math expression over TWO series lines the two up, end to end over the wire.
 //!
-//! The rule under test: **a multiplicative operator — a product, a quotient, a remainder or a
-//! power — over two time series is evaluated per time stamp and is not defined by one side
-//! alone, so the expression answers exactly the time stamps BOTH operands carry a datapoint at:
-//! the result's `Timestamps` are the INTERSECTION of the operands' `Timestamps`, and a period
-//! only one of them reported carries no value at all. An additive or comparing operator reads
-//! an operand that reported nothing as 0 there, so it answers every period either side has data
-//! in — which is what a `FILL` of the sparse operand turns a rate into as well.**
+//! The rule under test: **a binary operator over two time series is evaluated per time stamp,
+//! reading an operand that reported nothing at a time stamp as 0 there, so the expression
+//! answers every time stamp AT LEAST ONE operand carries a datapoint at — whichever operator
+//! combines them. A time stamp neither operand reported is in neither series and is answered
+//! not at all, and a time stamp whose two values leave the operator no finite number (a quotient
+//! or a remainder whose divisor is the absent side's 0) carries no value either.**
 //!
 //! "A math expression can use the `Id` of the other metrics or queries to refer to those
 //! metrics" (`smithy_query(query="doc",shape="MetricDataQuery",member="Expression")`) is how
@@ -72,126 +71,153 @@ struct Row {
     period: i64,
     /// The `(offset from the base in seconds, value)` pairs the expression must answer with.
     expected: &'static [(f64, f64)],
-    /// Whether the expression's instants must equal the INTERSECTION of the two operands' own
-    /// instants, as the response itself reports them. False for a row whose expression reads an
-    /// operand other than the series the query retrieves (a `FILL` of it) or whose operator
-    /// reads an absent operand as 0.
-    intersects: bool,
+    /// Whether the expression's instants must equal the UNION of the two operands' own instants,
+    /// as the response itself reports them. False for a row some of whose buckets leave the
+    /// operator no finite number, which is a value the result cannot carry.
+    unions: bool,
 }
 
 /// The table: one row per way the rule's inputs differ.
 const ROWS: &[Row] = &[
     Row {
         // The shape a 5xx rate is derived in: the numerator reported nothing in an earlier
-        // minute the denominator did, so that minute is NOT a minute of the rate.
+        // minute the denominator did, so the rate of that minute is the numerator's 0 over what
+        // the denominator reported.
         case: "a scaled rate whose numerator is idle in an earlier period",
         left: &[(1.0, 6.0)],
         right: &[(0.0, 1.0), (1.0, 8.0)],
         expression: "100 * m1 / m2",
         period: 60,
-        expected: &[(MINUTE, 75.0)],
-        intersects: true,
+        expected: &[(0.0, 0.0), (MINUTE, 75.0)],
+        unions: true,
     },
     Row {
-        // The other side of the same quotient: the denominator is the operand with the hole.
+        // The other side of the same quotient: the denominator is the operand with the hole, and
+        // the filled 0 divides into no finite number, so that period carries no value.
         case: "a scaled rate whose denominator is idle in an earlier period",
         left: &[(0.0, 10.0), (1.0, 4.0)],
         right: &[(1.0, 8.0)],
         expression: "100 * m1 / m2",
         period: 60,
         expected: &[(MINUTE, 50.0)],
-        intersects: true,
+        unions: false,
     },
     Row {
-        // The scaling is not what decides it: the bare quotient answers the shared period only.
+        // The scaling is not what decides it: the bare quotient reads each absent operand the
+        // same way, so the numerator's hole is a 0 and the denominator's is a dropped period.
         case: "a bare quotient over partially overlapping series",
         left: &[(0.0, 10.0), (2.0, 4.0)],
         right: &[(0.0, 5.0), (1.0, 2.0)],
         expression: "m1 / m2",
         period: 60,
-        expected: &[(0.0, 2.0)],
-        intersects: true,
+        expected: &[(0.0, 2.0), (MINUTE, 0.0)],
+        unions: false,
     },
     Row {
-        // Nor is the operator: a product over a period only one side reported is no datapoint
-        // rather than a zero.
+        // A product over a period only one side reported is that side's value times the absent
+        // side's 0 — a datapoint of its own rather than a hole.
         case: "a product over partially overlapping series",
         left: &[(0.0, 10.0), (2.0, 4.0)],
         right: &[(0.0, 3.0)],
         expression: "m1 * m2",
         period: 60,
-        expected: &[(0.0, 30.0)],
-        intersects: true,
+        expected: &[(0.0, 30.0), (2.0 * MINUTE, 0.0)],
+        unions: true,
     },
     Row {
-        case: "a remainder whose left operand is idle in an earlier period",
+        case: "a remainder whose divisor is idle in an earlier period",
         left: &[(0.0, 10.0), (1.0, 7.0)],
         right: &[(1.0, 4.0)],
         expression: "m1 % m2",
         period: 60,
         expected: &[(MINUTE, 3.0)],
-        intersects: true,
+        unions: false,
     },
     Row {
-        case: "a power whose exponent is idle in an earlier period",
+        case: "a power whose base is idle in an earlier period",
         left: &[(0.0, 2.0), (1.0, 3.0)],
         right: &[(1.0, 4.0)],
         expression: "m1 ^ m2",
         period: 60,
-        expected: &[(MINUTE, 81.0)],
-        intersects: true,
+        expected: &[(0.0, 1.0), (MINUTE, 81.0)],
+        unions: true,
     },
     Row {
-        // Series that share no period at all share no value either.
+        // Series that share no period still answer both periods: each is one operand's value
+        // against the other's filled 0, so the one whose divisor is that 0 is dropped.
         case: "operands that overlap in no period",
         left: &[(0.0, 10.0)],
         right: &[(1.0, 5.0)],
         expression: "m1 / m2",
         period: 60,
-        expected: &[],
-        intersects: true,
+        expected: &[(MINUTE, 0.0)],
+        unions: false,
     },
     Row {
-        // Against a series nothing was ever published into there is nothing to share.
+        // Against a series nothing was ever published into every bucket divides by that
+        // series' filled 0, so the quotient has no finite value anywhere.
         case: "a quotient against a series nothing was published into",
         left: &[(0.0, 10.0), (1.0, 4.0)],
         right: &[],
         expression: "m1 / m2",
         period: 60,
         expected: &[],
-        intersects: true,
+        unions: false,
     },
     Row {
-        // Fully overlapping series: every period is a shared period, so none is lost.
+        // Fully overlapping series: nothing is filled at all, so every period is answered from
+        // the two values it holds.
         case: "a quotient over series that overlap in every period",
         left: &[(0.0, 10.0), (1.0, 20.0), (2.0, 9.0)],
         right: &[(0.0, 5.0), (1.0, 4.0), (2.0, 3.0)],
         expression: "m1 / m2",
         period: 60,
         expected: &[(0.0, 2.0), (MINUTE, 5.0), (2.0 * MINUTE, 3.0)],
-        intersects: true,
+        unions: true,
     },
     Row {
         // A wider period folds several minutes into one window, and the rule holds over those
-        // windows: the second window is the denominator's alone.
+        // windows: the second window is the denominator's alone, so the numerator reads 0 there.
         case: "a quotient read at a five-minute period",
         left: &[(0.0, 6.0), (1.0, 4.0)],
         right: &[(0.0, 4.0), (6.0, 2.0)],
         expression: "100 * m1 / m2",
         period: 300,
-        expected: &[(0.0, 250.0)],
-        intersects: true,
+        expected: &[(0.0, 250.0), (WIDEST_PERIOD, 0.0)],
+        unions: true,
     },
     Row {
-        // The contrast that makes the rule the operator's own: a sum reads the absent operand
-        // as 0, so it keeps the period only one series reported.
+        // The recorded shape: a hole INSIDE one series, which the product values 0 and keeps, so
+        // the result carries one bucket per period of the window rather than a shortened series.
+        case: "a product over a series with a hole between two reported periods",
+        left: &[(0.0, 10.0), (1.0, 20.0), (2.0, 40.0)],
+        right: &[(0.0, 1.0), (2.0, 3.0)],
+        expression: "m1 * m2",
+        period: 60,
+        expected: &[(0.0, 10.0), (MINUTE, 0.0), (2.0 * MINUTE, 120.0)],
+        unions: true,
+    },
+    Row {
+        // A period NEITHER operand reported is answered by neither: over two series nothing was
+        // ever published into there is no time stamp to answer at all.
+        case: "two series nothing was published into",
+        left: &[],
+        right: &[],
+        expression: "m1 + m2",
+        period: 60,
+        expected: &[],
+        unions: true,
+    },
+    Row {
+        // A sum reads the absent operand the same way every other operator does, which is what
+        // makes the reading the TIME STAMP's rather than the operator's.
         case: "a sum over the same partially overlapping series",
         left: &[(0.0, 10.0), (2.0, 4.0)],
         right: &[(0.0, 3.0)],
         expression: "m1 + m2",
         period: 60,
         expected: &[(0.0, 13.0), (2.0 * MINUTE, 4.0)],
-        intersects: false,
+        unions: true,
     },
     Row {
         // What a client writes to get the dropped period back: filling the sparse operand gives
@@ -203,7 +229,7 @@ const ROWS: &[Row] = &[
         expression: "100 * FILL(m1, 0) / m2",
         period: 60,
         expected: &[(0.0, 0.0), (MINUTE, 75.0)],
-        intersects: false,
+        unions: true,
     },
 ];
 
@@ -307,7 +333,7 @@ fn offsets(results: &BTreeMap<String, (Vec<f64>, Vec<f64>)>, id: &str, base: f64
 }
 
 #[tokio::test]
-async fn which_instants_a_two_series_expression_answers_is_its_operators_own() {
+async fn a_two_series_expression_answers_every_instant_either_operand_reports() {
     let router = build_router();
     let base = base_time();
 
@@ -343,30 +369,42 @@ async fn which_instants_a_two_series_expression_answers_is_its_operators_own() {
             );
         }
 
-        // The invariant a client that zips the result with its operands relies on: a
-        // multiplicative expression's instants are exactly the ones BOTH operands report, as the
-        // very same response reports them.
-        if row.intersects {
-            let left = offsets(&results, LEFT_ID, base);
-            let right = offsets(&results, RIGHT_ID, base);
-            let shared: Vec<f64> = left
-                .iter()
-                .copied()
-                .filter(|at| right.iter().any(|other| (other - at).abs() < TOLERANCE))
-                .collect();
-            let reached = offsets(&results, EXPRESSION_ID, base);
-            assert_eq!(
-                reached.len(),
-                shared.len(),
-                "case {case:?} ({}): expected the instants both operands carry ({shared:?}, from \
-                 {left:?} and {right:?}), got {reached:?}",
+        // The invariant a client that zips the result with its operands relies on, on every row:
+        // an expression answers no instant NEITHER operand reports, as the very same response
+        // reports them.
+        let left = offsets(&results, LEFT_ID, base);
+        let right = offsets(&results, RIGHT_ID, base);
+        let union: Vec<f64> = {
+            let mut all = left.clone();
+            all.extend(right.iter().copied());
+            all.sort_by(f64::total_cmp);
+            all.dedup_by(|one, other| (*one - *other).abs() < TOLERANCE);
+            all
+        };
+        let reached = offsets(&results, EXPRESSION_ID, base);
+        for at in &reached {
+            assert!(
+                union.iter().any(|other| (other - at).abs() < TOLERANCE),
+                "case {case:?} ({}): {at} is an instant neither operand reports ({left:?} and \
+                 {right:?}), got {reached:?}",
                 row.expression
             );
-            for (at, wanted) in reached.iter().zip(&shared) {
+        }
+        // And where no bucket leaves the operator a value it cannot carry, the instants are
+        // exactly that union: a period only one operand reported is answered, not dropped.
+        if row.unions {
+            assert_eq!(
+                reached.len(),
+                union.len(),
+                "case {case:?} ({}): expected every instant either operand carries ({union:?}, \
+                 from {left:?} and {right:?}), got {reached:?}",
+                row.expression
+            );
+            for (at, wanted) in reached.iter().zip(&union) {
                 assert!(
                     (at - wanted).abs() < TOLERANCE,
-                    "case {case:?} ({}): expected the instants both operands carry ({shared:?}, \
-                     from {left:?} and {right:?}), got {reached:?}",
+                    "case {case:?} ({}): expected every instant either operand carries \
+                     ({union:?}, from {left:?} and {right:?}), got {reached:?}",
                     row.expression
                 );
             }

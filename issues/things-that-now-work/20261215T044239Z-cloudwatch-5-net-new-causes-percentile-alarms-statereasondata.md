@@ -143,3 +143,41 @@ Cause 5 (TagResource ResourceARN validation):
 1. cloudwatch.TagResource(ResourceARN='<a fresh bare name, not an ARN>', Tags=[{'Key':'team','Value':'sim2real'}]) and read Error.Code/Error.Message — expect InvalidParameterValue / 'ResourceARN must be valid and belong to a CloudWatch resource: <that value>'.
 2. cloudwatch.ListTagsForResource(ResourceARN=<same value>) — expect the same code and message.
 3. Positive control: PutMetricAlarm, then TagResource/ListTagsForResource on 'arn:aws:cloudwatch:<region>:<account>:alarm:<name>' succeed and round-trip the tag.
+
+## Resolution
+
+* Cause 2 — "metric math drops the bucket for an absent MULTIPLIED operand" — is FIXED. The reading
+  of an absent operand was a property of the OPERATOR
+  (`src/state/metric_math.rs`, `Operator::reads_an_absent_operand_as_zero`, false for `*`, `/`, `%`
+  and `^`), so `Evaluation::zip_indexed` skipped the whole bucket for those operators and a
+  product's time stamps were the INTERSECTION of its operands'. The reading is now per TIME STAMP
+  and the same for every binary operator: a bucket at least one operand reports is answered, with
+  the absent side read as 0; a bucket no operand reports is in neither series and is answered by
+  neither; a bucket whose two values leave the operator no finite number (a quotient or a remainder
+  by a zero, published or filled) is still counted among the result's dropped points. The suites
+  that had pinned the operator-keyed rule now pin this one
+  (`tests/all/metric_math_operand_alignment.rs`, `tests/all/metric_data_plane_identity.rs`),
+  with rows for the recorded shapes: a hole BETWEEN two reported periods, which keeps the bucket
+  count, and a never-written operand.
+* Causes 1, 4 and 5 — the percentile `stateReasonData` `statistic` member, the "more than one log
+  alarm" refusal message and the non-ARN `ResourceARN` refusal message — are FIXED in the tree this
+  fix was made on: the evaluator's serializer emits the statistic the fold used whichever member
+  configured it (`src/state/alarm_evaluation.rs`, `state_reason_data`), `DeleteAlarms` words the
+  count-bearing refusal (`src/ops/delete_alarms.rs`, `multiple_log_alarms_refusal`) and the ARN
+  validator interpolates the rejected value (`src/state.rs`). All three replay clean.
+* Cause 3 — "SetAlarmState delivers no AlarmActions notification" — is NOT A DEFECT: the leg is
+  served, and what consumes the check's budget is the check's own wall clock. The publish is made
+  INSIDE the forcing call (`src/ops/set_alarm_state.rs` settles the alarms it moved before it
+  answers), so the notification is on the subscribed queue by the time `SetAlarmState` replies. The
+  new suite `tests/all/zz_probe_query_wire_delivery.rs` drives the whole round — the alarm written
+  with `AlarmActions.member.1` on the `awsQuery` FORM wire a query-protocol client sends, the
+  baseline force, `DisableAlarmActions` with the suppressed transition still moving the state and
+  delivering nothing, and `EnableAlarmActions` restoring delivery — in 0.2 s, and
+  `core/router/tests/all/cloudwatch_client_forced_alarm_action_on_a_started_emulator.rs` already
+  drives the same sequence against the BUILT BINARY with request authentication on. The check's own
+  mandatory waits (a baseline poll of up to 90 s and an absence window held for at least
+  max(60 s, 3x the measured latency)) are at or past its 60 s per-check cap whatever the emulator
+  answers, which is why the cut lands in `_receive`, the helper every one of its polls goes through.
+  The same reason is recorded for this trace id in
+  `issues/things-that-now-work/20261125T151059Z-cloudwatch-the-disablealarmactions-suppression-scenario-reaches-no-verdict.md`
+  and `issues/things-that-now-work/20261130T212151Z-cloudwatch-setalarmstate-delivers-no-alarmactions-notification-so-the.md`.

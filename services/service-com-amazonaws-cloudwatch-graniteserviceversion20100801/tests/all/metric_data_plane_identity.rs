@@ -7,17 +7,15 @@
 //! Four rules, each asserted over a table whose rows differ along what the rule generalises
 //! over:
 //!
-//! 1. **Which instants a binary operator over two series answers is the OPERATOR's own**: a
-//!    sum, a difference, a comparison and a logical operator read an operand with no datapoint
-//!    at an instant as 0 there, so they answer every instant EITHER series has a value at (a
-//!    summed expression keeps the periods in which one series is idle, and a sum over a metric
-//!    nothing has ever written is the other operand's own series); a multiplicative operator —
-//!    a product, a quotient, a remainder, a power — is not defined by one side alone, so it
-//!    answers exactly the instants BOTH series have a value at and its result's instants are
-//!    the intersection of its operands'. A period whose two values leave the operator no
-//!    finite number (a quotient by a published zero) carries no datapoint either. The rows
-//!    differ in the operator, in which operand is the absent one and in how the two series
-//!    overlap.
+//! 1. **A binary operator over two series answers every instant at least ONE of them has a
+//!    value at, reading the absent operand as 0 there**: the reading is per instant and the
+//!    same for every operator, so a summed expression keeps the periods in which one series is
+//!    idle and a product values them 0, and over a metric nothing has ever written an additive
+//!    expression is the other operand's own series while a multiplicative one is that series
+//!    valued 0. Only an instant NEITHER series has a value at is no datapoint, and so is a
+//!    period whose two values leave the operator no finite number (a quotient or a remainder by
+//!    a zero). The rows differ in the operator, in which operand is the absent one and in how
+//!    the two series overlap.
 //! 2. **A `MetricStat` that names no `Unit` resolves to ONE unit's series — the alphabetically
 //!    first unit name the range holds — and never to the sum across units**, because a
 //!    datapoint's unit is part of its read identity ("If you specify a unit, the operation
@@ -147,10 +145,9 @@ async fn an_operators_own_reading_of_an_absent_operand_decides_which_instants_it
     publish(&router, "Left", base + 2.0 * MINUTE, json!({"Value": 4.0})).await;
     publish(&router, "Right", base, json!({"Value": 3.0})).await;
 
-    // (case, expression, the (offset from the base, value) pairs it must answer with). An
-    // additive or comparing operator reads the absent operand as 0 and so answers both instants
-    // either operand has data at; a multiplicative one answers only the instants both operands
-    // have data at.
+    // (case, expression, the (offset from the base, value) pairs it must answer with). Every
+    // operator reads the absent operand as 0, so each answers both instants either operand has
+    // data at — except where the two values leave it no finite number, which is no datapoint.
     let rows: Vec<FillRow> = vec![
         // The recorded case: a sum keeps the bucket only one operand has data in.
         ("a sum", "m1 + m2", vec![(0.0, 13.0), (2.0 * MINUTE, 4.0)]),
@@ -169,23 +166,36 @@ async fn an_operators_own_reading_of_an_absent_operand_decides_which_instants_it
             "m1 + mghost",
             vec![(0.0, 10.0), (2.0 * MINUTE, 4.0)],
         ),
-        // A product is not defined by one side alone: the bucket only one operand has data in
-        // carries NO datapoint, so the product's instants are the two series' shared one.
-        ("a product", "m1 * m2", vec![(0.0, 30.0)]),
-        // Against a metric nothing has ever written there is no shared instant at all, so a
-        // product over it is the empty series rather than a series of zeroes.
-        ("a product with a never-written metric", "m1 * mghost", vec![]),
-        // The same for the other multiplicative operators, whichever side is the absent one.
-        ("a remainder", "m1 % m2", vec![(0.0, 1.0)]),
-        ("a power", "m2 ^ m1", vec![(0.0, 59_049.0)]),
+        // A product keeps the bucket only one operand has data in too, valued by the absent
+        // side's 0 — the recorded `m1 * m2` case over a series with a hole.
+        (
+            "a product",
+            "m1 * m2",
+            vec![(0.0, 30.0), (2.0 * MINUTE, 0.0)],
+        ),
+        // Against a metric nothing has ever written every bucket of the other operand is still
+        // answered, each valued 0 — the recorded `m1 * mghost` case.
+        (
+            "a product with a never-written metric",
+            "m1 * mghost",
+            vec![(0.0, 0.0), (2.0 * MINUTE, 0.0)],
+        ),
+        // A power reads its absent base as 0 the same way: 0 raised to the present exponent.
+        (
+            "a power",
+            "m2 ^ m1",
+            vec![(0.0, 59_049.0), (2.0 * MINUTE, 0.0)],
+        ),
         (
             "a scaled quotient whose numerator is the idle series",
             "100 * m2 / m1",
-            vec![(0.0, 30.0)],
+            vec![(0.0, 30.0), (2.0 * MINUTE, 0.0)],
         ),
         // A comparison reads the absent operand as 0 too, and answers 1 or 0.
         ("a comparison", "m1 > m2", vec![(0.0, 1.0), (2.0 * MINUTE, 1.0)]),
-        // A quotient answers the shared bucket only, whichever side the absent operand is on.
+        // The filled 0 on the DIVISOR's side leaves no finite number, so that bucket is a
+        // dropped datapoint rather than a value: the shared bucket alone is answered.
+        ("a remainder", "m1 % m2", vec![(0.0, 1.0)]),
         ("a quotient", "m1 / m2", vec![(0.0, 10.0 / 3.0)]),
         // A sum feeding a division by a scalar keeps both instants: the fill is about the
         // operand, so it reaches whatever reads the filled series.
