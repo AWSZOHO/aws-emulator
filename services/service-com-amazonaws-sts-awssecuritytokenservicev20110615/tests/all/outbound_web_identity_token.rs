@@ -209,6 +209,7 @@ fn seed_session(
         .insert(Session {
             access_key_id: access_key_id.to_string(),
             created_at: now,
+            issued_at: now,
             expires_at: now + remaining,
             duration_seconds: i32::try_from(remaining.as_secs()).unwrap_or(i32::MAX),
             identity,

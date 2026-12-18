@@ -28,8 +28,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // `query` is the signed POST (its signing name is a parameter for exactly this suite),
 // and `element` / `member` read one element out of the answer.
 use super::sts_sessions::{
-    element, emulator_account, emulator_with_iam, member, query, LONG_TERM_KEY, STS_API_VERSION,
-    STS_SIGNING_NAME,
+    denial_pointing_at_its_detail, element, emulator_account, emulator_with_iam, member, query,
+    LONG_TERM_KEY, STS_API_VERSION, STS_SIGNING_NAME,
 };
 
 /// IAM's SigV4 signing name: the trust policy under test is written by IAM, so this
@@ -386,12 +386,16 @@ async fn an_assume_role_is_decided_by_the_trust_document_stored_now() {
                 );
                 assert_eq!(
                     member(case, &body, "Message"),
-                    format!(
-                        "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
-                         resource: {role_arn}"
+                    denial_pointing_at_its_detail(
+                        &format!(
+                            "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
+                             resource: {role_arn}"
+                        ),
+                        &member(case, &body, "Message"),
                     ),
                     "case {case:?} attempt {attempt}: expected the refusal to name the \
-                     principal, the action and the role, got {body}"
+                     principal, the action and the role, and point at the detail of its \
+                     decision, got {body}"
                 );
                 assert!(
                     body.contains("<Type>Sender</Type>"),

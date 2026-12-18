@@ -79,6 +79,12 @@ pub use input_members::*;
 /// refused scope-down is stated with. One concern, one file.
 pub mod scoped_session;
 
+/// Where the AUTHORIZATION DETAIL of a refusal this service decided is filed, and the clause
+/// that points a refused caller at it. One concern, one file — it is the only thing in this
+/// service that hands a caller an authorization id, and the record behind that id lives in
+/// the store the service that SERVES it owns.
+pub mod authorization_details;
+
 /// `AssumeRole`'s default session length: "By default, the value is set to `3600`
 /// seconds." (`AssumeRoleRequest$DurationSeconds`, this service's model).
 pub const ASSUME_ROLE_DEFAULT_DURATION_SECONDS: i32 = 3600;
@@ -248,6 +254,18 @@ pub struct Session {
     /// The registry key: the access key id the credential store minted.
     pub access_key_id: String,
     pub created_at: SystemTime,
+    /// The instant the SESSION this credential belongs to was ISSUED, which is what the
+    /// global condition key naming when temporary credentials were issued answers for every
+    /// request the credential signs ([`Caller::token_issue_time`]).
+    ///
+    /// It is the instant of the mint that ESTABLISHED the session, which is
+    /// [`Session::created_at`] for every mint that establishes one of its own. A mint that
+    /// continues a session the registry already holds — a scope-down, which "preserves the
+    /// caller's identity while narrowing the permissions" (`GetScopedCredentials`, this
+    /// service's model) and so vends another credential for the SAME session — carries the
+    /// calling session's instant forward, so a statement written over the issue time of a
+    /// session decides every layer scoped from it alike, whenever those layers were minted.
+    pub issued_at: SystemTime,
     /// `created_at + duration_seconds`: the wall-clock instant the credential stops
     /// being valid.
     pub expires_at: SystemTime,
@@ -367,6 +385,14 @@ pub struct NewSession {
     /// instant is the calling session's own rather than a whole number of seconds from this
     /// call — which is what keeps the inherited expiry EQUAL to the one it is inherited from.
     pub expires_at: Option<SystemTime>,
+    /// The instant the session this mint continues was ISSUED, where it is INHERITED from a
+    /// session the registry already holds rather than established by this call: `None` —
+    /// every mint that establishes a session of its own — was issued now.
+    ///
+    /// It exists for the same one mint [`NewSession::expires_at`] does, and for the same
+    /// reason: a scope-down vends another credential for the CALLING session, so the session
+    /// it belongs to was issued when that session was (see [`Session::issued_at`]).
+    pub issued_at: Option<SystemTime>,
     /// See [`Session::web_identity_federation`].
     pub web_identity_federation:
         Option<::service_common::management_events::RecordedWebIdentityFederation>,
@@ -393,6 +419,7 @@ impl NewSession {
             federated_claims: Vec::new(),
             trusted_identity_propagation: None,
             expires_at: None,
+            issued_at: None,
             web_identity_federation: None,
         }
     }
@@ -420,6 +447,7 @@ impl NewSession {
         Session {
             access_key_id: access_key_id.into(),
             created_at: now,
+            issued_at: self.issued_at.unwrap_or(now),
             expires_at: self.expires_at.unwrap_or(now + lasts),
             duration_seconds: self.duration_seconds,
             identity: self.identity,
@@ -1640,6 +1668,34 @@ pub fn caller_identity_documents(
         .unwrap_or_default()
 }
 
+/// How many session policy DOCUMENTS scope what a request `caller` signs may do, as the
+/// documents read at this instant ([`session_scoping_documents`], the identity service's own
+/// resolution of a credential's scope: the inline document a mint passed, and the document of
+/// each managed session policy it named that the account holds).
+///
+/// What the record of a refused call reports as the session policies the decision was made
+/// against, which is a COUNT and not the documents themselves: a session policy has no ARN to
+/// address it by, so the record names it by the credential it scopes and nothing else.
+///
+/// A READ, and the count is copied out: the caller gives the IAM guard up again before it
+/// takes this service's session registry, so no handler holds the two at once.
+#[must_use]
+pub fn caller_scope_document_count(
+    iam: Option<&::engine::ServiceState<IamState>>,
+    caller: &Caller,
+) -> usize {
+    match iam {
+        Some(iam) => {
+            session_scoping_documents(Some(&iam.lock()), &caller.session_policies)
+                .documents
+                .len()
+        }
+        None => session_scoping_documents(None, &caller.session_policies)
+            .documents
+            .len(),
+    }
+}
+
 /// Whether the identity-based documents in force on the caller EXPLICITLY DENY `action` on
 /// `resource` — the one verdict of those documents that refuses a mint whatever the target
 /// role's trust policy says.
@@ -1843,7 +1899,7 @@ pub fn resolve_request_caller(
             transitive_tag_keys: session.transitive_tag_keys.clone(),
             role_arn: session.role_arn.clone(),
             role_id: session.role_id.clone(),
-            issued_at: Some(session.created_at),
+            issued_at: Some(session.issued_at),
             federating_user_arn: session.federating_user_arn.clone(),
             federated_claims: session.federated_claims.clone(),
             session_policies: session.policies.clone(),
@@ -1910,6 +1966,15 @@ pub fn publish_minted_credential(
             class: minted.session.kind.credential_class(),
             principal_arn: minted.session.identity.arn.clone(),
             mfa_authenticated: minted.session.mfa_authenticated,
+            // The instant the SESSION this credential belongs to was issued, which is what
+            // the global condition key naming when temporary credentials were issued answers
+            // for a request it signs: a fact of the mint, so it travels with the mint rather
+            // than being read back from a session record IAM does not hold
+            // ([`Session::issued_at`], which a scope-down inherits from the session it
+            // narrows).
+            issued: ::aws_smithy_types::DateTime::from_secs(unix_seconds(
+                minted.session.issued_at,
+            )),
             expires,
         },
         now_stamp,

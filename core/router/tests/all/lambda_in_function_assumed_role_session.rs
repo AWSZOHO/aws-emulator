@@ -46,7 +46,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_firehose_stream_stabilisation::wait_for_stack_status;
-use crate::query_wire::{elements, form_encode, physical_ids_of};
+use crate::query_wire::{
+    denial_pointing_at_its_detail, elements, form_encode, physical_ids_of,
+    without_its_authorization_id,
+};
 
 /// The Region every request here is signed for.
 const REGION: &str = "us-east-1";
@@ -596,11 +599,20 @@ fn expected(row: &Row) -> Value {
             "assumed": false,
             "code": ACCESS_DENIED,
             // How AWS words an authorization refusal: the principal the call was signed as,
-            // the action it asked to perform and the resource it named.
-            "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
-                session_arn(EXEC_ROLE, FUNCTION),
-                role_arn(role),
+            // the action it asked to perform and the resource it named, closed by the pointer
+            // at the detail of the decision that refused it — whose authorization id is minted
+            // per request, so the row names the placeholder the reported message's own id is
+            // replaced by (`without_its_authorization_id`).
+            "message": denial_pointing_at_its_detail(
+                &format!(
+                    "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
+                    session_arn(EXEC_ROLE, FUNCTION),
+                    role_arn(role),
+                ),
+                ". Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1\
+                 #/authorization-details/<authorization-id> for complete details, or call \
+                 the GetRequestAuthorizationDetails API with the following authorization \
+                 id: <authorization-id>",
             ),
             "status": ACCESS_DENIED_STATUS,
         }),
@@ -608,6 +620,18 @@ fn expected(row: &Row) -> Value {
             panic!("case {:?}: {expect:?} is not a row built {built:?}", row.case)
         }
     }
+}
+
+/// `payload` with the per-request authorization id of a refusal's pointer replaced by the
+/// placeholder a row names: the id is minted per refused request, so it is not a value any row
+/// can state, while the clause carrying it is.
+fn reported_with_a_placeholder_authorization_id(payload: &Value) -> Value {
+    let mut reported = payload.clone();
+    if let Some(message) = reported.get("message").and_then(Value::as_str) {
+        let placeheld = without_its_authorization_id(message);
+        reported["message"] = json!(placeheld);
+    }
+    reported
 }
 
 /// Every row: which identity a call a running function makes speaks for is decided by the
@@ -646,8 +670,11 @@ async fn an_in_function_call_is_signed_as_the_credentials_its_client_holds() {
             function_error(&headers)
         );
         let wanted = expected(row);
+        // The authorization id a refusal's pointer names is minted per refused request, so the
+        // reported message is compared with that id replaced by the placeholder the row names.
+        let reported = reported_with_a_placeholder_authorization_id(&payload);
         assert_eq!(
-            payload, wanted,
+            reported, wanted,
             "case {case:?}: expected the handler to report {wanted}, got {payload}"
         );
     }

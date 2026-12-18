@@ -30,7 +30,9 @@
 //! `iam_role_id_agrees_with_sts` already builds for exactly this pair of services.
 
 use crate::iam_role_id_agrees_with_sts::{build_router, iam, member, sts, LONG_TERM_KEY};
-use crate::query_wire::{element, opt_element};
+use crate::query_wire::{
+    denial_pointing_at_its_detail, element, opt_element, without_its_authorization_id,
+};
 
 /// Why the role ARN under test resolves to no role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,9 +47,16 @@ enum Absence {
 }
 
 /// The wording of the refusal AWS gives an authorization failure: the principal, the
-/// action and the resource.
-fn not_authorized(caller_arn: &str, action: &str, resource: &str) -> String {
-    format!("User: {caller_arn} is not authorized to perform: {action} on resource: {resource}")
+/// action and the resource, closed by the pointer at the detail of the decision that refused
+/// it — whose authorization id is minted per request, so it is read back out of `message`
+/// rather than named here (`crate::query_wire::denial_pointing_at_its_detail`).
+fn not_authorized(caller_arn: &str, action: &str, resource: &str, message: &str) -> String {
+    denial_pointing_at_its_detail(
+        &format!(
+            "User: {caller_arn} is not authorized to perform: {action} on resource: {resource}"
+        ),
+        message,
+    )
 }
 
 /// Phrases that would DISCLOSE the role's non-existence. None of them may appear in an
@@ -259,7 +268,12 @@ async fn an_absent_role_is_refused_by_sts_as_access_denied_and_reported_absent_b
         );
         assert_eq!(
             element(&body, "Message"),
-            not_authorized(&caller_arn, "sts:AssumeRole", &requested),
+            not_authorized(
+                &caller_arn,
+                "sts:AssumeRole",
+                &requested,
+                &element(&body, "Message"),
+            ),
             "case {case:?}: the refusal must name the principal, the action and the role, \
              got {body}"
         );
@@ -347,7 +361,7 @@ async fn a_withheld_grant_and_an_absent_role_are_refused_in_the_same_words() {
     let absent_message = element(&absent_body, "Message");
     assert_eq!(
         absent_message,
-        not_authorized(&caller_arn, "sts:AssumeRole", &absent),
+        not_authorized(&caller_arn, "sts:AssumeRole", &absent, &absent_message),
         "the refusal for an absent role must name the principal, the action and the role, \
          got {absent_body}"
     );
@@ -407,15 +421,21 @@ async fn a_withheld_grant_and_an_absent_role_are_refused_in_the_same_words() {
         );
         assert_eq!(
             element(&body, "Message"),
-            not_authorized(&caller_arn, "sts:AssumeRole", &arn),
+            not_authorized(
+                &caller_arn,
+                "sts:AssumeRole",
+                &arn,
+                &element(&body, "Message"),
+            ),
             "case {case:?}: the refusal must be worded exactly as the one for an absent \
              role, with this role's own ARN, got {body}"
         );
         assert_eq!(
-            element(&body, "Message").replace(&arn, "<role>"),
-            absent_message.replace(&absent, "<role>"),
-            "case {case:?}: apart from the ARN it names, the refusal must be the same text as \
-             the one an absent role gets, got {body}"
+            without_its_authorization_id(&element(&body, "Message")).replace(&arn, "<role>"),
+            without_its_authorization_id(&absent_message).replace(&absent, "<role>"),
+            "case {case:?}: apart from the ARN it names and the authorization id its own \
+             decision was filed under, the refusal must be the same text as the one an absent \
+             role gets, got {body}"
         );
     }
 }

@@ -340,9 +340,17 @@ fn expected(row: &Row) -> Value {
             "assumed": false,
             "code": ACCESS_DENIED,
             // How AWS words an authorization refusal: the principal the call was signed as,
-            // the action it asked to perform and the resource it named.
+            // the action it asked to perform and the resource it named, closed by the pointer
+            // at the detail of the decision that refused it. That pointer names an
+            // authorization id minted per refused request, so the row names the placeholder the
+            // reported message's own id is replaced by
+            // ([`reported_with_a_placeholder_authorization_id`]).
             "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
+                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}\
+                 . Go to https://us-east-1.console.aws.amazon.com/iam/home?region=us-east-1\
+                 #/authorization-details/{AUTHORIZATION_ID_PLACEHOLDER} for complete details, \
+                 or call the GetRequestAuthorizationDetails API with the following \
+                 authorization id: {AUTHORIZATION_ID_PLACEHOLDER}",
                 session_arn(EXEC_ROLE, FUNCTION),
                 role_arn(role),
             ),
@@ -360,6 +368,35 @@ fn expected(row: &Row) -> Value {
             panic!("case {:?}: {expect:?} is not a row built {built:?}", row.case)
         }
     }
+}
+
+/// What a row names in place of the authorization id a refusal's pointer hands out: the id is
+/// minted per refused request, so it is no value a row can state, while the clause carrying it
+/// is.
+const AUTHORIZATION_ID_PLACEHOLDER: &str = "<authorization-id>";
+
+/// `payload` with that id replaced by the placeholder.
+///
+/// The pointer names the id twice — in the console address of the detail and again after the
+/// API to read it from — and AWS names the SAME id in both, so a message naming two different
+/// ids is left as it is and fails the comparison, exactly as one naming none does.
+fn reported_with_a_placeholder_authorization_id(payload: &Value) -> Value {
+    let mut reported = payload.clone();
+    let Some(message) = reported.get("message").and_then(Value::as_str) else {
+        return reported;
+    };
+    let addressed = message
+        .split_once("#/authorization-details/")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .map(|(id, _)| id);
+    let handed_out = message.rsplit_once("authorization id: ").map(|(_, id)| id);
+    if let (Some(addressed), Some(handed_out)) = (addressed, handed_out) {
+        if !addressed.is_empty() && addressed == handed_out {
+            let placeheld = message.replace(addressed, AUTHORIZATION_ID_PLACEHOLDER);
+            reported["message"] = json!(placeheld);
+        }
+    }
+    reported
 }
 
 /// Every row: which identity a call a running function makes speaks for is decided by the
@@ -396,8 +433,9 @@ async fn an_in_function_call_is_signed_as_the_credentials_its_client_holds() {
              {signal:?} with {payload}"
         );
         let wanted = expected(row);
+        let reported = reported_with_a_placeholder_authorization_id(&payload);
         assert_eq!(
-            payload, wanted,
+            reported, wanted,
             "case {case:?}: expected the handler to report {wanted}, got {payload}"
         );
     }

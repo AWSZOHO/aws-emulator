@@ -233,6 +233,48 @@ pub(crate) fn member(case: &str, body: &str, name: &str) -> String {
     element(body, name).unwrap_or_else(|| panic!("case {case:?}: no <{name}> in {body}"))
 }
 
+/// The Region whose console a refusal of these suites points at: the Region every call here
+/// is signed for ([`query`]).
+pub(crate) const DENIAL_CONSOLE_REGION: &str = "us-east-1";
+
+/// The authorization id the AUTHORIZATION-DETAILS pointer in `message` hands out, or `None`
+/// for a message that carries no pointer a caller could follow.
+///
+/// The pointer names the id twice — in the console address of the detail, and again after the
+/// API to read that detail from — and the SAME id in both, so a message naming two different
+/// ids answers `None` exactly as one naming none does.
+pub(crate) fn authorization_id(message: &str) -> Option<String> {
+    let addressed = message
+        .split_once("#/authorization-details/")?
+        .1
+        .split_once(' ')?
+        .0;
+    let handed_out = message.rsplit_once("authorization id: ")?.1;
+    (!addressed.is_empty() && addressed == handed_out).then(|| addressed.to_string())
+}
+
+/// What a refusal this service decided on the policies in force reads as: `head` — the
+/// sentence naming the principal, the action and the resource — closed by the pointer at the
+/// detail of that decision, naming the id `message` itself handed out.
+///
+/// The id is minted per refused request, so no test can name it; what a test asserts is that
+/// the message is the head followed by the pointer naming ONE id, which this builds out of the
+/// id read back from the message through the tree's own wording of such a pointer. A message
+/// carrying no pointer is compared against the head and a sentinel, so the assertion fails and
+/// says what was missing.
+pub(crate) fn denial_pointing_at_its_detail(head: &str, message: &str) -> String {
+    match authorization_id(message) {
+        Some(id) => format!(
+            "{head}{}",
+            ::service_common::iam_authorization::authorization_details_pointer(
+                DENIAL_CONSOLE_REGION,
+                &id,
+            )
+        ),
+        None => format!("{head}<an authorization-details pointer naming one id twice>"),
+    }
+}
+
 /// Seconds since the Unix epoch in an awsQuery ISO-8601 timestamp
 /// (`2026-10-21T21:53:16Z`), via the SDK's own parser.
 pub(crate) fn timestamp_secs(case: &str, rendered: &str) -> i64 {
@@ -894,6 +936,7 @@ async fn an_expired_session_credential_is_refused_and_a_live_one_is_served() {
             .insert(Session {
                 access_key_id: access_key_id.clone(),
                 created_at: now,
+                issued_at: now,
                 expires_at,
                 duration_seconds: 900,
                 identity: identity.clone(),
@@ -1002,6 +1045,7 @@ async fn the_session_registry_is_bounded_and_prunes_what_the_clock_retired() {
             let filler = Session {
                 access_key_id: format!("EMULATORASFILL{index:06}"),
                 created_at: now,
+                issued_at: now,
                 expires_at,
                 duration_seconds: 900,
                 identity: Identity {
@@ -1035,6 +1079,7 @@ async fn the_session_registry_is_bounded_and_prunes_what_the_clock_retired() {
         let over_the_cap = engine.state::<StsState>().lock().insert(Session {
             access_key_id: "EMULATORASOVERCAP001".to_string(),
             created_at: now,
+            issued_at: now,
             expires_at,
             duration_seconds: 900,
             identity: Identity {
@@ -1093,6 +1138,7 @@ async fn the_session_registry_is_bounded_and_prunes_what_the_clock_retired() {
         .insert(Session {
             access_key_id: "EMULATORASRETIRED001".to_string(),
             created_at: long_gone,
+            issued_at: long_gone,
             expires_at: long_gone,
             duration_seconds: 900,
             identity: Identity {
@@ -1167,6 +1213,7 @@ async fn get_access_key_info_answers_from_the_session_registry() {
             .insert(Session {
                 access_key_id: access_key_id.clone(),
                 created_at: now,
+                issued_at: now,
                 expires_at: now + Duration::from_secs(900),
                 duration_seconds: 900,
                 identity: Identity {

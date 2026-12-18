@@ -26,7 +26,8 @@
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
 use super::sts_sessions::{
-    call, element, emulator, emulator_account, member, seed_role, trust_policy, LONG_TERM_KEY,
+    call, denial_pointing_at_its_detail, element, emulator, emulator_account, member, seed_role,
+    trust_policy, LONG_TERM_KEY,
 };
 
 /// A managed policy ARN of the AWS-owned namespace, distinct per `index`.
@@ -265,11 +266,15 @@ async fn a_refused_source_identity_names_the_action_the_request_asked_for() {
         let message = member(case, &body, "Message");
         assert_eq!(
             message,
-            format!(
-                "User: {session_arn} is not authorized to perform: {expected_action} on \
-                 resource: {second_arn}"
+            denial_pointing_at_its_detail(
+                &format!(
+                    "User: {session_arn} is not authorized to perform: {expected_action} on \
+                     resource: {second_arn}"
+                ),
+                &message,
             ),
-            "case {case:?}: expected the refusal to name {expected_action}, got {message:?}"
+            "case {case:?}: expected the refusal to name {expected_action} and point at the \
+             detail of its decision, got {message:?}"
         );
         assert!(
             session_arn.starts_with(&format!("arn:aws:sts::{account}:assumed-role/")),

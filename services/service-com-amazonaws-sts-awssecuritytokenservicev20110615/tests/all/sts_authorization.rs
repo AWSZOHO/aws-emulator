@@ -29,7 +29,8 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
 use super::sts_sessions::{
-    call, element, emulator, emulator_account, member, now_secs, seed_role, LONG_TERM_KEY,
+    call, denial_pointing_at_its_detail, element, emulator, emulator_account, member, now_secs,
+    seed_role, LONG_TERM_KEY,
 };
 
 /// A trust policy naming `principal` (whatever spelling) for `actions`.
@@ -285,17 +286,18 @@ async fn a_role_is_assumed_only_when_the_account_holds_it_and_its_trust_policy_a
                 Some("AccessDenied"),
                 "case {case:?}: expected AccessDenied, got {body}"
             );
+            let message = member(case, &body, "Message");
             assert_eq!(
-                element(&body, "Message").as_deref(),
-                Some(
-                    format!(
+                message,
+                denial_pointing_at_its_detail(
+                    &format!(
                         "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
                          resource: {requested}"
-                    )
-                    .as_str()
+                    ),
+                    &message,
                 ),
                 "case {case:?}: the refusal must name the principal, the action and the role, \
-                 got {body}"
+                 and point at the detail of its decision, got {body}"
             );
             assert!(
                 element(&body, "AccessKeyId").is_none(),

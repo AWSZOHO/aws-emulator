@@ -1021,6 +1021,7 @@ mod tests {
                 Session {
                     access_key_id: "ASIAEMULATORSESSION1".to_string(),
                     created_at: now,
+                    issued_at: now,
                     expires_at: now + Duration::from_secs(3600),
                     duration_seconds: 3600,
                     identity: Identity {

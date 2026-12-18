@@ -48,6 +48,19 @@ pub struct TemporaryCredentialRecord {
     /// Whether the MINT of this credential satisfied a multi-factor-authentication
     /// challenge, which is the other half of the `GetSessionToken` ban.
     pub mfa_authenticated: bool,
+    /// The instant the SESSION this credential belongs to was ISSUED, as the minting
+    /// operation recorded it: "the date and time that temporary security credentials were
+    /// issued" (AWS General Reference, *Global condition context keys*,
+    /// `aws:TokenIssueTime`), which is what that key answers for every request the credential
+    /// signs ([`super::authorization`] binds it).
+    ///
+    /// It travels with the mint because only the mint knows it: a credential that CONTINUES a
+    /// session the minting service already holds — one scoped down from another — belongs to
+    /// the session that was issued earlier, so the instant is not when this record was
+    /// written. A long-term access key holds no record here at all, which is what makes the
+    /// key carry no value for such a request: "this key is present in the request context only
+    /// when the principal uses temporary credentials" (the same reference).
+    pub issued: ::aws_smithy_types::DateTime,
     /// The instant the credential stops being usable, as the minting operation promised it.
     /// A record past it speaks for nobody: no call can be made with the credential, and the
     /// record is kept only until this store next prunes it.

@@ -84,7 +84,11 @@
 //!   arrived encrypted (`aws:SecureTransport`), which is what a transport clause is decided
 //!   against ([`Connection`]);
 //! * the CLOCK, which is what a date clause is decided against (`aws:CurrentTime`, and the
-//!   same instant as epoch seconds in `aws:EpochTime`).
+//!   same instant as epoch seconds in `aws:EpochTime`);
+//! * the CREDENTIAL the request was signed with, which for a temporary one carries the
+//!   instant the session it belongs to was issued (`aws:TokenIssueTime`), the key a policy
+//!   revoking the credentials issued before a cut-off is written over
+//!   ([`PresentedCredential`]).
 //!
 //! Each of those keys is DECLARED to the evaluation
 //! ([`::service_common::iam_authorization::Request::with_published_keys`]) where this gate
@@ -513,23 +517,84 @@ const PUBLISHED_ABSENT_KEYS: &[&str] = &[
     "aws:VpcSourceIp",
 ];
 
+/// The global condition key naming the instant the SESSION whose credential signed the
+/// request was issued: "the date and time that temporary security credentials were issued"
+/// (AWS General Reference, *Global condition context keys*, `aws:TokenIssueTime`).
+///
+/// This gate ANSWERS it from the credential the request presented, because the mint that
+/// vended one records that instant beside it
+/// ([`super::TemporaryCredentialRecord::issued`]) — and a scope-down of a session records
+/// the instant the session it narrows was issued, so every layer of one session answers the
+/// key alike. A `Date…` clause over it is the documented way to revoke the credentials
+/// issued before a point in time, and such a statement can only decide — rather than leave
+/// the call undecided, which withholds a grant and keeps a refusal — where the request
+/// answers the key.
+const TOKEN_ISSUE_TIME_KEY: &str = "aws:TokenIssueTime";
+
 /// The condition keys a request signed with an IAM user's LONG-TERM access key cannot
 /// carry: it carries no multi-factor claim ("this key is not present when the request is
 /// made using long-term credentials") and no session's issue time, source identity or
 /// federating provider, because it is no session at all.
 ///
-/// A request signed with a role session's TEMPORARY credential does carry values for these
-/// — the session was issued at an instant, and may have been issued with a source identity
-/// — and this gate holds no record of them, so for such a caller they stay undeclared and
-/// a clause over one of them is left undecided, which withholds a grant and keeps a
-/// refusal.
+/// A request signed with a TEMPORARY credential does carry values for these — the session
+/// was issued at an instant, and may have been issued with a source identity. The one this
+/// gate holds a record of is the issue time ([`TOKEN_ISSUE_TIME_KEY`]), which such a request
+/// is answered with; for the others it holds no record, so for such a caller they stay
+/// undeclared and a clause over one of them is left undecided, which withholds a grant and
+/// keeps a refusal.
 const LONG_TERM_CREDENTIAL_ABSENT_KEYS: &[&str] = &[
     "aws:MultiFactorAuthPresent",
     "aws:MultiFactorAuthAge",
-    "aws:TokenIssueTime",
+    TOKEN_ISSUE_TIME_KEY,
     "aws:SourceIdentity",
     "aws:FederatedProvider",
 ];
+
+/// What the CREDENTIAL a request was signed with publishes about ITSELF, beside what the
+/// principal it speaks for publishes ([`Caller`]).
+///
+/// The two are separate questions, and the keys that describe a SESSION are answered from
+/// this one: the same IAM user is behind a long-term access key and behind a session minted
+/// for it, and a session of a role is resolved through a record that may outlive the
+/// credential's own ([`signing_principal`]) — so which keys the request carries a value for
+/// is decided by the credential and not by the shape of the principal's ARN.
+#[derive(Debug, Clone, Copy, Default)]
+enum PresentedCredential {
+    /// An identity's own long-term access key, which belongs to no session: it carries no
+    /// value for any of [`LONG_TERM_CREDENTIAL_ABSENT_KEYS`], which is published for it so a
+    /// clause over one of them is decided from that absence.
+    #[default]
+    LongTerm,
+    /// A temporary credential this account minted, holding the instant the session it
+    /// belongs to was issued where the account's record of that credential carries it —
+    /// `None` for one recorded by a caller that recorded no mint of its own, whose issue
+    /// time this gate cannot answer for and therefore leaves undeclared.
+    Session {
+        /// See [`super::TemporaryCredentialRecord::issued`].
+        issued: Option<::aws_smithy_types::DateTime>,
+    },
+}
+
+impl PresentedCredential {
+    /// The `(key, value)` entries this credential contributes to the condition context, and
+    /// the keys it declares the request ANSWERS for — including the keys it answers by
+    /// carrying no value at all.
+    fn context(self) -> (Vec<(String, String)>, Vec<&'static str>) {
+        match self {
+            Self::LongTerm => (Vec::new(), LONG_TERM_CREDENTIAL_ABSENT_KEYS.to_vec()),
+            Self::Session { issued: None } => (Vec::new(), Vec::new()),
+            Self::Session {
+                issued: Some(issued),
+            } => match issued.fmt(::aws_smithy_types::date_time::Format::DateTime) {
+                Ok(stated) => (
+                    vec![(TOKEN_ISSUE_TIME_KEY.to_string(), stated)],
+                    vec![TOKEN_ISSUE_TIME_KEY],
+                ),
+                Err(_) => (Vec::new(), Vec::new()),
+            },
+        }
+    }
+}
 
 /// The tags a request WRITES, which is where `aws:RequestTag/<key>` and `aws:TagKeys` come
 /// from.
@@ -686,7 +751,9 @@ fn principal_tags(role: &Role, session_tags: &[(String, String)]) -> Vec<(String
 /// fail-closed reading the shared evaluation gives every key this emulator cannot answer
 /// for. The keys no such request carries at all are declared beside them
 /// ([`PUBLISHED_ABSENT_KEYS`], and for a long-term key the ones that describe a session's
-/// credential, [`LONG_TERM_CREDENTIAL_ABSENT_KEYS`]). A call that names a MANAGED POLICY
+/// credential, [`LONG_TERM_CREDENTIAL_ABSENT_KEYS`]) — while a request signed with a
+/// temporary credential is ANSWERED for the instant its session was issued
+/// ([`PresentedCredential`]). A call that names a MANAGED POLICY
 /// carries that ARN too, under the key IAM publishes it as ([`POLICY_ARN_KEY`]).
 ///
 /// A ROLE SESSION is described by what IAM publishes for one: `aws:userid` is "the unique
@@ -706,6 +773,7 @@ fn principal_tags(role: &Role, session_tags: &[(String, String)]) -> Vec<(String
 fn request_context(
     store: &IamState,
     caller: Caller<'_>,
+    credential: PresentedCredential,
     resource: &str,
     parameters: RequestParameters<'_>,
     connection: &Connection,
@@ -724,7 +792,6 @@ fn request_context(
                     tag.value.clone(),
                 ));
             }
-            published.extend_from_slice(LONG_TERM_CREDENTIAL_ABSENT_KEYS);
         }
         Caller::RoleSession {
             role,
@@ -756,6 +823,12 @@ fn request_context(
         Some(::service_common::temporary_credential_classes::principal_type(class)),
     ));
     published.push(PRINCIPAL_TYPE_CONDITION_KEY);
+    // What the CREDENTIAL presented publishes about itself: the instant the session it
+    // belongs to was issued, or — for an identity's own long-term key — that it carries no
+    // value for any of the keys that describe a session ([`PresentedCredential`]).
+    let (credential_context, credential_keys) = credential.context();
+    context.extend(credential_context);
+    published.extend(credential_keys);
     // The tags of the entity the request addresses, under both spellings of the key: one
     // tag, two names for it. Declared only where that tag set is the account's to read.
     if let Some(tags) = store.resource_tags(resource) {
@@ -981,6 +1054,7 @@ fn authorize_request(
     };
     let SigningPrincipal {
         caller,
+        credential,
         arn: principal,
         identity,
         policies,
@@ -993,6 +1067,7 @@ fn authorize_request(
     let (context, published) = request_context(
         store,
         caller,
+        credential,
         resource,
         parameters,
         &Connection::of(ctx.parts()),
@@ -1340,6 +1415,7 @@ pub fn delegation_permission_check(
     };
     let SigningPrincipal {
         caller,
+        credential,
         arn: principal,
         policies,
         scope,
@@ -1362,6 +1438,7 @@ pub fn delegation_permission_check(
         let (ask_context, published) = request_context(
             store,
             caller,
+            credential,
             resource,
             // An ask is an `(action, resource)` pair read out of a policy document, not a
             // call: it carries no request parameter at all, so no written tag, no managed
@@ -1420,6 +1497,10 @@ struct SigningPrincipal<'a> {
     /// The principal the condition keys describing the caller are read from
     /// ([`request_context`]).
     caller: Caller<'a>,
+    /// What the CREDENTIAL the request presented publishes about itself, which is a
+    /// separate question from which principal it speaks for
+    /// ([`PresentedCredential`]).
+    credential: PresentedCredential,
     /// The ARN of that principal — what a refusal names as the caller, and the principal
     /// a resource-based statement would name. For a role session that is the SESSION's
     /// ARN, which is what `sts:GetCallerIdentity` reports for the credential and so what
@@ -1462,6 +1543,9 @@ fn signing_principal<'a>(
         let policies = store.principal_policies(&user.arn)?;
         return Some(SigningPrincipal {
             caller: Caller::User(user),
+            // The key is the identity's OWN: it belongs to no session, so it carries no
+            // value for the keys that describe one.
+            credential: PresentedCredential::LongTerm,
             arn: user.arn.clone(),
             identity: user.arn.clone(),
             policies,
@@ -1470,6 +1554,20 @@ fn signing_principal<'a>(
         });
     }
     let now = super::now();
+    // What the mint of a TEMPORARY credential recorded beside it, read once for whichever
+    // record resolves the principal below: the issue instant is a fact of the credential,
+    // and the same credential answers for it whether the principal was resolved through the
+    // role session it was vended for or through the mint's own record.
+    let minted = store.temporary_credential(access_key_id, now);
+    let credential = match minted {
+        Some(minted) => PresentedCredential::Session {
+            issued: Some(minted.issued),
+        },
+        // A credential a caller recorded a role session for without recording the mint
+        // itself: it is still a session's, and its issue time is one this gate cannot answer
+        // for.
+        None => PresentedCredential::Session { issued: None },
+    };
     if let Some(session) = store.role_session(access_key_id, now) {
         // The role the session is of, addressed by the ARN the account holds it under: a
         // role deleted since the session was vended leaves the session speaking for an
@@ -1485,6 +1583,7 @@ fn signing_principal<'a>(
                 )?,
                 session_tags: &session.tags,
             },
+            credential,
             arn: session.session_arn.clone(),
             identity: role.arn.clone(),
             policies,
@@ -1500,8 +1599,8 @@ fn signing_principal<'a>(
     // the user's documents judge it; a session ARN naming a role is judged on that role's,
     // the same reading the record above gives. No scope is recorded beside such a credential,
     // so it is capped by nothing but the identity's own documents and ceiling.
-    let credential = store.temporary_credential(access_key_id, now)?;
-    let principal_arn = credential.principal_arn.as_str();
+    let minted = minted?;
+    let principal_arn = minted.principal_arn.as_str();
     if let Some(role_name) =
         ::service_common::iam_role::assumed_role_session_role_name(principal_arn)
     {
@@ -1515,6 +1614,7 @@ fn signing_principal<'a>(
                 )?,
                 session_tags: &[],
             },
+            credential,
             arn: principal_arn.to_string(),
             identity: role.arn.clone(),
             policies,
@@ -1526,6 +1626,9 @@ fn signing_principal<'a>(
     let policies = store.principal_policies(&user.arn)?;
     Some(SigningPrincipal {
         caller: Caller::User(user),
+        // A session of an IAM USER speaks for a principal shaped like that user, and is
+        // still a temporary credential: it carries the issue time of the session it is.
+        credential,
         arn: principal_arn.to_string(),
         identity: user.arn.clone(),
         policies,

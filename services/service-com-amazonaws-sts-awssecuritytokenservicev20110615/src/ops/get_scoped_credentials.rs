@@ -397,6 +397,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 federated_claims: session.federated_claims.clone(),
                 trusted_identity_propagation: session.trusted_identity_propagation.clone(),
                 expires_at: inherited_expiry,
+                // The session this credential belongs to is the CALLING one, so it was
+                // issued when that session was: the instant every layer scoped from one
+                // session answers the issue-time condition key with, whenever the layer
+                // itself was minted (`crate::state::Session::issued_at`).
+                issued_at: Some(session.issued_at),
                 ..NewSession::new(session.identity.clone(), session.kind, duration_seconds)
             },
         );

@@ -46,7 +46,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use sts::state::ComAmazonawsStsAwssecuritytokenservicev20110615State as StsState;
 
 use super::sts_sessions::{
-    call, element, emulator_account, emulator_with_iam, member, query, seed_demo_role, seed_role,
+    call, denial_pointing_at_its_detail, element, emulator_account, emulator_with_iam, member,
+    query, seed_demo_role, seed_role,
 };
 
 /// The IAM user whose device every row's challenge is decided against.
@@ -497,9 +498,12 @@ async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
                 "case {case:?}: expected AccessDenied, got {code:?} in {body}"
             );
             let message = member(case, &body, "Message");
-            let expected = format!(
-                "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
-                 {role_arn}"
+            let expected = denial_pointing_at_its_detail(
+                &format!(
+                    "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
+                     {role_arn}"
+                ),
+                &message,
             );
             assert_eq!(
                 message, expected,

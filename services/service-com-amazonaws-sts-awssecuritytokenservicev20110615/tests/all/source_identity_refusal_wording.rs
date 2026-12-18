@@ -20,7 +20,9 @@
 //! neither), WHETHER the carried value satisfies it, WHETHER the chained request names a
 //! source identity of its own, and WHICH operator the clause is written under.
 
-use super::sts_sessions::{call, element, emulator, emulator_account, member, seed_role};
+use super::sts_sessions::{
+    call, denial_pointing_at_its_detail, element, emulator, emulator_account, member, seed_role,
+};
 
 /// The source identity the FIRST session of every chain here carries.
 const CARRIED: &str = "sim2real-bob";
@@ -57,9 +59,16 @@ fn policy(statements: &[String]) -> String {
     )
 }
 
-/// The refusal STS words for a caller that may not perform `action` on `resource`.
-fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
-    format!("User: {principal} is not authorized to perform: {action} on resource: {resource}")
+/// The refusal STS words for a caller that may not perform `action` on `resource`: the
+/// sentence, closed by the pointer at the detail of the decision that refused it, whose
+/// per-request id is read back out of `message` ([`denial_pointing_at_its_detail`]).
+fn not_authorized(principal: &str, action: &str, resource: &str, message: &str) -> String {
+    denial_pointing_at_its_detail(
+        &format!(
+            "User: {principal} is not authorized to perform: {action} on resource: {resource}"
+        ),
+        message,
+    )
 }
 
 /// RULE: see the module docs — the action a chained assume's refusal names is the
@@ -243,7 +252,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
                 let message = element(&body, "Message").unwrap_or_default();
                 assert_eq!(
                     message,
-                    not_authorized(&first_session_arn, action, &second_arn),
+                    not_authorized(&first_session_arn, action, &second_arn, &message),
                     "case {case:?}: expected the refusal to name {action}, got {message:?}"
                 );
             }

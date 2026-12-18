@@ -35,7 +35,10 @@
 //! document are written through IAM's own operations, so the documents these decisions read
 //! are the ones `iam:PutRolePolicy` stored.
 
-use super::sts_sessions::{call, element, emulator_account, emulator_with_iam, member, query};
+use super::sts_sessions::{
+    call, denial_pointing_at_its_detail, element, emulator_account, emulator_with_iam, member,
+    query,
+};
 
 /// IAM's awsQuery API version and signing name, for the setup calls.
 const IAM_API_VERSION: &str = "2010-05-08";
@@ -325,9 +328,12 @@ async fn an_identity_based_deny_refuses_a_chained_assume_the_trust_policy_admits
                     "case {case:?}: expected an authorization denial, got {code:?}: {body}"
                 );
                 let message = element(&body, "Message").unwrap_or_default();
-                let expected = format!(
-                    "User: {session_arn} is not authorized to perform: {ASSUME_ROLE_ACTION} \
-                     on resource: {second}"
+                let expected = denial_pointing_at_its_detail(
+                    &format!(
+                        "User: {session_arn} is not authorized to perform: {ASSUME_ROLE_ACTION} \
+                         on resource: {second}"
+                    ),
+                    &message,
                 );
                 assert_eq!(
                     message, expected,
@@ -392,9 +398,12 @@ async fn an_identity_based_deny_refuses_an_assume_made_with_a_long_term_key() {
         "case {case:?}: the denied assume must be refused, got {status}: {body}"
     );
     let message = element(&body, "Message").unwrap_or_default();
-    let expected = format!(
-        "User: {user_arn} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: \
-         {role}"
+    let expected = denial_pointing_at_its_detail(
+        &format!(
+            "User: {user_arn} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: \
+             {role}"
+        ),
+        &message,
     );
     assert_eq!(
         message, expected,

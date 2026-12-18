@@ -478,6 +478,51 @@ fn is_lowercase_uuid(id: &str) -> bool {
             })
 }
 
+/// What the pointer clause of an authorization refusal names before the authorization id, and
+/// what it names after it — written out here rather than taken from a service under test, so a
+/// suite asserting it asserts AWS's own text. The console is IAM's: a global service answers in
+/// one Region of the partition whatever Region the refused request named.
+const POINTER_ADDRESS: &str = ". Go to https://us-east-1.console.aws.amazon.com/iam/home\
+                               ?region=us-east-1#/authorization-details/";
+const POINTER_API: &str = " for complete details, or call the GetRequestAuthorizationDetails \
+                           API with the following authorization id: ";
+
+/// The authorization id the pointer clause of `message` hands out — named in the console
+/// address of the detail and again after the API to read it from, the SAME id in both — or
+/// `None` for a message that carries no pointer a caller could follow.
+///
+/// Here with the rest of this module's readings, because a refusal worded by ANY service that
+/// publishes an authorization id carries this one clause, and a suite that reads it with its
+/// own parser asserts something slightly different from the suite beside it.
+pub(crate) fn authorization_id(message: &str) -> Option<&str> {
+    let addressed = message.split_once(POINTER_ADDRESS)?.1.split_once(' ')?.0;
+    let handed_out = message.rsplit_once(POINTER_API)?.1;
+    (!addressed.is_empty() && addressed == handed_out).then_some(addressed)
+}
+
+/// `head` closed by the pointer at the detail of the decision that refused the request, naming
+/// the authorization id `message` itself handed out.
+///
+/// The id is minted per refused request, so no suite can name it; what a suite asserts is that
+/// the message is the head followed by the pointer naming ONE id, which this builds out of the
+/// id read back from the message. A message carrying no pointer is compared against the head
+/// and a sentinel, so the assertion fails and says what was missing.
+pub(crate) fn denial_pointing_at_its_detail(head: &str, message: &str) -> String {
+    match authorization_id(message) {
+        Some(id) => format!("{head}{POINTER_ADDRESS}{id}{POINTER_API}{id}"),
+        None => format!("{head}<an authorization-details pointer naming one id twice>"),
+    }
+}
+
+/// `message` with the per-request authorization id replaced by a placeholder, for a suite that
+/// compares the TEXT of two refusals of two different requests — which mint an id apiece.
+pub(crate) fn without_its_authorization_id(message: &str) -> String {
+    match authorization_id(message) {
+        Some(id) => message.replace(id, "<authorization-id>"),
+        None => message.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
