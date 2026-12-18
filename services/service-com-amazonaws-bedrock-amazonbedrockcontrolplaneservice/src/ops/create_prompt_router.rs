@@ -21,10 +21,10 @@
 //!
 //! A replay of the same `clientRequestToken` answers with the router that token already
 //! minted (`@idempotencyToken`), and a name another router already holds in the same
-//! region is refused with the modelled 400 `ConflictException`, naming the name asked for and
-//! the router that holds it ([`crate::state::duplicate_prompt_router_message`]): the name
+//! region is refused with the modelled 400 `ValidationException`, naming the name asked for
+//! ([`crate::state::duplicate_prompt_router_message`]): the name
 //! "must be unique within your Amazon Web Services account in the current region", so a
-//! create that would duplicate it conflicts with the router already there.
+//! create that would duplicate it is a value this service cannot take.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -230,23 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (region.clone(), input.prompt_router_name.clone());
-        if let Some(held_by) = store.prompt_router_names.get(&name_key) {
+        if store.prompt_router_names.contains_key(&name_key) {
             // The name a create submits "must be unique within your Amazon Web Services
             // account in the current region", so a name another router already holds is a
-            // CONFLICT with that router rather than a value this service cannot read: the
-            // recorded wire answer is the 400 whose sentence names the holding router
-            // ([`crate::state::duplicate_prompt_router_message`]), which is the operation's
-            // `ConflictException`.
-            let held_by_id = crate::state::prompt_router_id_of(held_by).to_string();
-            return Err(CreatePromptRouterErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(crate::state::duplicate_prompt_router_message(
-                        &input.prompt_router_name,
-                        &held_by_id,
-                    )),
-                },
-            )
-            .into());
+            // value this service cannot take: the recorded answer is the 400
+            // `ValidationException` whose sentence names that name
+            // ([`crate::state::duplicate_prompt_router_message`]).
+            return Err(validation(crate::state::duplicate_prompt_router_message(
+                &input.prompt_router_name,
+            )));
         }
 
         // The account's prompt router quota. Enforcing it here is also what bounds this

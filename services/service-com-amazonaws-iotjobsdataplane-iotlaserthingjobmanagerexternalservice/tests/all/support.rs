@@ -243,9 +243,20 @@ impl Emulator {
     /// service published for it is readable from the session itself instead of over a
     /// socket a suite would have to hold open.
     pub(crate) fn subscribe_to_announcements(&self, thing: &str) {
+        self.subscribe_to(thing, &[notify_next_topic(thing)]);
+    }
+
+    /// The same for a suite whose rows wait on OTHER topics of the device's own reserved
+    /// space: the session subscribes to exactly `filters`, each at QoS 1 — the QoS the
+    /// broker's own publications on the reserved topics are made at, so an offline session
+    /// keeps them.
+    pub(crate) fn subscribe_to(&self, thing: &str, filters: &[String]) {
         let session = MqttSession {
             client_id: thing.to_string(),
-            subscriptions: [(notify_next_topic(thing), 1)].into_iter().collect(),
+            subscriptions: filters
+                .iter()
+                .map(|filter| (filter.clone(), 1))
+                .collect(),
             ..MqttSession::default()
         };
         broker_state(&*self.engine)

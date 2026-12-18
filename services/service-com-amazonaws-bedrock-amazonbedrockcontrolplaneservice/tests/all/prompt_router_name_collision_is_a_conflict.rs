@@ -3,10 +3,10 @@
 //! `CreatePromptRouter` for a `promptRouterName` the account and region already holds.
 //!
 //! The rule, asserted over a SET of inputs rather than over one recorded request: a name
-//! another router of this account and region already holds is a CONFLICT with that router,
-//! so the create is refused 400 `ConflictException` — the class the operation models for a
-//! conflict, beside the `ValidationException` it models for a value the service cannot read
-//! — in the sentence that names the name asked for and the id of the router holding it, and,
+//! another router of this account and region already holds is one this service cannot take,
+//! so the create is refused 400 `ValidationException` — the class the recorded answer reports
+//! a taken name in, rather than the `ConflictException` the operation also models for a
+//! resource-state conflict — in the sentence that names the name asked for, and,
 //! being a refusal, it writes nothing: the router holding the name keeps every member it was
 //! created with, exactly one router of the account carries the name, the refused request's
 //! `clientRequestToken` is not recorded, and the next create under a free name is admitted
@@ -38,7 +38,7 @@
 
 use serde_json::{json, Value};
 
-use crate::support::{emulator, job_id_of, label, Emulator};
+use crate::support::{emulator, label, Emulator};
 
 /// Foundation-model ARNs `PromptRouterTargetModel$modelArn` admits
 /// (`smithy_query(query="shape",shape="PromptRouterTargetModel")`: the member targets
@@ -51,11 +51,13 @@ const MODEL_ARNS: &[&str] = &[
 ];
 
 /// The sentence Amazon Bedrock answers for a name another prompt router already holds. The
-/// fixed text is `A router named `, ` already exists: ` and `.`; the variable parts are the
-/// name THE REQUEST asked for and the id of the router that HOLDS it, read out of that
-/// router's own ARN.
-fn already_exists(prompt_router_name: &str, held_by_id: &str) -> String {
-    format!("A router named {prompt_router_name} already exists: {held_by_id}.")
+/// fixed text is `Failed to create the resource because the prompt router with name ` and
+/// ` already exists.`; the one variable part is the name THE REQUEST asked for.
+fn already_exists(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
 }
 
 /// A create body with only the required members, at a routing criteria the service accepts.
@@ -124,7 +126,7 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_name_another_router_holds_is_refused_as_the_conflict_it_is() {
+async fn a_name_another_router_holds_is_refused_as_the_input_it_is() {
     let rows = [
         Row {
             // The shortest name `PromptRouterName` admits (length 1..64).
@@ -198,12 +200,12 @@ async fn a_name_another_router_holds_is_refused_as_the_conflict_it_is() {
         );
         assert_eq!(
             refused.error.as_deref(),
-            Some("ConflictException"),
-            "case {case}: a taken name conflicts with the router holding it, so it is \
-             reported as ConflictException, got {:?}",
+            Some("ValidationException"),
+            "case {case}: a taken name is one this service cannot take, so it is \
+             reported as ValidationException, got {:?}",
             refused.error
         );
-        let expected = already_exists(&row.name, &job_id_of(&arn));
+        let expected = already_exists(&row.name);
         let stated = refused
             .body
             .get("message")
@@ -360,12 +362,12 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
     );
     assert_eq!(
         refused.error.as_deref(),
-        Some("ConflictException"),
-        "case promptRouterName={held:?}: the held name conflicts with the router holding it, \
+        Some("ValidationException"),
+        "case promptRouterName={held:?}: the held name is still one this service cannot take, \
          got {:?}",
         refused.error
     );
-    let expected = already_exists(held, &job_id_of(&held_arn));
+    let expected = already_exists(held);
     let stated = refused
         .body
         .get("message")

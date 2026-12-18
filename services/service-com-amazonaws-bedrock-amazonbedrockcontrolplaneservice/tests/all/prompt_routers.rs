@@ -16,8 +16,8 @@
 //!    out of the stored record, for configurations differing in model count, description,
 //!    tags and routing criteria.
 //! 3. **A name is unique per account per region**, so the second create of a name in one
-//!    region is refused — with `ConflictException` naming the name and the router already
-//!    holding it — while the same name in another region is minted.
+//!    region is refused — with `ValidationException` naming the name the request asked for
+//!    — while the same name in another region is minted.
 //! 4. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
 //!    two routers.
 //! 5. **`models` needs at least one entry**, which the model documents but declares no
@@ -498,16 +498,15 @@ async fn a_name_is_unique_per_region() {
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ConflictException"),
-            "case {name:?}: a name another router holds is a conflict with that router, got \
+            Some("ValidationException"),
+            "case {name:?}: a name another router holds is refused as the input it is, got \
              {:?}",
             again.error
         );
-        // The refusal states the name the request asked for and the router holding it, its two
-        // variable parts.
+        // The refusal states the name the request asked for, its one variable part.
         let expected = format!(
-            "A router named {name} already exists: {}.",
-            held_by.rsplit('/').next().unwrap_or_default()
+            "Failed to create the resource because the prompt router with name {name} already \
+             exists."
         );
         let stated = again
             .body
@@ -560,7 +559,7 @@ async fn a_replayed_client_request_token_mints_nothing_new() {
         );
         let arn = first.text("promptRouterArn");
 
-        // The same token, the same body: the SAME router, and no ConflictException on the
+        // The same token, the same body: the SAME router, and no refusal on the
         // name it already took.
         let replay = create(&emu, body).await;
         assert_eq!(
