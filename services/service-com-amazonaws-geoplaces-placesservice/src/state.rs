@@ -3701,6 +3701,50 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         self.candidates(query, PlaceRecord::completion_score)
     }
 
+    /// Every record the query one [`SuggestedQuery`] names selects, in no
+    /// particular order: the places the KIND of term the query was minted for
+    /// searches for.
+    ///
+    /// "The query type. Category queries will search for places which have an
+    /// entry matching the given category, for example "doctor office".
+    /// BusinessChain queries will search for instances of a given business"
+    /// (`SuggestQueryResult$QueryType`): a suggested query is a query of its
+    /// declared kind, so it selects the places that CARRY the term — the category
+    /// the term names, or the business the term names — and not the places whose
+    /// indexed text happens to spell the term's words. It is the same membership
+    /// every other operation of this service tests
+    /// ([`PlaceRecord::has_category`], [`PlaceRecord::has_business_chain`]), the
+    /// one a request names by `IncludeCategories` or `IncludeBusinessChains`.
+    ///
+    /// Membership either holds or it does not, so every selected record answers
+    /// the query in full and they are ranked by what [`order_by_relevance`] ranks
+    /// equally matching records by: proximity first, then how much of the term the
+    /// record's own name named.
+    ///
+    /// [`order_by_relevance`]: ComAmazonawsGeoplacesPlacesserviceState::order_by_relevance
+    pub fn suggested_candidates(&self, query: &SuggestedQuery) -> Vec<Scored> {
+        let term = std::slice::from_ref(&query.term);
+        // The kind decides the membership ONCE, for the whole catalog walk: a kind
+        // `decode_query_id` admits no id for selects no place at all.
+        let carries: fn(&PlaceRecord, &[String]) -> bool = match query.query_type.as_str() {
+            QUERY_TYPE_CATEGORY => PlaceRecord::has_category,
+            QUERY_TYPE_BUSINESS_CHAIN => PlaceRecord::has_business_chain,
+            _ => return Vec::new(),
+        };
+        let tokens = normalize_tokens(&query.term);
+        self.places
+            .iter()
+            .enumerate()
+            .filter(|(_, place)| carries(place, term))
+            .map(|(index, place)| Scored {
+                index,
+                score: 1.0,
+                name_score: place.name_score(&tokens),
+                distance: 0,
+            })
+            .collect()
+    }
+
     /// Every record one free-form query scores against, under the scoring the
     /// calling operation uses.
     fn candidates(

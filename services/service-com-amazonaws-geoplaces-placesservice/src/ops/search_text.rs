@@ -4,12 +4,14 @@
 //! Searches the seeded place catalog in [`crate::state`] by free-form text and
 //! pages the matches — the same records GetPlace, Geocode, ReverseGeocode and
 //! SearchNearby answer from. A `QueryId` minted by Suggest is resolved to the
-//! query it carries — the term to match and the context the Suggest request
-//! shaped that query with (its country filter, its search area, its political
-//! view and its language) — and searched for in place of a `QueryText`: each
-//! retained part applies where this request names no such member of its own, so
-//! the retained search area places the query only when the request names no area
-//! itself.
+//! query it carries — the KIND of term it was minted for, the term itself, and
+//! the context the Suggest request shaped that query with (its country filter,
+//! its search area, its political view and its language) — and that query is run
+//! in place of a `QueryText`: it selects the places its kind searches for
+//! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::suggested_candidates`])
+//! rather than the records a free-form text match selects, and each retained part
+//! applies where this request names no such member of its own, so the retained
+//! search area places the query only when the request names no area itself.
 //!
 //! ## Shape of an operation
 //!
@@ -411,7 +413,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         });
 
-        let mut candidates = state.text_candidates(query_text);
+        // The places the query selects: the records a free-form `QueryText`
+        // matches, and — where an id named the query — the places the KIND of term
+        // that id stands for searches for ("Category queries will search for places
+        // which have an entry matching the given category … BusinessChain queries
+        // will search for instances of a given business",
+        // `SuggestQueryResult$QueryType`), which is a membership rather than a
+        // match on the record's text.
+        let mut candidates = match &resumed {
+            Some(resumed) => state.suggested_candidates(resumed),
+            None => state.text_candidates(query_text),
+        };
 
         // "The political view applies to the results of the request"
         // (`SearchTextRequest$PoliticalView`): the view this request names, and
@@ -444,9 +456,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `NextToken` belongs to the query that issued it, so the query travels
         // inside the token as a fingerprint — the query AS RUN, whichever member
-        // or retained context each of its dimensions came from.
+        // or retained context each of its dimensions came from. The KIND a resumed
+        // query declares is one of those dimensions, because it decides which
+        // places the term selects: a token issued for a category query names no
+        // page of the business-chain query of the same term, nor of the free-form
+        // search of it, which names no kind at all.
         let fingerprint = crate::state::query_fingerprint(&[
             ("QueryText", query_text.to_string()),
+            (
+                "QueryType",
+                resumed
+                    .as_ref()
+                    .map(|resumed| resumed.query_type.clone())
+                    .unwrap_or_default(),
+            ),
             (
                 "BiasPosition",
                 area.bias_position

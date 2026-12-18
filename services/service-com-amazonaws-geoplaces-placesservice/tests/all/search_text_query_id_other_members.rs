@@ -23,7 +23,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_geoplaces_placesservice::state::decode_query_id;
 
 use crate::places_catalog::{
-    assert_success, items, place_ids, text, Emulator, PRICING_BUCKET_HEADER, WORLD_BOX,
+    assert_member_refusal, assert_success, items, place_ids, text, Emulator,
+    PRICING_BUCKET_HEADER, WORLD_BOX,
 };
 use crate::search_text_resumed_query::minted_query;
 
@@ -352,13 +353,12 @@ const SUGGEST: &str = "/v2/suggest";
 
 /// `NextToken` is "a unique pagination token for each page"
 /// (`SearchTextRequest$NextToken`), and a page belongs to the QUERY it was issued
-/// for rather than to the member that named it: a token the same query issued
-/// resumes that query when the request hands back the id standing for it, and the
-/// page it resumes at is the page the token names.
+/// for: a token the resumed query issued resumes that same query at the page the
+/// token names, and a token issued for ANOTHER query — the free-form search of the
+/// term the id stands for, which is a query of no declared kind and so selects
+/// other places ([`crate::search_text_resumed_query_kind`]) — names no page of it
+/// and is refused.
 ///
-/// The id here is minted for a Suggest request that named the area that excludes
-/// nothing, so the query the id stands for and the same query named by its text run
-/// identically — which is what lets one of them issue a token the other resumes.
 /// The rows differ along the page the token names (the first page, and the one
 /// after it).
 #[tokio::test]
@@ -393,15 +393,10 @@ async fn a_resumed_query_resumes_the_page_a_next_token_names() {
          got {all:?}"
     );
 
-    // The same query named by its TEXT, paged one place at a time: each page hands
-    // out the token for the next one, and those tokens belong to this query.
-    let by_text = |size: i64| {
-        merged(
-            &merged(&json!({"QueryText": term.clone()}), &area),
-            &json!({"MaxResults": size}),
-        )
-    };
-    let first = emulator.post_ok("first-page", SEARCH_TEXT, &by_text(1)).await;
+    // The RESUMED query itself, paged one place at a time: each page hands out the
+    // token for the next one, and those tokens belong to this query.
+    let by_id = |size: i64| merged(&json!({"QueryId": query_id}), &json!({"MaxResults": size}));
+    let first = emulator.post_ok("first-page", SEARCH_TEXT, &by_id(1)).await;
     let after_first = text(&first, "NextToken");
     assert!(
         !after_first.is_empty(),
@@ -412,7 +407,7 @@ async fn a_resumed_query_resumes_the_page_a_next_token_names() {
         .post_ok(
             "second-page",
             SEARCH_TEXT,
-            &merged(&by_text(1), &json!({"NextToken": after_first.clone()})),
+            &merged(&by_id(1), &json!({"NextToken": after_first.clone()})),
         )
         .await;
     let after_second = text(&second, "NextToken");
@@ -445,5 +440,37 @@ async fn a_resumed_query_resumes_the_page_a_next_token_names() {
             place_ids(&resumed)
         );
     }
+
+    // A token ANOTHER query issued names no page of this one: the free-form search
+    // of the term the id stands for is a query of no declared kind, so its cursor is
+    // refused rather than read as a page of the resumed query.
+    let text_page = emulator
+        .post_ok(
+            "another-query",
+            SEARCH_TEXT,
+            &merged(
+                &merged(&json!({"QueryText": term.clone()}), &area),
+                &json!({"MaxResults": 1}),
+            ),
+        )
+        .await;
+    let foreign = text(&text_page, "NextToken");
+    assert!(
+        !foreign.is_empty(),
+        "case another-query: expected the free-form search of {term:?} to hand out a token of \
+         its own, got {text_page}"
+    );
+    let refused = emulator
+        .post(
+            SEARCH_TEXT,
+            &json!({"QueryId": query_id, "NextToken": foreign}),
+        )
+        .await;
+    assert_member_refusal(
+        "another-query",
+        &refused,
+        "NextToken",
+        "'NextToken' must be a valid token.",
+    );
 }
 
