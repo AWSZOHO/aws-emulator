@@ -329,7 +329,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     projected.as_deref(),
                 )
-                .within(crate::state::authorization::EnclosingOperation::TransactGetItems),
+                .within(crate::state::authorization::EnclosingOperation::TransactGetItems)
+                // ...and against the capacity report the REQUEST asked for, which is what
+                // the `ReturnConsumedCapacity` member names — the parameter is the whole
+                // request's, so every entry is decided against it.
+                .reporting_capacity(input.return_consumed_capacity.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

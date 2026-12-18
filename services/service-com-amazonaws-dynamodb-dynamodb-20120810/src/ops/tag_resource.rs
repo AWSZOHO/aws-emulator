@@ -228,11 +228,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let table = store.table_by_arn_mut(&resource).map_err(lift)?;
         // A caller the policies in force do not let tag this table is refused before
         // anything is written.
-        if let Some(denial) = crate::state::authorization::control_denial(
+        if let Some(denial) = crate::state::authorization::control_denial_tagging(
             &caller,
             table,
             "dynamodb:TagResource",
             now,
+            // The tags this call passes, which a statement conditioned on
+            // `aws:RequestTag/<key>` or `aws:TagKeys` is decided against.
+            crate::state::authorization::WrittenTags::Pairs(&input.tags),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }

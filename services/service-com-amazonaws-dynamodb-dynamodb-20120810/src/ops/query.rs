@@ -582,7 +582,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }),
                 ),
                 &selection,
-            ),
+            )
+            // ...and against the capacity report it asked for, which is what the
+            // `ReturnConsumedCapacity` member names — no value where it named none.
+            .reporting_capacity(input.return_consumed_capacity.as_deref()),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }

@@ -358,7 +358,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // ...and the prior item state the statement asked to be given back,
                     // which for this surface is its
                     // `ReturnValuesOnConditionCheckFailure`.
-                    .returning(input.return_values_on_condition_check_failure.as_deref()),
+                    .returning(input.return_values_on_condition_check_failure.as_deref())
+                    // ...and against the capacity report it asked for, which is what the
+                    // `ReturnConsumedCapacity` member names — no value where it named none.
+                    .reporting_capacity(input.return_consumed_capacity.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

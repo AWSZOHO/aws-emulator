@@ -577,7 +577,11 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             statement.action(),
             now,
             &crate::state::authorization::RequestKeys::of_statement(table, statement)
-                .within(crate::state::authorization::EnclosingOperation::ExecuteTransaction),
+                .within(crate::state::authorization::EnclosingOperation::ExecuteTransaction)
+                // ...and against the capacity report the REQUEST asked for, which is what
+                // the `ReturnConsumedCapacity` member names — the parameter is the whole
+                // transaction's, so every statement is decided against it.
+                .reporting_capacity(requested_capacity),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
@@ -780,7 +784,11 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                     // ...and the prior item state this statement asked to be given back,
                     // which for this surface is its
                     // `ReturnValuesOnConditionCheckFailure`.
-                    .returning(entry.return_values_on_condition_check_failure.as_deref()),
+                    .returning(entry.return_values_on_condition_check_failure.as_deref())
+                    // ...and against the capacity report the REQUEST asked for, which is
+                    // what the `ReturnConsumedCapacity` member names — the parameter is the
+                    // whole transaction's, so every statement is decided against it.
+                    .reporting_capacity(requested_capacity),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

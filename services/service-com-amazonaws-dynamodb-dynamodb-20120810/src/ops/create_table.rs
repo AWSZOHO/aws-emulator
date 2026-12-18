@@ -484,10 +484,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carry ([`crate::state::authorization`]). Taken before the store is locked, so a
         // refused create reads and writes nothing.
         let caller = crate::state::request_caller(&*self.engine, ctx);
-        if let Some(denial) = crate::state::authorization::identity_only_denial(
+        if let Some(denial) = crate::state::authorization::identity_only_denial_tagging(
             &caller,
             "dynamodb:CreateTable",
             &crate::state::table_arn(&region, &name),
+            // The tags this create passes, which a statement conditioned on
+            // `aws:RequestTag/<key>` or `aws:TagKeys` — tag-on-create governance — is decided
+            // against.
+            crate::state::authorization::WrittenTags::Pairs(requested_tags),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }

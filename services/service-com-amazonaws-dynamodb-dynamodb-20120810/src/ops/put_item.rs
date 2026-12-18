@@ -509,7 +509,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 // ...and against the prior item state the write asked to be given back,
                 // which is what the `ReturnValues` member names.
-                .returning(input.return_values.as_deref()),
+                .returning(input.return_values.as_deref())
+                // ...and against the capacity report it asked for, which is what the
+                // `ReturnConsumedCapacity` member names — no value where it named none.
+                .reporting_capacity(input.return_consumed_capacity.as_deref()),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

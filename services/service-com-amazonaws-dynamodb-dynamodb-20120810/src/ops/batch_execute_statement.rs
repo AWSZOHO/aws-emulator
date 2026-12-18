@@ -272,6 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                     request,
                     statement,
+                    requested_capacity,
                 )
             });
             match served {
@@ -536,6 +537,7 @@ fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     now: ::std::time::SystemTime,
     request: &BatchStatementRequest,
     statement: crate::state::PartiqlStatement,
+    requested_capacity: Option<&str>,
 ) -> Result<SlotOutcome, SlotFailure> {
     let name = crate::state::resolve_table_name_in(statement.table(), region)?;
     {
@@ -558,7 +560,11 @@ fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 .within(crate::state::authorization::EnclosingOperation::BatchExecuteStatement)
                 // ...and the prior item state this statement asked to be given back, which
                 // for this surface is its `ReturnValuesOnConditionCheckFailure`.
-                .returning(request.return_values_on_condition_check_failure.as_deref()),
+                .returning(request.return_values_on_condition_check_failure.as_deref())
+                // ...and against the capacity report the REQUEST asked for, which is what
+                // the `ReturnConsumedCapacity` member names — the parameter is the whole
+                // batch's, so every statement is decided against it.
+                .reporting_capacity(requested_capacity),
         ) {
             return Err(SlotFailure::new(ACCESS_DENIED_CODE, denial).at(&name));
         }

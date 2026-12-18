@@ -133,6 +133,20 @@
 //!   whether it arrived encrypted and whether another service made it on the caller's
 //!   behalf ([`Connection`]). All three are facts of the request, so every call answers for
 //!   each of them.
+//! * the capacity report a call asked to be given back — the return-consumed-capacity
+//!   parameter it carries ([`RequestedCapacityReport`]), which is what a statement admitting
+//!   a call only where it asks for one of those reports tests. A call that carries the
+//!   parameter and names no report carries NO value for the key, which it answers for, so a
+//!   comparison over the key selects it neither way; an operation carrying no such parameter
+//!   publishes nothing for the key.
+//! * the tags the call itself PASSES — the `Tags` a create or a tagging call carries, and the
+//!   keys an untagging one names ([`WrittenTags`]) — which is what tag-on-create governance
+//!   is written over. Every call answers for both of those keys, so a call that passes no tag
+//!   carries no value for them rather than leaving a clause over them undecided.
+//! * the tags the ADDRESSED TABLE holds ([`resource_tag_context`]), which is what
+//!   attribute-based access control over tables is written over: a call on a table answers
+//!   for every tag in force on it, and for the whole family, so a clause over a tag the table
+//!   does not hold is decided from its absence.
 //!
 //! Every one of them is passed through [`::service_common::iam_authorization::Request`] — for
 //! the table's own document as much as for the identity's — so the clause is decided by the
@@ -222,6 +236,37 @@ const RETURN_VALUES_CONDITION_KEY: &str = "dynamodb:ReturnValues";
 /// item's prior state is returned (`PutItem$ReturnValues`, `ConditionCheck$
 /// ReturnValuesOnConditionCheckFailure`, whose valid values are `NONE` and `ALL_OLD`).
 pub const RETURN_VALUES_NONE: &str = "NONE";
+
+/// The condition key whose value is the CAPACITY REPORT a call asked to be given back — the
+/// return-consumed-capacity parameter it carries — which is what a statement that admits a
+/// call only where it asks for one of those reports tests.
+///
+/// A call that carries the parameter answers for this key with the value it named, and one
+/// that names none carries NO value for it: the parameter has no value until the request
+/// states one, so a comparison clause over the key selects such a call neither way, while the
+/// key is still answered for (see [`RequestedCapacityReport`]). An operation carrying no such
+/// parameter at all answers for nothing.
+const RETURN_CONSUMED_CAPACITY_CONDITION_KEY: &str = "dynamodb:ReturnConsumedCapacity";
+
+/// The condition key carrying every tag KEY a request passes, the workspace's one spelling of
+/// it ([`::service_common::attached_session_tags::TAG_KEYS_CONDITION_KEY`]), so a statement
+/// written over the tags one call passes is decided alike whichever service it gates.
+/// Multi-valued, so a statement decides it under one of IAM's set qualifiers.
+const TAG_KEYS_CONDITION_KEY: &str =
+    ::service_common::attached_session_tags::TAG_KEYS_CONDITION_KEY;
+
+/// The two keys the tags a request passes answer for — that key and the `aws:RequestTag/<key>`
+/// family — which EVERY call this gate decides answers for: a call that passes no tag carries
+/// no value for either, which is what a clause over one of them is then decided from, rather
+/// than being left undecided.
+const WRITTEN_TAG_PUBLISHED_KEYS: &[&str] =
+    ::service_common::attached_session_tags::ATTACHED_TAG_PUBLISHED_CONDITION_KEYS;
+
+/// The condition-key FAMILY the tags the ADDRESSED TABLE holds are named in, each member
+/// after the tag key it carries: "`aws:ResourceTag/tag-key` — compares the tag key-value pair
+/// that you specify in the policy with the key-value pair attached to the resource", which is
+/// what a statement scoping a caller to the tables carrying one tag is written over.
+const RESOURCE_TAG_CONDITION_KEY_FAMILY: &str = "aws:ResourceTag/";
 
 /// The resource an action that supports no resource-level permission is authorized
 /// against: the all-resources wildcard, which only a statement whose `Resource` is `*`
@@ -750,6 +795,75 @@ pub(crate) fn condition_key_text(value: &AttributeValue) -> Option<String> {
     }
 }
 
+/// The tags a request itself PASSES, which is where `aws:RequestTag/<key>` and
+/// `aws:TagKeys` come from.
+///
+/// The two forms a call that passes tags takes are the two IAM declares: a call that writes
+/// key-value pairs — the `Tags` a create or a tagging call carries — and one that names keys
+/// alone, "`aws:TagKeys` … the tag keys that are passed in the request", which both forms
+/// carry while only the first carries values. Every other operation passes no tags, which it
+/// answers for: both keys are published for every call ([`WRITTEN_TAG_PUBLISHED_KEYS`]), so a
+/// clause over one of them is decided from the absence rather than left undecided.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum WrittenTags<'a> {
+    /// A call that passes no tags at all, which is every operation but the creates and the
+    /// tagging ones.
+    #[default]
+    None,
+    /// A call that passes key-value pairs: the tags it asks to store.
+    Pairs(&'a [Tag]),
+    /// A call that names tag KEYS alone: the keys it removes, which carry no value.
+    Keys(&'a [String]),
+}
+
+impl WrittenTags<'_> {
+    /// The `(key, value)` context entries these tags contribute: one
+    /// `aws:RequestTag/<key>` per pair passed, and one [`TAG_KEYS_CONDITION_KEY`] value per
+    /// key passed, whichever form the call takes (a multi-valued key is passed as one pair
+    /// per value, which is how [`iam`] reads one). The pairs are rendered by the workspace's
+    /// one rendering of a passed tag set
+    /// ([`::service_common::attached_session_tags::attached_tag_conditions`]).
+    fn context(self) -> Vec<(String, String)> {
+        match self {
+            Self::None => Vec::new(),
+            Self::Pairs(tags) => {
+                let attached: Vec<(String, String)> = tags
+                    .iter()
+                    .map(|tag| (tag.key.clone(), tag.value.clone()))
+                    .collect();
+                ::service_common::attached_session_tags::attached_tag_conditions(&attached)
+            }
+            Self::Keys(keys) => keys
+                .iter()
+                .map(|key| (TAG_KEYS_CONDITION_KEY.to_string(), key.clone()))
+                .collect(),
+        }
+    }
+}
+
+/// What a request says about the CAPACITY REPORT it asks for, which is where
+/// [`RETURN_CONSUMED_CAPACITY_CONDITION_KEY`] comes from.
+///
+/// The three positions a request can be in are distinguished because two of them are facts
+/// about the request and the third is not: a call CARRYING a return-consumed-capacity
+/// parameter either names a report or names none, and both are things this gate knows, so the
+/// key is published for both and a clause over it is decided — a comparison selecting the
+/// call that names none nowhere, and a `Null` clause asking for absence holding over it. A
+/// call whose operation carries no such parameter publishes no value of the key at all, so
+/// there it stays unpublished and a clause over it is left undecided, the fail-closed reading
+/// every key this gate cannot answer for gets.
+#[derive(Debug, Clone, Default)]
+enum RequestedCapacityReport {
+    /// A call of an operation that carries no return-consumed-capacity parameter — every
+    /// control-plane call, and the data-plane calls whose input has no such member.
+    #[default]
+    Unmodelled,
+    /// A call that carries the parameter and names no report.
+    Unnamed,
+    /// A call that asked for the report this value names.
+    Named(String),
+}
+
 /// The condition keys a data-plane call of this service answers for, with the values it
 /// carries for each: the partitions it addresses, the attributes it names, and the
 /// selection a read asks for.
@@ -784,6 +898,12 @@ pub struct RequestKeys {
     /// carries none — a read, or a control-plane call — which answers for that key with no
     /// value at all.
     return_values: Option<String>,
+    /// The capacity report this call asked to be given back
+    /// ([`RequestedCapacityReport`]).
+    capacity_report: RequestedCapacityReport,
+    /// The context entries the tags this call PASSES contribute ([`WrittenTags`]), empty for
+    /// the calls that pass none.
+    written_tags: Vec<(String, String)>,
 }
 
 impl RequestKeys {
@@ -799,6 +919,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: None,
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 
@@ -823,6 +945,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: Some(statement_scans_whole_source(table, statement)),
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 
@@ -850,6 +974,31 @@ impl RequestKeys {
         self
     }
 
+    /// The same keys, answered for a call of an operation that carries a
+    /// RETURN-CONSUMED-CAPACITY parameter: the key reporting the capacity report the call
+    /// asked for then holds what it asked for, and holds NO value where the request named
+    /// none ([`RequestedCapacityReport`]).
+    ///
+    /// `asked_for` is the parameter as the request carried it — the `ReturnConsumedCapacity`
+    /// member of the operation, whose value every entry of a multi-entry call is decided
+    /// against, since the parameter is the whole request's.
+    #[must_use]
+    pub fn reporting_capacity(mut self, asked_for: Option<&str>) -> Self {
+        self.capacity_report = match asked_for {
+            Some(report) => RequestedCapacityReport::Named(report.to_string()),
+            None => RequestedCapacityReport::Unnamed,
+        };
+        self
+    }
+
+    /// The same keys, answered for a call that PASSES TAGS: the two tag keys every call
+    /// answers for then hold the tags it passes ([`WrittenTags`]).
+    #[must_use]
+    pub fn tagging(mut self, written: WrittenTags<'_>) -> Self {
+        self.written_tags = written.context();
+        self
+    }
+
     /// A CONTROL-PLANE call on the table: it addresses no partition, names no attribute of
     /// an item and asks for no selection, and it performs an action of its own rather than
     /// one an enclosing operation asked for, so it carries NO value for any of the
@@ -866,6 +1015,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: None,
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 
@@ -885,6 +1036,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: None,
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 
@@ -906,6 +1059,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: None,
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 
@@ -934,6 +1089,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: None,
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 
@@ -961,6 +1118,8 @@ impl RequestKeys {
             enclosing: None,
             full_table_scan: None,
             return_values: None,
+            capacity_report: RequestedCapacityReport::Unmodelled,
+            written_tags: Vec::new(),
         }
     }
 }
@@ -1016,8 +1175,8 @@ const COUNT_SELECT: &str = "COUNT";
 
 /// The condition keys this request carries values for, as `(key, value)` pairs: one entry
 /// per partition it addresses, one per attribute it names, one for the selection it asks
-/// for, one per session tag the calling principal carries, and one per claim of the web
-/// identity its credential was minted by exchanging.
+/// for, one per tag the request itself passes, one per session tag the calling principal
+/// carries, and one per claim of the web identity its credential was minted by exchanging.
 fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String)> {
     let mut context: Vec<(String, String)> = keys
         .addressed
@@ -1057,8 +1216,41 @@ fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String
             asked_for.to_string(),
         ));
     }
+    if let RequestedCapacityReport::Named(report) = &keys.capacity_report {
+        context.push((
+            RETURN_CONSUMED_CAPACITY_CONDITION_KEY.to_string(),
+            report.clone(),
+        ));
+    }
+    // The tags the request itself passes, which is what a grant conditioned on the tags a
+    // create or a tagging call carries is decided against.
+    context.extend(keys.written_tags.iter().cloned());
     context.extend(principal_context(caller));
     context
+}
+
+/// The `aws:ResourceTag/<key>` entries the TABLE a request addresses contributes: one per tag
+/// in force on it at this instant.
+///
+/// The set in force is the one the table's tag writes have PROPAGATED, read the same way the
+/// revision of its resource-based policy in force is ([`super::ResourcePolicySlot::visible`]):
+/// a tag write lands on the resource and takes a span to apply, so what decides this request
+/// is what has applied by now. The family is published beside it
+/// ([`RESOURCE_TAG_CONDITION_KEY_FAMILY`]), because a table's tags are known in full — a key
+/// of that family the context does not carry is a tag the table does not hold, not a key this
+/// emulator cannot read.
+fn resource_tag_context(table: &Table) -> Vec<(String, String)> {
+    table
+        .tags
+        .visible()
+        .iter()
+        .map(|(key, value)| {
+            (
+                format!("{RESOURCE_TAG_CONDITION_KEY_FAMILY}{key}"),
+                value.clone(),
+            )
+        })
+        .collect()
 }
 
 /// The condition keys the CALLING PRINCIPAL and the CONNECTION carry values for, whatever
@@ -1094,6 +1286,19 @@ fn principal_context(caller: &Caller) -> Vec<(String, String)> {
     // answered for every call this gate decides.
     context.extend(caller.connection.context());
     context
+}
+
+/// The keys EVERY call this gate decides answers for, whatever it asks for: the caller's and
+/// the connection's own ([`principal_published_keys`]), together with the two keys the tags a
+/// request passes answer for ([`WRITTEN_TAG_PUBLISHED_KEYS`]).
+///
+/// The tag keys are published for every call because each is answered from the call itself: a
+/// call that passes no tag carries no value for either of them, which is exactly what a clause
+/// over one of them is then decided from.
+fn published_request_keys(caller: &Caller) -> Vec<&str> {
+    let mut published = principal_published_keys(caller);
+    published.extend(WRITTEN_TAG_PUBLISHED_KEYS);
+    published
 }
 
 /// The keys [`principal_context`] answers for whether or not it carries a value for each —
@@ -1132,7 +1337,9 @@ fn principal_published_keys(caller: &Caller) -> Vec<&str> {
 /// so none of them publishes it. A call carrying a RETURN-VALUES parameter answers for the
 /// prior item state it asked for, because the parameter settles it either way — a request
 /// that named none asked for the default; a call with no such parameter publishes nothing
-/// for that key.
+/// for that key. A call of an operation carrying a RETURN-CONSUMED-CAPACITY parameter answers
+/// for the capacity report it asked for, because the parameter settles it either way — a
+/// request that named none carries no value for the key ([`RequestedCapacityReport`]).
 fn published_condition_keys<'a>(caller: &'a Caller, keys: &RequestKeys) -> Vec<&'a str> {
     let mut published = vec![SELECT_CONDITION_KEY, ENCLOSING_OPERATION_CONDITION_KEY];
     if keys.attributes.is_some() {
@@ -1147,7 +1354,10 @@ fn published_condition_keys<'a>(caller: &'a Caller, keys: &RequestKeys) -> Vec<&
     if keys.return_values.is_some() {
         published.push(RETURN_VALUES_CONDITION_KEY);
     }
-    published.extend(principal_published_keys(caller));
+    if !matches!(keys.capacity_report, RequestedCapacityReport::Unmodelled) {
+        published.push(RETURN_CONSUMED_CAPACITY_CONDITION_KEY);
+    }
+    published.extend(published_request_keys(caller));
     published
 }
 
@@ -1216,7 +1426,7 @@ pub fn account_denial(caller: &Caller, action: &str, resource: &str) -> Option<S
 /// to cover.
 pub fn any_resource_denial(caller: &Caller, action: &str, resource: &str) -> Option<String> {
     let context = principal_context(caller);
-    let published = principal_published_keys(caller);
+    let published = published_request_keys(caller);
     let granting = iam::Request::new(action, ALL_RESOURCES, &caller.principals)
         .with_context(&context)
         .with_published_keys(&published);
@@ -1237,12 +1447,30 @@ pub fn any_resource_denial(caller: &Caller, action: &str, resource: &str) -> Opt
 /// effect.
 ///
 /// The condition keys such a call answers for are the CALLER's own
-/// ([`principal_context`]): it addresses no partition, names no attribute and asks for no
+/// ([`principal_context`]) together with the tags the call itself passes
+/// ([`identity_only_denial_tagging`], which this is the untagged case of): it addresses no
+/// partition, names no attribute and asks for no
 /// selection, so it publishes no value for the keys a data-plane call answers for and a
 /// clause over one of those stays undecided rather than holding over an empty set.
 pub fn identity_only_denial(caller: &Caller, action: &str, resource: &str) -> Option<String> {
-    let context = principal_context(caller);
-    let published = principal_published_keys(caller);
+    identity_only_denial_tagging(caller, action, resource, WrittenTags::None)
+}
+
+/// The same decision for a call that PASSES TAGS — a create carrying a `Tags` list — whose
+/// request context then carries them under `aws:RequestTag/<key>` and `aws:TagKeys`
+/// ([`WrittenTags`]), so a statement conditioned on the tags the call is about to store is
+/// decided on the request rather than left undecided.
+///
+/// Every other part of the decision is [`identity_only_denial`]'s.
+pub fn identity_only_denial_tagging(
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    written: WrittenTags<'_>,
+) -> Option<String> {
+    let mut context = written.context();
+    context.extend(principal_context(caller));
+    let published = published_request_keys(caller);
     let granting = iam::Request::new(action, resource, &caller.principals)
         .with_context(&context)
         .with_published_keys(&published);
@@ -1278,7 +1506,7 @@ pub fn performed_for_caller_denial(
     resource: &str,
 ) -> Option<String> {
     let context = principal_context(caller);
-    let published = principal_published_keys(caller);
+    let published = published_request_keys(caller);
     // An explicit deny in the resource's own policy wins over every grant, including the
     // account's own credential. It is decided against every spelling the caller may be
     // named by, its account's included.
@@ -1319,7 +1547,9 @@ pub fn performed_for_caller_denial(
 /// table's ARN. What it does NOT carry is a data-plane call's own context: it addresses no
 /// partition, names no attribute and asks for no selection, so it answers for each of those
 /// keys with no value at all ([`RequestKeys::control_plane`]) and a statement conditioned on
-/// one of them does not apply to it.
+/// one of them does not apply to it. What it DOES carry, beside the caller's own keys, are the
+/// tags the ADDRESSED TABLE holds ([`resource_tag_context`]) and — for a call that passes
+/// tags — the tags it passes ([`control_denial_tagging`]).
 ///
 /// What one decision costs is what it READS: the documents the caller was resolved with
 /// ([`request_caller`], read before this service's store was locked) and the one document
@@ -1336,6 +1566,31 @@ pub fn control_denial(
     now: SystemTime,
 ) -> Option<String> {
     control_denial_indexed(caller, table, None, action, now)
+}
+
+/// The `AccessDeniedException` message a CONTROL-PLANE call that PASSES TAGS — a tagging call
+/// carrying a `Tags` list, or an untagging one naming the keys it removes — earns when the
+/// policies in force do not permit it, or `None` when they do.
+///
+/// Such a call's request context carries those tags under `aws:RequestTag/<key>` and
+/// `aws:TagKeys` ([`WrittenTags`]), so a statement conditioned on the tags the call is about
+/// to write is decided on the request. Every other part of the decision is
+/// [`control_denial`]'s, which is this with no tags passed.
+pub fn control_denial_tagging(
+    caller: &Caller,
+    table: &Table,
+    action: &str,
+    now: SystemTime,
+    written: WrittenTags<'_>,
+) -> Option<String> {
+    denial_indexed(
+        caller,
+        table,
+        None,
+        action,
+        now,
+        &RequestKeys::control_plane().tagging(written),
+    )
 }
 
 /// The `AccessDeniedException` message a CONTROL-PLANE call that names a secondary INDEX of
@@ -1435,8 +1690,14 @@ pub fn denial_indexed(
     // the revision in force at this instant, which inside the span of the newest write is
     // the one the resource carried before it ([`super::ResourcePolicySlot::visible`]).
     let policy = table.resource_policy.visible(now);
-    let context = condition_context(caller, keys);
-    let published = published_condition_keys(caller, keys);
+    let mut context = condition_context(caller, keys);
+    // The tags the ADDRESSED TABLE holds, which is what a statement scoping a caller to the
+    // tables carrying one tag is decided against ([`resource_tag_context`]).
+    context.extend(resource_tag_context(table));
+    let mut published = published_condition_keys(caller, keys);
+    // A table's tags are known in full, so the whole family is published: a key of it the
+    // context does not carry is a tag the table does not hold.
+    published.push(RESOURCE_TAG_CONDITION_KEY_FAMILY);
 
     // An explicit deny wins over every grant, including the account's own credential. It
     // is decided against every spelling the caller may be named by, its account's

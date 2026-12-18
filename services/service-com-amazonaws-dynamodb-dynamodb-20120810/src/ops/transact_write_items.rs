@@ -463,6 +463,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
                 action,
                 &names[at],
+                input.return_consumed_capacity.as_deref(),
             ) {
                 Ok(element) => bound.push(Ok(element)),
                 Err(ElementRefusal::Call(error)) => return Err(error),
@@ -1183,6 +1184,7 @@ fn deny(
     requested: &Requested<'_>,
     changing: Option<&crate::state::ParsedUpdate>,
     now: ::std::time::SystemTime,
+    requested_capacity: Option<&str>,
 ) -> Result<(), TransactWriteItemsError> {
     let addressed =
         crate::state::authorization::AddressedKeys::of_maps(table, [requested.addressed()]);
@@ -1203,7 +1205,11 @@ fn deny(
     // transactional action's only return-values parameter is its
     // `ReturnValuesOnConditionCheckFailure`, so that is what the key reporting it holds
     // ([`crate::state::authorization::RequestKeys::returning`]).
-    .returning(requested.return_values_on_condition_check_failure());
+    .returning(requested.return_values_on_condition_check_failure())
+    // ...and against the capacity report the REQUEST asked for, which is what the
+    // `ReturnConsumedCapacity` member names — the parameter is the whole transaction's, so
+    // every action is decided against it.
+    .reporting_capacity(requested_capacity);
     match crate::state::authorization::denial_keys(
         caller,
         table,
@@ -1631,6 +1637,10 @@ fn repeats_an_item(bound: &[Result<Bound, String>]) -> bool {
 /// Which answer each refusal earns is [`ElementRefusal`]: a defect of the REQUEST refuses
 /// the call, and a failure the action is found to have against the table's own schema
 /// cancels the transaction with this action named in the reason list.
+// One parameter per piece of request context an element is bound against, as `run_slot` in
+// `batch_execute_statement` takes them; grouping them would only move the same list behind a
+// struct built at the one call site.
+#[allow(clippy::too_many_arguments)]
 fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     store: &Store,
@@ -1639,6 +1649,7 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     now: ::std::time::SystemTime,
     action: &Requested<'_>,
     name: &str,
+    requested_capacity: Option<&str>,
 ) -> Result<Bound, ElementRefusal> {
     let name = name.to_string();
     let substitutions = crate::state::Substitutions::new(
@@ -1672,7 +1683,8 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, None, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, None, now, requested_capacity)
+                .map_err(ElementRefusal::Call)?;
             // The half of the item-size quota that needs the table: the entry a local
             // secondary index of it would hold for this item is charged beside the item
             // ([`crate::state::Table::item_size_exceeded`]). The bytes the element
@@ -1705,7 +1717,8 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, None, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, None, now, requested_capacity)
+                .map_err(ElementRefusal::Call)?;
             Prepared {
                 key: table
                     .key_of_transact_key_map(&delete.key)
@@ -1718,7 +1731,8 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, None, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, None, now, requested_capacity)
+                .map_err(ElementRefusal::Call)?;
             Prepared {
                 key: table
                     .key_of_transact_key_map(&check.key)
@@ -1743,7 +1757,8 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, Some(&applied), now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, Some(&applied), now, requested_capacity)
+                .map_err(ElementRefusal::Call)?;
             Prepared {
                 key: table
                     .key_of_transact_key_map(&update.key)
