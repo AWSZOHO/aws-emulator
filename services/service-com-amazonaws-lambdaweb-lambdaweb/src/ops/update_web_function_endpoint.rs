@@ -10,10 +10,11 @@
 //!
 //! Only the members the request names are changed; every member it omits keeps its
 //! stored value. Switching an endpoint into the auto-deployment mode is refused while
-//! the function's newest revision is not ready to serve traffic
-//! ([`crate::state::latest_revision_switch_conflict`]) and, where it is accepted, routes
-//! the endpoint onto that revision — the switch that mode owes is taken where the mode
-//! is written, exactly as a create in that mode takes it. Routing an endpoint onto a
+//! the function's newest revision can never serve traffic — the one predicate the create
+//! path applies to the same request ([`crate::state::undeployable_latest_revision_conflict`])
+//! — and, where it is accepted, routes the endpoint onto the newest revision that has
+//! built; the switch that mode owes is taken where the mode is written, exactly as a
+//! create in that mode takes it. Routing an endpoint onto a
 //! revision its TYPE cannot serve is refused
 //! ([`crate::state::connector_endpoint_type_violation`]), decided on the revisions THIS
 //! write routes the endpoint onto rather than on weights the write discards. An update
@@ -430,13 +431,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let endpoint = require_endpoint(function, addressed_endpoint, &input.endpoint_name)?;
             refuse_requested_weights(function, input.revision_weights.as_deref())?;
             refuse_unservable_revisions(function, endpoint, &input)?;
-            // Switching the endpoint onto the newest revision is only a change the
-            // service can make while that revision is ready to serve traffic. Where the
-            // request does NOT take that switch, the `revisionWeights` it names are the
-            // routing the endpoint is left serving instead, so they are held to the same
-            // rule: a revision whose build failed takes no traffic either way.
+            // Switching the endpoint into the auto-deployment mode asks the service to
+            // deploy the function's LATEST revision, so it is refused exactly where a
+            // create in that mode is: while that revision's build has FAILED, which is the
+            // terminal state nothing moves a revision out of. Where the request does NOT
+            // take that switch, the `revisionWeights` it names are the routing the endpoint
+            // is left serving instead, so they are held to the same rule: a revision whose
+            // build failed takes no traffic either way.
             if switches_to_latest_revision(endpoint, input.auto_deployment_mode.as_deref()) {
-                if let Some(message) = crate::state::latest_revision_switch_conflict(function) {
+                if let Some(message) =
+                    crate::state::undeployable_latest_revision_conflict(function)
+                {
                     return Err(conflict(message));
                 }
             } else if let Some(requested) = input.revision_weights.as_deref() {

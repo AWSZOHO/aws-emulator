@@ -547,30 +547,6 @@ pub fn revision_weight_problem(
     None
 }
 
-/// Why `function`'s newest revision is not one an endpoint can be switched onto, or
-/// `None` when it is. The caller answers `Some` with the modelled `ConflictException`.
-///
-/// An endpoint in the [`AUTO_DEPLOYMENT_MODE_LATEST_REVISION`] mode "automatically serves
-/// the newest revision" (`AutoDeploymentMode`), and only a revision the service reports
-/// `Active` is "ready to serve traffic" (`RevisionState`) — so putting an endpoint into
-/// that mode while the newest revision is still building, or while its build failed,
-/// would route the endpoint's traffic onto a revision that cannot take it: a conflict
-/// with the current state of the resource rather than a change the service can make.
-///
-/// A function with no revision at all has nothing for the mode to switch the endpoint
-/// ONTO, so there is no conflict to report: the endpoint keeps serving the revisions its
-/// `@required` `revisionWeights` already name.
-///
-/// The refusal is worded by [`not_deployable_message`], which every path that refuses a
-/// deployment of a revision that cannot take traffic shares.
-pub fn latest_revision_switch_conflict(function: &WebFunction) -> Option<String> {
-    let newest = function.latest_revision()?;
-    if newest.state == RevisionState::Active {
-        return None;
-    }
-    Some(not_deployable_message("latest revision", newest))
-}
-
 /// The words a deployment of a revision that is not ready to serve traffic is refused
 /// with: the revision and the state it is in, that it cannot be deployed, the rule
 /// itself, and what the caller can do about it. Worded ONCE here, so every path that
@@ -592,7 +568,8 @@ fn not_deployable_message(named_as: &str, revision: &Revision) -> String {
 
 /// Why the revision weights `requested` are not a routing an endpoint of `function` can
 /// be left serving, or `None` when they are. The caller answers `Some` with the modelled
-/// `ConflictException`, exactly as it answers [`latest_revision_switch_conflict`].
+/// `ConflictException`, exactly as it answers
+/// [`undeployable_latest_revision_conflict`].
 ///
 /// An endpoint's weights "map a revision to a weight", and only a revision the service
 /// reports `Active` is "ready to serve traffic" (`RevisionState`), so a weight naming a
@@ -621,17 +598,27 @@ pub fn undeployable_weight_conflict(
 /// or `None` when it is. The caller answers `Some` with the modelled `ConflictException`,
 /// exactly as it answers [`undeployable_weight_conflict`].
 ///
-/// Two things a write asks for deploy that revision without any `revisionWeights` list
+/// Three things a write asks for deploy that revision without any `revisionWeights` list
 /// naming it: a write that names no weights at all, for which this service supplies the
-/// function's newest revision, and a write that asks for
+/// function's newest revision; a create that asks for
 /// [`AUTO_DEPLOYMENT_MODE_LATEST_REVISION`], whose endpoint the mode promises to serve the
-/// newest revision on. Neither can be honoured while that revision's build has FAILED —
-/// nothing moves a revision out of `Failed` again, so the endpoint would be left deploying
-/// a revision that can never take traffic.
+/// newest revision on; and an update that switches a stored endpoint INTO that mode, which
+/// is the same promise made of the same revision. None can be honoured while that
+/// revision's build has FAILED — nothing moves a revision out of `Failed` again, so the
+/// endpoint would be left deploying a revision that can never take traffic.
 ///
 /// A revision that is still BUILDING is not refused here, for the reason
 /// [`undeployable_weight_conflict`] states: the clock moves that revision on by itself, so
-/// the endpoint is routed onto it once it is ready.
+/// the endpoint is routed onto it once it is ready. Until then an endpoint the mode
+/// governs serves the newest revision that HAS built ([`routing_follows_the_mode`]), so
+/// such a write leaves no endpoint deploying a revision that cannot take traffic.
+///
+/// A function with no revision at all has nothing for the mode to put the endpoint ONTO,
+/// so there is no conflict to report: the endpoint keeps serving the revisions its
+/// `@required` `revisionWeights` already name.
+///
+/// This is the ONE predicate both write paths apply, so a create in the mode and an update
+/// into it answer the same store state identically.
 ///
 /// The refusal names the revision the way the request reached it — the "latest revision",
 /// the one the SERVICE picked rather than one a weight named — through the wording every

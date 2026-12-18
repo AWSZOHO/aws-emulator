@@ -572,9 +572,10 @@ async fn poll_until_settled(emulator: &Emulator, name: &str, revision_id: &str) 
 /// RULE: an endpoint in the `LatestRevision` auto-deployment mode serves the function's
 /// newest revision, and only a revision the service reports `Active` is "ready to serve
 /// traffic" (`RevisionState`) — so a request that switches an endpoint into that mode
-/// while the newest revision is not `Active` conflicts with the current state of the
-/// resource: it is refused `409 ConflictException`, the endpoint keeps serving what it
-/// was serving, and any other change to it is still accepted.
+/// while the newest revision's build FAILED, the state nothing moves a revision out of
+/// again, conflicts with the current state of the resource: it is refused `409
+/// ConflictException`, the endpoint keeps serving what it was serving, and any other
+/// change to it is still accepted.
 #[tokio::test]
 async fn switching_an_endpoint_onto_a_newest_revision_that_did_not_build_is_refused() {
     let emulator = Emulator::with_object_store();
@@ -745,13 +746,13 @@ async fn switching_an_endpoint_onto_a_newest_revision_that_did_not_build_is_refu
     }
 }
 
-/// RULE, at the instant the newest revision is still BUILDING: an endpoint is never
-/// left serving a revision that has not built, whichever of the clock and the caller
-/// got there first — the switch is either refused with the modelled conflict, in which
-/// case it is accepted once that build has settled `Active`, or accepted straight away
-/// onto a revision that had already built.
+/// RULE, at the instant the newest revision is still BUILDING: `Pending` is the state the
+/// clock moves a revision on from by itself, so the switch into the auto-deployment mode
+/// is ACCEPTED while that build is in flight — the endpoint is left serving a revision that
+/// HAS built, whichever of the clock and the caller got there first, and the mode moves it
+/// onto the building revision once that revision is ready.
 #[tokio::test]
-async fn a_switch_onto_a_revision_still_building_waits_for_the_build() {
+async fn a_switch_into_the_mode_while_a_build_is_in_flight_waits_for_that_build() {
     let emulator = Emulator::with_object_store();
     create_bucket(&emulator).await;
     stage_object(
@@ -785,66 +786,69 @@ async fn a_switch_onto_a_revision_still_building_waits_for_the_build() {
         "the first revision's build must succeed"
     );
 
-    // The switch is attempted with no wait at all after the revision was created, so
-    // the newest revision may or may not have built yet.
+    // The switch is attempted with no wait at all after the revision was created, and the
+    // newest revision's state is read on both sides of it. A revision's build state only
+    // ever moves AWAY from `Pending`, so reading `Pending` on both sides means the switch
+    // was decided while that build was in flight; a build that settled first is reported as
+    // the state it settled in instead.
     let later = create_revision(&emulator, name, "building-newer.zip").await;
     let newer_revision = text(&later.body, "revisionId");
+    let before = text(&get_revision(&emulator, name, &newer_revision).await, "state");
     let switched = update_endpoint(&emulator, name, switch_to_latest_revision()).await;
+    let after = text(&get_revision(&emulator, name, &newer_revision).await, "state");
 
-    match switched.status {
-        202 => {
-            // Accepted, so the newest revision had built: the endpoint serves it.
-            assert_eq!(
-                served_revisions(&switched.body),
-                vec![newer_revision.clone()],
-                "an accepted switch serves the newest revision, got {:?}",
-                switched.body
-            );
-            assert_eq!(
-                poll_until_settled(&emulator, name, &newer_revision).await,
-                "Active",
-                "an accepted switch's revision must have built"
-            );
-        }
-        409 => {
-            assert_eq!(
-                switched.error(),
-                "ConflictException",
-                "a refused switch is the modelled conflict, got {:?}",
-                switched.body
-            );
-            let during = get_endpoint(&emulator, name, ENDPOINT_NAME).await;
-            assert_eq!(
-                served_revisions(&during),
-                vec![first_revision.clone()],
-                "a refused switch leaves the traffic where it was, got {during:?}"
-            );
-            // Once the build has settled `Active`, the same switch is accepted.
-            assert_eq!(
-                poll_until_settled(&emulator, name, &newer_revision).await,
-                "Active",
-                "the newest revision's build must succeed"
-            );
-            let again = update_endpoint(&emulator, name, switch_to_latest_revision()).await;
-            assert_eq!(
-                again.status, 202,
-                "the switch must be accepted once the revision is Active, got {} with {:?}",
-                again.status, again.body
-            );
-            assert_eq!(
-                served_revisions(&again.body),
-                vec![newer_revision.clone()],
-                "the accepted switch serves the newest revision, got {:?}",
-                again.body
-            );
-        }
-        other => panic!("expected 202 or 409 from the switch, got {other} with {:?}", switched.body),
+    assert_eq!(
+        switched.status, 202,
+        "a switch taken while the newest revision stood in {before}/{after} is accepted, got \
+         {} with {:?}",
+        switched.status, switched.body
+    );
+    assert_eq!(
+        text(&switched.body, "autoDeploymentMode"),
+        "LatestRevision",
+        "the accepted switch stores the mode, got {:?}",
+        switched.body
+    );
+    let serving = served_revisions(&switched.body);
+    let serving_first = vec![first_revision.clone()];
+    let serving_newest = vec![newer_revision.clone()];
+    if before == "Pending" && after == "Pending" {
+        // The switch was decided while that build was in flight: the endpoint is left
+        // serving the revision that HAS built, and nothing routes onto the building one
+        // until it is ready.
+        assert_eq!(
+            serving, serving_first,
+            "a switch decided while the newest revision was still building serves the \
+             revision that built, expected {serving_first:?}, got {serving:?}"
+        );
+    } else {
+        // The build settled before the switch was decided, so the endpoint it reports
+        // serves the newest revision instead — either way, a revision that built.
+        assert!(
+            serving == serving_first || serving == serving_newest,
+            "an accepted switch serves a revision that built, expected {serving_first:?} or \
+             {serving_newest:?}, got {serving:?}"
+        );
     }
+
+    // And the switch the mode owes: once that build has settled `Active`, the endpoint is
+    // serving the revision that was still building when the mode was turned on.
+    assert_eq!(
+        poll_until_settled(&emulator, name, &newer_revision).await,
+        "Active",
+        "the newest revision's build must succeed"
+    );
+    let read = get_endpoint(&emulator, name, ENDPOINT_NAME).await;
+    assert_eq!(
+        served_revisions(&read),
+        serving_newest,
+        "the mode moves the endpoint onto the revision that built, got {read:?}"
+    );
 }
 
-/// The sentence this service words the refusal to auto-deploy a revision that is not
-/// `Active` with: its fixed text, with the two variable parts taken from the store — the
-/// latest revision's id and the state word that revision is in.
+/// The sentence this service words the refusal to deploy a latest revision that cannot
+/// take traffic with: its fixed text, with the two variable parts taken from the store —
+/// the latest revision's id and the state word that revision is in.
 ///
 /// The model fixes no message text for `ConflictException` (`smithy_query(query="operation",
 /// operation="UpdateWebFunctionEndpoint")` — httpError 409, documented for the class only),
@@ -976,109 +980,204 @@ async fn the_latest_revision_switch_conflict_words_the_refusal_as_the_service_do
     }
 }
 
-/// RULE, for the other non-`Active` state a revision can be in: a newest revision that is
-/// still `Pending` refuses the same switch with the same sentence, carrying `Pending` as
-/// the state it reports that revision in.
+/// RULE: "an endpoint may not be left deploying a revision that can never take traffic" is
+/// ONE rule over the function's LATEST revision, so the two write paths that ask the
+/// service for that revision — a create of an endpoint in the auto-deployment mode
+/// (`CreateWebFunctionEndpoint`) and a switch of a stored endpoint into the same mode
+/// (`UpdateWebFunctionEndpoint`) — answer the SAME store state identically: both are
+/// refused `409 ConflictException`, worded over the same revision, while that revision's
+/// build FAILED (the state nothing moves a revision out of again), and both are accepted
+/// while its build is still in flight, because the clock moves a `Pending` revision on by
+/// itself and the mode routes the endpoint onto the newest revision that HAS built.
+///
+/// The rows span what the rule generalises over: the state the function's latest revision
+/// is in when both writes are taken (`Active`, `Failed`, a build still in flight) and
+/// whether a revision that built stands behind it.
 #[tokio::test]
-async fn the_latest_revision_switch_conflict_reports_a_revision_that_is_still_building() {
+async fn a_create_in_the_mode_and_a_switch_into_it_answer_one_store_state_alike() {
     let emulator = Emulator::with_object_store();
     create_bucket(&emulator).await;
     stage_object(
         &emulator,
-        "pending-first.zip",
-        archive(&[("index.mjs", b"export const handler = () => 'first';")]),
+        "parity-good.zip",
+        archive(&[("index.mjs", b"export const handler = () => 'good';")]),
     )
     .await;
     stage_object(
         &emulator,
-        "pending-newer.zip",
+        "parity-newer.zip",
         archive(&[("index.mjs", b"export const handler = () => 'newer';")]),
     )
     .await;
+    stage_object(&emulator, "parity-broken.zip", b"not a zip archive".to_vec()).await;
 
-    let name = "conflict-message-pending";
-    let created =
-        create_function_with_endpoint(&emulator, name, "pending-first.zip", "Disabled").await;
-    assert_eq!(
-        created.status, 202,
-        "CreateWebFunction expected 202, got {} with {:?}",
-        created.status, created.body
-    );
-    let first_revision = text(
-        created.field("revision").unwrap_or(&Value::Null),
-        "revisionId",
-    );
-    assert_eq!(
-        poll_until_settled(&emulator, name, &first_revision).await,
-        "Active",
-        "the first revision's build must succeed"
-    );
+    // (case, the key the initial revision builds from, the key of a revision created after
+    // it, the state the latest revision has settled in before both writes are taken —
+    // `None` for a build deliberately left IN FLIGHT, which is `Pending` or has just
+    // settled `Active`, and is accepted either way)
+    let rows: [(&str, &str, Option<&str>, Option<&str>); 5] = [
+        (
+            "the only revision built",
+            "parity-good.zip",
+            None,
+            Some("Active"),
+        ),
+        (
+            "the latest revision built, an older one behind it",
+            "parity-good.zip",
+            Some("parity-newer.zip"),
+            Some("Active"),
+        ),
+        (
+            "the only revision's build failed",
+            "parity-broken.zip",
+            None,
+            Some("Failed"),
+        ),
+        (
+            "the latest revision's build failed, an older one serves",
+            "parity-good.zip",
+            Some("parity-broken.zip"),
+            Some("Failed"),
+        ),
+        (
+            "the latest revision's build is still in flight",
+            "parity-good.zip",
+            Some("parity-newer.zip"),
+            None,
+        ),
+    ];
 
-    // The switch is attempted with no wait after the create, and the newest revision's
-    // state is read on both sides of it. A revision's build state only ever moves AWAY from
-    // `Pending`, so reading `Pending` on both sides means the refusal was decided while it
-    // was `Pending`; a build that settled first is reported as that settled state instead.
-    let later = create_revision(&emulator, name, "pending-newer.zip").await;
-    let newer_revision = text(&later.body, "revisionId");
-    let before = text(&get_revision(&emulator, name, &newer_revision).await, "state");
-    let switched = update_endpoint(&emulator, name, switch_to_latest_revision()).await;
-    let after = text(&get_revision(&emulator, name, &newer_revision).await, "state");
-
-    if before == "Pending" && after == "Pending" {
+    for (index, (case, initial_key, later_key, settles)) in rows.into_iter().enumerate() {
+        let name = format!("mode-write-parity-{index}");
+        let created =
+            create_function_with_endpoint(&emulator, &name, initial_key, "Disabled").await;
         assert_eq!(
-            switched.status, 409,
-            "a switch onto a revision that is still building is refused, got {} with {:?}",
-            switched.status, switched.body
+            created.status, 202,
+            "case {case:?}: CreateWebFunction expected 202, got {} with {:?}",
+            created.status, created.body
         );
-        assert_eq!(
-            switched.error(),
-            "ConflictException",
-            "the refusal is the modelled conflict, got {:?}",
-            switched.body
+        let initial_revision = text(
+            created.field("revision").unwrap_or(&Value::Null),
+            "revisionId",
         );
-        let expected = latest_revision_not_deployable(&newer_revision, "Pending");
-        let actual = message_of(&switched);
-        assert_eq!(
-            actual, expected,
-            "a still-building newest revision: expected the message {expected:?}, got {actual:?}"
-        );
-    } else {
-        // The build settled before the switch was decided: either it was accepted onto an
-        // `Active` revision, or refused naming the state it settled in.
-        assert!(
-            switched.status == 202 || switched.status == 409,
-            "expected 202 or 409 from the switch, got {} with {:?}",
-            switched.status, switched.body
-        );
-        if switched.status == 409 {
-            let expected = latest_revision_not_deployable(&newer_revision, &after);
-            let actual = message_of(&switched);
+        let initial_state = poll_until_settled(&emulator, &name, &initial_revision).await;
+        let latest_revision = match later_key {
+            Some(key) => {
+                assert_eq!(
+                    initial_state, "Active",
+                    "case {case:?}: the revision standing behind the latest one has to \
+                     build, got {initial_state}"
+                );
+                let later = create_revision(&emulator, &name, key).await;
+                assert_eq!(
+                    later.status, 202,
+                    "case {case:?}: CreateWebFunctionRevision expected 202, got {} with {:?}",
+                    later.status, later.body
+                );
+                text(&later.body, "revisionId")
+            }
+            None => initial_revision.clone(),
+        };
+        if let Some(expected_state) = settles {
+            let state = poll_until_settled(&emulator, &name, &latest_revision).await;
             assert_eq!(
-                actual, expected,
-                "a newest revision in {after}: expected the message {expected:?}, got {actual:?}"
+                state, expected_state,
+                "case {case:?}: expected the latest revision's build to settle \
+                 {expected_state}, got {state}"
             );
         }
-    }
 
-    // Once the build has settled `Active`, the same switch is accepted: the refusal is the
-    // revision's state, not the endpoint.
-    assert_eq!(
-        poll_until_settled(&emulator, name, &newer_revision).await,
-        "Active",
-        "the newest revision's build must succeed"
-    );
-    let again = update_endpoint(&emulator, name, switch_to_latest_revision()).await;
-    assert_eq!(
-        again.status, 202,
-        "the switch must be accepted once the revision is Active, got {} with {:?}",
-        again.status, again.body
-    );
-    assert_eq!(
-        text(&again.body, "autoDeploymentMode"),
-        "LatestRevision",
-        "the accepted switch stores the mode, got {:?}",
-        again.body
-    );
+        // The two write paths, taken against the one store state with nothing between
+        // them: a create of a NEW endpoint in the mode, and a switch of the endpoint the
+        // function already carries into that same mode. The latest revision's state is read
+        // on both sides of the pair: a build state only ever moves AWAY from `Pending`, so
+        // reading `Pending` on both sides means both writes were decided while that build
+        // was in flight.
+        let before = text(&get_revision(&emulator, &name, &latest_revision).await, "state");
+        let created_in_mode = create_endpoint(
+            &emulator,
+            &name,
+            json!({
+                "endpointName": "parity",
+                "endpointType": "HomeRegion",
+                "authType": "ApplicationManaged",
+                "autoDeploymentMode": "LatestRevision",
+            }),
+        )
+        .await;
+        let switched = update_endpoint(&emulator, &name, switch_to_latest_revision()).await;
+        let after = text(&get_revision(&emulator, &name, &latest_revision).await, "state");
+        let decided_while_building = before == "Pending" && after == "Pending";
+        assert_eq!(
+            created_in_mode.status, switched.status,
+            "case {case:?}: the create and the switch must answer one store state alike, got \
+             {} with {:?} from the create and {} with {:?} from the switch",
+            created_in_mode.status, created_in_mode.body, switched.status, switched.body
+        );
+        let expected_status = if settles == Some("Failed") { 409 } else { 202 };
+        assert_eq!(
+            created_in_mode.status, expected_status,
+            "case {case:?}: expected {expected_status}, got {} with {:?}",
+            created_in_mode.status, created_in_mode.body
+        );
+
+        let paths = [("the create", &created_in_mode), ("the switch", &switched)];
+        if expected_status == 409 {
+            // Both refuse with the modelled conflict, worded over the revision the store
+            // holds as the latest one and the state it holds it in.
+            let expected = latest_revision_not_deployable(&latest_revision, "Failed");
+            for (path, reply) in paths {
+                assert_eq!(
+                    reply.error(),
+                    "ConflictException",
+                    "case {case:?}: {path} expected ConflictException, got {:?}",
+                    reply.body
+                );
+                let actual = message_of(reply);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: {path} expected the message {expected:?}, got {actual:?}"
+                );
+            }
+        } else {
+            // Both are accepted IN the mode, and neither endpoint is left deploying a
+            // revision that cannot take traffic: the mode routes each onto one revision,
+            // and that revision has built.
+            for (path, reply) in paths {
+                let mode = text(&reply.body, "autoDeploymentMode");
+                assert_eq!(
+                    mode, "LatestRevision",
+                    "case {case:?}: {path} must store the mode it asked for, got {mode}"
+                );
+                let serving = served_revisions(&reply.body);
+                assert_eq!(
+                    serving.len(),
+                    1,
+                    "case {case:?}: {path} serves the one revision the mode picks, got \
+                     {serving:?}"
+                );
+                let state = text(&get_revision(&emulator, &name, &serving[0]).await, "state");
+                assert_eq!(
+                    state, "Active",
+                    "case {case:?}: {path} must serve a revision that built, got {} in \
+                     {state}",
+                    serving[0]
+                );
+                if decided_while_building {
+                    // Decided while the latest revision's build was in flight: the rule
+                    // this fix is about. Both writes are accepted and both leave the
+                    // endpoint on the revision that HAS built, never on the building one.
+                    assert_eq!(
+                        serving,
+                        vec![initial_revision.clone()],
+                        "case {case:?}: {path} was decided while the latest revision was \
+                         still building, so it serves {initial_revision}, got {serving:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// `DELETE /web-functions/{name}/revisions/{revisionId}` — `DeleteWebFunctionRevision`

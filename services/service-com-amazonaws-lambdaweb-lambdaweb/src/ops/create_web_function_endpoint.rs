@@ -396,8 +396,9 @@ fn decide(
         .unwrap_or(crate::state::DEFAULT_AUTO_DEPLOYMENT_MODE);
     // Creating the endpoint IN the auto-deployment mode deploys the function's LATEST
     // revision — the revision that mode promises to serve — so the create is refused while
-    // that revision's build has failed, exactly as the switch into the mode is on the
-    // update path ([`crate::state::undeployable_latest_revision_conflict`]).
+    // that revision's build has failed, through the one predicate the update path applies
+    // to the switch into the same mode
+    // ([`crate::state::undeployable_latest_revision_conflict`]).
     if mode == crate::state::AUTO_DEPLOYMENT_MODE_LATEST_REVISION {
         if let Some(message) = crate::state::undeployable_latest_revision_conflict(function) {
             return Err(conflict(message));

@@ -167,8 +167,8 @@ fn reported_mailboxes(carrier: &Value) -> Option<Vec<String>> {
 }
 
 /// RULE 1: for every DNS-validated name, the summary's challenge is the DNS arm, which names
-/// the kind of evidence the method asks for and carries no record — the CNAME to publish is the
-/// one the detail of the same certificate reports for that name.
+/// the kind of evidence the method asks for and carries the CNAME to publish — the same record
+/// the detail of the same certificate reports for that name.
 #[tokio::test]
 async fn the_dns_challenge_names_the_method_and_the_detail_carries_the_cname() {
     // Rows differ along the number of names covered (one, an apex with a `www.` name,
