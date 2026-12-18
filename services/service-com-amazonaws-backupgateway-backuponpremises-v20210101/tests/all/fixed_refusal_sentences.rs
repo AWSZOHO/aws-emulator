@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the two refusal SENTENCES this service states as fixed text: the
-//! one `GetHypervisorPropertyMappings` states for a hypervisor carrying no property
-//! mappings, and the one `StartVirtualMachinesMetadataSync` states for a `HypervisorArn`
-//! whose property mappings are not configured.
+//! End-to-end tests for the two refusal SENTENCES of the property-mappings plane, the ones
+//! `crate::state` delegates to this suite: the one `GetHypervisorPropertyMappings` states
+//! for a hypervisor carrying no property mappings, and the one
+//! `StartVirtualMachinesMetadataSync` states for a `HypervisorArn` whose property mappings
+//! are not configured.
 //!
-//! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
-//! reusing the harness of `gateway_lifecycle` and the workflow helpers of
-//! `hypervisor_property_mappings` and `metadata_sync_over_the_wire`, so what is asserted is
-//! the wire behaviour.
+//! They are TWO OF the sentences this service states as fixed text, not all of them:
+//! `crate::state` words further refusal sentences as `pub const … _MESSAGE: &str`, each
+//! documented as the sentence AWS states for its condition — the missing-resource, invalid
+//! identifier, invalid-parameter, activation-key, outdated-gateway and pagination-token ones
+//! — and each pinned by the suite that drives its own condition. That census is not counted
+//! by hand here: the last test derives it from `src/state.rs` and holds it against where each
+//! sentence is pinned, so no claim about it can go stale.
+//!
+//! Every wire case drives a real `POST /` awsJson1_0 request through the
+//! `MultiServiceRouter`, reusing the harness of `gateway_lifecycle` and the workflow helpers
+//! of `hypervisor_property_mappings` and `metadata_sync_over_the_wire`, so what is asserted
+//! is the wire behaviour.
 //!
 //! The rule under test: where the sentence AWS states for a refusal class is entirely FIXED
 //! text, this service states that one sentence verbatim for every request reaching the
@@ -34,7 +43,9 @@
 //! held; and ARNs differing in resource type, partition, id and length, including each
 //! published bound of `ServerArn`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
@@ -356,4 +367,259 @@ async fn the_mappings_not_configured_refusal_states_one_fixed_sentence() {
         !sentence.ends_with('.'),
         "the recorded sentence carries no trailing period, got {sentence:?}"
     );
+}
+
+/// Where this crate words the refusal sentences its handlers quote: one module, so a
+/// condition several operations answer is worded once.
+fn state_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state.rs")
+}
+
+/// The directory holding this crate's own test suites, one file per suite.
+fn suites_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/all")
+}
+
+/// One `pub const` of [`state_source`]: its name, the doc comment above it read as one run of
+/// words (so what the doc STATES is what is asked, wherever its lines wrap), and the sentence
+/// it words when it is a `&str`.
+struct StatedConstant {
+    name: String,
+    doc: String,
+    sentence: Option<String>,
+}
+
+/// The sentence a `pub const … : &str` statement words, read off the source rather than off
+/// the compiled constant: the one string literal behind its `=`.
+///
+/// The only escape this crate's sentences carry is a LINE CONTINUATION, which drops the
+/// newline and the indentation behind it the way rustc does; anything else would be read
+/// wrong, so it fails here instead.
+fn string_literal(statement: &str) -> Option<String> {
+    let after_equals = statement.split_once('=')?.1;
+    let mut characters = after_equals.chars().skip_while(|c| *c != '"').peekable();
+    characters.next()?;
+    let mut sentence = String::new();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => return Some(sentence),
+            '\\' => {
+                assert_eq!(
+                    characters.peek(),
+                    Some(&'\n'),
+                    "case {statement:?}: a sentence of this crate carries no escape but a \
+                     line continuation"
+                );
+                while characters.peek().is_some_and(|c| c.is_whitespace()) {
+                    characters.next();
+                }
+            }
+            _ => sentence.push(character),
+        }
+    }
+    None
+}
+
+/// Every `pub const` [`state_source`] declares, in the order it declares them — walked rather
+/// than written out, so a constant this crate gains is read here without being listed.
+fn stated_constants() -> Vec<StatedConstant> {
+    let path = state_source();
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "the module wording this service's refusals must be readable at {}, got {error}",
+            path.display()
+        )
+    });
+    let lines: Vec<&str> = text.lines().collect();
+    let mut constants = Vec::new();
+    let mut doc: Vec<&str> = Vec::new();
+    let mut index = 0usize;
+    while index < lines.len() {
+        let line = lines[index];
+        if let Some(comment) = line.trim_start().strip_prefix("///") {
+            doc.extend(comment.split_whitespace());
+            index += 1;
+            continue;
+        }
+        let Some(declaration) = line.strip_prefix("pub const ") else {
+            // Anything else ends the run of doc lines: a doc comment documents what follows
+            // it immediately.
+            doc.clear();
+            index += 1;
+            continue;
+        };
+        // A declaration may wrap: the statement runs to the line ending it.
+        let mut statement = String::new();
+        while index < lines.len() {
+            statement.push_str(lines[index]);
+            index += 1;
+            if statement.trim_end().ends_with(';') {
+                break;
+            }
+            statement.push('\n');
+        }
+        let (name, typed) = declaration
+            .split_once(':')
+            .unwrap_or_else(|| panic!("case {declaration:?}: a constant declares its type"));
+        constants.push(StatedConstant {
+            name: name.trim().to_string(),
+            doc: doc.join(" "),
+            sentence: typed
+                .trim_start()
+                .starts_with("&str")
+                .then(|| string_literal(&statement))
+                .flatten(),
+        });
+        doc.clear();
+    }
+    constants
+}
+
+/// The constant whose doc a `See [`…`]` opening defers to — the crate's own way of saying
+/// "the condition is documented over there", so what that doc states about the sentence
+/// counts for this one too.
+fn deferred_to(doc: &str) -> Option<&str> {
+    doc.strip_prefix("See [`")?.split("`]").next()
+}
+
+/// Whether a doc says the sentence under it is this crate's EXAMPLE rather than the sentence
+/// AWS states — worded for one sentence and for several — which is what marks a sentence
+/// whose wording is the crate's choice and therefore NOT a fixed requirement.
+fn is_an_example(doc: &str) -> bool {
+    doc.contains("is an example") || doc.contains("are examples")
+}
+
+/// The census the header of this suite is about: every sentence `crate::state` words as a
+/// `pub const … _MESSAGE: &str` and documents as the sentence AWS states for its condition
+/// — derived from the source, so the census is whatever the crate really holds.
+fn fixed_sentences() -> Vec<StatedConstant> {
+    let constants = stated_constants();
+    let docs: BTreeMap<&str, &str> = constants
+        .iter()
+        .map(|constant| (constant.name.as_str(), constant.doc.as_str()))
+        .collect();
+    constants
+        .iter()
+        .filter(|constant| constant.name.ends_with("_MESSAGE") && constant.sentence.is_some())
+        .filter(|constant| {
+            let deferred = deferred_to(&constant.doc)
+                .and_then(|name| docs.get(name).copied())
+                .unwrap_or_default();
+            !is_an_example(&constant.doc) && !is_an_example(deferred)
+        })
+        .map(|constant| StatedConstant {
+            name: constant.name.clone(),
+            doc: constant.doc.clone(),
+            sentence: constant.sentence.clone(),
+        })
+        .collect()
+}
+
+/// The suites of this crate that PIN `sentence`: the ones writing it out as a literal, on a
+/// line of code rather than in a doc comment, so re-wording the constant fails there.
+fn suites_pinning(sentence: &str) -> BTreeSet<String> {
+    let written_out = format!("\"{sentence}\"");
+    let mut pinning = BTreeSet::new();
+    let entries = fs::read_dir(suites_dir()).expect("the suite directory must be readable");
+    for entry in entries {
+        let path = entry.expect("a suite directory entry must be readable").path();
+        let Some(suite) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !suite.ends_with(".rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("a suite file must be readable");
+        if text.lines().any(|line| {
+            !line.trim_start().starts_with("//") && line.contains(written_out.as_str())
+        }) {
+            pinning.insert(suite.to_string());
+        }
+    }
+    pinning
+}
+
+/// RULE: a sentence this service states as fixed text is a requirement of its error class, so
+/// it is pinned by a test that writes it out rather than reading it off the constant the
+/// handlers quote — and the two sentences THIS suite pins are two of a census `crate::state`
+/// holds a dozen of, not the whole of it.
+///
+/// Derived from the source on both sides instead of counted by hand: the census is every
+/// message constant that module documents as the sentence AWS states, and where a constant's
+/// own doc delegates the pinning to a named suite, that suite is held to it. A sentence this
+/// crate gains, re-words or stops pinning fails here rather than leaving a claim about the
+/// service's refusal sentences stale.
+#[test]
+fn every_fixed_refusal_sentence_is_pinned_written_out_by_a_suite() {
+    let census = fixed_sentences();
+    let sentences: BTreeMap<&str, &str> = census
+        .iter()
+        .map(|constant| {
+            (
+                constant.name.as_str(),
+                constant
+                    .sentence
+                    .as_deref()
+                    .expect("the census holds the constants that word a sentence"),
+            )
+        })
+        .collect();
+
+    // The two this suite is delegated are part of that census, worded exactly as the
+    // literals above pin them.
+    for (constant, pinned) in [
+        ("MAPPINGS_NOT_FOUND_MESSAGE", MAPPINGS_NOT_FOUND_SENTENCE),
+        (
+            "MAPPINGS_NOT_CONFIGURED_MESSAGE",
+            MAPPINGS_NOT_CONFIGURED_SENTENCE,
+        ),
+    ] {
+        assert_eq!(
+            sentences.get(constant).copied(),
+            Some(pinned),
+            "case {constant:?}: the sentence this suite pins must be the one the crate states \
+             as fixed text, got the census {sentences:?}"
+        );
+    }
+
+    // And they are not the whole census: this service states further refusal sentences as
+    // fixed text, so no claim here may count them at two.
+    assert!(
+        sentences.len() > 2,
+        "case the census: this service states more fixed refusal sentences than the two this \
+         suite pins, got {sentences:?}"
+    );
+
+    for constant in &census {
+        let sentence = constant
+            .sentence
+            .as_deref()
+            .expect("the census holds the constants that word a sentence");
+        let pinning = suites_pinning(sentence);
+        assert!(
+            !pinning.is_empty(),
+            "case {:?}: the sentence {sentence:?} is stated as fixed text, so some suite must \
+             pin it written out rather than read it off the constant",
+            constant.name
+        );
+
+        // Where the constant's own doc names the suite that pins it, that suite is the one
+        // held to it — the delegation `crate::state` makes is what this suite answers for.
+        let delegated: Vec<&str> = constant
+            .doc
+            .split_whitespace()
+            .filter_map(|word| {
+                word.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                    .strip_prefix("tests/all/")
+            })
+            .collect();
+        for suite in delegated {
+            assert!(
+                pinning.contains(suite),
+                "case {:?}: its doc delegates the pinning of {sentence:?} to {suite:?}, so that \
+                 suite must write the sentence out, got {pinning:?}",
+                constant.name
+            );
+        }
+    }
 }
