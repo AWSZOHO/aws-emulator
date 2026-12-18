@@ -4,8 +4,10 @@
 //!
 //! Generates a password from the character types the request leaves included, draws every
 //! character from the OS CSPRNG, and persists nothing: the password is never stored, so a
-//! second call with the same request answers a different password. A request that leaves no
-//! character to draw from, or that cannot satisfy the types it requires, is refused.
+//! second call with the same request answers a different password. The space widens that
+//! selection when the request asks for it, but is no character type of its own. A request
+//! that leaves no character to draw from, or that cannot satisfy the types it requires, is
+//! refused.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -192,33 +194,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let length = requested_length(&input);
         let excluded = input.exclude_characters.as_deref().unwrap_or_default();
 
-        // The characters each INCLUDED type still contributes once the ones the request
-        // named are removed, one entry per included type.
+        // The characters each INCLUDED character type still contributes once the ones
+        // the request named are removed, one entry per included type.
         let pools: Vec<Vec<char>> = included_types(&input)
             .into_iter()
             .map(|characters| available_characters(characters, excluded))
             .collect();
-        let available: Vec<char> = pools.iter().flatten().copied().collect();
 
-        let require_each_type = requires_each_included_type(&input);
-
-        // A type the request includes but leaves without a single character cannot be
-        // represented in the password, so a request that needs one character of every
-        // type it includes cannot be served. This is a property of the parameters
-        // themselves, so it is refused before the alphabet is looked at as a whole.
-        if require_each_type && pools.iter().any(Vec::is_empty) {
-            return Err(invalid_parameter(EXCLUDED_DESIRED_TYPE_MESSAGE));
-        }
+        // Everything the character types leave behind. The space is NOT one of them:
+        // it only widens this selection, so it is added below rather than counted here.
+        let from_types: Vec<char> = pools.iter().flatten().copied().collect();
 
         // Nothing at all is left to select a password from — every character type
-        // switched off, or every character of the types left on excluded by name.
-        if available.is_empty() {
+        // switched off, or every character of the types left on excluded by name. The
+        // request asks for a password out of the empty set however its other parameters
+        // read, so this is settled before any one parameter is judged.
+        if from_types.is_empty() {
             return Err(GetRandomPasswordErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(NO_CHARACTERS_LEFT_MESSAGE.to_string()),
                 },
             )
             .into());
+        }
+
+        // The alphabet every position is drawn from: the characters of the types left
+        // on, plus the space when the request asks for it and does not also name it.
+        let mut available = from_types;
+        if space_included(&input, excluded) {
+            available.push(SPACE_CHARACTER);
+        }
+
+        let require_each_type = requires_each_included_type(&input);
+
+        // A type the request includes but leaves without a single character cannot be
+        // represented in the password, so a request that needs one character of every
+        // type it includes cannot be served.
+        if require_each_type && pools.iter().any(Vec::is_empty) {
+            return Err(invalid_parameter(EXCLUDED_DESIRED_TYPE_MESSAGE));
         }
 
         // One position per required type is the shortest password that can carry one
@@ -275,9 +288,13 @@ const NUMBER_CHARACTERS: &str = "0123456789";
 /// "! \" # $ % & ' ( ) * + , - . / : ; < = > ? @ [ \\ ] ^ _ ` { | } ~".
 const PUNCTUATION_CHARACTERS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 
-/// The one character the space type contributes
-/// (`GetRandomPasswordRequest$IncludeSpace`).
-const SPACE_CHARACTERS: &str = " ";
+/// The one character `IncludeSpace` adds to the selection: "Specifies whether to
+/// include the space character." (`GetRandomPasswordRequest$IncludeSpace`, this
+/// service's Smithy model.) It is an addition to the character types above, not a type
+/// of its own: `RequireEachIncludedType` names "at least one upper and lowercase
+/// letter, one number, and one punctuation" and no space, and a request left with only
+/// the space has no character type to select from at all.
+const SPACE_CHARACTER: char = ' ';
 
 /// The length of a password the request names none for: "If you don't include this
 /// parameter, the default length is 32 characters."
@@ -292,11 +309,12 @@ const MIN_PASSWORD_LENGTH: i64 = 1;
 /// The upper bound of that same modelled range.
 const MAX_PASSWORD_LENGTH: i64 = 4096;
 
-/// What `InvalidRequestException` says about a request left with no character at all
-/// to select from: every character type switched off, or every character of the types
-/// left on named in `ExcludeCharacters`. The request asks for a password out of the
-/// empty set, so it is refused for what it asks for as a whole rather than for the
-/// value of one parameter.
+/// What `InvalidRequestException` says about a request left with no character of any
+/// included type to select from: every character type switched off, or every character
+/// of the types left on named in `ExcludeCharacters`. The request asks for a password
+/// out of the empty set however its other parameters read — the space widens a
+/// selection and cannot be one — so it is refused for what it asks for as a whole
+/// rather than for the value of one parameter, and before any one parameter is judged.
 pub const NO_CHARACTERS_LEFT_MESSAGE: &str = "All characters have been excluded from selection.";
 
 /// What `InvalidParameterException` says about a request that needs one character of
@@ -336,12 +354,11 @@ fn requires_each_included_type(input: &GetRandomPasswordInput) -> bool {
     input.require_each_included_type.unwrap_or(true)
 }
 
-/// The characters of every type this request INCLUDES, one entry per type.
+/// The characters of every character type this request INCLUDES, one entry per type.
 ///
 /// Each `Exclude…` switch turns its type off and defaults to leaving it on ("If you
-/// don't include this switch, the password can contain …"), while `IncludeSpace` turns
-/// the space type on and defaults to leaving it off ("If you include this switch, the
-/// password can contain space characters.").
+/// don't include this switch, the password can contain …"). The space is not among
+/// them: see [`space_included`].
 fn included_types(input: &GetRandomPasswordInput) -> Vec<&'static str> {
     let excluded = |switch: Option<bool>| switch.unwrap_or(false);
     let mut types = Vec::new();
@@ -357,10 +374,15 @@ fn included_types(input: &GetRandomPasswordInput) -> Vec<&'static str> {
     if !excluded(input.exclude_punctuation) {
         types.push(PUNCTUATION_CHARACTERS);
     }
-    if input.include_space.unwrap_or(false) {
-        types.push(SPACE_CHARACTERS);
-    }
     types
+}
+
+/// Whether the space can appear in the password: the request asked for it ("If you
+/// include this switch, the password can contain space characters.",
+/// `GetRandomPasswordRequest$IncludeSpace`) and `ExcludeCharacters` — "a string of the
+/// characters that you don't want in the password" — does not also name it.
+fn space_included(input: &GetRandomPasswordInput, excluded: &str) -> bool {
+    input.include_space.unwrap_or(false) && !excluded.contains(SPACE_CHARACTER)
 }
 
 /// The characters of `characters` that `excluded` — "a string of the characters that

@@ -7,16 +7,20 @@
 //!
 //! * a password is drawn from the character types the request leaves INCLUDED —
 //!   uppercase and lowercase letters, numbers and punctuation unless the matching
-//!   `Exclude…` switch turns one off, plus the space only when `IncludeSpace` asks
-//!   for it — minus every character `ExcludeCharacters` names, and it is exactly
+//!   `Exclude…` switch turns one off — minus every character `ExcludeCharacters`
+//!   names, widened by the space when `IncludeSpace` asks for it, and it is exactly
 //!   `PasswordLength` characters long (32 when the request names no length);
+//! * the space is an addition to that selection rather than a character type of its
+//!   own, so it is never a type a request requires and never one a request can be
+//!   left with on its own;
 //! * a request that requires each included type gets at least one character of
 //!   every type it includes, and a request that switches that requirement off is
 //!   bound only by the available characters;
-//! * a request that needs a character of a type it has left without any is refused
-//!   with `InvalidParameterException`, as is one whose length falls short of the
-//!   number of types it requires, while a request left with no character at all to
-//!   select from is refused with `InvalidRequestException`;
+//! * a request left with no character of any included type to select from is
+//!   refused with `InvalidRequestException`, whatever its other parameters say,
+//!   while a request that still has characters to draw from but needs one of a type
+//!   it has left without any, or whose length falls short of the number of types it
+//!   requires, is refused with `InvalidParameterException`;
 //! * a password is generated, never stored: generating one changes nothing a later
 //!   caller reads, and two calls with one request answer two different passwords.
 //!
@@ -150,13 +154,14 @@ async fn password(router: &MultiServiceRouter, request: &Value, case: &str) -> S
 }
 
 /// One row of the success table: the request, the length it asks for, the character
-/// types it leaves included, the characters it excludes, and whether every included
-/// type has to appear.
+/// types it leaves included, whether the space widens the selection, the characters
+/// it excludes, and whether every included type has to appear.
 struct Row {
     case: &'static str,
     request: Value,
     length: usize,
     included: Vec<&'static str>,
+    space: bool,
     excluded: &'static str,
     require_each: bool,
 }
@@ -180,6 +185,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             request: json!({}),
             length: DEFAULT_PASSWORD_LENGTH,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -188,6 +194,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             request: json!({"PasswordLength": 12}),
             length: 12,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -197,6 +204,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             request: json!({"PasswordLength": 4096}),
             length: 4096,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -204,7 +212,49 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             case: "space-included",
             request: json!({"PasswordLength": 40, "IncludeSpace": true}),
             length: 40,
-            included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION, SPACE],
+            included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: true,
+            excluded: "",
+            require_each: true,
+        },
+        Row {
+            // The space is not a type the password has to carry, so a length that
+            // covers the four character types is served even with the space included.
+            case: "space-included-with-one-position-per-character-type",
+            request: json!({"PasswordLength": 4, "IncludeSpace": true}),
+            length: 4,
+            included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: true,
+            excluded: "",
+            require_each: true,
+        },
+        Row {
+            // The space asked for and named as unwanted is simply not available; the
+            // character types are untouched, so the request is served.
+            case: "space-included-and-named-in-exclude-characters",
+            request: json!({
+                "PasswordLength": 12,
+                "IncludeSpace": true,
+                "ExcludeCharacters": SPACE,
+            }),
+            length: 12,
+            included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
+            excluded: SPACE,
+            require_each: true,
+        },
+        Row {
+            case: "space-included-beside-a-single-character-type",
+            request: json!({
+                "PasswordLength": 2,
+                "IncludeSpace": true,
+                "ExcludeUppercase": true,
+                "ExcludeLowercase": true,
+                "ExcludeNumbers": true,
+            }),
+            length: 2,
+            included: vec![PUNCTUATION],
+            space: true,
             excluded: "",
             require_each: true,
         },
@@ -213,6 +263,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             request: json!({"PasswordLength": 20, "ExcludePunctuation": true}),
             length: 20,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -225,6 +276,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             }),
             length: 8,
             included: vec![NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -238,6 +290,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             }),
             length: 6,
             included: vec![NUMBERS],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -253,21 +306,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             }),
             length: 1,
             included: vec![PUNCTUATION],
-            excluded: "",
-            require_each: true,
-        },
-        Row {
-            case: "space-is-the-only-included-type",
-            request: json!({
-                "PasswordLength": 5,
-                "IncludeSpace": true,
-                "ExcludeUppercase": true,
-                "ExcludeLowercase": true,
-                "ExcludeNumbers": true,
-                "ExcludePunctuation": true,
-            }),
-            length: 5,
-            included: vec![SPACE],
+            space: false,
             excluded: "",
             require_each: true,
         },
@@ -279,6 +318,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             }),
             length: 30,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "abcABC012!\"#",
             require_each: true,
         },
@@ -287,6 +327,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             request: json!({"PasswordLength": 4, "RequireEachIncludedType": false}),
             length: 4,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "",
             require_each: false,
         },
@@ -295,6 +336,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             request: json!({"PasswordLength": 1, "RequireEachIncludedType": false}),
             length: 1,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: "",
             require_each: false,
         },
@@ -309,6 +351,7 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
             }),
             length: 16,
             included: vec![UPPERCASE, LOWERCASE, NUMBERS, PUNCTUATION],
+            space: false,
             excluded: NUMBERS,
             require_each: false,
         },
@@ -317,11 +360,14 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
     let router = emulator();
 
     for row in &rows {
-        let allowed: BTreeSet<char> = row
+        let mut allowed: BTreeSet<char> = row
             .included
             .iter()
             .flat_map(|characters| available(characters, row.excluded))
             .collect();
+        if row.space {
+            allowed.extend(SPACE.chars());
+        }
         let mut drawn: BTreeSet<String> = BTreeSet::new();
 
         for draw in 0..DRAWS_PER_ROW {
@@ -380,14 +426,16 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
     }
 }
 
-/// A request no password can satisfy is refused: one that needs a character of a
-/// type it has left without any is refused with `InvalidParameterException`, and one
-/// left with no character at all to select from with `InvalidRequestException`.
+/// A request no password can satisfy is refused: one left with no character of any
+/// included type to select from is refused with `InvalidRequestException`, and one
+/// that still has characters to draw from but cannot meet what it requires with
+/// `InvalidParameterException`.
 ///
 /// The rows span the way the characters run out (every type switched off, every
-/// character of the types left on named in `ExcludeCharacters`, or both), the type
-/// whose characters are all excluded, whether each included type is required, and the
-/// number of required types a length falls short of.
+/// character of the types left on named in `ExcludeCharacters`, or both), whether the
+/// space is included while they do, the type whose characters are all excluded,
+/// whether each included type is required, and the number of required types a length
+/// falls short of.
 #[tokio::test]
 async fn a_request_no_password_can_satisfy_is_refused() {
     let every_character = format!("{UPPERCASE}{LOWERCASE}{NUMBERS}{PUNCTUATION}");
@@ -417,6 +465,34 @@ async fn a_request_no_password_can_satisfy_is_refused() {
             NO_CHARACTERS_LEFT_MESSAGE,
         ),
         (
+            // The space widens a selection, it is not one of its own: with every
+            // character type switched off there is nothing for it to widen.
+            "every-character-type-switched-off-with-the-space-included",
+            json!({
+                "IncludeSpace": true,
+                "ExcludeUppercase": true,
+                "ExcludeLowercase": true,
+                "ExcludeNumbers": true,
+                "ExcludePunctuation": true,
+            }),
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
+        ),
+        (
+            "every-character-type-switched-off-with-the-space-included-and-no-type-required",
+            json!({
+                "PasswordLength": 8,
+                "RequireEachIncludedType": false,
+                "IncludeSpace": true,
+                "ExcludeUppercase": true,
+                "ExcludeLowercase": true,
+                "ExcludeNumbers": true,
+                "ExcludePunctuation": true,
+            }),
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
+        ),
+        (
             "every-character-type-switched-off-and-the-space-excluded-by-name",
             json!({
                 "IncludeSpace": true,
@@ -426,8 +502,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludePunctuation": true,
                 "ExcludeCharacters": SPACE,
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
         ),
         (
             "every-letter-type-switched-off-and-the-rest-excluded-by-name",
@@ -436,8 +512,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeLowercase": true,
                 "ExcludeCharacters": format!("{NUMBERS}{PUNCTUATION}"),
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
         ),
         (
             "every-letter-type-switched-off-and-the-rest-excluded-with-no-type-required",
@@ -451,10 +527,35 @@ async fn a_request_no_password_can_satisfy_is_refused() {
             NO_CHARACTERS_LEFT_MESSAGE,
         ),
         (
+            // The whole punctuation set named while punctuation is the only type left
+            // on: the selection is empty, which settles the refusal before the
+            // requirement on that one type is looked at.
+            "the-only-type-left-on-excluded-character-by-character",
+            json!({
+                "PasswordLength": 16,
+                "ExcludeUppercase": true,
+                "ExcludeLowercase": true,
+                "ExcludeNumbers": true,
+                "ExcludeCharacters": PUNCTUATION,
+            }),
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
+        ),
+        (
             "exclude-characters-names-every-character",
             json!({"ExcludeCharacters": &every_character}),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
+        ),
+        (
+            "exclude-characters-names-every-character-with-the-space-included",
+            json!({
+                "PasswordLength": 12,
+                "IncludeSpace": true,
+                "ExcludeCharacters": &every_character,
+            }),
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
         ),
         (
             "exclude-characters-names-every-character-including-the-space",
@@ -463,8 +564,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "IncludeSpace": true,
                 "ExcludeCharacters": format!("{every_character}{SPACE}"),
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            NO_CHARACTERS_LEFT_MESSAGE,
         ),
         (
             "exclude-characters-names-every-character-with-no-type-required",
@@ -494,12 +595,6 @@ async fn a_request_no_password_can_satisfy_is_refused() {
             EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
-            "the-space-excluded-while-it-is-included-and-required",
-            json!({"IncludeSpace": true, "ExcludeCharacters": SPACE}),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
-        ),
-        (
             "one-character-for-four-required-types",
             json!({"PasswordLength": 1}),
             "InvalidParameterException",
@@ -512,8 +607,10 @@ async fn a_request_no_password_can_satisfy_is_refused() {
             TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
         ),
         (
-            "four-characters-for-five-required-types",
-            json!({"PasswordLength": 4, "IncludeSpace": true}),
+            // The space is not among the types a password has to carry, so the length
+            // this one falls short of is still four.
+            "three-characters-for-four-required-types-with-the-space-included",
+            json!({"PasswordLength": 3, "IncludeSpace": true}),
             "InvalidParameterException",
             TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
         ),
@@ -540,6 +637,45 @@ async fn a_request_no_password_can_satisfy_is_refused() {
         assert_eq!(
             message, expected_message,
             "case {case:?}: expected {expected_message:?}, got {message:?}"
+        );
+    }
+}
+
+/// The space widens the selection exactly when the request asks for it and does not
+/// also name it as unwanted.
+///
+/// Each row asks for the longest password the model allows, so a selection holding
+/// the space produces one with a certainty no run of this suite will ever miss, while
+/// a selection without it can never produce one at all.
+#[tokio::test]
+async fn the_space_is_drawn_only_when_the_request_includes_it() {
+    let router = emulator();
+
+    for (case, request, expected) in [
+        (
+            "space-included",
+            json!({"PasswordLength": 4096, "IncludeSpace": true}),
+            true,
+        ),
+        ("space-not-included", json!({"PasswordLength": 4096}), false),
+        (
+            "space-included-and-named-in-exclude-characters",
+            json!({
+                "PasswordLength": 4096,
+                "IncludeSpace": true,
+                "ExcludeCharacters": SPACE,
+            }),
+            false,
+        ),
+    ] {
+        let generated = password(&router, &request, case).await;
+        let spaces = generated.chars().filter(|c| *c == ' ').count();
+        assert_eq!(
+            spaces > 0,
+            expected,
+            "case {case:?}: expected the space to be drawable: {expected}, got {spaces} spaces in \
+             a password of {} characters",
+            generated.chars().count()
         );
     }
 }
