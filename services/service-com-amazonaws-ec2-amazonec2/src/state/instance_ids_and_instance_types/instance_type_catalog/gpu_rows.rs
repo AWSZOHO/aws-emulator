@@ -15,6 +15,15 @@
 //! holds attached and whether that limit is the volumes' own).
 
 use super::*;
+// The core counts the 3rd generation AMD EPYC host publishes for a size that holds all 96 of its
+// cores, read from the rows of the general purpose families on the same processor: one processor,
+// one published column, rather than the same list written twice.
+use super::amd_epyc_rows::MILAN_96_CORE_VALID_CORES;
+
+/// The ENA queues each interface of a whole-host accelerated instance is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full queue count of the adapter one
+/// of its network cards carries, which is what a guest holding whole cards is handed.
+const ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
 /// The `GpuDeviceInfo$Name` of the accelerator the sixth generation graphics families carry,
 /// and its published memory in MiB: a 24 GB device.
@@ -802,8 +811,8 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // carry the data of the local devices over to another host, so neither size is migrated on a
     // user-initiated reboot; neither takes an interface attachment from a secondary network,
     // so each publishes none of the addresses such an interface would take. The size that holds
-    // the whole host takes its cores ALL at once, so the one count it can be configured with is
-    // its default.
+    // the whole host holds every core of both of its processors, and the counts it can be
+    // configured with are the ones that processor publishes at that width.
     PublishedInstanceTypeFacts::of("p5.4xlarge")
         .memory_gib(256)
         // An eighth of the whole host's EBS hardware, the share the ONE accelerator this size
@@ -829,14 +838,20 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("p5.48xlarge")
         .memory_gib(2_048)
-        .cores_all_at_once()
+        // Every core of both of the host's processors, which publish the counts a size of that
+        // width can be configured with.
+        .valid_cores(MILAN_96_CORE_VALID_CORES)
         .ebs(80_000, 260_000, 80_000, 260_000)
         .dedicated_ebs_attachments(64)
         .instance_store(8, H100_LOCAL_DEVICE_GB)
         // The whole instance's 3,200 Gigabit is the "Network performance" column of its row,
-        // while the Gbps figure beside it is what ONE of its 32 network cards carries.
+        // while the Gbps figure beside it is what ONE of its 32 network cards carries — and so is
+        // the column that card publishes for itself, which names the card's own rate rather than
+        // restating the instance's.
         .network("3200 Gigabit")
         .network_bandwidth(100.0, 100.0)
+        .network_card(P5_CARD_PERFORMANCE)
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
         .efa(32)
         .interfaces(64)
         .gpus(
@@ -865,14 +880,17 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // not offered that.
     PublishedInstanceTypeFacts::of("p5e.48xlarge")
         .memory_gib(2_048)
-        .cores_all_at_once()
+        .valid_cores(MILAN_96_CORE_VALID_CORES)
         .ebs(80_000, 260_000, 80_000, 260_000)
         .dedicated_ebs_attachments(64)
         .instance_store(8, H100_LOCAL_DEVICE_GB)
         // The whole instance's 3,200 Gigabit is the "Network performance" column of its row,
-        // while the Gbps figure beside it is what ONE of its 32 network cards carries.
+        // while the Gbps figure beside it is what ONE of its 32 network cards carries, which is
+        // also the column that card publishes for itself.
         .network("3200 Gigabit")
         .network_bandwidth(100.0, 100.0)
+        .network_card(P5_CARD_PERFORMANCE)
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
         .efa(32)
         .interfaces(64)
         .gpus(
@@ -947,6 +965,11 @@ const H100_ACCELERATOR: (&str, i32) = ("H100", 81_920);
 /// The size, in GB, of ONE of that family's local NVMe devices: the host carries eight of
 /// them, each the same 3.84 TB device the Blackwell families above hold.
 const H100_LOCAL_DEVICE_GB: i64 = 3_800;
+
+/// "The network performance of the network card" (`NetworkCardInfo$NetworkPerformance`) of ONE
+/// card of that host: the 100 Gigabit the card itself carries, which is the figure its own column
+/// names rather than the instance-wide total its 32 cards reach together.
+const P5_CARD_PERFORMANCE: &str = "100 Gigabit";
 
 /// The accelerator the Hopper generation's `e` family carries, and its published memory in MiB:
 /// a 141 GiB device.

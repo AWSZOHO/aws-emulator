@@ -3475,7 +3475,7 @@ pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 32] = [
     ("p5e.48xlarge", 32),
     ("p5en.48xlarge", 16),
     ("p6-b200.48xlarge", 8),
-    ("p6-b300.48xlarge", 8),
+    ("p6-b300.48xlarge", 17),
     ("r6idn.32xlarge", 2),
     ("r6in.32xlarge", 2),
     ("r8idb.96xlarge", 2),
@@ -3651,7 +3651,9 @@ const INTERFACE_TYPE_EFA_ONLY: &str = "efa-only";
 
 /// The network cards of one instance type, as `NetworkInfo$NetworkCards` reports them.
 ///
-/// The cards of one instance are identical, so each gets an equal share of the interfaces the
+/// The cards of one instance are alike unless its row publishes a DEFAULT card of its own
+/// ([`PublishedInstanceTypeFacts::default_network_card_bandwidth_gbps`]), so each gets an equal
+/// share of the interfaces the
 /// type can attach — an interface is attached to ONE card, so the cards' counts add up to the
 /// instance's published total and a count the division leaves over goes to the earlier card —
 /// and the bandwidth figures a card reports are the ones the type itself reports, a card being
@@ -3778,18 +3780,34 @@ pub(super) fn network_cards(
         facts.and_then(|facts| facts.maximum_ena_queue_count_per_interface);
     let additional_interfaces =
         facts.and_then(|facts| facts.additional_flexible_network_interfaces);
+    // The DEFAULT card of a type whose cards are not all alike: an accelerated type whose Elastic
+    // Fabric Adapters sit one per card carries its ordinary interface traffic on a card of its own
+    // beside them, so that card publishes its own rate and lists the plain interface alone while
+    // every other card carries the type's published card rate and the adapter with it.
+    let default_card = facts.and_then(|facts| facts.default_network_card_bandwidth_gbps);
     (0..cards.max(1))
-        .map(|index| NetworkCardInfo {
-            network_card_index: Some(index),
-            network_performance: Some(per_card_performance.clone()),
-            maximum_network_interfaces: Some(interfaces_per_card(index)),
-            additional_flexible_network_interfaces: additional_interfaces,
-            baseline_bandwidth_in_gbps: Some(per_card_baseline_gbps),
-            peak_bandwidth_in_gbps: Some(per_card_peak_gbps),
-            default_ena_queue_count_per_interface: default_queues,
-            maximum_ena_queue_count: published_queue_count,
-            maximum_ena_queue_count_per_interface: published_queue_count_per_interface,
-            interface_types: Some(interface_types()),
+        .map(|index| {
+            let own_card = (index == DEFAULT_NETWORK_CARD_INDEX)
+                .then_some(default_card)
+                .flatten();
+            let (baseline_gbps, peak_gbps) =
+                own_card.unwrap_or((per_card_baseline_gbps, per_card_peak_gbps));
+            NetworkCardInfo {
+                network_card_index: Some(index),
+                network_performance: Some(per_card_performance.clone()),
+                maximum_network_interfaces: Some(interfaces_per_card(index)),
+                additional_flexible_network_interfaces: additional_interfaces,
+                baseline_bandwidth_in_gbps: Some(baseline_gbps),
+                peak_bandwidth_in_gbps: Some(peak_gbps),
+                default_ena_queue_count_per_interface: default_queues,
+                maximum_ena_queue_count: published_queue_count,
+                maximum_ena_queue_count_per_interface: published_queue_count_per_interface,
+                interface_types: Some(if own_card.is_some() {
+                    vec![INTERFACE_TYPE_INTERFACE.to_string()]
+                } else {
+                    interface_types()
+                }),
+            }
         })
         .collect()
 }

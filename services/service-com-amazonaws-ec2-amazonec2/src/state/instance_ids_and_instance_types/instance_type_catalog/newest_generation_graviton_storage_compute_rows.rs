@@ -55,11 +55,15 @@ use super::*;
 /// The step the published core counts of a WIDE size of this hardware go up in
 /// (`VCpuInfo$ValidCores`): its cores are enabled a PAIR at a time rather than one by one, so
 /// the counts published for such a size are the even ones up to its own.
-const GRAVITON_CORE_PAIR_STEP: i32 = 2;
+///
+/// Read by the memory optimized family on the same host
+/// ([`super::newest_generation_graviton_storage_memory_rows`]) as well: one host, one published
+/// way of enabling its cores.
+pub(super) const GRAVITON_CORE_PAIR_STEP: i32 = 2;
 
 /// And the smallest count such a size publishes: its published list starts at two pairs rather
 /// than at one.
-const GRAVITON_MINIMUM_PAIRED_CORES: i32 = 4;
+pub(super) const GRAVITON_MINIMUM_PAIRED_CORES: i32 = 4;
 
 /// The published hardware facts of the newest generation AWS Graviton compute optimized family
 /// with local NVMe devices, one row per type.

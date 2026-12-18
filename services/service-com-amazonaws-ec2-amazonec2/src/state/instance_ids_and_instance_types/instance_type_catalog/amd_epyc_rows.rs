@@ -1262,7 +1262,10 @@ const MILAN_48_CORE_VALID_CORES: &[i32] = &[4, 6, 8, 10, 12, 14, 16, 32, 48];
 const MILAN_64_CORE_VALID_CORES: &[i32] = &[8, 12, 16, 20, 24, 28, 32, 64];
 
 /// And for the 96-core size that holds every core of both.
-const MILAN_96_CORE_VALID_CORES: &[i32] = &[8, 12, 16, 20, 24, 28, 32, 64, 96];
+///
+/// Read by the accelerated families built on the same host
+/// ([`super::gpu_rows`]) as well: one processor, one published column.
+pub(super) const MILAN_96_CORE_VALID_CORES: &[i32] = &[8, 12, 16, 20, 24, 28, 32, 64, 96];
 
 /// The ENA queues each interface of an instance on the 1st generation AMD EPYC host is given
 /// by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the

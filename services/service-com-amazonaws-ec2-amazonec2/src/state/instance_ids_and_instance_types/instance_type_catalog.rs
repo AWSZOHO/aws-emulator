@@ -73,6 +73,7 @@ mod previous_generation_rows;
 mod published_accelerator_inventories;
 mod seventh_generation_graphics_rows;
 mod seventh_generation_graviton_memory_rows;
+mod seventh_generation_graviton_memory_storage_rows;
 mod sixth_generation_graviton_compute_rows;
 mod sixth_generation_graviton_memory_rows;
 mod sixth_generation_graviton_nvme_rows;
@@ -296,6 +297,17 @@ pub struct PublishedInstanceTypeFacts {
     /// while `NetworkInfo$NetworkPerformance` names what the instance is given. A row that
     /// publishes no card column of its own leaves every card reporting the instance's.
     pub network_card_performance: Option<&'static str>,
+    /// The bandwidth, in Gbps, of the DEFAULT network card
+    /// (`NetworkInfo$DefaultNetworkCardIndex`) of a type whose cards are NOT all alike, as (the
+    /// figure that card sustains, the figure it can reach).
+    ///
+    /// An accelerated type whose Elastic Fabric Adapters sit one per card carries its ordinary
+    /// interface traffic on a card of its own beside them: that card publishes its own rate and
+    /// takes no adapter, so it lists the plain interface alone, while every other card of the
+    /// type carries the rate [`PublishedInstanceTypeFacts::network_bandwidth_gbps`] publishes. A
+    /// row that leaves this unset has cards that are all alike, which is what every other type
+    /// publishes.
+    pub default_network_card_bandwidth_gbps: Option<(f64, f64)>,
     /// The bandwidth weightings the type can be configured with
     /// (`NetworkInfo$BandwidthWeightings`): a type whose network and EBS bandwidth can be
     /// weighted towards one or the other publishes the weightings it accepts, one value of
@@ -445,6 +457,7 @@ impl PublishedInstanceTypeFacts {
             network_performance: None,
             network_bandwidth_gbps: None,
             network_card_performance: None,
+            default_network_card_bandwidth_gbps: None,
             bandwidth_weightings: None,
             flexible_ena_queues_supported: None,
             ena_queues_per_interface: None,
@@ -691,6 +704,14 @@ impl PublishedInstanceTypeFacts {
     /// the ceiling that card's hardware reaches, which every card of the type reports.
     const fn network_card(mut self, performance: &'static str) -> Self {
         self.network_card_performance = Some(performance);
+        self
+    }
+
+    /// The bandwidth of the type's DEFAULT network card, where that card is an ordinary network
+    /// card beside the type's Elastic Fabric Adapter cards rather than one more of them: the rate
+    /// it sustains and the one it can reach.
+    const fn default_network_card(mut self, baseline_gbps: f64, peak_gbps: f64) -> Self {
+        self.default_network_card_bandwidth_gbps = Some((baseline_gbps, peak_gbps));
         self
     }
 
@@ -1355,6 +1376,31 @@ const T3_NETWORK_PERFORMANCE: &str = "Up to 5 Gigabit";
 /// The Gigabit that adapter carries, which is the figure every size of the family can reach:
 /// the one ceiling behind the `Up to` of the column above.
 const T3_ADAPTER_PEAK_GBPS: f64 = 5.0;
+
+/// The step the published core counts of a T3 size go up in (`VCpuInfo$ValidCores`): the cores of
+/// its host are enabled a PAIR at a time, so a size publishes the even counts up to its own and a
+/// size holding a single core publishes that one count alone.
+const T3_CORE_PAIR_STEP: i32 = 2;
+
+/// The Gigabit ONE network card of the Blackwell accelerated hardware carries, which is the rate
+/// that card publishes and the share of the instance's own column it holds: the instance's figure
+/// is this rate times the cards it carries.
+const BLACKWELL_CARD_GBPS: f64 = 400.0;
+
+/// "The network performance of the network card" (`NetworkCardInfo$NetworkPerformance`) of one of
+/// those cards: the rate above as the published column writes it, which names what the CARD
+/// reaches rather than restating the instance's total.
+const BLACKWELL_CARD_PERFORMANCE: &str = "400 Gigabit";
+
+/// The rate the DEFAULT card of that hardware sustains: the card that carries the instance's
+/// ordinary interface traffic beside the cards holding its Elastic Fabric Adapters publishes a
+/// figure of its own, below the ceiling its hardware reaches.
+const BLACKWELL_DEFAULT_CARD_GBPS: f64 = 350.0;
+
+/// The ENA queues each interface of a Blackwell accelerated instance is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full queue count of the adapter one
+/// of its network cards carries, which is what a guest holding whole cards is handed.
+const BLACKWELL_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
 /// The Gigabit the network adapter of a pre-Nitro Xen host carries, which is the figure the
 /// sizes carved out of one that are not held to a narrower published ceiling can reach
@@ -3813,27 +3859,58 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // are one per network card, its connection tracking applies the shorter established-TCP
     // idle timeout the newest hardware publishes, Nitro Enclaves is not offered on it, and its
     // cores are configured two at a time.
+    //
+    // Its network is EIGHT cards of [`BLACKWELL_CARD_GBPS`] Gigabit, which is what each card
+    // publishes and carries; the instance's own column is the figure they reach together. An
+    // accelerated family is offered on no Dedicated Host and takes no interface attachment from a
+    // secondary network, so no private address at all is available on one. A reboot migration
+    // cannot carry the data of its local devices over to another host, so it is not offered one,
+    // and the packets of a session cannot be copied under the guest of this hardware generation.
     PublishedInstanceTypeFacts::of("p6-b200.48xlarge")
         .memory_gib(2_048)
         .cores_in_steps_of(2)
         .ebs(100_000, 400_000, 100_000, 400_000)
         .dedicated_ebs_attachments(64)
         .instance_store(8, 3_800)
+        .network("3200 Gigabit")
+        .network_bandwidth(BLACKWELL_CARD_GBPS, BLACKWELL_CARD_GBPS)
+        .network_card(BLACKWELL_CARD_PERFORMANCE)
+        .ena_queues(BLACKWELL_ENA_QUEUES_PER_INTERFACE)
         .efa(8)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .nitro_enclaves(false)
+        .dedicated_hosts(false)
+        .ipv4_per_secondary_interface(0)
+        .traffic_mirroring(false)
+        .host_features(false, false)
         .gpus(8, "B200", "NVIDIA", 183_359, ML_AI_WORKLOAD),
     // P6-B300 — the same shape of accelerated instance as P6-B200 above, with EIGHT NVIDIA
     // B300 accelerators of 275,040 MiB each and 4 TiB of system memory.
+    //
+    // Its network is TWICE the B200's: SIXTEEN cards of [`BLACKWELL_CARD_GBPS`] Gigabit, each
+    // carrying one Elastic Fabric Adapter, beside the DEFAULT card that carries the instance's
+    // ordinary interface traffic — which publishes its own rate and takes no adapter, so it lists
+    // the plain interface alone. The interfaces the instance can attach are spread over those
+    // seventeen cards, four to each.
     PublishedInstanceTypeFacts::of("p6-b300.48xlarge")
         .memory_gib(4_096)
         .cores_in_steps_of(2)
         .ebs(100_000, 400_000, 100_000, 400_000)
         .dedicated_ebs_attachments(64)
         .instance_store(8, 3_800)
-        .efa(8)
+        .network("6400 Gigabit")
+        .network_bandwidth(BLACKWELL_CARD_GBPS, BLACKWELL_CARD_GBPS)
+        .network_card(BLACKWELL_CARD_PERFORMANCE)
+        .default_network_card(BLACKWELL_DEFAULT_CARD_GBPS, BLACKWELL_CARD_GBPS)
+        .ena_queues(BLACKWELL_ENA_QUEUES_PER_INTERFACE)
+        .interfaces(68)
+        .efa(16)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .nitro_enclaves(false)
+        .dedicated_hosts(false)
+        .ipv4_per_secondary_interface(0)
+        .traffic_mirroring(false)
+        .host_features(false, false)
         .gpus(8, "B300", "NVIDIA", 275_040, ML_AI_WORKLOAD),
     // R3 — memory optimized of a PREVIOUS generation, Intel Xeon E5-2670 v2 (Ivy Bridge) at a
     // sustained 2.5 GHz on the Xen hypervisor, with local SATA SSD devices: one device of a size
@@ -4160,92 +4237,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .host_features(true, false)
         .traffic_mirroring(false)
         .secondary_network(false),
-    // R7gd — memory optimized with local NVMe on AWS Graviton3, at a sustained 2.6 GHz. The
-    // family is not the latest generation of its family. Its EBS figures are its own rows of
-    // "Amazon EBS optimized instance types": the sizes below the `8xlarge` publish a baseline
-    // they burst above, up to 10,000 Mbps and 40,000 IOPS, and the bandwidth is dedicated from
-    // that size up. The local devices are the share of the host's two 1,900 GB devices each
-    // size holds, which is one device of a size of its own up to the `8xlarge` and two devices
-    // above it; because those devices take part of the shared attachment pool, the EBS volume
-    // limit follows from the device count the derivation above already counts, so these rows
-    // leave it unset. The smallest size takes two network interfaces of four private addresses
-    // each rather than the count its step of the size ladder publishes, Dedicated Hosts are
-    // offered on the family, and the Elastic Fabric Adapter on the two sizes that hold the
-    // whole host.
-    PublishedInstanceTypeFacts::of("r7gd.medium")
-        .previous_generation()
-        .ebs(315, 2_500, 10_000, 40_000)
-        .instance_store(1, 59)
-        .network("Up to 12.5 Gigabit")
-        .interfaces(2)
-        .ipv4_per_interface(4)
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.large")
-        .previous_generation()
-        .ebs(630, 3_600, 10_000, 40_000)
-        .instance_store(1, 118)
-        .network("Up to 12.5 Gigabit")
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.xlarge")
-        .previous_generation()
-        .ebs(1_250, 6_000, 10_000, 40_000)
-        .instance_store(1, 237)
-        .network("Up to 12.5 Gigabit")
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.2xlarge")
-        .previous_generation()
-        .ebs(2_500, 12_000, 10_000, 40_000)
-        .instance_store(1, 474)
-        .network("Up to 15 Gigabit")
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.4xlarge")
-        .previous_generation()
-        .ebs(5_000, 20_000, 10_000, 40_000)
-        .instance_store(1, 950)
-        .network("Up to 15 Gigabit")
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.8xlarge")
-        .previous_generation()
-        .ebs(10_000, 40_000, 10_000, 40_000)
-        .instance_store(1, 1_900)
-        .network("15 Gigabit")
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.12xlarge")
-        .previous_generation()
-        .ebs(15_000, 60_000, 15_000, 60_000)
-        .instance_store(2, 1_425)
-        .network("22.5 Gigabit")
-        .efa(0)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.16xlarge")
-        .previous_generation()
-        .ebs(20_000, 80_000, 20_000, 80_000)
-        .instance_store(2, 1_900)
-        .network("30 Gigabit")
-        .efa(1)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
-    PublishedInstanceTypeFacts::of("r7gd.metal")
-        .previous_generation()
-        .ebs(20_000, 80_000, 20_000, 80_000)
-        .instance_store(2, 1_900)
-        .network("30 Gigabit")
-        .efa(1)
-        .processor("AWS", 2.6)
-        .dedicated_hosts(true),
     // R8g — memory optimized on AWS Graviton4, at a sustained 2.8 GHz, with no local instance
     // store. Its network and EBS bandwidth is CONFIGURABLE: every size publishes the bandwidth
     // weightings a launch may ask for, which the families whose split is fixed publish none of.
@@ -4417,9 +4408,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // offered on the family. Every size shares one host's adapter and publishes the same
     // ceiling ([`T3_ADAPTER_PEAK_GBPS`], the figure its column's `Up to` names), over its own
     // step of the published baseline ladder, which doubles from 32 Megabit at the `nano`.
-    // Every size takes its cores ALL at once, so the one count each publishes is its default.
+    // The cores of this host are enabled a PAIR at a time, so the counts a size publishes are the
+    // even ones up to its own ([`T3_CORE_PAIR_STEP`]) — which leaves a size holding a single core
+    // the one count it can be configured with, its default.
     PublishedInstanceTypeFacts::of("t3.nano")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(43, 250, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.032, T3_ADAPTER_PEAK_GBPS)
@@ -4428,7 +4421,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.micro")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(87, 500, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.064, T3_ADAPTER_PEAK_GBPS)
@@ -4437,7 +4430,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.small")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(174, 1_000, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.128, T3_ADAPTER_PEAK_GBPS)
@@ -4446,7 +4439,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.medium")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(347, 2_000, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.256, T3_ADAPTER_PEAK_GBPS)
@@ -4455,7 +4448,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.large")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(695, 4_000, 2_780, 15_700)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.512, T3_ADAPTER_PEAK_GBPS)
@@ -4464,7 +4457,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(695, 4_000, 2_780, 15_700)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(1.024, T3_ADAPTER_PEAK_GBPS)
@@ -4473,7 +4466,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.2xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(T3_CORE_PAIR_STEP)
         .ebs(695, 4_000, 2_780, 15_700)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(2.048, T3_ADAPTER_PEAK_GBPS)
@@ -4865,6 +4858,9 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         .chain(dense_nvme_storage_rows::DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS)
         .chain(
             seventh_generation_graviton_memory_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            seventh_generation_graviton_memory_storage_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
         )
         .chain(
             newest_generation_graviton_storage_memory_rows::NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS,

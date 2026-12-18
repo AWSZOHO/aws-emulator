@@ -292,9 +292,9 @@ async fn a_published_row_serves_the_card_facts_of_its_own_type() {
     }
 }
 
-/// Rule 3: the core counts a type publishes are the ones it can be configured with — the one
-/// count a size that takes its cores all at once has, and every count up to its own where its
-/// cores are enabled one at a time.
+/// Rule 3: the core counts a type publishes are the ones it can be configured with — the even
+/// counts up to its own where its processor enables them a pair at a time, every count up to its
+/// own where they are enabled one at a time, and the one count a size holding a single core has.
 #[tokio::test]
 async fn published_core_counts_are_the_ones_the_type_is_offered() {
     let (router, _engine) = ec2_query::emulator();
@@ -305,14 +305,14 @@ async fn published_core_counts_are_the_ones_the_type_is_offered() {
             &["1"],
         ),
         (
-            "a burstable size of two cores, which it takes together",
+            "a burstable size of two cores, which it takes as one pair",
             "t3.xlarge",
             &["2"],
         ),
         (
-            "the widest burstable size, whose four cores come as one count",
+            "the widest burstable size, whose cores come as the even counts up to its own",
             "t3.2xlarge",
-            &["4"],
+            &["2", "4"],
         ),
         (
             "an AMD EPYC size one compute complex beyond the first",

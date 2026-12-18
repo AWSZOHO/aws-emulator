@@ -218,7 +218,9 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
             instance_type: "r7g.metal",
             baseline: (200_000, 80_000),
             maximum: (200_000, 80_000),
-            ebs_attachments: (27, "shared"),
+            // The volumes a bare metal instance of this generation publishes, rather than what
+            // its shared attachment pool leaves once its primary interface is counted.
+            ebs_attachments: (31, "shared"),
             instance_store: None,
             network_performance: "30 Gigabit",
             sustained_ghz: 2.6,
@@ -247,7 +249,7 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
             maximum: (240_000, 96_000),
             ebs_attachments: (48, "dedicated"),
             instance_store: Some((1, 3_800)),
-            network_performance: "33.33 Gigabit",
+            network_performance: "34 Gigabit",
             sustained_ghz: 3.3,
         },
         Published {
