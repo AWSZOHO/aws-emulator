@@ -111,7 +111,6 @@ use super::put_integration::MAX_TEMPLATE_BYTES;
 use super::put_integration_response::{
     invalid_integration_response_mapping, is_integration_response_mapping_value,
 };
-use super::put_method::method_key;
 use super::put_method_response::{invalid_response_parameter, is_method_response_header};
 use crate::state::{
     patch_content_handling, patch_optional_string, patch_string_map, Patch, PatchFailure,
@@ -330,7 +329,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let patches =
             crate::state::parse_patches(input.patch_operations.as_ref()).map_err(patch_failure)?;
 
-        let verb = method_key(&input.http_method);
         let mut store = state.lock();
 
         // An integration response is addressed THROUGH its resource, so the
@@ -340,20 +338,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
-        // The response is reached THROUGH the integration, which is ONE record of the
-        // resource keyed by the verb in the URI, so the identifier this call has to
-        // resolve is the integration (`crate::state::NO_SUCH_INTEGRATION`): a verb no
-        // method stands under keys no `Integration` any more than an empty slot does.
-        let method = resource
-            .methods
-            .get_mut(&verb)
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
-        // A method with no integration carries no integration responses either: the
-        // identifiers in the URI name a record that does not exist.
-        let integration = method
-            .integration
-            .as_mut()
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
+        // The response is reached THROUGH the integration of the method keyed by the verb
+        // in the URI, so that chain is resolved link by link and the refusal names the link
+        // that resolved to nothing: a verb the resource holds no method under reports the
+        // METHOD, and a method whose slot is empty — which carries no integration responses
+        // either — reports the INTEGRATION (`crate::state::integration_address`).
+        let integration = resource
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?
+            .integration_mut()
+            .map_err(|message| not_found(&message))?;
         // Patched on a COPY: a list whose later op is refused leaves the stored response
         // untouched, rather than keeping the ops before it.
         let mut updated = integration

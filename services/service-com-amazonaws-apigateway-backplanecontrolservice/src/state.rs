@@ -3809,22 +3809,23 @@ pub const NO_SUCH_RESOURCE: &str = "Invalid Resource identifier specified";
 
 /// The `NotFoundException` message for an `httpMethod` with no method on the resource.
 ///
-/// Fixed text in full: neither the verb nor the account is quoted back. It answers the
-/// calls whose own target IS the method — the method record itself, one of its method
-/// responses, a simulated invocation of it — and the two that write the method's
-/// integration slot (`PutIntegration`, `DeleteIntegration`), which need no integration to
-/// be there and so resolve the method they attach one to or clear.
+/// Fixed text in full: neither the verb nor the account is quoted back. A method is the
+/// link EVERY record below it hangs off — its method responses, its integration, that
+/// integration's responses — so a verb the resource holds no method under leaves the whole
+/// chain below it unresolvable and every call addressed anywhere along it reports the
+/// method: the ones whose own target IS the method, and the ones reaching through it for
+/// an integration or an integration response (see
+/// [`ResourceEntry::method`](crate::state::ResourceEntry::method)).
 pub const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The `NotFoundException` message for an address no `Integration` record stands at.
+/// The `NotFoundException` message for a method that carries no `Integration`.
 ///
 /// Fixed text in full: nothing from the request is quoted back. An integration carries no
-/// identifier of its own — it is the ONE record a resource holds under the verb in the URI
-/// — so a verb that names no method and a method whose slot is empty are the same
-/// unresolvable integration, and every call that needs that record to be there reports it:
-/// the integration's own read and patch, and all four calls on one of its integration
-/// responses. The calls that report the method instead are those whose target IS the
-/// method, and the two that write its integration slot — see [`NO_SUCH_METHOD`].
+/// identifier of its own — it is the ONE record the method holds — so this sentence answers
+/// the ONE condition where the method resolved and its slot is empty, which is what
+/// distinguishes "that method has no integration yet" from the unresolvable method
+/// ([`NO_SUCH_METHOD`]). `PutIntegration` fills that slot and `DeleteIntegration` clears
+/// it, so neither needs an integration to be there and neither states this sentence.
 pub const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The `BadRequestException` message for a SIMULATED invocation of a method that carries
@@ -4654,6 +4655,11 @@ pub mod tag_index;
 /// its own; re-exported whole, so a handler still reaches each name as `crate::state::…`.
 mod patches;
 pub use patches::*;
+
+/// HOW a call addressed at a method's integration, or at one of that integration's
+/// responses, resolves the chain in its URI — and which link a refusal names; see that
+/// module.
+mod integration_address;
 
 /// The `Model` records every created REST API already holds; see that module.
 pub mod default_models;

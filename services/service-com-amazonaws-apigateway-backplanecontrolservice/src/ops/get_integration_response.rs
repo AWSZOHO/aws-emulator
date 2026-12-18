@@ -99,7 +99,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_method::method_key;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -192,17 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
-        // An integration response hangs off the INTEGRATION of a method, which is ONE
-        // record of the resource keyed by the verb in the URI — so the identifier this
-        // call has to resolve before it can reach a response is the integration
-        // (`crate::state::NO_SUCH_INTEGRATION`), and a verb the resource holds no method
-        // under is as unresolvable an integration as a method whose slot is empty: neither
-        // keys an `Integration` record.
+        // An integration response hangs off the INTEGRATION of the method keyed by the verb
+        // in the URI, so the chain is resolved link by link and the refusal names the link
+        // that resolved to nothing: a verb the resource holds no method under reports the
+        // METHOD, and a method whose slot is empty reports the INTEGRATION
+        // (`crate::state::integration_address`).
         let integration = resource
-            .methods
-            .get(&method_key(&input.http_method))
-            .and_then(|method| method.integration.as_ref())
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
+            .method(&input.http_method)
+            .map_err(|message| not_found(&message))?
+            .integration()
+            .map_err(|message| not_found(&message))?;
         // The stored record IS the model's `IntegrationResponse`, so this reader renders
         // it the same way the integration that owns it does in its
         // `integrationResponses`.

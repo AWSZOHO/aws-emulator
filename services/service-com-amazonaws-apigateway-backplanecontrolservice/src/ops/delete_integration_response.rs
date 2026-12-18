@@ -68,7 +68,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use super::put_method::method_key;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -178,20 +177,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
-        // The response is reached THROUGH the integration, which is ONE record of the
-        // resource keyed by the verb in the URI, so the identifier this call has to
-        // resolve is the integration (`crate::state::NO_SUCH_INTEGRATION`): a verb no
-        // method stands under keys no `Integration` any more than an empty slot does.
-        let method = resource
-            .methods
-            .get_mut(&method_key(&input.http_method))
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
-        // A method with no integration carries no integration responses either: the
-        // identifiers in the URI name a record that does not exist.
-        let integration = method
-            .integration
-            .as_mut()
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
+        // The response is reached THROUGH the integration of the method keyed by the verb
+        // in the URI, so that chain is resolved link by link and the refusal names the link
+        // that resolved to nothing: a verb the resource holds no method under reports the
+        // METHOD, and a method whose slot is empty — which carries no integration responses
+        // either — reports the INTEGRATION (`crate::state::integration_address`).
+        let integration = resource
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?
+            .integration_mut()
+            .map_err(|message| not_found(&message))?;
         // A status code names at most one response of an integration, under the key
         // `PutIntegrationResponse` stored it with; removing it is what makes a later read
         // — and the owning integration's `integrationResponses` — stop reporting it. A

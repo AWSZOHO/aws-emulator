@@ -164,7 +164,6 @@ use super::types::*;
 use super::put_integration::{
     complete_integration, validate_integration, MAX_TEMPLATE_BYTES, PASSTHROUGH_BEHAVIORS,
 };
-use super::put_method::method_key;
 use crate::state::{
     patch_bool, patch_content_handling, patch_enum_string, patch_i32_checked,
     patch_optional_string, patch_required_string, patch_string_map, patch_string_set, Patch,
@@ -510,7 +509,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(patch_failure)?;
 
-        let verb = method_key(&input.http_method);
         let mut store = state.lock();
 
         // An integration is addressed THROUGH its resource, so the
@@ -524,22 +522,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PATH parameter is resolved against
         // ([`crate::ops::put_integration::validate_integration`]).
         let resource_path = resource.path.clone();
-        // ... and the integration it patches is ONE record of that resource, keyed by the
-        // verb in the URI, so the identifier this call has to resolve is the integration
-        // (`crate::state::NO_SUCH_INTEGRATION`): a verb the resource holds no method under
-        // keys no `Integration` record any more than a method whose slot is empty does.
+        // ... and the integration it patches is ONE record of that resource, reached
+        // THROUGH the method keyed by the verb in the URI: the chain is resolved link by
+        // link and the refusal names the link that resolved to nothing, so a verb the
+        // resource holds no method under reports the METHOD and a method whose slot is
+        // empty — with no integration to patch — reports the INTEGRATION
+        // (`crate::state::integration_address`).
         let method = resource
-            .methods
-            .get_mut(&verb)
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
+            .method_mut(&input.http_method)
+            .map_err(|message| not_found(&message))?;
         // Patched on a COPY: a list whose later op is refused leaves the stored
-        // integration untouched, rather than keeping the ops before it. A method with no
-        // integration has none to patch: the identifier in the URI names one that does
-        // not exist.
+        // integration untouched, rather than keeping the ops before it.
         let mut updated = method
-            .integration
-            .clone()
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
+            .integration()
+            .map_err(|message| not_found(&message))?
+            .clone();
 
         for patch in &patches {
             apply_patch(&mut updated, patch).map_err(patch_failure)?;
