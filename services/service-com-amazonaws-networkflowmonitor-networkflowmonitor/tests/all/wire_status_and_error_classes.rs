@@ -17,7 +17,9 @@
 //! consults the store, never as the absence of a resource. The rows span the ways a
 //! value can fail that form (not hex, no groups, a group short or long, a group too
 //! few or too many, trailing text) and every operation of this service that carries a
-//! `scopeId` label — `UpdateScope` excepted, which is still a 501 stub.
+//! `scopeId` label — the census of those operations is read off the service's own
+//! model here, so no row of this table can be left behind by an operation that gets
+//! implemented later.
 //!
 //! The SENTENCE that refusal words is the one the plane the request reached states:
 //! the query interface (`/workloadInsights/{scopeId}/…`) carries the scope as an input
@@ -135,6 +137,14 @@ fn monitor_query() -> Value {
     })
 }
 
+/// The body `UpdateScope` carries in this table: ONE target to add, naming the Region
+/// the addressed scope lives in (the only Region an addition may name) and an account
+/// no scope this suite creates already holds. A real edit, so the row reaches the
+/// handler's own list rules whenever the identifier resolves.
+fn scope_target_addition() -> Value {
+    json!({ "resourcesToAdd": targets(&[("210987654321", REGION)]) })
+}
+
 /// The sentence AWS words a query-interface call whose owning SCOPE does not exist
 /// with: entirely fixed text, with no scope id and no ARN interpolated into it.
 const SCOPE_DOES_NOT_EXIST: &str = "Specified scope does not exist.";
@@ -159,8 +169,9 @@ struct ScopeOp {
     method: &'static str,
     /// The operation's own `@http.uri`, with `{scopeId}` and `{queryId}` to fill in.
     template: &'static str,
-    /// Whether the request carries a `StartQuery*` body.
-    body: bool,
+    /// How this operation's request body is built, and `None` for the operations
+    /// whose whole input is in the URI.
+    body: Option<fn() -> Value>,
     /// The sentence this operation refuses an identifier of another FORM with.
     malformed_sentence: &'static str,
     /// What this operation answers for a WELL-FORMED `scopeId` the store does not
@@ -176,18 +187,34 @@ struct ScopeOp {
     absent_sentence: Option<&'static str>,
 }
 
-/// Every implemented operation of this service whose input carries a `scopeId`, with
-/// what it answers for a scope the store does not hold: the resolution error its model
+/// EVERY operation of this service whose input carries a `scopeId`, with what it
+/// answers for a scope the store does not hold: the resolution error its model
 /// declares, or — for the two `StopQuery*` of this plane, whose output shape is empty
-/// and which therefore report no resolution at all — the modelled 200. `UpdateScope`
-/// (`PATCH /scopes/{scopeId}`) is absent because it is still a 501 scaffold — it has
-/// its own issue.
+/// and which therefore report no resolution at all — the modelled 200.
+///
+/// The census is not a judgement call: [`every_modelled_scope_id_operation_is_in_the_census`]
+/// reads the operations that carry a `{scopeId}` label off this crate's own
+/// `smithy-model/` and fails if one of them has no row here, so the table cannot
+/// silently cover fewer operations than the rules above claim.
 const SCOPE_OPS: &[ScopeOp] = &[
     ScopeOp {
         operation: "GetScope",
         method: "GET",
         template: "/scopes/{scopeId}",
-        body: false,
+        body: None,
+        malformed_sentence: nfm::state::INVALID_SCOPE_ID,
+        absent_status: NOT_FOUND,
+        absent_code: Some(RESOURCE_NOT_FOUND),
+        absent_sentence: None,
+    },
+    ScopeOp {
+        // The same two rules as the readers beside it: the edit is decided on the
+        // identifier's FORM first and on the record it addresses second, so a
+        // `PATCH` of an absent scope reports the absence rather than creating one.
+        operation: "UpdateScope",
+        method: "PATCH",
+        template: "/scopes/{scopeId}",
+        body: Some(scope_target_addition),
         malformed_sentence: nfm::state::INVALID_SCOPE_ID,
         absent_status: NOT_FOUND,
         absent_code: Some(RESOURCE_NOT_FOUND),
@@ -197,7 +224,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "DeleteScope",
         method: "DELETE",
         template: "/scopes/{scopeId}",
-        body: false,
+        body: None,
         malformed_sentence: nfm::state::INVALID_SCOPE_ID,
         absent_status: NOT_FOUND,
         absent_code: Some(RESOURCE_NOT_FOUND),
@@ -207,7 +234,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "StartQueryWorkloadInsightsTopContributors",
         method: "POST",
         template: "/workloadInsights/{scopeId}/topContributorsQueries",
-        body: true,
+        body: Some(workload_insights_query),
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
         absent_code: Some(VALIDATION),
@@ -217,7 +244,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "StartQueryWorkloadInsightsTopContributorsData",
         method: "POST",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries",
-        body: true,
+        body: Some(workload_insights_query),
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
         absent_code: Some(VALIDATION),
@@ -227,7 +254,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "GetQueryStatusWorkloadInsightsTopContributors",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}/status",
-        body: false,
+        body: None,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
         absent_code: Some(VALIDATION),
@@ -237,7 +264,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "GetQueryStatusWorkloadInsightsTopContributorsData",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}/status",
-        body: false,
+        body: None,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
         absent_code: Some(VALIDATION),
@@ -249,7 +276,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "StopQueryWorkloadInsightsTopContributors",
         method: "DELETE",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}",
-        body: false,
+        body: None,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: OK,
         absent_code: None,
@@ -259,7 +286,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "StopQueryWorkloadInsightsTopContributorsData",
         method: "DELETE",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}",
-        body: false,
+        body: None,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: OK,
         absent_code: None,
@@ -269,7 +296,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "GetQueryResultsWorkloadInsightsTopContributors",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}/results",
-        body: false,
+        body: None,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
         absent_code: Some(VALIDATION),
@@ -279,7 +306,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         operation: "GetQueryResultsWorkloadInsightsTopContributorsData",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}/results",
-        body: false,
+        body: None,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
         absent_code: Some(VALIDATION),
@@ -294,8 +321,89 @@ impl ScopeOp {
             .template
             .replace("{scopeId}", scope_id)
             .replace("{queryId}", UNMINTED_QUERY_ID);
-        let body = self.body.then(workload_insights_query);
+        let body = self.body.map(|build| build());
         emulator.call(self.method, &uri, body).await
+    }
+}
+
+/// This crate's own copy of the service model, embedded at compile time — the same
+/// snapshot the wire protocol above is generated from, so the census below is read off
+/// the model instead of carrying a copy of the answer.
+const MODEL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/com-amazonaws-networkflowmonitor-networkflowmonitor.json"
+));
+
+/// Every operation the model declares whose `@http.uri` carries a `{scopeId}` label, as
+/// (operation, method, uri), sorted: the census [`SCOPE_OPS`] claims to be.
+fn modelled_scope_id_operations() -> Vec<(String, String, String)> {
+    let model: Value = serde_json::from_str(MODEL).expect("the model snapshot parses as JSON");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("the model snapshot declares shapes");
+    let mut found: Vec<(String, String, String)> = shapes
+        .iter()
+        .filter(|(_, shape)| shape["type"] == "operation")
+        .filter_map(|(id, shape)| {
+            let http = shape.get("traits")?.get("smithy.api#http")?;
+            let uri = http.get("uri")?.as_str()?;
+            if !uri.contains("{scopeId}") {
+                return None;
+            }
+            let method = http.get("method")?.as_str()?;
+            Some((
+                id.split('#').next_back()?.to_string(),
+                method.to_string(),
+                uri.to_string(),
+            ))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The census is the model's, not a judgement call: RULE 1 and RULE 2 are asserted
+/// over `SCOPE_OPS` for "every operation that takes a `scopeId`", so an operation the
+/// model gives a `{scopeId}` label and the table has no row for is those rules
+/// covering less than they claim. Checked in both directions, and each row's method
+/// and URI against the `@http` trait its request is built from.
+#[test]
+fn every_modelled_scope_id_operation_is_in_the_census() {
+    let modelled = modelled_scope_id_operations();
+    assert!(
+        !modelled.is_empty(),
+        "the model must declare operations carrying a scopeId label; found none"
+    );
+
+    for (operation, method, uri) in &modelled {
+        let Some(row) = SCOPE_OPS.iter().find(|op| op.operation == operation.as_str()) else {
+            panic!(
+                "case {operation:?}: the model declares {method} {uri}, whose input carries a \
+                 scopeId, but the table has no row for it"
+            );
+        };
+        assert_eq!(
+            row.method,
+            method.as_str(),
+            "case {operation:?}: expected the modelled method {method}, got {}",
+            row.method
+        );
+        assert_eq!(
+            row.template,
+            uri.as_str(),
+            "case {operation:?}: expected the modelled URI {uri}, got {}",
+            row.template
+        );
+    }
+
+    for op in SCOPE_OPS {
+        assert!(
+            modelled.iter().any(|(name, _, _)| name == op.operation),
+            "case {:?}: the table names an operation the model does not give a scopeId label; \
+             the modelled ones are {:?}",
+            op.operation,
+            modelled.iter().map(|(name, _, _)| name).collect::<Vec<_>>()
+        );
     }
 }
 
