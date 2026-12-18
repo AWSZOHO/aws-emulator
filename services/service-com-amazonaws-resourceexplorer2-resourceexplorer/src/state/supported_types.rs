@@ -26,16 +26,15 @@
 //! type that lives under another is published as `<service>:<parent>/<child>` — a row of
 //! its own, beside the parent's row, never folded into it. That is why
 //! `apigateway:restapis/resources` and `apigateway:restapis/resources/methods`,
-//! `appconfig:application` and `appconfig:application/environment`, and
-//! `appmesh:mesh/virtualGateway` and `appmesh:mesh/virtualGateway/gatewayRoute` are each
-//! two entries with their own `CFNResourceTypes`: a client that enumerates the catalogue to
-//! validate a resource-type filter has to find the child there as well as the parent.
+//! `appconfig:application` and `appconfig:application/configurationprofile`, and
+//! `appsync:apis` and `appsync:apis/channelNamespace` are each two entries with their own
+//! `CFNResourceTypes`: a client that enumerates the catalogue to validate a resource-type
+//! filter has to find the child there as well as the parent.
 //!
 //! Membership is the published SET and nothing else: a row belongs here exactly when the
 //! service publishes that identifier, so a type it does not index carries no row even when
 //! CloudFormation models the resource and the parent IS published (`AWS::ApiGateway::Model`
-//! under `apigateway:restapis`, `AWS::AppConfig::ConfigurationProfile` under
-//! `appconfig:application`), and a published type carries EVERY CloudFormation identifier
+//! under `apigateway:restapis`), and a published type carries EVERY CloudFormation identifier
 //! registered for it rather than only the most obvious one (`backup:backup-vault` covers
 //! the logically air-gapped vault as well as the plain one). Membership is per IDENTIFIER and
 //! never per namespace: a service that publishes several types carries a row for each of them,
@@ -159,12 +158,20 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::AppIntegrations::Application"],
     ),
     entry(
+        "app-integrations:data-integration",
+        &["AWS::AppIntegrations::DataIntegration"],
+    ),
+    entry(
         "app-integrations:event-integration",
         &["AWS::AppIntegrations::EventIntegration"],
     ),
     entry("appconfig:application", &["AWS::AppConfig::Application"]),
-    // An environment lives under the application that owns it, so its identifier carries
-    // that whole path.
+    // A configuration profile and an environment both live under the application that owns
+    // them, so each identifier carries that whole path.
+    entry(
+        "appconfig:application/configurationprofile",
+        &["AWS::AppConfig::ConfigurationProfile"],
+    ),
     entry(
         "appconfig:application/environment",
         &["AWS::AppConfig::Environment"],
@@ -180,6 +187,12 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     ),
     entry("appflow:connectorprofile", &["AWS::AppFlow::ConnectorProfile"]),
     entry("appflow:flow", &["AWS::AppFlow::Flow"]),
+    // `application-signals` is its own service namespace, and `appl` sorts after `appf` and
+    // before `appm`, so its row falls between the AppFlow and App Mesh blocks.
+    entry(
+        "application-signals:slo",
+        &["AWS::ApplicationSignals::ServiceLevelObjective"],
+    ),
     entry("appmesh:mesh", &["AWS::AppMesh::Mesh"]),
     entry(
         "appmesh:mesh/virtualGateway",
@@ -221,8 +234,19 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("appstream:image-builder", &["AWS::AppStream::ImageBuilder"]),
     entry("appstream:stack", &["AWS::AppStream::Stack"]),
     entry("appsync:apis", &["AWS::AppSync::GraphQLApi"]),
+    // A channel namespace is addressed under the API that owns it, so it is published under
+    // that whole path beside the API's own row.
+    entry(
+        "appsync:apis/channelNamespace",
+        &["AWS::AppSync::ChannelNamespace"],
+    ),
     entry("aps:rulegroupsnamespace", &["AWS::APS::RuleGroupsNamespace"]),
+    entry("aps:scraper", &["AWS::APS::Scraper"]),
     entry("aps:workspace", &["AWS::APS::Workspace"]),
+    entry(
+        "arc-zonal-shift:autoshift-observer-notification-status",
+        &["AWS::ARCZonalShift::AutoshiftObserverNotificationStatus"],
+    ),
     entry(
         "athena:capacity-reservation",
         &["AWS::Athena::CapacityReservation"],
@@ -279,6 +303,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("batch:job-definition", &["AWS::Batch::JobDefinition"]),
     entry("batch:job-queue", &["AWS::Batch::JobQueue"]),
     entry("batch:scheduling-policy", &["AWS::Batch::SchedulingPolicy"]),
+    entry("bcm-data-exports:export", &["AWS::BCMDataExports::Export"]),
     entry(
         "bedrock-agentcore:runtime",
         &["AWS::BedrockAgentCore::Runtime"],
@@ -311,6 +336,9 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("budgets:budget/action", &["AWS::Budgets::BudgetsAction"]),
     entry("cassandra:keyspace", &["AWS::Cassandra::Keyspace"]),
     entry("cassandra:table", &["AWS::Cassandra::Table"]),
+    // A keyspace's user-defined type is published in its own right beside the keyspace and
+    // the table.
+    entry("cassandra:type", &["AWS::Cassandra::Type"]),
     entry("ce:anomalymonitor", &["AWS::CE::AnomalyMonitor"]),
     entry("ce:anomalysubscription", &["AWS::CE::AnomalySubscription"]),
     entry("ce:costcategory", &["AWS::CE::CostCategory"]),
@@ -440,7 +468,10 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         ],
     ),
     entry("datasync:task", &["AWS::DataSync::Task"]),
+    entry("datazone:domain", &["AWS::DataZone::Domain"]),
     entry("dax:cache", &["AWS::DAX::Cluster"]),
+    entry("dax:parametergroup", &["AWS::DAX::ParameterGroup"]),
+    entry("dax:subnetgroup", &["AWS::DAX::SubnetGroup"]),
     entry("detective:graph", &["AWS::Detective::Graph"]),
     entry(
         "devicefarm:instanceprofile",
@@ -601,12 +632,17 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("ec2:vpn-connection", &["AWS::EC2::VPNConnection"]),
     entry("ec2:vpn-gateway", &["AWS::EC2::VPNGateway"]),
     entry("ecr-public:repository", &["AWS::ECR::PublicRepository"]),
+    entry(
+        "ecr:pull-through-cache-rule",
+        &["AWS::ECR::PullThroughCacheRule"],
+    ),
     entry("ecr:repository", &["AWS::ECR::Repository"]),
     entry("ecs:capacity-provider", &["AWS::ECS::CapacityProvider"]),
     entry("ecs:cluster", &["AWS::ECS::Cluster"]),
     entry("ecs:service", &["AWS::ECS::Service"]),
     entry("ecs:task-definition", &["AWS::ECS::TaskDefinition"]),
     entry("ecs:task-set", &["AWS::ECS::TaskSet"]),
+    entry("eks:accessentry", &["AWS::EKS::AccessEntry"]),
     entry("eks:addon", &["AWS::EKS::Addon"]),
     entry("eks:cluster", &["AWS::EKS::Cluster"]),
     entry("eks:fargateprofile", &["AWS::EKS::FargateProfile"]),
@@ -676,6 +712,10 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "elasticloadbalancing:targetgroup",
         &["AWS::ElasticLoadBalancingV2::TargetGroup"],
     ),
+    entry(
+        "elasticloadbalancing:truststore",
+        &["AWS::ElasticLoadBalancingV2::TrustStore"],
+    ),
     entry("elasticmapreduce:cluster", &["AWS::EMR::Cluster"]),
     entry("elasticmapreduce:studio", &["AWS::EMR::Studio"]),
     entry(
@@ -741,11 +781,16 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("fsx:volume", &["AWS::FSx::Volume"]),
     entry("gamelift:alias", &["AWS::GameLift::Alias"]),
     entry("gamelift:build", &["AWS::GameLift::Build"]),
+    entry(
+        "gamelift:containergroupdefinition",
+        &["AWS::GameLift::ContainerGroupDefinition"],
+    ),
     entry("gamelift:fleet", &["AWS::GameLift::Fleet"]),
     entry(
         "gamelift:gamesessionqueue",
         &["AWS::GameLift::GameSessionQueue"],
     ),
+    entry("gamelift:location", &["AWS::GameLift::Location"]),
     entry(
         "gamelift:matchmakingconfiguration",
         &["AWS::GameLift::MatchmakingConfiguration"],
@@ -851,6 +896,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::ImageBuilder::LifecyclePolicy"],
     ),
     entry("imagebuilder:workflow", &["AWS::ImageBuilder::Workflow"]),
+    entry("inspector2:filter", &["AWS::InspectorV2::Filter"]),
     entry("internetmonitor:monitor", &["AWS::InternetMonitor::Monitor"]),
     entry("iot:authorizer", &["AWS::IoT::Authorizer"]),
     entry("iot:billinggroup", &["AWS::IoT::BillingGroup"]),
@@ -921,10 +967,24 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::IoTTwinMaker::Scene"],
     ),
     entry("ivs:channel", &["AWS::IVS::Channel"]),
+    entry(
+        "ivs:encoder-configuration",
+        &["AWS::IVS::EncoderConfiguration"],
+    ),
     entry("ivs:playback-key-pair", &["AWS::IVS::PlaybackKeyPair"]),
+    entry(
+        "ivs:playback-restriction-policy",
+        &["AWS::IVS::PlaybackRestrictionPolicy"],
+    ),
+    entry("ivs:public-key", &["AWS::IVS::PublicKey"]),
     entry(
         "ivs:recording-configuration",
         &["AWS::IVS::RecordingConfiguration"],
+    ),
+    entry("ivs:stage", &["AWS::IVS::Stage"]),
+    entry(
+        "ivs:storage-configuration",
+        &["AWS::IVS::StorageConfiguration"],
     ),
     entry("ivs:stream-key", &["AWS::IVS::StreamKey"]),
     entry(
@@ -934,6 +994,8 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("ivschat:room", &["AWS::IVSChat::Room"]),
     entry("kafka:cluster", &["AWS::MSK::Cluster"]),
     entry("kafka:configuration", &["AWS::MSK::Configuration"]),
+    entry("kafka:replicator", &["AWS::MSK::Replicator"]),
+    entry("kafka:vpc-connection", &["AWS::MSK::VpcConnection"]),
     entry("kafkaconnect:connector", &["AWS::KafkaConnect::Connector"]),
     entry(
         "kafkaconnect:custom-plugin",
@@ -972,6 +1034,14 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "license-manager:license-configuration",
         &["AWS::LicenseManager::LicenseConfiguration"],
     ),
+    // A delivery joins a log source to a destination, and each of the three is published in
+    // its own right.
+    entry("logs:delivery", &["AWS::Logs::Delivery"]),
+    entry(
+        "logs:delivery-destination",
+        &["AWS::Logs::DeliveryDestination"],
+    ),
+    entry("logs:delivery-source", &["AWS::Logs::DeliverySource"]),
     entry("logs:destination", &["AWS::Logs::Destination"]),
     entry("logs:log-group", &["AWS::Logs::LogGroup"]),
     entry("lookoutvision:project", &["AWS::LookoutVision::Project"]),
@@ -983,6 +1053,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::Macie::CustomDataIdentifier"],
     ),
     entry("macie2:findings-filter", &["AWS::Macie::FindingsFilter"]),
+    entry("mediaconnect:bridge", &["AWS::MediaConnect::Bridge"]),
     entry("mediaconnect:flow", &["AWS::MediaConnect::Flow"]),
     entry("mediaconnect:gateway", &["AWS::MediaConnect::Gateway"]),
     entry("mediaconvert:jobTemplates", &["AWS::MediaConvert::JobTemplate"]),
@@ -994,6 +1065,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "medialive:inputSecurityGroup",
         &["AWS::MediaLive::InputSecurityGroup"],
     ),
+    entry("medialive:multiplex", &["AWS::MediaLive::Multiplex"]),
     entry("mediapackage-vod:assets", &["AWS::MediaPackage::Asset"]),
     entry(
         "mediapackage-vod:packaging_configurations",
@@ -1032,6 +1104,10 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     ),
     entry("memorydb:acl", &["AWS::MemoryDB::ACL"]),
     entry("memorydb:cluster", &["AWS::MemoryDB::Cluster"]),
+    entry(
+        "memorydb:multiregioncluster",
+        &["AWS::MemoryDB::MultiRegionCluster"],
+    ),
     entry("memorydb:parametergroup", &["AWS::MemoryDB::ParameterGroup"]),
     entry("memorydb:subnetgroup", &["AWS::MemoryDB::SubnetGroup"]),
     entry("memorydb:user", &["AWS::MemoryDB::User"]),
@@ -1049,6 +1125,10 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry(
         "network-firewall:stateless-rulegroup",
         &["AWS::NetworkFirewall::RuleGroup"],
+    ),
+    entry(
+        "network-firewall:tls-inspection-configuration",
+        &["AWS::NetworkFirewall::TLSInspectionConfiguration"],
     ),
     entry(
         "networkmanager:connect-peer",
@@ -1100,6 +1180,22 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     ),
     entry("proton:service-template", &["AWS::Proton::ServiceTemplate"]),
     entry("qbusiness:application", &["AWS::QBusiness::Application"]),
+    // Everything a Q Business application contains is addressed under that application, so
+    // each of those types is published under the application path it lives on.
+    entry(
+        "qbusiness:application/data-source",
+        &["AWS::QBusiness::DataSource"],
+    ),
+    entry("qbusiness:application/index", &["AWS::QBusiness::Index"]),
+    entry("qbusiness:application/plugin", &["AWS::QBusiness::Plugin"]),
+    entry(
+        "qbusiness:application/retriever",
+        &["AWS::QBusiness::Retriever"],
+    ),
+    entry(
+        "qbusiness:application/web-experience",
+        &["AWS::QBusiness::WebExperience"],
+    ),
     entry("qldb:ledger", &["AWS::QLDB::Ledger"]),
     entry("qldb:stream", &["AWS::QLDB::Stream"]),
     entry("quicksight:analysis", &["AWS::QuickSight::Analysis"]),
@@ -1157,6 +1253,19 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry(
         "refactor-spaces:environment",
         &["AWS::RefactorSpaces::Environment"],
+    ),
+    // An application, a route and a service all live under the environment that holds them.
+    entry(
+        "refactor-spaces:environment/application",
+        &["AWS::RefactorSpaces::Application"],
+    ),
+    entry(
+        "refactor-spaces:environment/route",
+        &["AWS::RefactorSpaces::Route"],
+    ),
+    entry(
+        "refactor-spaces:environment/service",
+        &["AWS::RefactorSpaces::Service"],
     ),
     entry("rekognition:collection", &["AWS::Rekognition::Collection"]),
     entry("rekognition:project", &["AWS::Rekognition::Project"]),
@@ -1262,12 +1371,14 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("s3:accesspoint", &["AWS::S3::AccessPoint"]),
     entry("s3:bucket", &["AWS::S3::Bucket"]),
     entry("s3:storage-lens", &["AWS::S3::StorageLens"]),
+    entry("s3:storage-lens-group", &["AWS::S3::StorageLensGroup"]),
     entry("s3express:bucket", &["AWS::S3Express::DirectoryBucket"]),
     entry("s3tables:bucket", &["AWS::S3Tables::TableBucket"]),
     entry(
         "sagemaker:app-image-config",
         &["AWS::SageMaker::AppImageConfig"],
     ),
+    entry("sagemaker:cluster", &["AWS::SageMaker::Cluster"]),
     entry(
         "sagemaker:code-repository",
         &["AWS::SageMaker::CodeRepository"],
@@ -1276,6 +1387,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "sagemaker:data-quality-job-definition",
         &["AWS::SageMaker::DataQualityJobDefinition"],
     ),
+    entry("sagemaker:device-fleet", &["AWS::SageMaker::DeviceFleet"]),
     entry("sagemaker:domain", &["AWS::SageMaker::Domain"]),
     entry("sagemaker:endpoint", &["AWS::SageMaker::Endpoint"]),
     entry(
@@ -1288,6 +1400,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::SageMaker::FlowDefinition"],
     ),
     entry("sagemaker:image", &["AWS::SageMaker::Image"]),
+    entry("sagemaker:image-version", &["AWS::SageMaker::ImageVersion"]),
     entry(
         "sagemaker:inference-experiment",
         &["AWS::SageMaker::InferenceExperiment"],
@@ -1301,6 +1414,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "sagemaker:model-bias-job-definition",
         &["AWS::SageMaker::ModelBiasJobDefinition"],
     ),
+    entry("sagemaker:model-card", &["AWS::SageMaker::ModelCard"]),
     entry(
         "sagemaker:model-explainability-job-definition",
         &["AWS::SageMaker::ModelExplainabilityJobDefinition"],
@@ -1341,6 +1455,10 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     entry("schemas:registry", &["AWS::EventSchemas::Registry"]),
     entry("schemas:schema", &["AWS::EventSchemas::Schema"]),
     entry("secretsmanager:secret", &["AWS::SecretsManager::Secret"]),
+    entry(
+        "securityhub:automation-rule",
+        &["AWS::SecurityHub::AutomationRule"],
+    ),
     entry("securityhub:hub", &["AWS::SecurityHub::Hub"]),
     entry("servicecatalog:portfolio", &["AWS::ServiceCatalog::Portfolio"]),
     entry(
@@ -1399,6 +1517,14 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::VerifiedPermissions::PolicyStore"],
     ),
     entry("voiceid:domain", &["AWS::VoiceID::Domain"]),
+    entry(
+        "vpc-lattice:resourceconfiguration",
+        &["AWS::VpcLattice::ResourceConfiguration"],
+    ),
+    entry(
+        "vpc-lattice:resourcegateway",
+        &["AWS::VpcLattice::ResourceGateway"],
+    ),
     entry("vpc-lattice:service", &["AWS::VpcLattice::Service"]),
     // A listener answers on the service it belongs to, and a rule on that listener, so each
     // carries the whole path its ARN spells.

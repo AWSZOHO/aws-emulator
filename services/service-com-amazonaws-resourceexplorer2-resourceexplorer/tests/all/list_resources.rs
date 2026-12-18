@@ -1745,7 +1745,7 @@ async fn the_supported_resource_types_cover_every_type_a_query_can_report() {
 /// `appconfig:application/environment`,
 /// `appmesh:mesh/virtualGateway/gatewayRoute`, `appmesh:mesh/virtualRouter/route`) and flat
 /// types of those same services (`apigateway:vpclinks`, `appconfig:extensionassociation`,
-/// both `app-integrations` types). The same forms are checked again on rows of namespaces the
+/// all three `app-integrations` types). The same forms are checked again on rows of namespaces the
 /// table reaches further along the alphabet, so the set is asserted past the point an early
 /// omission used to end it: a namespace that is only digits and letters before its colon
 /// (`b2bi:capability`), a camel-cased type of another service (`omics:sequenceStore`), another
@@ -1859,6 +1859,11 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
             "app-integrations:application",
             "app-integrations",
             vec!["AWS::AppIntegrations::Application"],
+        ),
+        (
+            "app-integrations:data-integration",
+            "app-integrations",
+            vec!["AWS::AppIntegrations::DataIntegration"],
         ),
         (
             "app-integrations:event-integration",
@@ -2018,7 +2023,7 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
 /// CloudFormation identifier and to SEVERAL (`backup:backup-vault`, and `ds:directory`, which
 /// no issue named), and — the other direction of membership — identifiers the reference does
 /// not publish even though CloudFormation models the resource and the PARENT row is published
-/// (`apigateway:restapis/models`, `appconfig:application/configurationprofile`), beside an
+/// (`apigateway:restapis/models`), beside an
 /// identifier of no resource type at all. The last block pages the whole catalogue through
 /// `MaxResults` to show every row, including the rows no first page reaches, is reachable
 /// exactly once.
@@ -2116,7 +2121,6 @@ async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
     // not in the answer, so a client reading the catalogue gets no false positive.
     for absent in [
         "apigateway:restapis/models",
-        "appconfig:application/configurationprofile",
         // A CloudFormation type is no evidence for a row either: both of these are
         // modelled by CloudFormation and neither identifier is one the service indexes.
         "cloudfront:streaming-distribution",
@@ -2888,6 +2892,7 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
         members,
         vec![
             "app-integrations:application",
+            "app-integrations:data-integration",
             "app-integrations:event-integration"
         ],
         "case {case:?}: expected this service's published types, got {members:?}"
@@ -3089,6 +3094,268 @@ async fn the_published_catalogue_carries_one_row_per_indexed_type_and_no_other()
         assert_eq!(
             members, expected,
             "case {case:?}: expected this service's published types, got {members:?}"
+        );
+    }
+}
+
+/// RULE: the published catalogue is the COMPLETE set of `<service>:<type>` identifiers the
+/// service supports — membership is per identifier, so a namespace the service publishes is
+/// published whole, every one of its sibling identifiers carrying a row of its own with
+/// every CloudFormation identifier registered for that type, and the ascending
+/// `ResourceType` order then decides where each row lands, across namespace boundaries as
+/// well as inside one.
+///
+/// The identifiers and their CloudFormation mappings are entries of Resource Explorer's
+/// published "Supported resource types" reference, which the recorded
+/// `ListSupportedResourceTypes` answer settles where the two disagree. The rows span the
+/// forms the rule generalises over rather than the identifiers one divergence named: a
+/// sibling of a namespace whose other rows were already published
+/// (`app-integrations:data-integration`), a child path whose parent is published
+/// (`appconfig:application/configurationprofile`, `appsync:apis/channelNamespace`, and
+/// `kendra:index/faq`, which no issue named), a namespace contributing a single row
+/// (`application-signals:slo`, `bcm-data-exports:export`, and the uncited `oam:sink`), an
+/// identifier whose type segment is the longest in its namespace
+/// (`arc-zonal-shift:autoshift-observer-notification-status`), and — uncited — a namespace
+/// whose CloudFormation service name differs from it (`profile:domain` ->
+/// `AWS::CustomerProfiles::Domain`), one whose CloudFormation service is an acronym
+/// (`aps:workspace`) and one whose type segment is abbreviated (`dms:subgrp`), beside one
+/// CloudFormation models no resource for at all, whose `CFNResourceTypes` member is absent
+/// rather than empty (`chime:media-insights-pipeline-configuration`), and rows added with the
+/// same completion pass further along the alphabet (`cassandra:type`,
+/// `logs:delivery-source`, `qbusiness:application/index`,
+/// `refactor-spaces:environment/route`). The whole
+/// published block of each of those namespaces is then read back as a client filtering by
+/// `Service` sees it, and the order is asserted at each of the six boundaries, on both the
+/// row before and the row after.
+#[tokio::test]
+async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
+    let emulator = Emulator::new();
+    let case = "the whole catalogue";
+    let answer = emulator
+        .explorer(REGION, "ListSupportedResourceTypes", json!({}))
+        .await;
+    let catalogue = answer.ok(case)["ResourceTypes"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a ResourceTypes list, got {}",
+                answer.body
+            )
+        })
+        .clone();
+    let identifiers: Vec<&str> = catalogue
+        .iter()
+        .map(|entry| {
+            entry["ResourceType"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a catalogue entry carries a ResourceType, got {entry}"))
+        })
+        .collect();
+
+    // (the published identifier, every CloudFormation identifier registered for that type)
+    let rows: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "app-integrations:data-integration",
+            vec!["AWS::AppIntegrations::DataIntegration"],
+        ),
+        (
+            "appconfig:application/configurationprofile",
+            vec!["AWS::AppConfig::ConfigurationProfile"],
+        ),
+        (
+            "application-signals:slo",
+            vec!["AWS::ApplicationSignals::ServiceLevelObjective"],
+        ),
+        (
+            "appsync:apis/channelNamespace",
+            vec!["AWS::AppSync::ChannelNamespace"],
+        ),
+        (
+            "arc-zonal-shift:autoshift-observer-notification-status",
+            vec!["AWS::ARCZonalShift::AutoshiftObserverNotificationStatus"],
+        ),
+        (
+            "bcm-data-exports:export",
+            vec!["AWS::BCMDataExports::Export"],
+        ),
+        // The same forms on identifiers no divergence named.
+        ("kendra:index/faq", vec!["AWS::Kendra::Faq"]),
+        ("oam:sink", vec!["AWS::Oam::Sink"]),
+        ("profile:domain", vec!["AWS::CustomerProfiles::Domain"]),
+        ("aps:workspace", vec!["AWS::APS::Workspace"]),
+        ("dms:subgrp", vec!["AWS::DMS::ReplicationSubnetGroup"]),
+        // Rows of the same completion pass further along the alphabet: a third type of a
+        // namespace that carried two, a type whose siblings are a chain of three, and child
+        // paths under a published parent in two more namespaces.
+        ("cassandra:type", vec!["AWS::Cassandra::Type"]),
+        ("logs:delivery-source", vec!["AWS::Logs::DeliverySource"]),
+        (
+            "qbusiness:application/index",
+            vec!["AWS::QBusiness::Index"],
+        ),
+        (
+            "refactor-spaces:environment/route",
+            vec!["AWS::RefactorSpaces::Route"],
+        ),
+        // A published type CloudFormation models no resource for, so the optional member is
+        // absent rather than empty — the other end of the same mapping rule.
+        ("chime:media-insights-pipeline-configuration", vec![]),
+    ];
+    for (resource_type, cfn_resource_types) in rows {
+        let case = resource_type;
+        let carried: Vec<&Value> = catalogue
+            .iter()
+            .filter(|entry| entry["ResourceType"] == json!(resource_type))
+            .collect();
+        assert_eq!(
+            carried.len(),
+            1,
+            "case {case:?}: expected this supported type to be published exactly once, got {} \
+             rows for it in a catalogue of {} entries",
+            carried.len(),
+            catalogue.len()
+        );
+        let entry = carried[0];
+        let service = resource_type
+            .split_once(':')
+            .unwrap_or_else(|| panic!("case {case:?}: a ResourceType is <service>:<type>"))
+            .0;
+        assert_eq!(
+            entry["Service"],
+            json!(service),
+            "case {case:?}: expected Service to be the identifier's first segment, got {entry}"
+        );
+        // `CFNResourceTypes` is OPTIONAL with no `@default`: a row carries every identifier
+        // registered for its type, and a type CloudFormation models no resource for carries no
+        // member at all rather than an empty list.
+        let expected_cfn = (!cfn_resource_types.is_empty()).then(|| json!(cfn_resource_types));
+        assert_eq!(
+            entry.get("CFNResourceTypes").cloned(),
+            expected_cfn,
+            "case {case:?}: expected every CloudFormation identifier registered for this type \
+             ({expected_cfn:?}), got {entry}"
+        );
+    }
+
+    // What a client filtering by `Service` sees: the whole published block of each namespace
+    // the rows above belong to, in the published order — a namespace of one row, of two, and
+    // of six, each carrying the sibling identifiers beside the ones already published.
+    for (service, expected) in [
+        (
+            "app-integrations",
+            vec![
+                "app-integrations:application",
+                "app-integrations:data-integration",
+                "app-integrations:event-integration",
+            ],
+        ),
+        (
+            "appconfig",
+            vec![
+                "appconfig:application",
+                "appconfig:application/configurationprofile",
+                "appconfig:application/environment",
+                "appconfig:deploymentstrategy",
+                "appconfig:extension",
+                "appconfig:extensionassociation",
+            ],
+        ),
+        ("application-signals", vec!["application-signals:slo"]),
+        (
+            "appsync",
+            vec!["appsync:apis", "appsync:apis/channelNamespace"],
+        ),
+        (
+            "arc-zonal-shift",
+            vec!["arc-zonal-shift:autoshift-observer-notification-status"],
+        ),
+        ("bcm-data-exports", vec!["bcm-data-exports:export"]),
+        ("oam", vec!["oam:link", "oam:sink"]),
+        (
+            "cassandra",
+            vec!["cassandra:keyspace", "cassandra:table", "cassandra:type"],
+        ),
+        (
+            "dax",
+            vec!["dax:cache", "dax:parametergroup", "dax:subnetgroup"],
+        ),
+        (
+            "b2bi",
+            vec![
+                "b2bi:capability",
+                "b2bi:partnership",
+                "b2bi:profile",
+                "b2bi:transformer",
+            ],
+        ),
+    ] {
+        let case = service;
+        let members: Vec<&str> = catalogue
+            .iter()
+            .filter(|entry| entry["Service"] == json!(service))
+            .map(|entry| entry["ResourceType"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            members, expected,
+            "case {case:?}: expected this service's whole published block, got {members:?}"
+        );
+    }
+
+    // (the row before, the row, the row after) — the ascending order at each boundary, inside
+    // a namespace and between two of them.
+    for (before, row, after) in [
+        (
+            "app-integrations:application",
+            "app-integrations:data-integration",
+            "app-integrations:event-integration",
+        ),
+        (
+            "appconfig:application",
+            "appconfig:application/configurationprofile",
+            "appconfig:application/environment",
+        ),
+        ("appflow:flow", "application-signals:slo", "appmesh:mesh"),
+        (
+            "appsync:apis",
+            "appsync:apis/channelNamespace",
+            "aps:rulegroupsnamespace",
+        ),
+        (
+            "aps:workspace",
+            "arc-zonal-shift:autoshift-observer-notification-status",
+            "athena:capacity-reservation",
+        ),
+        (
+            "batch:scheduling-policy",
+            "bcm-data-exports:export",
+            "bedrock-agentcore:runtime",
+        ),
+        ("oam:link", "oam:sink", "omics:annotationStore"),
+        ("cassandra:table", "cassandra:type", "ce:anomalymonitor"),
+        (
+            "logs:delivery-destination",
+            "logs:delivery-source",
+            "logs:destination",
+        ),
+    ] {
+        let case = row;
+        let at = |identifier: &str| {
+            identifiers
+                .iter()
+                .position(|published| *published == identifier)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected {identifier:?} to be published, got a catalogue \
+                         of {} entries without it",
+                        identifiers.len()
+                    )
+                })
+        };
+        let (before_at, row_at, after_at) = (at(before), at(row), at(after));
+        assert!(
+            before_at < row_at && row_at < after_at,
+            "case {case:?}: expected the ascending ResourceType order to put this row between \
+             {before:?} and {after:?}, got them at {before_at}, {row_at} and {after_at}"
         );
     }
 }
