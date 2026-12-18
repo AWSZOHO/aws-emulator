@@ -26,11 +26,15 @@
 //! the `X-Amz-Target` routing are exercised rather than bypassed. The harness is the one
 //! `ssoadmin_permission_sets.rs` owns.
 
+use std::time::{Duration, SystemTime};
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::instance_create::hold_activation;
 use crate::ssoadmin_permission_sets::{
-    call, error_code, is_instance_arn, router, seeded_instance_arn, UNKNOWN_INSTANCE_ARN,
+    call, empty_account, error_code, is_instance_arn, organization_router, router,
+    seeded_instance_arn, UNKNOWN_INSTANCE_ARN,
 };
 
 /// What a row expects of `DescribeInstance`.
@@ -498,6 +502,154 @@ async fn the_reported_network_configuration_is_the_one_the_last_update_stated() 
             "case {case:?}: a second read must report the same configuration, got {reread}"
         );
     }
+}
+
+/// THE RULE for the members whose presence depends on what the service HOLDS: a described
+/// instance reports every member the service has a value for, and no member it has none for
+/// — the member is left absent rather than invented.
+///
+/// `DelegatedAdministrators` is the member with no value to report at all: it is documented
+/// as "returned only for an organization instance that has a registered delegated
+/// administrator", that registration is made in AWS Organizations rather than through this
+/// API, and nothing in this service registers or reports one — so no instance it serves
+/// carries it, the organization instance included. `StatusReason` is absent for the same
+/// kind of reason (there is no additional context to give), and
+/// `NetworkConfigurationDetails` until an `UpdateInstance` sets one, which is the row that
+/// shows an absent member becoming present when the state behind it exists.
+///
+/// The rows span what the rule generalises over: the KIND of instance (the account's
+/// ambient account instance, one `CreateInstance` minted, an organization instance), the
+/// lifecycle PHASE it is read in (creation in flight, activation due), and whether a
+/// network configuration has been set on it.
+#[tokio::test]
+async fn a_described_instance_reports_only_the_members_the_service_holds_a_value_for() {
+    /// The members every described instance carries, whatever kind it is and whatever phase
+    /// it is read in: its identity and ownership, its lifecycle, the Regions it is enabled
+    /// in, the encryption every instance has, the permission-set enablement every instance
+    /// has, and the instance view the response repeats as its `Instance` envelope.
+    const ALWAYS_REPORTED: [&str; 11] = [
+        "InstanceArn",
+        "IdentityStoreId",
+        "IdentityStoreArn",
+        "OwnerAccountId",
+        "CreatedDate",
+        "Status",
+        "PrimaryRegion",
+        "Regions",
+        "EncryptionConfigurationDetails",
+        "PermissionSetsEnabled",
+        "Instance",
+    ];
+
+    // (the case, the router, the instance to describe, the Region to call in, the members
+    // this row expects to be absent beside the ones that are always absent)
+    let ambient_router = router();
+    let seeded = seeded_instance_arn(&ambient_router).await;
+
+    let (created_router, created_engine) = empty_account();
+    let (http, created) = call(&created_router, "CreateInstance", &json!({"Name": "Described"})).await;
+    assert_eq!(http, 200, "CreateInstance expected 200, got {http} {created}");
+    let created_arn = created["InstanceArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no InstanceArn in {created}"))
+        .to_string();
+
+    let (organization_router, organization_arn) = organization_router();
+
+    let configured_router = router();
+    let configured_arn = seeded_instance_arn(&configured_router).await;
+    configure_network(
+        &configured_router,
+        &configured_arn,
+        &json!({"VpceAccessRequired": true, "RestrictSourceVpcs": [VPC_ARN_SHORT]}),
+    )
+    .await;
+
+    // The phase a row reads its instance in, where the row's instance has one owed: the
+    // stored due instant is moved rather than slept through, and the service's own
+    // `materialize_due` still applies the transition.
+    hold_activation(&created_engine, SystemTime::now() + Duration::from_secs(3_600));
+
+    let rows: [(&str, &MultiServiceRouter, &str, &[&str]); 4] = [
+        (
+            "the account's ambient instance",
+            &ambient_router,
+            seeded.as_str(),
+            &["NetworkConfigurationDetails"],
+        ),
+        (
+            "an instance CreateInstance minted, creation in flight",
+            &created_router,
+            created_arn.as_str(),
+            &["NetworkConfigurationDetails"],
+        ),
+        (
+            // The only kind of instance the member's documentation says can carry a
+            // delegated administrator at all — and this one has none registered.
+            "an organization instance",
+            &organization_router,
+            organization_arn.as_str(),
+            &["NetworkConfigurationDetails"],
+        ),
+        (
+            "an instance with network access controls configured",
+            &configured_router,
+            configured_arn.as_str(),
+            &[],
+        ),
+    ];
+
+    for (case, router, instance_arn, absent) in rows {
+        let (http, body) = call(
+            router,
+            "DescribeInstance",
+            &json!({"InstanceArn": instance_arn}),
+        )
+        .await;
+        assert_eq!(
+            http, 200,
+            "case {case:?}: DescribeInstance expected 200, got {http} {body}"
+        );
+
+        for member in ALWAYS_REPORTED {
+            assert!(
+                body.get(member).is_some_and(|value| !value.is_null()),
+                "case {case:?}: expected the response to carry {member:?}, got {body}"
+            );
+        }
+        // No delegated administrator is registered anywhere in this service, and no
+        // instance has additional status context, so neither member is reported.
+        for member in ["DelegatedAdministrators", "StatusReason"]
+            .iter()
+            .chain(absent)
+        {
+            assert_eq!(
+                body[*member],
+                Value::Null,
+                "case {case:?}: the service holds no value for {member:?}, so the response \
+                 must carry none, got {:?}",
+                body[*member]
+            );
+        }
+    }
+
+    // And the row that has one reports it: a member is absent because the state behind it
+    // does not exist, not because the response never carries it.
+    let (http, body) = call(
+        &configured_router,
+        "DescribeInstance",
+        &json!({"InstanceArn": configured_arn}),
+    )
+    .await;
+    assert_eq!(
+        http, 200,
+        "DescribeInstance expected 200, got {http} {body}"
+    );
+    assert_eq!(
+        body["NetworkConfigurationDetails"],
+        json!({"VpceAccessRequired": true, "RestrictSourceVpcs": [VPC_ARN_SHORT]}),
+        "the configured instance must report the configuration that was set, got {body}"
+    );
 }
 
 /// THE RULE where the request does NOT state a network configuration: "If you omit

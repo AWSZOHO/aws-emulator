@@ -38,7 +38,12 @@ traits, no hand-written schema or serializer. The same mechanism is used by
 - **What AWS does**: `DescribeInstance` answers with the instance VIEW above as
   an `Instance` member, beside the flat members it reports.
 - **What the snapshot declares**: `DescribeInstanceResponse` with those flat
-  members only (`InstanceArn` … `PermissionSetsEnabled`), and no envelope.
+  members only (`InstanceArn` … `DelegatedAdministrators`), and no envelope.
+  Every one of them is restated in the overlay: a member left out of the shape
+  the response is generated from is dropped from the wire whatever the handler
+  fills in, which is what
+  `tests/all/listed_instance_state_beside_the_modelled_members.rs` reads off
+  both the overlay document and the generated shape.
 - **Where it is declared**: `src/ops/types/describe_instance_types/overlay.rs`,
   generated from `local-additions.json`. Both views are projected from the one
   instance record the handler read, so they cannot disagree.

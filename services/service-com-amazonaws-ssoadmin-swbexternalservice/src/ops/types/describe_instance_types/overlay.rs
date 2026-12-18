@@ -38,5 +38,6 @@ pub struct DescribeInstanceOutput {
     pub encryption_configuration_details: Option<EncryptionConfigurationDetails>,
     pub network_configuration_details: Option<NetworkConfigurationInfo>,
     pub permission_sets_enabled: Option<bool>,
+    pub delegated_administrators: Option<Vec<String>>,
     pub instance: Option<InstanceMetadata>,
 }

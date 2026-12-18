@@ -17,6 +17,7 @@
         "EncryptionConfigurationDetails": { "target": "com.amazonaws.ssoadmin#EncryptionConfigurationDetails" },
         "NetworkConfigurationDetails": { "target": "com.amazonaws.ssoadmin#NetworkConfigurationInfo" },
         "PermissionSetsEnabled": { "target": "smithy.api#Boolean" },
+        "DelegatedAdministrators": { "target": "com.amazonaws.ssoadmin#DelegatedAdministratorList" },
         "Instance": { "target": "com.amazonaws.ssoadmin#InstanceMetadata" }
       },
       "traits": { "smithy.api#output": {} }
@@ -137,6 +138,13 @@
       "member": { "target": "com.amazonaws.ssoadmin#RegionMetadata" }
     },
     "com.amazonaws.ssoadmin#RegionMetadata": { "type": "structure", "members": {} },
+    "com.amazonaws.ssoadmin#DelegatedAdministratorList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.ssoadmin#AccountId" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1 }
+      }
+    },
     "com.amazonaws.ssoadmin#EncryptionConfigurationDetails": { "type": "structure", "members": {} },
     "com.amazonaws.ssoadmin#NetworkConfigurationInfo": { "type": "structure", "members": {} }
   }

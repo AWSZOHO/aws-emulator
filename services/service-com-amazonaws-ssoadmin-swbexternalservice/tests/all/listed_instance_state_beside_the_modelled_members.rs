@@ -22,11 +22,13 @@
 //! checks both directions at once — the unmodelled member is there, and every other name a
 //! served view carries is a member the model declares.
 //!
-//! Two of the tests here read the MODELS rather than the wire: one checks that the overlay
-//! restates the snapshot exactly but for the two members it adds, and the other that every
-//! member name a served view carries is one the overlay declares for the view — so the
-//! served member set is pinned against the model it is generated from rather than against a
-//! second copy of it.
+//! Three of the tests here read the MODELS and the generated shapes rather than the wire:
+//! one checks that the overlay restates the snapshot exactly but for the members it adds,
+//! one that the shapes codegen produced from it carry every member the snapshot declares —
+//! a member the overlay leaves out is dropped from the wire whatever a handler fills in —
+//! and the last that every member name a served view carries is one the overlay declares for
+//! the view, so the served member set is pinned against the model it is generated from
+//! rather than against a second copy of it.
 //!
 //! The member names are the model's own, not this crate's shapes:
 //! `smithy_query(query="shape",shape="com.amazonaws.ssoadmin#InstanceMetadata",model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`
@@ -45,12 +47,15 @@
 //! test moves the STORED instant rather than sleeping — the transition is still applied by
 //! the service's own `materialize_due`, exactly as in production.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
-use service_com_amazonaws_ssoadmin_swbexternalservice::ops::types::INSTANCE_STATUS_VALUES;
+use service_com_amazonaws_ssoadmin_swbexternalservice::ops::types::{
+    DescribeInstanceOutput, InstanceMetadata, INSTANCE_STATUS_VALUES,
+};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -547,6 +552,60 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_members_it_adds() {
             !modelled_members.contains_key(*local),
             "case {shape_id}: the snapshot now declares {local}, so the local declaration \
              should give way to the modelled member"
+        );
+    }
+}
+
+/// THE RULE one step further down, on the GENERATED shapes the codec walks: a member the
+/// snapshot declares and the overlay leaves out is dropped from the wire whatever a handler
+/// fills in, so every shape a local type is declared from carries — as a member schema, by
+/// the wire name the model gives it — every member the snapshot declares for it, plus the
+/// one local member and nothing else.
+///
+/// This is the same rule the model-to-model test above states, read off the artefact the
+/// serializer actually uses rather than off the overlay document, so a restatement that is
+/// right in the overlay and lost in codegen fails here. The rows span the shapes a local
+/// type is declared from: the whole response of the single-instance read, and the instance
+/// VIEW an enumeration serves.
+#[test]
+fn the_generated_shapes_carry_every_member_the_snapshot_declares() {
+    let snapshot = model_shapes(SNAPSHOT);
+    let rows: [(&str, &::aws_smithy_schema::Schema); 2] = [
+        (
+            "com.amazonaws.ssoadmin#DescribeInstanceResponse",
+            &DescribeInstanceOutput::SCHEMA,
+        ),
+        (
+            "com.amazonaws.ssoadmin#InstanceMetadata",
+            &InstanceMetadata::SCHEMA,
+        ),
+    ];
+
+    for (shape_id, schema) in rows {
+        let case = shape_id;
+        let local = local_member_of(shape_id)
+            .unwrap_or_else(|| panic!("case {case}: the overlay adds a member to this shape"));
+        let expected: BTreeSet<String> = snapshot[shape_id]["members"]
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case}: the snapshot declares no members for it"))
+            .keys()
+            .cloned()
+            .chain([local.to_string()])
+            .collect();
+        let generated: BTreeSet<String> = schema
+            .members()
+            .iter()
+            .map(|member| {
+                member
+                    .member_name()
+                    .unwrap_or_else(|| panic!("case {case}: a struct member schema is named"))
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            generated, expected,
+            "case {case}: the generated shape must carry every member the snapshot declares \
+             and the one local member, got {generated:?}"
         );
     }
 }

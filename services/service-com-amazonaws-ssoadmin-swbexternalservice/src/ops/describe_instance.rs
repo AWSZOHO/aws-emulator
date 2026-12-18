@@ -29,6 +29,14 @@
 //! [`crate::state::NetworkConfigurationRecord`] an `UpdateInstance` wrote, and absent
 //! until one does.
 //!
+//! `DelegatedAdministrators` is reported for no instance: the member is documented as
+//! "returned only for an organization instance that has a registered delegated
+//! administrator", that registration is made in AWS Organizations rather than through this
+//! API, and no operation of this service registers or reports one — so there is none to
+//! report. The member is declared all the same (from the overlay model, like the envelope
+//! below), because a modelled member left out of the shape the response is generated from
+//! would be dropped from the wire.
+//!
 //! Beside those flat members the response carries the `Instance` ENVELOPE: the same
 //! instance again, as the view `ListInstances` serves for it
 //! ([`crate::state::Instance::to_metadata`]), `State` included — recorded behaviour the
@@ -92,6 +100,12 @@
 //! ## Output
 //!
 //! * `CreatedDate` (Date) — The date the instance was created.
+//! * `DelegatedAdministrators` (DelegatedAdministratorList, len 0..1) — The Amazon Web
+//!   Services account ID of the member account that is registered as the delegated
+//!   administrator for the IAM Identity Center instance. Identity Center supports one
+//!   delegated administrator at a time. This field is returned only for an organization
+//!   instance that has a registered delegated administrator, and only when the caller is the
+//!   management account or the delegated administrator account.
 //! * `EncryptionConfigurationDetails` (EncryptionConfigurationDetails) — Contains the
 //!   encryption configuration for your IAM Identity Center instance, including the encryption
 //!   status, KMS key type, and KMS key ARN.
@@ -277,6 +291,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // organization instance, and an account instance serves none of that surface
             // until an `UpdateInstance` enables them on it.
             permission_sets_enabled: Some(instance.permission_sets_enabled),
+            // "This field is returned only for an organization instance that has a
+            // registered delegated administrator": the registration is made in AWS
+            // Organizations, not here — no operation of this service registers or reports
+            // one — so this service holds no such registration for any instance it serves
+            // and reports no delegated administrator rather than inventing an account id.
+            delegated_administrators: None,
             // "Present only after a network configuration has been set on the instance":
             // the controls an `UpdateInstance` configured, and NOTHING for an instance
             // nobody has configured any on — an unconfigured instance enforces no network
