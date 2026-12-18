@@ -142,6 +142,14 @@ use std::collections::BTreeSet;
 /// so the upper one is checked here.
 pub const MAX_PAGE_SIZE: usize = 1000;
 
+/// The input member this report's page cursor arrives in.
+///
+/// From the model (`smithy_query(query="operation", operation="GetCostCategories")` — the
+/// input member `NextPageToken`, which the output repeats). A report read names this member
+/// in the refusal it answers a cursor it cannot read with, so the name comes from the model
+/// rather than from the request.
+pub const CURSOR_MEMBER: &str = "NextPageToken";
+
 /// Whether `candidate` is one the request's `SearchString` searches for.
 ///
 /// `SearchString` is documented as "the value that you want to search the filter values
@@ -288,15 +296,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // A page resumes at the value its cursor names. An unreadable cursor is the
-        // failure this operation models for the member, carrying the fixed sentence every
-        // paginated read in this service shares.
+        // A page resumes at the value its cursor names. An unreadable cursor is the failure
+        // this operation models for the member, carrying the sentence a REPORT read words it
+        // with: the one that names the member the cursor arrived in, rather than the
+        // registry reads' token sentence.
         let resume_at = match input.next_page_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
                 GetCostCategoriesErrorModeled::InvalidNextTokenException(
                     InvalidNextTokenException {
-                        message: Some(crate::state::INVALID_NEXT_TOKEN_REFUSAL.to_string()),
+                        message: Some(crate::state::invalid_report_cursor_refusal(CURSOR_MEMBER)),
                     },
                 )
             })?),

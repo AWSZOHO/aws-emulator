@@ -32,7 +32,7 @@ use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::{
     TAG_CHARACTER_SET_REFUSAL,
 };
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    invalid_time_period_date, INVALID_NEXT_TOKEN_REFUSAL,
+    invalid_report_cursor_refusal, invalid_time_period_date, INVALID_NEXT_TOKEN_REFUSAL,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -530,44 +530,52 @@ async fn an_unreadable_time_period_date_takes_the_services_own_sentence() {
     }
 }
 
-/// RULE: a pagination token this service never issued is refused with the service's own
-/// FIXED sentence — which names neither the member that carried the token nor the token
-/// itself, so every paginated read answers the same one.
+/// RULE: a pagination cursor this service never issued is refused 400 with the sentence the
+/// ANSWERING PLANE words that condition in — a cost and usage REPORT read (the kind that
+/// cuts its own page, reporting it with `ReturnSize`/`TotalSize` beside the cursor member)
+/// names the input member its cursor arrived in, while a REGISTRY read (the kind the model
+/// marks `@paginated`) answers the service's token sentence, which names neither the member
+/// nor the token.
 ///
-/// The table spans the reads that page (over both member names the model uses, and both the
-/// modelled `InvalidNextTokenException` and the validation channel of a read that models no
-/// token failure) and the unreadable token (not a cursor at all, and not even hex).
+/// The table spans the plane that answers, the reads within each plane, both member names
+/// the model uses for a cursor, both the modelled `InvalidNextTokenException` and the
+/// validation channel of a read that models no token failure, and the unreadable cursor
+/// itself (not a cursor at all, and not even hex).
 #[tokio::test]
-async fn an_unissued_pagination_token_is_refused_with_one_fixed_sentence() {
+async fn an_unissued_pagination_token_takes_the_answering_planes_sentence() {
     let reads = [
         (
             "a cost category report",
             "GetCostCategories",
             "NextPageToken",
             "InvalidNextTokenException",
+            invalid_report_cursor_refusal("NextPageToken"),
         ),
         (
             "an anomaly monitor read",
             "GetAnomalyMonitors",
             "NextPageToken",
             "InvalidNextTokenException",
+            INVALID_NEXT_TOKEN_REFUSAL.to_string(),
         ),
         (
             "an anomaly subscription read",
             "GetAnomalySubscriptions",
             "NextPageToken",
             "InvalidNextTokenException",
+            INVALID_NEXT_TOKEN_REFUSAL.to_string(),
         ),
         (
             "a cost category list",
             "ListCostCategoryDefinitions",
             "NextToken",
             "ValidationException",
+            INVALID_NEXT_TOKEN_REFUSAL.to_string(),
         ),
     ];
 
     let emulator = Emulator::start();
-    for (label, operation, member, code) in reads {
+    for (label, operation, member, code, expected) in reads {
         for (form, token) in [
             ("a token that is not this service's cursor", "not-a-token"),
             ("a token that is not even hex", "zzzz"),
@@ -580,8 +588,9 @@ async fn an_unissued_pagination_token_is_refused_with_one_fixed_sentence() {
             let message = error_message(&answered);
             assert_eq!(
                 (status, error_code(&answered).as_str(), message.as_str()),
-                (400, code, INVALID_NEXT_TOKEN_REFUSAL),
-                "case {label:?} ({form}, {member}={token:?}): got {status}: {answered}"
+                (400, code, expected.as_str()),
+                "case {label:?} ({form}, {member}={token:?}): expected 400 {code} \
+                 {expected:?}, got {status}: {answered}"
             );
         }
     }

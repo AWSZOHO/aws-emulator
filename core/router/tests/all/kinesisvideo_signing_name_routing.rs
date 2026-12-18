@@ -12,7 +12,11 @@
 //! adds the framework's path conjunct — `emulator_server::can_handle_based_on_route_key_and_path`
 //! over its own generated `ROUTE_PATH_SEGMENTS`, matched by exact segment equality —
 //! to the routing-key test. This suite pins that split in the production router: the
-//! endpoint host does not matter, the modelled path space does.
+//! endpoint host does not matter, the modelled path space does. Its rows span every
+//! service of the family, both claim outcomes the conjunct may produce (the owning
+//! service's own answer, and `UnknownService` for a segment no model binds) and the
+//! segment forms that decide them — a trailing slash, another case, the root path, and
+//! the segment carrying another service's segment as its PREFIX.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for
 //! the same reason `boot_serve.rs` does.
@@ -39,6 +43,11 @@ enum Expect {
     /// dispatch to and refuses it as `UnknownService` — the one refusal the path
     /// conjunct is allowed to produce, and deliberately NOT `AmbiguousService`.
     NoServiceBindsThePath,
+    /// Bound by exactly ONE candidate, asserted as the SELECTION alone: neither
+    /// `AmbiguousService` (two or more claimed) nor `UnknownService` (none did). Used
+    /// where the point of the row is WHICH service may claim the path, and what that
+    /// service then answers is its own crate's suite's business.
+    ExactlyOneClaimant,
 }
 
 /// One routing case.
@@ -188,6 +197,35 @@ const CASES: &[Case] = &[
             contains: "ResourceNotFoundException",
         },
     },
+    Case {
+        // THE PREFIX TRAP: `getMedia` is a PREFIX of `getMediaForFragmentList`, so a
+        // `starts_with` test would have BOTH the media service and the archived-media
+        // reader claim this path and reinstate the ambiguity. Exact segment equality
+        // gives it to the reader alone.
+        name: "the archived-media path whose first segment has a media path as its prefix",
+        host: "kinesisvideo.us-east-1.amazonaws.com",
+        path: "/getMediaForFragmentList",
+        body: r#"{"StreamName":"absent-stream","Fragments":["1"]}"#,
+        expect: Expect::ExactlyOneClaimant,
+    },
+    Case {
+        // Segments are matched by exact equality, so a bound path in another case is a
+        // DIFFERENT segment, which no Kinesis Video model binds.
+        name: "a bound path in the wrong case binds no model",
+        host: "kinesisvideo.us-east-1.amazonaws.com",
+        path: "/getmedia",
+        body: "{}",
+        expect: Expect::NoServiceBindsThePath,
+    },
+    Case {
+        // Every one of the five publishes a NON-EMPTY segment list, so none of them
+        // claims the root path.
+        name: "the root path binds no model",
+        host: "kinesisvideo.us-east-1.amazonaws.com",
+        path: "/",
+        body: "{}",
+        expect: Expect::NoServiceBindsThePath,
+    },
 ];
 
 #[test]
@@ -250,6 +288,10 @@ fn every_kinesisvideo_path_is_claimed_by_exactly_one_service() {
                                 case.name
                             );
                         }
+                        // The selection itself is what such a row asserts, and the two
+                        // assertions above — that neither claimant refusal came back —
+                        // are that assertion.
+                        Expect::ExactlyOneClaimant => {}
                     }
                 }
             });

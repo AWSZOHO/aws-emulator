@@ -73,8 +73,9 @@ pub use date_interval::{
     END_PAST_NEXT_MONTH_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL,
 };
 pub use pagination::{
-    decode_next_token, encode_next_token, page, page_size_below_minimum, page_values,
-    requested_page_size, Page, ValuePage, INVALID_NEXT_TOKEN_REFUSAL, MIN_PAGE_SIZE, UNPAGED,
+    decode_next_token, encode_next_token, invalid_report_cursor_refusal, page,
+    page_size_below_minimum, page_values, requested_page_size, Page, ValuePage,
+    INVALID_NEXT_TOKEN_REFUSAL, MIN_PAGE_SIZE, UNPAGED,
 };
 pub use resource_tags::{
     merged_tags, normalize_created_resource_tags, normalize_resource_tags, tags_without_keys,

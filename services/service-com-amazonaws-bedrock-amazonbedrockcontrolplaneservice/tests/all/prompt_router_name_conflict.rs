@@ -48,8 +48,8 @@ fn router_id(arn: &str) -> String {
     arn.rsplit('/').next().unwrap_or_default().to_string()
 }
 
-/// RULE: the second create of one name is refused as the input it is, and the sentence names
-/// that name.
+/// RULE: the second create of one name is refused as the conflict it is, and the sentence
+/// names that name and the router already holding it.
 #[tokio::test]
 async fn a_duplicate_name_conflicts_with_the_router_already_holding_it() {
     let emu = emulator();

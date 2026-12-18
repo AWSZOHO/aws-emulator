@@ -30,22 +30,40 @@ pub fn encode_next_token(resume_at: &str) -> String {
 
 /// Decode a `NextToken` back into the ARN its page resumes at.
 ///
-/// `None` for anything that is not a well-formed cursor (not hex, or not UTF-8) — refused
-/// with [`INVALID_NEXT_TOKEN_REFUSAL`] by the read that asked. A well-formed cursor naming
-/// no stored ARN simply resumes at the first ARN after it, which is an empty page when none
-/// follows.
+/// `None` for anything that is not a well-formed cursor (not hex, or not UTF-8) — refused by
+/// the read that asked, with the sentence that read's own plane words it in
+/// ([`INVALID_NEXT_TOKEN_REFUSAL`] or [`invalid_report_cursor_refusal`]). A well-formed
+/// cursor naming no stored ARN simply resumes at the first ARN after it, which is an empty
+/// page when none follows.
 pub fn decode_next_token(token: &str) -> Option<String> {
     let bytes = ::hex::decode(token).ok()?;
     String::from_utf8(bytes).ok()
 }
 
-/// The refusal every paginated read in this service answers a pagination token it cannot
-/// read with.
+/// The refusal a REGISTRY read — one the model marks `@paginated`, reporting a page of the
+/// records a registry holds — answers a pagination token it cannot read with.
 ///
 /// RECORDED, and wholly FIXED text: it names neither the member that carried the token nor
 /// the token itself, so every such read answers the same sentence whichever member its
-/// cursor arrives in. One constant for every read, so two of them cannot drift apart on it.
+/// cursor arrives in. One constant for all of them, so two cannot drift apart on it.
+///
+/// The REPORT reads word the same condition differently — see
+/// [`invalid_report_cursor_refusal`].
 pub const INVALID_NEXT_TOKEN_REFUSAL: &str = "Provided token is invalid";
+
+/// The refusal a cost and usage REPORT read answers a pagination cursor it cannot read with.
+///
+/// RECORDED, and worded per PLANE rather than per service: a report read — one the model
+/// leaves outside `@paginated`, cutting its own page and reporting it with `ReturnSize` and
+/// `TotalSize` beside the cursor member — NAMES the input member the cursor arrived in,
+/// where a registry read answers [`INVALID_NEXT_TOKEN_REFUSAL`].
+///
+/// `cursor_member` is the name the MODEL gives that operation's cursor member, so the
+/// sentence is fixed for the operation and carries nothing from the request: neither the
+/// rejected token nor any value the caller sent appears in it.
+pub fn invalid_report_cursor_refusal(cursor_member: &str) -> String {
+    format!("{cursor_member} is invalid")
+}
 
 /// The page size a request asks for: the caller's `MaxResults`, or [`UNPAGED`] when they
 /// named none.

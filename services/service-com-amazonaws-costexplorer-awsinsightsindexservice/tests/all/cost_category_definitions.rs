@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_categories::MAX_PAGE_SIZE;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
     invalid_time_period_date, month_start_shifted, now_zoned_date_time, Timestamp,
-    EFFECTIVE_START_MONTHS_BACK, END_PAST_NEXT_MONTH_REFUSAL, INVALID_NEXT_TOKEN_REFUSAL,
+    invalid_report_cursor_refusal, EFFECTIVE_START_MONTHS_BACK, END_PAST_NEXT_MONTH_REFUSAL,
     INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES, PROCESSING_SPAN,
     SERVICE_ARN_PATTERN,
 };
@@ -1866,7 +1866,8 @@ async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
         );
     }
 
-    // A token this service did not issue is the failure the operation models.
+    // A token this service did not issue is the failure the operation models, worded as a
+    // report read words it: naming the member the cursor arrived in.
     for (case, bad_token) in [
         ("a token that is not this service's cursor", "not-a-token"),
         ("a token that is not even hex", "zzzz"),
@@ -1883,7 +1884,7 @@ async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
             (
                 400,
                 "InvalidNextTokenException",
-                INVALID_NEXT_TOKEN_REFUSAL
+                invalid_report_cursor_refusal("NextPageToken").as_str()
             ),
             "case {case:?}: got {status}: {body}"
         );
