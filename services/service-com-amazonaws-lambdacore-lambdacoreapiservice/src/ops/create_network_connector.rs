@@ -342,8 +342,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provisioned in your VPC": the clock owes it ACTIVE, and nothing a
         // caller does brings that forward or holds it back — the transient is
         // this answer's own `State`, and the outcome is owed from this call
-        // ([`crate::state::settles_at`]), inside the window the poll the
-        // documentation prescribes looks over, so that loop converges.
+        // onwards ([`crate::state::settles_at`]), so the FIRST
+        // `GetNetworkConnector` the poll the documentation prescribes takes
+        // reports the state the provisioning reached, however short the budget
+        // that poll runs on and whatever interval it probes at.
         let provisioned = crate::state::PendingTransition {
             due: crate::state::settles_at(now),
             change: crate::state::PendingChange::State(crate::state::STATE_ACTIVE.to_string()),

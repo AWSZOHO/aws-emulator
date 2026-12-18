@@ -52,7 +52,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::network_connector_lifecycle::{
     assert_conflict, at, create, delete, emulator, emulator_with_engine, get, list, list_versions,
-    minimal_create, poll_until, text, update, vpc_egress, Answer, OPERATOR_ROLE,
+    minimal_create, poll_until, report_answer, state_pointer, text, update, vpc_egress, Answer,
+    Created, Report, EVERY_REPORT, OPERATOR_ROLE,
 };
 
 /// How far in the past a case puts a due instant it wants already reached: long
@@ -126,36 +127,6 @@ pub(crate) fn reschedule(engine: &Arc<engine::InMemoryEngine>, name: &str, case:
     );
 }
 
-/// Which operation a case takes its report of the connector through: every operation
-/// this service answers that reports a connector's state, and — for the one that
-/// accepts every identifier form — each of those forms.
-#[derive(Clone, Copy, Debug)]
-enum Report {
-    GetByName,
-    GetById,
-    GetByUnqualifiedArn,
-    GetByVersionQualifiedArn,
-    ListConnectors,
-    ListVersions,
-}
-
-/// Every form, so no row's shape can be special-cased.
-const EVERY_REPORT: [Report; 6] = [
-    Report::GetByName,
-    Report::GetById,
-    Report::GetByUnqualifiedArn,
-    Report::GetByVersionQualifiedArn,
-    Report::ListConnectors,
-    Report::ListVersions,
-];
-
-/// The connector's identity, as the create reported it.
-struct Created {
-    name: String,
-    id: String,
-    arn: String,
-}
-
 /// Create a connector and assert the create itself carries the transient state the
 /// model documents for it ("the network connector starts in `PENDING` state").
 async fn create_connector(router: &MultiServiceRouter, case: &str, name: &str) -> Created {
@@ -185,21 +156,8 @@ async fn reported_state(
     report: Report,
     connector: &Created,
 ) -> String {
-    match report {
-        Report::GetByName => text(&get(router, &connector.name).await.body, "/State"),
-        Report::GetById => text(&get(router, &connector.id).await.body, "/State"),
-        Report::GetByUnqualifiedArn => text(&get(router, &connector.arn).await.body, "/State"),
-        Report::GetByVersionQualifiedArn => {
-            text(&get(router, &format!("{}:1", connector.arn)).await.body, "/State")
-        }
-        Report::ListConnectors => {
-            text(&list(router, "").await.body, "/NetworkConnectors/0/State")
-        }
-        Report::ListVersions => text(
-            &list_versions(router, &connector.name, "").await.body,
-            "/NetworkConnectorVersions/0/State",
-        ),
-    }
+    let answer = report_answer(router, report, connector).await;
+    text(&answer.body, state_pointer(report))
 }
 
 /// Look again until `condition` holds of what `GetNetworkConnector` answers for

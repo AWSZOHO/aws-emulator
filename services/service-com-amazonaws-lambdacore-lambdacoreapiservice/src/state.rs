@@ -164,64 +164,37 @@ pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 /// to poll the connector state until it reaches `ACTIVE`"; an update's status "transitions
 /// through `InProgress` to `Successful`".
 ///
-/// The window therefore has a LENGTH ([`ASYNCHRONOUS_WORK_TAKES`]), because the model states
-/// behaviours over it that no instantaneous outcome could serve: `PENDING` is a state a record
-/// carries and not only a value in the create's own `202`, and
-/// `UpdateNetworkConnector`'s "the connector must be in `ACTIVE` state to accept updates" and
-/// `DeleteNetworkConnector`'s "you can delete connectors in `ACTIVE` or `FAILED` states" are
-/// refusals stated over a connector whose provisioning is still owed, which is what a call
-/// arriving inside the window is answered from. What the window may NOT do is outlast the loop
-/// the documentation prescribes — `GetNetworkConnector` is the read a client is told to poll
-/// "until it reaches `ACTIVE`", so that poll has to converge.
+/// The outcome is owed FROM THE INSTANT THE STARTING CALL ANSWERS, so the window it leaves
+/// behind is that answer itself: the transient is the value the starting call reports (the
+/// create's own `202` carries `PENDING`, which the model documents for it), and the FIRST call
+/// that reports the record afterwards materialises the outcome the clock owed from then on.
 ///
-/// Its length is the emulator's own, and it is fixed at both ends by REQUESTS rather than by
-/// anything AWS takes ([`ASYNCHRONOUS_WORK_TAKES`]): wider than the calls a client issues after
-/// the one that started the work, so those calls still meet the resource in its transient state
-/// and reach everything the model states over it, and narrower than the budget a client gives
-/// the loop it is told to run, so a client that "polls the connector state until it reaches
-/// `ACTIVE`" sees that loop converge inside the budget — however short that budget is and
-/// whatever interval it probes at. A deletion in flight ([`DELETION_COMPLETES_AFTER`]) is owed
-/// over the same span, for the arm of that operation the model states over its window.
+/// That is decided by the only side of the window the service documents, the CLIENT'S: a client
+/// is told to "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`",
+/// and the interval that poll probes at and the budget it allows the loop are both the client's.
+/// A client that probes once, straight after the call that started the work, and whose next
+/// probe would fall outside the budget it allowed, still has to see that loop converge — so no
+/// wall-clock span serves it, because every span is wider than some client's whole remaining
+/// budget, and a poll that expires against the transient leaves everything the model states over
+/// the state it converges on (attaching the connector to a compute resource, updating it,
+/// deleting it) unreachable. AWS provisions ENIs in however long that takes and states no
+/// duration for it, so there is no duration to be faithful to here — only that loop.
+///
+/// The transient states, and the refusals the model states over them, are reachable from the
+/// RECORD rather than from a race: every operation answers from the stored state, so a connector
+/// that is not `ACTIVE` is answered exactly as the model says it is, and the one window this
+/// clock does hold open is the one the model itself states a behaviour over — a deletion in
+/// flight ([`DELETION_COMPLETES_AFTER`]), whose repeat delete "succeeds without error" only
+/// while the record is still there, and which is what a client's next call meets `DELETING` and
+/// is refused an update over.
 ///
 /// Nothing sleeps, and no read advances anything: the instant is stored on the record and
 /// materialised by whichever later call reports it ([`NetworkConnector::settle`]), so the
 /// outcome is owed whether or not anybody calls, and a record carrying a due instant that
 /// has not been reached still reports its transient through every operation.
 pub fn settles_at(started: SystemTime) -> SystemTime {
-    started + ASYNCHRONOUS_WORK_TAKES
+    started
 }
-
-/// How long the asynchronous work a call starts takes before its outcome is owed.
-///
-/// THIS SPAN IS THE EMULATOR'S: AWS provisions ENIs in a VPC in however long that takes, and
-/// no document states a duration for it. What the model DOES state is the CLIENT'S side of the
-/// window — "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`",
-/// and an update's status "transitions through `InProgress` to `Successful`" — and that is a
-/// loop the span may not outlast: a client that polls the documented read has to see it report
-/// the state the work reached, whatever interval the client probes at and however small the
-/// budget it gives the loop.
-///
-/// Both ends of the span are therefore measured in the REQUESTS a client sends, and the
-/// narrower of the two decides it:
-///
-/// * The CEILING is the budget a client gives that loop, and the budget is the CLIENT'S: a
-///   workflow that creates a connector and polls it before using it may allow the convergence
-///   no more than a second, and a poll that expires against the transient leaves everything
-///   stated over the state it converges on (attaching the connector to a compute resource,
-///   updating it, deleting it) unreachable. The span is a FRACTION of that second, so the loop
-///   converges inside it whatever interval the client probes at.
-/// * The FLOOR is the calls the client makes NEXT: one of them costs a network round trip and a
-///   workflow issues several back to back, so a window narrower than that exchange is one no
-///   request can arrive inside — which would leave the transient state the model exposes, and
-///   the refusals it states over that state, as values nothing can observe even though the
-///   service is documented to answer them. Half a second is two orders of magnitude above one
-///   such round trip, so a client's whole next exchange — the read it takes, and the update and
-///   the delete the model refuses while the work is in flight — still lands inside the window.
-///
-/// Nothing waits for it: the span is arithmetic on a stored instant
-/// ([`PendingTransition::due`]), so a caller that wants the reached state polls for it and one
-/// that wants the transient simply asks.
-pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_millis(500);
 
 /// How long a connector a delete has been accepted for stays in the store before the clock
 /// forgets the record — the `DELETING` -> the-record-is-gone transition.
@@ -237,11 +210,13 @@ pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_millis(500);
 /// state the model documents for a deletion in flight rather than a value withheld from the
 /// caller.
 ///
-/// Its length is therefore the span every other outcome this clock owes is due over
-/// ([`ASYNCHRONOUS_WORK_TAKES`]), for the same reason: the repeat delete, and the read that
-/// finds the connector `DELETING`, are requests a client sends after the delete, so the window
-/// has to still be open when they arrive.
-pub const DELETION_COMPLETES_AFTER: Duration = ASYNCHRONOUS_WORK_TAKES;
+/// Its length is the emulator's OWN — AWS cleans a connector's interfaces up in however long
+/// that takes — and it is measured in the REQUESTS a client sends rather than in anything AWS
+/// takes: wide enough that the repeat delete, and the read that finds the connector `DELETING`,
+/// arrive while the record is still there, and still inside the budget a client gives the loop
+/// it runs over a deletion. Half a second is two orders of magnitude above one network round
+/// trip, so a client's whole next exchange lands inside it.
+pub const DELETION_COMPLETES_AFTER: Duration = Duration::from_millis(500);
 
 /// What the clock owes a connector once its transition falls due.
 #[derive(Debug, Clone, PartialEq, Eq)]

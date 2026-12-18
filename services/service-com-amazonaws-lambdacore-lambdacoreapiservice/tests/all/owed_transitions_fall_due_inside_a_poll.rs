@@ -19,14 +19,18 @@
 //!
 //! Both halves have to hold at once, and the rows below assert both:
 //!
-//! 1. The window is OPEN ACROSS THE REQUESTS A CLIENT SENDS NEXT ([`STAYS_OPEN_FOR`]): the
-//!    record carries the transient and answers it to whatever reaches it inside the window — the
-//!    probe each row takes next does — which is what makes the transient a state the reads
-//!    report and the refusals the model states over it reachable rather than values nothing can
-//!    observe.
-//! 2. The window still CLOSES: the instant the record carries is no further ahead than
-//!    [`CLOSES_WITHIN`], so the documented loop converges well inside the budget a client gives
-//!    it instead of expiring against a transient.
+//! 1. The transient is a state the RECORD carries, answered to whatever reaches it while the
+//!    change is still owed — which the probe each row takes next, with that instant held open,
+//!    is — so the transient and the refusals the model states over it are values the operations
+//!    report rather than ones nothing can observe.
+//! 2. The change still falls due, at an instant no further ahead than [`CLOSES_WITHIN`], so the
+//!    documented loop converges well inside the budget a client gives it instead of expiring
+//!    against a transient. For every outcome a client is told to POLL for, that instant is the
+//!    starting call's own ([`Owes::FromTheCall`]): the loop converges on the first probe the
+//!    client's budget pays for, whatever interval it probes at. The one exception is the window
+//!    the model states a behaviour OVER rather than only an outcome for — a deletion in flight,
+//!    whose repeat delete "succeeds without error" only while the record is still there — which
+//!    stays open across the requests a client sends next ([`STAYS_OPEN_FOR`]).
 //!
 //! A deletion a CALLER scheduled is a different thing and is not a row here: the runtime
 //! family's `Delete…` executes after the `RecoveryWindowInDays` the request named, a duration
@@ -42,10 +46,9 @@
 //! that record carries held open ([`owed_changes_held_open`]) and never inside a span the host
 //! might outrun; the instants are then put back exactly where the service armed them
 //! ([`owed_changes_released`]), so the convergence half still runs over the service's own
-//! arithmetic with nothing arranged. What rule 1 asserts is therefore taken off the record: the
-//! instant the service armed lies strictly ahead of the call that armed it, and the transient
-//! that record carries is answered to a call reaching it before that instant. How WIDE the span
-//! between the two is is the service's own arithmetic, and nothing here times it.
+//! arithmetic with nothing arranged. What rule 2 asserts is therefore taken off the record: where
+//! the instant the service armed lies relative to the call that armed it, which is the
+//! arithmetic the service itself did rather than how long anything took to run.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -58,8 +61,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::lifecycle_convergence::{ALREADY_DUE, NOT_YET_DUE};
 use crate::network_connector_lifecycle::{
-    at, call, create, delete, emulator_with_engine, get, list, minimal_create, poll_until,
-    provisioned, text, update, vpc_egress, Answer,
+    assert_status, at, call, create, delete, emulator_with_engine, get, list, minimal_create,
+    poll_until, provisioned, text, update, vpc_egress, Answer,
 };
 
 /// How far past the call that arms it the outcome of work that call STARTED may fall due.
@@ -73,18 +76,42 @@ use crate::network_connector_lifecycle::{
 /// window such a client's poll outlasts, leaving it with no terminal state at all.
 const CLOSES_WITHIN: Duration = Duration::from_secs(1);
 
-/// How far past the call that arms it the window has to STILL BE OPEN.
+/// How far past the call that arms it a window the MODEL states a behaviour over has to still
+/// be open.
 ///
-/// The transient a starting call reports is a state the record carries, and everything the model
-/// states over it — the reads that report it, and the `ResourceConflictException` a mutation of a
-/// connector that is not `ACTIVE` is refused with — is answered to a REQUEST, which costs a
-/// client a network round trip and which a workflow follows with several more. A window narrower
-/// than that sequence is one no request can arrive inside, so every behaviour stated over the
-/// transient would be unobservable however promptly a client called. The floor is therefore a
-/// client exchange rather than a single hop: a tenth of a second past the call that armed the
-/// work, which is many round trips of the calls a client sends next, with the service's own span
-/// leaving generous room above it and the ceiling above ([`CLOSES_WITHIN`]) fixing the other end.
+/// One transition this control plane arms is owed over a span of the wall clock rather than from
+/// the call that armed it: a deletion in flight. `DeleteNetworkConnector` is `idempotent: true`
+/// and documented "calling delete on a connector that is already deleting or has been deleted
+/// succeeds without error", a repeat that arrives while the record is still there, and the read
+/// that finds the connector `DELETING` is another such request — each of which costs a client a
+/// network round trip and which a workflow follows with several more. A window narrower than that
+/// sequence is one no request can arrive inside, so the floor is a client exchange rather than a
+/// single hop: a tenth of a second past the call that armed the removal, which is many round
+/// trips of the calls a client sends next, with the service's own span leaving generous room
+/// above it and the ceiling above ([`CLOSES_WITHIN`]) fixing the other end.
 const STAYS_OPEN_FOR: Duration = Duration::from_millis(100);
+
+/// Where the instant a row's starting call arms has to lie, relative to that call.
+#[derive(Clone, Copy, Debug)]
+enum Owes {
+    /// Owed FROM THE STARTING CALL: the transient is that call's own answer, and the first
+    /// report taken afterwards carries what the work reached, so the loop the documentation
+    /// prescribes converges on the first probe a client's budget pays for — whatever interval
+    /// that client probes at and however little budget it has left.
+    FromTheCall,
+    /// Owed over a window of the wall clock ([`STAYS_OPEN_FOR`]), because the model states a
+    /// behaviour over the window itself and not only over its outcome.
+    OverAWindow,
+}
+
+/// Which of the two every transition this control plane arms is.
+fn owes(owed: Owed) -> Owes {
+    match owed {
+        // The repeat delete that "succeeds without error" is stated over the window itself.
+        Owed::ConnectorDeletion => Owes::OverAWindow,
+        _ => Owes::FromTheCall,
+    }
+}
 
 /// The connector a connector row works on.
 const CONNECTOR: &str = "owed-transitions";
@@ -296,15 +323,6 @@ fn version_uri(version: &str) -> String {
     format!("{RUNTIME_PREFIX}/{RUNTIME}/versions/{version}")
 }
 
-/// Assert `answer` carries `status`, naming `what`.
-fn assert_status(case: &str, what: &str, answer: &Answer, status: u16) {
-    assert_eq!(
-        answer.status, status,
-        "case {case:?}: {what} must answer HTTP {status}, got {} with {:?}",
-        answer.status, answer.body
-    );
-}
-
 /// What the row reports about its resource: the member the transition moves, or the HTTP status
 /// when the resource is no longer there — the outcome a deletion's window reaches.
 fn reported(answer: &Answer, pointer: &str) -> String {
@@ -441,10 +459,12 @@ fn expected(owed: Owed) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// RULE: every transition a call of this control plane arms falls due after that call, no sooner
-/// than the requests a client sends next ([`STAYS_OPEN_FOR`]) and inside the budget the
-/// documented poll gives it ([`CLOSES_WITHIN`]), so the work is in flight to whatever reaches the
-/// record inside that window and the documented poll still converges on the value it reaches.
+/// RULE: every transition a call of this control plane arms falls due no earlier than that call
+/// and inside the budget the documented poll gives it ([`CLOSES_WITHIN`]) — from the call itself
+/// for every outcome a client polls for, and no sooner than the requests a client sends next
+/// ([`STAYS_OPEN_FOR`]) for the one window the model states a behaviour over — so the work is in
+/// flight to whatever reaches the record while it is still owed and the documented poll still
+/// converges on the value it reaches.
 ///
 /// The window a row asserts is read off the record ([`owed_due_instants`]) and the look that has
 /// to find the work still in flight is taken with that instant held open
@@ -466,6 +486,9 @@ async fn every_transition_a_call_arms_falls_due_inside_a_client_poll_window() {
 
         let started = SystemTime::now();
         start(&router, owed, &case).await;
+        // The instant the starting call had answered by: what it armed is owed from that call
+        // onwards, so the instant it armed lies between the two.
+        let answered = SystemTime::now();
 
         // What the call armed, read off the record: the arithmetic the service did, not a span
         // anything measured.
@@ -476,13 +499,12 @@ async fn every_transition_a_call_arms_falls_due_inside_a_client_poll_window() {
              the store carries none"
         );
         for (what, due) in &armed {
-            // Rule 1 off the record: what the call armed is owed FORWARD from it, so the
-            // instant lies strictly ahead of the call rather than at or before it. The span
-            // between the two is the service's arithmetic; nothing here times it.
+            // Rule 1 off the record: what the call armed is owed from it, so the instant lies at
+            // or after the call rather than before it.
             assert!(
-                *due > started,
-                "case {case:?}: the transition of {what} must fall due AFTER the call that \
-                 armed it, but it is owed {:?} before it",
+                *due >= started,
+                "case {case:?}: the transition of {what} must fall due no earlier than the call \
+                 that armed it, but it is owed {:?} before it",
                 started.duration_since(*due).unwrap_or_default()
             );
             let ahead = due.duration_since(started).unwrap_or_default();
@@ -492,15 +514,26 @@ async fn every_transition_a_call_arms_falls_due_inside_a_client_poll_window() {
                  documented poll cannot outlast (at most {CLOSES_WITHIN:?} past the call that \
                  armed it), but it is owed {ahead:?} after it"
             );
-            // Rule 2 off the record: the window is still open to the requests the client sends
-            // after the one that armed the work, which is what makes the transient, and the
-            // refusals stated over it, observable at all.
-            assert!(
-                ahead >= STAYS_OPEN_FOR,
-                "case {case:?}: the transition of {what} must leave the window open across the \
-                 requests a client sends next (at least {STAYS_OPEN_FOR:?} past the call that \
-                 armed it), but it is owed {ahead:?} after it"
-            );
+            match owes(owed) {
+                // Rule 2 off the record, for the outcome a client polls for: it is owed from the
+                // starting call itself — no later than the instant that call answered — so the
+                // FIRST report a client takes afterwards carries it and the documented loop
+                // converges however few probes the client's budget pays for.
+                Owes::FromTheCall => assert!(
+                    *due <= answered,
+                    "case {case:?}: the transition of {what} must be owed from the call that \
+                     armed it, which had answered by {answered:?}, but it is owed at {due:?}"
+                ),
+                // Rule 2 off the record, for the one window the model states a behaviour over:
+                // it is still open to the requests the client sends after the one that armed the
+                // work, which is what makes that behaviour observable at all.
+                Owes::OverAWindow => assert!(
+                    ahead >= STAYS_OPEN_FOR,
+                    "case {case:?}: the transition of {what} must leave the window open across \
+                     the requests a client sends next (at least {STAYS_OPEN_FOR:?} past the call \
+                     that armed it), but it is owed {ahead:?} after it"
+                ),
+            }
         }
 
         // Half one: the window is open to whatever reaches the record inside it, so the

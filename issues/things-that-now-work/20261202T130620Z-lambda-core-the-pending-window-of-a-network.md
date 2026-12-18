@@ -44,3 +44,35 @@ No open issue carries these checks: 20261023T022015Z-lambda-core-admits-requests
 5. Immediately call DeleteNetworkConnector(Identifier=<Id>). Expected while PENDING: HTTP 409 ResourceConflictException, message 'Network connector is in PENDING state and cannot be deleted'. Observed: the delete is accepted, because GetNetworkConnector already reports a non-PENDING state.
 6. Call GetNetworkConnector(Identifier=<Id>) directly after step 3 — the state has already advanced past PENDING, i.e. the PENDING window is shorter than one client round-trip.
 7. Replay the suite checks lambda-core.network-connector-update-pending-conflict-then-active-success and lambda-core.pending-connector-rejects-update-and-delete to confirm.
+
+## Follow-up: the clock rule this service now uses
+
+Recorded while fixing `20261214T180308Z-lambda-core-a-freshly-created-network-connector-never--r4.md`,
+so that whoever reads this report next has the whole picture rather than two reports whose
+expectations look contradictory.
+
+That issue is the fourth re-file of the OTHER end of this same clock: `CreateNetworkConnector`
+answers `State=PENDING` and the documentation tells a client to "use GetNetworkConnector to poll
+the connector state until it reaches ACTIVE", and the interval that poll probes at and the budget
+it allows the loop are the CLIENT'S — a client that probes once, straight after the create, and
+whose next probe would fall outside the budget it allowed still has to see the loop converge.
+No wall-clock window serves that, because every window is wider than some client's whole
+remaining budget. `state::settles_at` therefore now owes the outcome of the work a call starts
+from the instant that call ANSWERS: the transient is the starting call's own answer (the create's
+202 still carries `PENDING`, which is modelled) and the first call that reports the record
+afterwards carries the state the work reached.
+
+What that means for THIS report: the window a mutation issued straight after a create arrives in
+is closed, so the refusals the model states over a connector that is not `ACTIVE` are no longer
+reached that way. They are not dead code — the one window this clock still holds open in the wall
+clock is the one the model states a behaviour OVER rather than only an outcome FOR, a deletion in
+flight (`state::DELETION_COMPLETES_AFTER`, whose repeat delete "succeeds without error" only while
+the record is still there): a client that deletes and then updates is refused
+`ResourceConflictException` naming the `Deleting` state, and every suite that asserts the `PENDING`
+reads and both refusals drives them from the record by moving the due instant it carries.
+
+The two requirements cannot both be served by one wall-clock span, because the span would have to
+be both wider and narrower than the same quantity — the time between a create and the client's
+very next call. Where they collide, the one the model actually states wins: the poll
+`GetNetworkConnector` is documented for has to converge. Anyone re-opening this report should say
+which of the two recorded expectations they are changing the service for, and why that one.

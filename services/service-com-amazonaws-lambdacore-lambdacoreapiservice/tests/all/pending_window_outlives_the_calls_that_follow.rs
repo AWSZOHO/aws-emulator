@@ -1,42 +1,54 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a client meets when it acts on a connector through the CALLS IT MAKES NEXT, with nothing
-//! about the store arranged by the test.
+//! What a client meets while the RECORD still owes the work a call of this control plane
+//! started, and what the one window this clock holds open in the wall clock is for.
 //!
-//! RULE under test: the asynchronous work a call of this control plane starts is owed over a
-//! window that is still open when the requests a client sends after that call arrive, so the
-//! transient state the starting call reported is what those requests are answered from.
+//! RULE under test: the transient a starting call reports is a state the RECORD carries, so every
+//! operation that reaches a record which still owes its work is answered from it — the reads
+//! report the transient and both mutations are refused — and that holds for as many calls as a
+//! client sends, because it follows the due instant the record carries and nothing else.
 //! `CreateNetworkConnector` is asynchronous and "the network connector starts in `PENDING` state
 //! while ENIs are provisioned in your VPC", a client being told to "use `GetNetworkConnector` to
 //! poll the connector state until it reaches `ACTIVE`"; `UpdateNetworkConnector` states "the
 //! connector must be in `ACTIVE` state to accept updates" and models `ResourceConflictException`
 //! for it ("for example, attempting to update a connector that is not in `ACTIVE` state"), and
 //! `DeleteNetworkConnector` models the same error and is documented for connectors in `ACTIVE`
-//! or `FAILED` states. Each of those is answered to a REQUEST, so a window that closes before a
-//! client's next request arrives leaves every one of them unobservable: the state the model
-//! exposes, the catalog entry that carries it and the two refusals stated over it.
+//! or `FAILED` states. Each of those is answered to a REQUEST, from the record.
 //!
-//! The sibling suites state what this one does not: that each window closes on its own
-//! ([`crate::owed_transitions_fall_due_inside_a_poll`]), and what each refusal's wording is
-//! ([`crate::state_gate_refusal_wording`]). THIS suite is the one that arranges NOTHING — it
-//! never touches a due instant — so what it asserts is that the window the service itself opens
-//! is wide enough for a client's own calls to land inside it.
+//! ONE of those windows has a length in the wall clock, and it is the one the model itself states
+//! a behaviour over: a deletion in flight. `DeleteNetworkConnector` is `idempotent: true` and
+//! documented "calling delete on a connector that is already deleting or has been deleted
+//! succeeds without error", which is a repeat that arrives while the record is still there, so
+//! that window outlives the calls a client sends next
+//! (`state::DELETION_COMPLETES_AFTER`) — asserted here off the instant the service
+//! armed rather than by racing it. The outcome of the work the other calls start is owed from the
+//! starting call onwards, because the loop the documentation prescribes has to converge on the
+//! first probe a client's budget pays for ([`crate::settled_state_is_owed_from_the_starting_call`]).
 //!
 //! The rows span what the rule generalises over: WHICH requests a client sends next, in WHICH
 //! order and HOW MANY of them (every read of the connector, both mutations, and a mutation taken
 //! after several reads have already been served), WHICH identifier form each one addresses the
-//! connector in, and WHICH transient window the preceding call opened (the create's
+//! connector in, and WHICH transient the preceding call left on the record (the create's
 //! provisioning, an accepted update in flight, and an accepted delete's cleanup).
 //!
-//! Nothing here sleeps or measures the wall clock: every wait is the shared harness's poll for
-//! the CONDITION, and the convergence halves let the service's own clock close the window.
+//! Nothing here sleeps or measures the wall clock: a case that has to find the work still in
+//! flight holds the instant the record carries open (`lifecycle_convergence::reschedule`) instead
+//! of racing a span, and every wait for a transition is the shared harness's poll for the
+//! CONDITION.
+
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::json;
+use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::{
+    service_state, DELETION_COMPLETES_AFTER,
+};
 
+use crate::lifecycle_convergence::{reschedule, ALREADY_DUE, NOT_YET_DUE};
 use crate::network_connector_lifecycle::{
-    assert_conflict, assert_untouched, asked_configuration, at, create, delete, emulator, get,
-    list, list_versions, listed_names, minimal_configuration, minimal_create, provisioned, text,
-    update, update_settled, vpc_egress, Answer,
+    assert_conflict, assert_untouched, asked_configuration, at, create, delete,
+    emulator_with_engine, forgotten, get, list, list_versions, listed_names, minimal_configuration,
+    minimal_create, provisioned, text, update, update_settled, vpc_egress, Answer,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -95,8 +107,8 @@ async fn send_and_assert_pending(
             assert_eq!(
                 text(&answer.body, "/State"),
                 "PENDING",
-                "case {case:?}: the read taken after the create reports the provisioning it \
-                 started, got {:?}",
+                "case {case:?}: the read taken while the record still owes the provisioning \
+                 reports it, got {:?}",
                 at(&answer.body, "/State")
             );
         }
@@ -159,10 +171,9 @@ async fn send_and_assert_pending(
     }
 }
 
-/// RULE: the provisioning window `CreateNetworkConnector` opens is still open to the requests the
-/// client sends next, so each of them is answered from the `PENDING` record — the reads report
-/// it, and both mutations are refused the modelled `ResourceConflictException` without changing
-/// anything.
+/// RULE: while the record still owes the provisioning the create started, every request the
+/// client sends next is answered from it — the reads report `PENDING`, and both mutations are
+/// refused the modelled `ResourceConflictException` without changing anything.
 #[tokio::test]
 async fn the_requests_a_client_sends_next_meet_the_provisioning_connector() {
     // (the row, the Name the create uses, how its requests address the connector, the requests)
@@ -213,7 +224,7 @@ async fn the_requests_a_client_sends_next_meet_the_provisioning_connector() {
     ];
 
     for (case, name, form, requests) in rows {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let created = create(&router, minimal_create(name)).await;
         assert_eq!(
             created.status, 202,
@@ -230,6 +241,11 @@ async fn the_requests_a_client_sends_next_meet_the_provisioning_connector() {
         let arn = text(&created.body, "/Arn");
         let identifier = addressed(form, name, &id, &arn);
 
+        // The provisioning this row's requests have to meet, held owed on the record: what a
+        // call is answered follows the due instant the record carries, never how long the host
+        // took between two calls.
+        reschedule(&engine, name, case, SystemTime::now() + NOT_YET_DUE);
+
         for next in requests {
             send_and_assert_pending(&router, case, *next, name, &id, &identifier).await;
             assert_untouched(&router, case, &identifier).await;
@@ -237,18 +253,25 @@ async fn the_requests_a_client_sends_next_meet_the_provisioning_connector() {
     }
 }
 
-/// RULE, the other end of the same window: it is a window and not a halt. With nothing arranged
-/// and no call that brings anything forward, the documented poll converges on `ACTIVE`, and from
-/// there the very update and the very delete that were refused are served.
+/// RULE, the other end of the same record: the provisioning is a transition and not a halt. Once
+/// the instant the record carries has been reached, with no call bringing it forward, the
+/// documented poll converges on `ACTIVE`, and from there the very update and the very delete that
+/// were refused are served.
 #[tokio::test]
 async fn the_window_closes_on_its_own_and_then_both_mutations_are_served() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let name = "window_closes";
     let created = create(&router, minimal_create(name)).await;
     assert_eq!(
         created.status, 202,
         "creating {name:?} must succeed, got {} with {:?}",
         created.status, created.body
+    );
+    reschedule(
+        &engine,
+        name,
+        "refused while provisioning",
+        SystemTime::now() + NOT_YET_DUE,
     );
     let refused = update(
         &router,
@@ -266,8 +289,14 @@ async fn the_window_closes_on_its_own_and_then_both_mutations_are_served() {
         ),
     );
 
-    // The documented poll: looking for the CONDITION, so it holds whether the provisioning has
-    // fallen due at its first look or at a later one.
+    // The documented poll, from the instant the provisioning falls due: looking for the
+    // CONDITION, so it holds whether the record has reached it at the first look or a later one.
+    reschedule(
+        &engine,
+        name,
+        "served once provisioned",
+        SystemTime::now() - ALREADY_DUE,
+    );
     provisioned(&router, name).await;
     let accepted = update(
         &router,
@@ -349,9 +378,9 @@ async fn start_the_work(router: &MultiServiceRouter, window: Window, name: &str)
     }
 }
 
-/// RULE applied to EVERY transient window a call of this control plane opens, not only the
-/// create's: the requests a client sends next are answered from the record while the work is
-/// still in flight.
+/// RULE applied to EVERY transient a call of this control plane leaves on the record, not only
+/// the create's: the requests a client sends next are answered from the record for as long as it
+/// carries the work in flight, however many of them there are.
 #[tokio::test]
 async fn every_window_a_call_opens_is_open_to_the_requests_that_follow() {
     let windows = [
@@ -361,7 +390,7 @@ async fn every_window_a_call_opens_is_open_to_the_requests_that_follow() {
     ];
 
     for window in windows {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let name = "every_window";
         let started = start_the_work(&router, window, name).await;
         let (pointer, transient) = in_flight(window);
@@ -378,6 +407,9 @@ async fn every_window_a_call_opens_is_open_to_the_requests_that_follow() {
              answer, got {:?}",
             at(&started.body, pointer)
         );
+
+        // The work this row's looks have to find in flight, held owed on the record.
+        reschedule(&engine, name, &window, SystemTime::now() + NOT_YET_DUE);
 
         // Three requests a client would send next, the catalog among them: each is answered from
         // the record, which still carries the work in flight.
@@ -404,6 +436,112 @@ async fn every_window_a_call_opens_is_open_to_the_requests_that_follow() {
             );
         }
     }
+}
+
+/// The instant the removal the delete of `name` started falls due, as the STORE records it.
+fn removal_due(engine: &Arc<engine::InMemoryEngine>, name: &str) -> SystemTime {
+    let store = service_state(&**engine).expect("the shared engine holds this service's store");
+    let store = store.lock();
+    let connector = store
+        .connectors
+        .get(name)
+        .unwrap_or_else(|| panic!("the service stored a connector named {name:?}"));
+    connector
+        .pending
+        .as_ref()
+        .unwrap_or_else(|| panic!("the delete of {name:?} must leave the clock a removal to owe"))
+        .due
+}
+
+/// RULE for the ONE window this clock holds open in the wall clock: a deletion in flight.
+/// `DeleteNetworkConnector` is `idempotent: true` and documented "calling delete on a connector
+/// that is already deleting or has been deleted succeeds without error", so the repeat that
+/// succeeds is the one arriving while the record is still there — which makes the window one the
+/// calls a client sends next outlive, rather than one the first of them closes.
+///
+/// How long it is is read off the instant the SERVICE armed, so nothing here races it: the
+/// removal falls due no sooner than the span this service publishes for a deletion past the call
+/// that started it. The calls taken inside it are then taken with that instant held open, and the
+/// convergence the deletion reaches — "after deletion completes, subsequent calls to
+/// GetNetworkConnector return `ResourceNotFoundException`" — is the harness's poll for the
+/// condition.
+#[tokio::test]
+async fn the_deletion_window_outlives_the_calls_a_client_sends_next() {
+    let (router, engine) = emulator_with_engine();
+    let name = "deletion_window";
+    let created = create(&router, minimal_create(name)).await;
+    assert_eq!(
+        created.status, 202,
+        "creating {name:?} must succeed, got {} with {:?}",
+        created.status, created.body
+    );
+    let id = text(&created.body, "/Id");
+
+    let started = SystemTime::now();
+    let accepted = delete(&router, name).await;
+    assert_eq!(
+        accepted.status, 202,
+        "the delete of the connector must be accepted, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+    assert_eq!(
+        text(&accepted.body, "/State"),
+        "DELETING",
+        "the delete carries the transient state in its own answer, got {:?}",
+        at(&accepted.body, "/State")
+    );
+
+    // The window has a length, read off what the service armed: the removal is owed no sooner
+    // than the published span past the call that started it, so the calls below arrive inside it.
+    let due = removal_due(&engine, name);
+    assert!(
+        due >= started + DELETION_COMPLETES_AFTER,
+        "the removal must fall due no sooner than {DELETION_COMPLETES_AFTER:?} past the delete \
+         that started it ({started:?}), but it is owed at {due:?}"
+    );
+
+    // Held open for exactly the calls a client sends next, so what they are answered follows the
+    // record rather than how fast the host runs.
+    reschedule(&engine, name, "the deletion in flight", SystemTime::now() + NOT_YET_DUE);
+
+    let repeated = delete(&router, name).await;
+    assert_eq!(
+        repeated.status, 202,
+        "a delete of a connector that is already deleting succeeds without error, got {} with \
+         {:?}",
+        repeated.status, repeated.body
+    );
+    let read = get(&router, name).await;
+    assert_eq!(
+        text(&read.body, "/State"),
+        "DELETING",
+        "the read taken while the deletion is in flight reports it, got {:?}",
+        at(&read.body, "/State")
+    );
+    let refused = update(
+        &router,
+        name,
+        json!({ "Configuration": asked_configuration() }),
+    )
+    .await;
+    assert_conflict(
+        "the update of a connector being deleted",
+        &refused,
+        &format!(
+            "Network connector {id} is in state Deleting and cannot be updated. Only ACTIVE \
+             connectors can be updated."
+        ),
+    );
+
+    // The deletion completes on its own: from the instant it falls due, the read the
+    // documentation names answers `ResourceNotFoundException`.
+    reschedule(
+        &engine,
+        name,
+        "the deletion completed",
+        SystemTime::now() - ALREADY_DUE,
+    );
+    forgotten(&router, name).await;
 }
 
 /// RULE for the configuration a refused update asked for: a connector created with one
@@ -448,10 +586,11 @@ async fn a_refused_update_stores_nothing_whatever_it_asked_for() {
     ];
 
     for (case, configuration) in rows {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let name = "refused_payloads";
         let created = create(&router, minimal_create(name)).await;
         let id = text(&created.body, "/Id");
+        reschedule(&engine, name, case, SystemTime::now() + NOT_YET_DUE);
         let refused = update(&router, name, json!({ "Configuration": configuration })).await;
         assert_conflict(
             case,

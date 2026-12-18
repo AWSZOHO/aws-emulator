@@ -219,6 +219,77 @@ pub(crate) fn assert_conflict(case: &str, answer: &Answer, message: &str) {
     );
 }
 
+/// Assert that `answer` carries `status`, naming `what` made the call.
+///
+/// Part of the shared harness so every suite that only has to say "this call was accepted"
+/// says it the same way rather than keeping its own copy.
+pub(crate) fn assert_status(case: &str, what: &str, answer: &Answer, status: u16) {
+    assert_eq!(
+        answer.status, status,
+        "case {case:?}: {what} must answer HTTP {status}, got {} with {:?}",
+        answer.status, answer.body
+    );
+}
+
+/// The connector's identity, as the create reported it.
+pub(crate) struct Created {
+    pub(crate) name: String,
+    pub(crate) id: String,
+    pub(crate) arn: String,
+}
+
+/// Which operation a case takes its report of a connector through: every operation this
+/// service answers that reports a connector's state, and — for the one that accepts every
+/// identifier form — each of those forms.
+///
+/// `pub(crate)` with [`report_answer`] and [`state_pointer`]: a suite whose rows span the ways
+/// a connector can be reported spans them the same way rather than keeping a second copy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Report {
+    GetByName,
+    GetById,
+    GetByUnqualifiedArn,
+    GetByVersionQualifiedArn,
+    ListConnectors,
+    ListVersions,
+}
+
+/// Every form, so no row's shape can be special-cased.
+pub(crate) const EVERY_REPORT: [Report; 6] = [
+    Report::GetByName,
+    Report::GetById,
+    Report::GetByUnqualifiedArn,
+    Report::GetByVersionQualifiedArn,
+    Report::ListConnectors,
+    Report::ListVersions,
+];
+
+/// Take `report` of `connector` and answer what the service said.
+pub(crate) async fn report_answer(
+    router: &MultiServiceRouter,
+    report: Report,
+    connector: &Created,
+) -> Answer {
+    match report {
+        Report::GetByName => get(router, &connector.name).await,
+        Report::GetById => get(router, &connector.id).await,
+        Report::GetByUnqualifiedArn => get(router, &connector.arn).await,
+        Report::GetByVersionQualifiedArn => get(router, &format!("{}:1", connector.arn)).await,
+        Report::ListConnectors => list(router, "").await,
+        Report::ListVersions => list_versions(router, &connector.name, "").await,
+    }
+}
+
+/// Where in `report`'s answer the connector's `State` is reported: each read reports the
+/// connector itself, while the two listings report it as the one entry their page carries.
+pub(crate) fn state_pointer(report: Report) -> &'static str {
+    match report {
+        Report::ListConnectors => "/NetworkConnectors/0/State",
+        Report::ListVersions => "/NetworkConnectorVersions/0/State",
+        _ => "/State",
+    }
+}
+
 /// The names `ListNetworkConnectors` reported, in the order it reported them.
 ///
 /// `pub(crate)` with the rest of the harness: a sibling suite that has to say which
