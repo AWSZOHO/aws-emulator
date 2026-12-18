@@ -652,6 +652,222 @@ async fn stopping_a_solution_version_that_does_not_exist_is_refused_as_absent() 
     .await;
 }
 
+/// Read `arn` back and return the `solutionVersion` the service reports for it — the whole
+/// reported shape, which is a pure function of the stored record, so two reads of a version
+/// nothing touched in between are equal member for member.
+async fn describe_version(emulator: &Emulator, arn: &str, case: &str) -> Value {
+    let body = ok(
+        emulator,
+        "DescribeSolutionVersion",
+        json!({ "solutionVersionArn": arn }),
+        case,
+    )
+    .await;
+    body["solutionVersion"].clone()
+}
+
+/// One row of the targeted-stop table: the versions the solution is given, in creation
+/// order, named by the request (`Some`) or by a generated id (`None`), and the position in
+/// that list of the one version the stop names.
+struct StopTargetRow {
+    case: &'static str,
+    versions: &'static [Option<&'static str>],
+    stopped: usize,
+}
+
+/// RULE: a stop ends the creation of the ONE solution version its `solutionVersionArn`
+/// names, so from then on every reader of that version reports it stopped — the read of the
+/// version, the listing of its solution's versions, and the latest-version summary its
+/// solution carries all agree — while every other version, of that solution and of any
+/// other, is reported exactly as it was before the stop.
+#[tokio::test]
+async fn a_stop_reaches_only_the_version_it_names_and_every_reader_agrees() {
+    let rows: &[StopTargetRow] = &[
+        StopTargetRow {
+            case: "the only version of a solution, created under a name of its own",
+            versions: &[Some("only-version")],
+            stopped: 0,
+        },
+        StopTargetRow {
+            case: "the only version of a solution, created under a generated id",
+            versions: &[None],
+            stopped: 0,
+        },
+        StopTargetRow {
+            case: "the first of three versions",
+            versions: &[None, None, None],
+            stopped: 0,
+        },
+        StopTargetRow {
+            case: "the middle of three versions",
+            versions: &[None, None, None],
+            stopped: 1,
+        },
+        StopTargetRow {
+            case: "the latest of three versions",
+            versions: &[None, None, None],
+            stopped: 2,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let group = create_group(&emulator, &format!("stop-target-dsg-{index}"), case).await;
+        let solution = create_solution(
+            &emulator,
+            &group,
+            &format!("stop-target-solution-{index}"),
+            None,
+            case,
+        )
+        .await;
+        let mut versions: Vec<String> = Vec::new();
+        for name in row.versions {
+            versions.push(create_version(&emulator, &solution, *name, case).await);
+        }
+        // A SECOND solution in the same group, with a version of its own: the stop must
+        // reach the version it named and nothing beside it.
+        let spared_solution = create_solution(
+            &emulator,
+            &group,
+            &format!("stop-spared-solution-{index}"),
+            None,
+            case,
+        )
+        .await;
+        let spared_version = create_version(&emulator, &spared_solution, None, case).await;
+        // Every version read back BEFORE the stop, so what is compared afterwards is the
+        // difference this stop made rather than the shape of a fresh read.
+        let read_order: Vec<&String> = versions.iter().chain([&spared_version]).collect();
+        let mut before: Vec<Value> = Vec::new();
+        for version in &read_order {
+            let reported = describe_version(&emulator, version, case).await;
+            assert_eq!(
+                reported["status"].as_str(),
+                Some(STATUS_ACTIVE),
+                "case {case:?}: expected {version:?} to report {STATUS_ACTIVE:?} before any stop, \
+                 got {reported:?}"
+            );
+            before.push(reported);
+        }
+
+        let target = versions[row.stopped].clone();
+        ok(
+            &emulator,
+            "StopSolutionVersionCreation",
+            json!({ "solutionVersionArn": target }),
+            case,
+        )
+        .await;
+
+        for (position, version) in read_order.iter().enumerate() {
+            let named = **version == target;
+            let reported = describe_version(&emulator, version, case).await;
+            let expected = if named {
+                STATUS_CREATE_STOPPED
+            } else {
+                STATUS_ACTIVE
+            };
+            assert_eq!(
+                reported["status"].as_str(),
+                Some(expected),
+                "case {case:?}: expected {version:?} to report {expected:?} after the stop of \
+                 {target:?}, got {reported:?}"
+            );
+            if named {
+                // The stop ended this version's creation; it did not re-create it, so the
+                // version keeps the identity and the creation instant it already had.
+                assert_eq!(
+                    reported["creationDateTime"], before[position]["creationDateTime"],
+                    "case {case:?}: expected the stop to leave the version's creationDateTime \
+                     alone, got {reported:?} after {before:?}",
+                );
+                assert_eq!(
+                    reported["name"], before[position]["name"],
+                    "case {case:?}: expected the stop to leave the version's name alone, got \
+                     {reported:?} after {before:?}",
+                );
+            } else {
+                assert_eq!(
+                    reported, before[position],
+                    "case {case:?}: expected the stop of {target:?} to leave {version:?} reported \
+                     exactly as before, got {reported:?}"
+                );
+            }
+        }
+
+        // The listing of the solution's versions agrees, version by version, with the read
+        // of each one.
+        let body = ok(
+            &emulator,
+            "ListSolutionVersions",
+            json!({ "solutionArn": solution }),
+            case,
+        )
+        .await;
+        let listed = body["solutionVersions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a version list, got {body:?}"));
+        let mut reported: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|summary| {
+                (
+                    summary["solutionVersionArn"].as_str().unwrap_or_default(),
+                    summary["status"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        reported.sort_unstable();
+        let mut expected: Vec<(&str, &str)> = versions
+            .iter()
+            .map(|version| {
+                let status = if *version == target {
+                    STATUS_CREATE_STOPPED
+                } else {
+                    STATUS_ACTIVE
+                };
+                (version.as_str(), status)
+            })
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the listing to report {expected:?}, got {body:?}"
+        );
+
+        // The solution's own `latestSolutionVersion` summary is a projection of the latest
+        // version's record, so it reports the stop exactly as the read of that version does.
+        let body = ok(
+            &emulator,
+            "DescribeSolution",
+            json!({ "solutionArn": solution }),
+            case,
+        )
+        .await;
+        let newest = versions
+            .last()
+            .unwrap_or_else(|| panic!("case {case:?}: every row creates at least one version"));
+        let latest = &body["solution"]["latestSolutionVersion"];
+        assert_eq!(
+            latest["solutionVersionArn"].as_str(),
+            Some(newest.as_str()),
+            "case {case:?}: expected the solution's latest version to be {newest:?}, got {body:?}"
+        );
+        let expected_latest = if *newest == target {
+            STATUS_CREATE_STOPPED
+        } else {
+            STATUS_ACTIVE
+        };
+        assert_eq!(
+            latest["status"].as_str(),
+            Some(expected_latest),
+            "case {case:?}: expected the latest version summary to report {expected_latest:?}, \
+             got {body:?}"
+        );
+    }
+}
+
 /// One row of the update table: the configuration the solution was created with, and the
 /// `UpdateSolution` request applied to it.
 struct UpdateRow {
