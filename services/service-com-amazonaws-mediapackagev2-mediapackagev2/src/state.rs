@@ -4053,11 +4053,14 @@ pub fn multiview_source_violation(
             ));
         };
         if channel.input_type != MULTIVIEW_SOURCE_INPUT_TYPE {
+            // The entry that failed is named: with several sources submitted, the caller
+            // cannot otherwise tell WHICH of them is not of the required input type.
             return Some(validation_failed(
                 MULTIVIEW_SOURCES_MEMBER,
                 &format!(
-                    "Each source channel of a multiview channel must have an InputType of \
-                     {MULTIVIEW_SOURCE_INPUT_TYPE}. {CHECK_THE_VALUE}"
+                    "The source channel '{source}' must use {MULTIVIEW_SOURCE_INPUT_TYPE} \
+                     as its input type. Every channel in AvailableSources must be a \
+                     {MULTIVIEW_SOURCE_INPUT_TYPE} channel."
                 ),
                 "MULTIVIEW_SOURCE_INVALID_INPUT_TYPE",
             ));

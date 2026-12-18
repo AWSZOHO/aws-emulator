@@ -203,7 +203,7 @@ fn assert_in_use_refusal(label: &str, answer: &(u16, Value), identifiers: &[&str
         "case {label:?}: expected ConflictExceptionType RESOURCE_IN_USE, got {body}"
     );
     assert!(
-        message(body).contains("multiview"),
+        message(body).contains("Multiview channel"),
         "case {label:?}: expected the message to name the multiview channels that must be \
          updated first, got {:?}",
         message(body)

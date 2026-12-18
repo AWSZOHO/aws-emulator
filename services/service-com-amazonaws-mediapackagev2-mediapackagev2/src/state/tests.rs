@@ -180,7 +180,21 @@ fn a_constraint_detail_states_the_bound_that_was_broken() {
         ),
         (
             ViolationKind::Pattern(r"^[\S]+$".to_string()),
-            "Member must satisfy regular expression pattern: ^[\\S]+$. Check the \
+            "Member must not contain any whitespace. Check the \
+                 value you specified in your request and then try again",
+        ),
+        // The same set of admitted values written as a negated whitespace class is the
+        // same requirement, so it is stated the same way.
+        (
+            ViolationKind::Pattern(r"^[^\s]+$".to_string()),
+            "Member must not contain any whitespace. Check the \
+                 value you specified in your request and then try again",
+        ),
+        // A class that is neither listable nor the complement of whitespace still falls
+        // back to the pattern itself.
+        (
+            ViolationKind::Pattern(r"^[\w]+$".to_string()),
+            "Member must satisfy regular expression pattern: ^[\\w]+$. Check the \
                  value you specified in your request and then try again",
         ),
         (

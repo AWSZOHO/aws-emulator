@@ -126,10 +126,9 @@ pub fn children_attached(parent: ResourceKind, child: ResourceKind) -> ConflictE
 pub fn multiview_source_in_use() -> ConflictException {
     ConflictException {
         message: Some(
-            "The channel you tried to delete is listed as an available source by a \
-             multiview channel in the same channel group. If you want to delete this \
-             channel, you must first update the multiview channels that list it as an \
-             available source"
+            "This channel can't be deleted because it is referenced as a source by a \
+             Multiview channel in the same channel group. Remove it from the Multiview \
+             channel's AvailableSources."
                 .to_string(),
         ),
         conflict_exception_type: Some("RESOURCE_IN_USE".to_string()),
@@ -375,6 +374,11 @@ pub fn constraint_detail(kind: &ViolationKind) -> String {
         ViolationKind::MaxValue(max) => {
             format!("Member must have value less than or equal to {max}")
         }
+        // A `@pattern` that admits every character EXCEPT whitespace is stated as the
+        // whitespace it forbids, which is the one thing the caller has to remove.
+        ViolationKind::Pattern(pattern) if pattern_excludes_whitespace(pattern) => {
+            "Member must not contain any whitespace".to_string()
+        }
         // A `@pattern` that is one character class is stated as the characters it
         // ADMITS, which is what the caller has to act on; a pattern with no listable
         // character set is stated as the pattern itself.
@@ -401,20 +405,15 @@ pub fn constraint_detail(kind: &ViolationKind) -> String {
 /// `A-Z, a-z, 0-9, _ (underscore), and - (hyphen)`.
 ///
 /// `None` when the pattern is not a single, non-negated character class (the model's
-/// `^[\S]+$`, say): there is no set of characters to list, so the caller states the
-/// pattern itself instead.
+/// `^[\S]+$`, say): there is no set of characters to list, so the caller states what the
+/// pattern forbids ([`pattern_excludes_whitespace`]) or, failing that, the pattern itself.
 ///
 /// Deliberately a RENDERER for message wording and nothing else: it reads the model's
 /// own `@pattern` string, never caller data, and must never be used to decide whether a
 /// value is acceptable — that is the framework's constraint walk, which compiles the
 /// pattern with the `regex` crate. Anything it cannot describe it declines.
 pub(super) fn pattern_character_set(pattern: &str) -> Option<String> {
-    let body = pattern.strip_prefix('^')?.strip_suffix('$')?;
-    let class = body
-        .strip_suffix('+')
-        .or_else(|| body.strip_suffix('*'))
-        .unwrap_or(body);
-    let class = class.strip_prefix('[')?.strip_suffix(']')?;
+    let class = single_character_class(pattern)?;
     // A negated class names what is FORBIDDEN, and an escape (`\S`, `\w`) names a set
     // with no listable members, so neither can be rendered as "supported characters".
     if class.starts_with('^') || class.contains('\\') || class.is_empty() {
@@ -454,6 +453,31 @@ pub(super) fn pattern_character_set(pattern: &str) -> Option<String> {
         .chain(literals.into_iter().map(named_character))
         .collect();
     Some(join_with_and(&items))
+}
+
+/// The class body of a `@pattern` of the form `^[<class>]+$`, or `None` when the pattern
+/// is not one anchored character class — the shape both message renderers read it in.
+fn single_character_class(pattern: &str) -> Option<&str> {
+    let body = pattern.strip_prefix('^')?.strip_suffix('$')?;
+    let class = body
+        .strip_suffix('+')
+        .or_else(|| body.strip_suffix('*'))
+        .unwrap_or(body);
+    class.strip_prefix('[')?.strip_suffix(']')
+}
+
+/// Whether a `@pattern` admits every character except whitespace — a class that is the
+/// non-whitespace escape (`^[\S]+$`, the model's `EntityTag` and `IdempotencyToken`) or
+/// the negation of the whitespace one (`^[^\s]+$`), which admit exactly the same values.
+///
+/// Such a pattern has no listable set of supported characters, but it does have one
+/// listable set of FORBIDDEN ones, so the requirement is stated as that: whitespace is
+/// the whole of what the member may not hold.
+///
+/// Like [`pattern_character_set`], a RENDERER for message wording only: it reads the
+/// model's own `@pattern` string and never decides whether a value is acceptable.
+pub(super) fn pattern_excludes_whitespace(pattern: &str) -> bool {
+    single_character_class(pattern).is_some_and(|class| matches!(class, r"\S" | r"^\s"))
 }
 
 /// Whether `start`-`end` is a range a message can state as itself: one run of upper-case
