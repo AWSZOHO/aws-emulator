@@ -196,6 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service's own store is locked, so no two stores are held at once.
         let caller = crate::state::request_caller_principal(&*self.engine, ctx);
         let provisioning_principal_arn = caller.arn().to_string();
+        // WHO the provisioned product reports as the user that provisioned it: the same
+        // resolution, as the `UserArn`/`UserArnSession` pair a read of it carries.
+        let provisioning_user = caller.provisioning_user();
 
         // Everything this request resolves and stores is done under the lock, which is
         // released before the launch itself: the stack is stood up by a call into
@@ -577,7 +580,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The GRAPH this launch went through, which the record of it reports as its
             // service-managed `RecordTags` — the same five tags the stack this launch
             // deploys carries.
-            launch_graph: Some(launch_graph),
+            launch_graph: Some(launch_graph.clone()),
             // What became of this launch is not known yet: the request is accepted here
             // and the stack is submitted below, so the outcome is written once
             // CloudFormation has answered for it.
@@ -613,6 +616,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             terminated_at: None,
             // This request provisions the product, so no plan created it.
             plan_created: false,
+            // The GRAPH this launch went through, which every read of this provisioned
+            // product reports as its service-managed tags — the same five the record of
+            // this request reports and the stack it deploys carries.
+            launch_graph: Some(launch_graph),
+            // ...and WHO asked for it, as a read reports the user and the session behind
+            // the request.
+            provisioning_user: Some(provisioning_user),
         };
 
         let record_detail = record.detail(now);

@@ -121,6 +121,29 @@ impl CallerPrincipal {
         self.arns.first().map(String::as_str).unwrap_or_default()
     }
 
+    /// WHO this request speaks for, as a resource this caller provisions reports the user
+    /// that provisioned it ([`ProvisioningUser`]).
+    pub fn provisioning_user(&self) -> ProvisioningUser {
+        // "The ARN of the user in the session. This ARN might contain a session ID": the
+        // ARN the identity records report for the credential itself, which for a role
+        // SESSION is the session's own ARN.
+        let session_arn = self.arn().to_string();
+        // "The Amazon Resource Name (ARN) of the user": the principal BEHIND that session,
+        // which the identity records put behind it — the role a session was vended for.
+        // Every other credential speaks for the principal it names, which is its own user.
+        let arn = ::service_common::iam_role::assumed_role_session_role_name(&session_arn)
+            .and_then(|_| self.arns.get(1).cloned())
+            .unwrap_or_else(|| session_arn.clone());
+        ProvisioningUser { arn, session_arn }
+    }
+
+    /// Whether `arn` names THIS caller: one of the ARNs the account's identity records let
+    /// this request be addressed by — the principal `sts:GetCallerIdentity` reports for its
+    /// credential, the role behind a session of one, or a group the user belongs to.
+    pub fn answers_to(&self, arn: &str) -> bool {
+        self.arns.iter().any(|known| known == arn)
+    }
+
     /// Whether an association made with `association_arn` under `principal_type` names
     /// THIS caller.
     ///
@@ -142,6 +165,55 @@ impl CallerPrincipal {
         }
         self.arns.iter().any(|arn| arn == association_arn)
     }
+}
+
+/// WHO provisioned a resource, as a read of that resource reports the user behind the
+/// request that provisioned it.
+///
+/// `ProvisionedProductAttribute` carries both halves of that answer: `UserArn` is "the
+/// Amazon Resource Name (ARN) of the user" and `UserArnSession` "the ARN of the user in the
+/// session. This ARN might contain a session ID" — so a request signed with a temporary
+/// credential reports the role SESSION it speaks for beside the role behind it, and one
+/// signed by a user reports that user as both. Resolved ONCE, when the resource is
+/// provisioned, which is the answer every later read of it reports.
+#[derive(Debug, Clone)]
+pub struct ProvisioningUser {
+    /// `UserArn`: the principal the session belongs to, or the principal itself.
+    pub arn: String,
+    /// `UserArnSession`: the ARN of the credential the request was signed with, which for a
+    /// role session carries the session id.
+    pub session_arn: String,
+}
+
+/// Whether a provisioned product whose provisioning user is `provisioning_user` is within
+/// the access level `key` for `caller`, with `Value` already checked to be the one the model
+/// supports ([`super::ACCESS_LEVEL_FILTER_SELF`], "the user to which the access level
+/// applies").
+///
+/// "The access level to use to obtain results. The default is Account": the account's whole
+/// set, which is every provisioned product the store holds. `Role` narrows it to what the
+/// PRINCIPAL BEHIND the calling credential provisioned — the role a session was vended for,
+/// so every session of that role sees the same set — and `User` to what the calling
+/// credential itself provisioned. Both are decided against the user each provisioned product
+/// recorded when it was provisioned ([`ProvisioningUser`]), so the narrowing is what this
+/// account's own records say rather than anything a request carries.
+///
+/// A provisioned product that recorded no user is within no narrowed level: there is nothing
+/// to say the caller provisioned it.
+pub fn within_access_level(
+    key: Option<&str>,
+    caller: &CallerPrincipal,
+    provisioning_user: Option<&ProvisioningUser>,
+) -> bool {
+    let narrowed = match key {
+        Some(super::ACCESS_LEVEL_KEY_ROLE) => provisioning_user.map(|user| user.arn.as_str()),
+        Some(super::ACCESS_LEVEL_KEY_USER) => {
+            provisioning_user.map(|user| user.session_arn.as_str())
+        }
+        // Every other level is this account's own set, which is what the store holds.
+        _ => return true,
+    };
+    narrowed.is_some_and(|arn| caller.answers_to(arn))
 }
 
 /// `pattern` with an EMPTY account field filled in with this account's id, so an
@@ -411,6 +483,133 @@ mod tests {
             assert_eq!(
                 &answered, arn,
                 "case {case:?}: expected the value recorded as given, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a search at the `Role` level reports what the principal BEHIND the calling
+    /// credential provisioned, one at the `User` level what that credential itself
+    /// provisioned, and every other level this account's whole set.
+    #[test]
+    fn an_access_level_narrows_to_what_the_caller_provisioned() {
+        let account = ::engine::emulator_account_id();
+        let session = format!("arn:aws:sts::{account}:assumed-role/Launcher/launch-session");
+        let role = format!("arn:aws:iam::{account}:role/Launcher");
+        let caller = CallerPrincipal {
+            arns: vec![session.clone(), role.clone()],
+        };
+        // What one provisioned product recorded about who provisioned it: this caller's own
+        // session, another session of the same role, and another role entirely.
+        let own = ProvisioningUser {
+            arn: role.clone(),
+            session_arn: session.clone(),
+        };
+        let sibling_session = ProvisioningUser {
+            arn: role.clone(),
+            session_arn: format!("arn:aws:sts::{account}:assumed-role/Launcher/other-session"),
+        };
+        let elsewhere = ProvisioningUser {
+            arn: format!("arn:aws:iam::{account}:role/Other"),
+            session_arn: format!("arn:aws:sts::{account}:assumed-role/Other/session"),
+        };
+
+        // Rows differ along the level asked for and WHO provisioned the product: this
+        // credential, another session of the same role, another principal, and nobody the
+        // store recorded.
+        let rows: &[(&str, Option<&str>, Option<&ProvisioningUser>, bool)] = &[
+            ("the default level, no filter at all", None, Some(&own), true),
+            (
+                "the account level over another principal's product",
+                Some(crate::state::ACCESS_LEVEL_KEY_ACCOUNT),
+                Some(&elsewhere),
+                true,
+            ),
+            (
+                "the user level over this credential's own product",
+                Some(crate::state::ACCESS_LEVEL_KEY_USER),
+                Some(&own),
+                true,
+            ),
+            (
+                "the user level over another session of the same role",
+                Some(crate::state::ACCESS_LEVEL_KEY_USER),
+                Some(&sibling_session),
+                false,
+            ),
+            (
+                "the role level over another session of the same role",
+                Some(crate::state::ACCESS_LEVEL_KEY_ROLE),
+                Some(&sibling_session),
+                true,
+            ),
+            (
+                "the role level over another principal's product",
+                Some(crate::state::ACCESS_LEVEL_KEY_ROLE),
+                Some(&elsewhere),
+                false,
+            ),
+            (
+                "the user level over a product that recorded no user",
+                Some(crate::state::ACCESS_LEVEL_KEY_USER),
+                None,
+                false,
+            ),
+            (
+                "the account level over a product that recorded no user",
+                Some(crate::state::ACCESS_LEVEL_KEY_ACCOUNT),
+                None,
+                true,
+            ),
+        ];
+        for (case, key, provisioning_user, within) in rows {
+            let answered = within_access_level(*key, &caller, *provisioning_user);
+            assert_eq!(
+                answered, *within,
+                "case {case:?}: expected within={within}, got {answered}"
+            );
+        }
+    }
+
+    /// RULE: a read of a provisioned product reports the user the provisioning request spoke
+    /// for as `UserArn` — the principal behind a role session — and the credential's own ARN,
+    /// which may carry a session id, as `UserArnSession`.
+    #[test]
+    fn the_provisioning_user_is_the_credential_and_the_principal_behind_it() {
+        let account = ::engine::emulator_account_id();
+        let role = format!("arn:aws:iam::{account}:role/Launcher");
+        let session = format!("arn:aws:sts::{account}:assumed-role/Launcher/launch-session");
+        let user = format!("arn:aws:iam::{account}:user/builder");
+        let group = format!("arn:aws:iam::{account}:group/builders");
+
+        // Rows differ along WHAT the credential speaks for: a role session (whose role the
+        // records put behind it), a user (whose groups are behind it, and which is its own
+        // principal), and a session whose role the records do not hold.
+        let rows: &[(&str, Vec<String>, &str, &str)] = &[
+            (
+                "a role session, with its role behind it",
+                vec![session.clone(), role.clone()],
+                &role,
+                &session,
+            ),
+            (
+                "a user, with a group behind it",
+                vec![user.clone(), group.clone()],
+                &user,
+                &user,
+            ),
+            (
+                "a session whose role the records do not hold",
+                vec![session.clone()],
+                &session,
+                &session,
+            ),
+        ];
+        for (case, arns, expected_arn, expected_session) in rows {
+            let answered = CallerPrincipal { arns: arns.clone() }.provisioning_user();
+            assert_eq!(
+                (answered.arn.as_str(), answered.session_arn.as_str()),
+                (*expected_arn, *expected_session),
+                "case {case:?}: expected ({expected_arn}, {expected_session}), got {answered:?}"
             );
         }
     }

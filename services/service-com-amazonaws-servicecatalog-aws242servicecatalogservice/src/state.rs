@@ -15,7 +15,8 @@ mod principal_identity;
 
 pub use principal_identity::{
     association_principal_identifier, principal_identifier, request_caller_principal,
-    request_principal_arn, CallerPrincipal, IamState, PRINCIPAL_TYPE_IAM_PATTERN,
+    request_principal_arn, within_access_level, CallerPrincipal, IamState, ProvisioningUser,
+    PRINCIPAL_TYPE_IAM_PATTERN,
 };
 
 /// What the stack behind a provisioned product is TAGGED with: its own concern, in its
@@ -57,6 +58,13 @@ mod relayed_failure;
 mod service_action_automation;
 
 pub use service_action_automation::*;
+
+/// What a product version's TEMPLATE declares — its parameters and their constraints, its
+/// outputs, its description and the rules it states: its own concern, in its own file,
+/// shared by every read of a launch's configuration.
+mod artifact_template;
+
+pub use artifact_template::*;
 
 /// What a constraint's `Parameters` document has to SAY for this service to act on it: its own
 /// concern, in its own file, shared by the create and the update that both take one.
@@ -589,6 +597,20 @@ pub fn invalid_access_level_value_message(value: &str) -> String {
     )
 }
 
+/// `AccessLevelFilter$Key`'s value for the level that selects THIS ACCOUNT's whole set:
+/// "Account - Filter results based on the account"
+/// (`smithy_query query="doc" shape="AccessLevelFilter" member="Key"`).
+pub const ACCESS_LEVEL_KEY_ACCOUNT: &str = "Account";
+
+/// `AccessLevelFilter$Key`'s value for the level that selects what the calling principal's
+/// ROLE provisioned: "Role - Filter results based on the federated role of the specified
+/// user".
+pub const ACCESS_LEVEL_KEY_ROLE: &str = "Role";
+
+/// `AccessLevelFilter$Key`'s value for the level that selects what the calling principal
+/// ITSELF provisioned: "User - Filter results based on the specified user".
+pub const ACCESS_LEVEL_KEY_USER: &str = "User";
+
 /// A persisted constraint — the record `CreateConstraint` mints and
 /// `DescribeConstraint` reports.
 #[derive(Debug, Clone)]
@@ -1092,6 +1114,27 @@ pub struct ProvisionedProduct {
     /// within [`MAX_RECORDS`], and that provisioned product's last operation did
     /// complete.
     pub plan_created: bool,
+    /// The GRAPH the request that provisioned this product went through, as this service
+    /// resolved it: the product and version launched, the portfolio whose launch path
+    /// granted the request, the principal that asked for it and this provisioned product
+    /// itself.
+    ///
+    /// Service Catalog governs what it provisions, so every read of a provisioned product
+    /// reports that graph as the service-managed `aws:servicecatalog:*` tags of the
+    /// resource ([`provisioned_product_tag_list`]) — the same tags the stack deployed for it
+    /// carries ([`launch_stack_tags`]) and the record of the request reports
+    /// ([`Record::tag_list`]). Stored here because the resource reports it however the
+    /// records of the operations on it fare.
+    ///
+    /// `None` for a provisioned product this service resolved no launch graph for, which
+    /// reports the caller's own tags alone.
+    pub launch_graph: Option<LaunchGraph>,
+    /// WHO provisioned this product, as the user and the session the request that
+    /// provisioned it spoke for ([`ProvisioningUser`]) — the pair
+    /// `ProvisionedProductAttribute$UserArn` and `$UserArnSession` report.
+    ///
+    /// `None` for a provisioned product no request of this emulator provisioned.
+    pub provisioning_user: Option<ProvisioningUser>,
 }
 
 impl ProvisionedProduct {
@@ -1209,6 +1252,18 @@ pub struct ProvisionedProductPlan {
     /// plan nothing has executed, which is the only plan an execution can be accepted
     /// for.
     pub execution: Option<PlanExecution>,
+    /// The GRAPH the change this plan plans would go through, as this service resolved it
+    /// when the plan was created: the product and version, the portfolio whose launch path
+    /// granted the change and the principal that asked for it.
+    ///
+    /// A plan is as governed as the launch it plans, so every read of one reports that
+    /// graph as the plan's service-managed `aws:servicecatalog:*` tags
+    /// ([`planned_change_tag_list`]) — the same tags the change set it IS was asked for
+    /// with ([`launch_stack_tags`]).
+    ///
+    /// `None` for a plan this service resolved no launch graph for, which reports the
+    /// caller's own tags alone.
+    pub launch_graph: Option<LaunchGraph>,
 }
 
 /// The execution of one plan: the record of the request that executed it, and when.
@@ -1309,9 +1364,11 @@ pub const PLAN_EXECUTABLE_PROVISIONED_PRODUCT_STATUSES: &[&str] = &[
 ];
 
 impl ProvisionedProductPlan {
-    /// The stored tags as the modelled `Tags` list, in key order.
+    /// The stored tags as the modelled `Tags` list: the tags recording the launch graph the
+    /// change this plan plans would go through, and the caller's own after them
+    /// ([`planned_change_tag_list`]).
     pub fn tag_list(&self) -> Vec<Tag> {
-        tag_list(&self.tags)
+        planned_change_tag_list(self.launch_graph.as_ref(), &self.tags)
     }
 }
 
@@ -1660,14 +1717,16 @@ impl Record {
     }
 
     /// This record's `RecordTags` at `now`: the caller's own stored tags, and the tags
-    /// recording the launch graph ahead of them once the provisioning this record describes
-    /// has been performed ([`record_tag_list`]).
+    /// recording the launch graph ahead of them once the operation this record describes has
+    /// been PERFORMED ([`record_tag_list`]).
     ///
-    /// Service Catalog records what it provisioned when it PROVISIONS it, so those tags are
-    /// owed by the same clock as this record's terminal status: the answer to the request
-    /// that starts the operation reports the caller's tags alone, nothing having been
-    /// provisioned yet, and every report from the instant the operation stops being in
-    /// flight carries the service's own five as well.
+    /// Service Catalog records what an operation went through once that operation has been
+    /// carried out, so those tags are owed by the same clock as this record's terminal
+    /// status: the answer to the request that STARTS the operation reports the caller's tags
+    /// alone, nothing having been done yet, and every report from the instant the operation
+    /// stops being in flight carries the service's own as well. That holds for every record
+    /// that has a graph to report — a provisioning, the execution of a plan, and the
+    /// execution of a self-service action on what a launch already stood up.
     pub fn tag_list(&self, now: SystemTime) -> Vec<RecordTag> {
         let performed = self
             .launch_graph
@@ -2669,7 +2728,10 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
             last_record_id: detail.last_record_id,
             last_provisioning_record_id: detail.last_provisioning_record_id,
             last_successful_provisioning_record_id: detail.last_successful_provisioning_record_id,
-            tags: Some(tag_list(&provisioned.tags)),
+            tags: Some(provisioned_product_tag_list(
+                provisioned.launch_graph.as_ref(),
+                &provisioned.tags,
+            )),
             // "The assigned identifier for the resource, such as an EC2 instance ID or
             // an S3 bucket name": a CloudFormation-backed provisioned product IS one
             // stack, so the resource behind it is that stack, reported by the id
@@ -2687,10 +2749,17 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
                 })
                 .and_then(|artifact| artifact.name.clone()),
             // The ARN of the user that provisioned the product, and of the session it
-            // used: the emulated service verifies no caller identity, so neither is
-            // known rather than fabricated.
-            user_arn: None,
-            user_arn_session: None,
+            // used: the pair resolved against the account's identity records when the
+            // provisioning request was served ([`ProvisioningUser`]), so a read reports the
+            // principal that really asked for the launch rather than a fabricated one.
+            user_arn: provisioned
+                .provisioning_user
+                .as_ref()
+                .map(|user| user.arn.clone()),
+            user_arn_session: provisioned
+                .provisioning_user
+                .as_ref()
+                .map(|user| user.session_arn.clone()),
         }
     }
 

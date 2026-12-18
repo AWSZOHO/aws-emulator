@@ -277,9 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // execute request carries no tags of its own.
                 tags: provisioned.tags.clone(),
                 // An execution provisions nothing — it runs an automation against what a
-                // launch already stood up — so there is no launch graph for this record
-                // to report.
-                launch_graph: None,
+                // launch already stood up — so the graph this record reports is the one
+                // that provisioning recorded: what the action was executed on, through
+                // which portfolio, version and principal.
+                launch_graph: provisioned.launch_graph.clone(),
                 // What became of the automation is not known yet: the request is accepted
                 // here and the automation is asked for below, so the outcome is written
                 // once Systems Manager has answered for it.
@@ -291,6 +292,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     service_action_id: input.service_action_id.clone(),
                     region: provisioned.region.clone(),
                     automation_execution_id: None,
+                    // ...and what that automation produced is Systems Manager's to report
+                    // once it has ended, which a read of this record materialises.
+                    automation_outputs: Default::default(),
+                    automation_ended: false,
                 }),
             };
             let record_detail = record.detail(now);

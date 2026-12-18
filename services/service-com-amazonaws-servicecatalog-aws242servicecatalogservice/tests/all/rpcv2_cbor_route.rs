@@ -783,3 +783,30 @@ async fn assert_same_failure(
         message(&json_body)
     );
 }
+
+/// RULE: this service publishes, as the path space it claims, exactly the two RPC
+/// protocols' own path spaces and no path discriminator of its own — the root path every
+/// `awsJson1_1` operation posts to, and the first segment of the
+/// `/service/{Service}/operation/{Operation}` an `rpcv2Cbor` one posts to.
+///
+/// That is the premise its request-claim seam rests on: neither path tells this service
+/// from another RPC peer under the same signing name, which is why the claim is decided by
+/// the service the wire FORM names (the two routes above) rather than by a path. Read from
+/// the generated, model-derived constant, so a model change that bound a URI of its own
+/// would fail this rather than silently widening what the service claims.
+#[test]
+fn the_published_path_space_is_the_two_rpc_protocols_own() {
+    let published =
+        service_com_amazonaws_servicecatalog_aws242servicecatalogservice::ROUTE_PATH_SEGMENTS;
+    assert_eq!(
+        published,
+        [emulator_server::ROOT_PATH_SEGMENT, RPCV2_CBOR_PATH_SEGMENT],
+        "case \"the claimed path space\": expected the root path and the rpcv2Cbor segment, \
+         got {published:?}"
+    );
+}
+
+/// The fixed first path segment of every `rpcv2Cbor` request
+/// (`POST /service/{Service}/operation/{Operation}`), which the build support publishes in
+/// `ROUTE_PATH_SEGMENTS` for a service whose model declares that protocol.
+const RPCV2_CBOR_PATH_SEGMENT: &str = "service";

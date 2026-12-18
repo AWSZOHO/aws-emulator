@@ -407,6 +407,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 // This provisioned product exists because this plan
                                 // created it, and nothing has provisioned it yet.
                                 plan_created: true,
+                                // The graph the launch this plan plans would go through is
+                                // resolved below, once this provisioned product's own ARN
+                                // is part of it, and stamped on this record then.
+                                launch_graph: None,
+                                // WHO asked for the plan that brought this provisioned
+                                // product into existence, which is the user a read of it
+                                // reports as the one that provisioned it.
+                                provisioning_user: Some(caller.provisioning_user()),
                             },
                         );
                         new_id
@@ -429,6 +437,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|provisioned| provisioned.arn.clone())
                     .unwrap_or_default(),
             };
+
+            // A provisioned product the PLAN brought into existence records the graph this
+            // plan resolved for it: that is the launch it would be provisioned by. One this
+            // account already holds keeps the graph its own provisioning recorded, which is
+            // what provisioned it.
+            if let Some(provisioned) = state.provisioned_products.get_mut(&provisioned_product_id) {
+                if provisioned.launch_graph.is_none() {
+                    provisioned.launch_graph = Some(launch_graph.clone());
+                }
+            }
 
             let plan_id = state.next_provisioned_product_plan_id();
             let plan = crate::state::ProvisionedProductPlan {
@@ -454,6 +472,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The change set this plan IS has not been asked for yet: this call does
                 // that next, and records what CloudFormation answered.
                 change_set: None,
+                // The GRAPH the change this plan plans would go through, which every read of
+                // this plan reports as its service-managed tags — the same tags the change
+                // set it IS is asked for with.
+                launch_graph: Some(launch_graph.clone()),
             };
             // The change CloudFormation is asked to plan, read from the plan that was
             // just stored: the change set is computed over the product version's

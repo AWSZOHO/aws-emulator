@@ -148,9 +148,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
+        // WHO is asking: the access level a search is made at narrows the result to what the
+        // calling principal provisioned, so the caller is resolved against the account's
+        // identity records BEFORE this service's own store is locked — no two stores are held
+        // at once.
+        let caller = crate::state::request_caller_principal(&*self.engine, ctx);
 
         // The status a provisioned product is reported under is derived from the record of
         // the last operation performed on it, and an EXECUTION of a self-service action is
@@ -166,14 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
 
         // "The access level to use to obtain results. The default is Account", and of
-        // its `Value` the model says "The only supported value is `self`". Every
-        // provisioned product this store holds belongs to the one emulated account, and
-        // the `Role` and `User` levels narrow results to the federated role or user that
-        // provisioned them — which cannot be evaluated here, because a request carries
-        // only the access key id of its signature and this crate holds no resolution
-        // from that to a principal (the same reason `ProvisionedProductAttribute$UserArn`
-        // is not reported). So an access level selects this account's set, and only a
-        // `Value` the model does not support is refused.
+        // its `Value` the model says "The only supported value is `self`": a `Value` the
+        // model does not support is refused, and the `Key` is what narrows the result —
+        // the account's whole set, or what the calling principal's role or the calling
+        // credential itself provisioned (`crate::state::within_access_level`).
         if let Some(value) = input
             .access_level_filter
             .as_ref()
@@ -186,6 +186,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
         }
+        let access_level = input
+            .access_level_filter
+            .as_ref()
+            .and_then(|filter| filter.key.clone())
+            .filter(|key| !key.is_empty());
 
         // The search terms. `ProvisionedProductFilters` is keyed by
         // `ProvisionedProductViewFilterBy`, whose only value is `SearchQuery`
@@ -272,6 +277,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let now = std::time::SystemTime::now();
             state
                 .live_provisioned_products(now)
+                // The access level the request asks for: this account's whole set, or the
+                // part of it the calling principal provisioned, decided against the user
+                // each provisioned product recorded when it was provisioned.
+                .filter(|provisioned| {
+                    crate::state::within_access_level(
+                        access_level.as_deref(),
+                        &caller,
+                        provisioned.provisioning_user.as_ref(),
+                    )
+                })
                 .map(|provisioned| state.provisioned_product_attribute(provisioned, now))
                 .collect()
         };

@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ops::types::{RecordTag, TagOptionSummary};
+use crate::ops::types::{RecordTag, Tag, TagOptionSummary};
 
 use super::ComAmazonawsServicecatalogAws242servicecatalogserviceState as CatalogState;
 
@@ -92,6 +92,105 @@ impl LaunchGraph {
             ),
         ]
     }
+
+    /// This graph as the tags a PLANNED change to a provisioned product carries: what is
+    /// being launched, who asked for it, which version, and through which portfolio.
+    ///
+    /// A plan is a change set over the stack a launch would stand up rather than a stack
+    /// standing: the provisioned product it plans the change to may not have been
+    /// provisioned at all yet ("the plan operations were performed to provision a new
+    /// product, but resources have not yet been created"), so the tag recording a
+    /// PROVISIONED product's own ARN is not among a plan's. The remaining four are the
+    /// four [`Self::governance_tags`] carries, in the order Service Catalog reports a
+    /// plan's `Tags`: the portfolio whose launch path granted the change first, then the
+    /// product, the principal and the version. The model documents `Tags` only as "one or
+    /// more tags" and fixes neither the keys nor their order, so both are recorded
+    /// behavior; every VALUE is this service's own resolution of the request that created
+    /// the plan.
+    pub fn planned_change_tags(&self) -> [(&'static str, &str); 4] {
+        [
+            (TAG_KEY_PORTFOLIO_ARN, &self.portfolio_arn),
+            (TAG_KEY_PRODUCT_ARN, &self.product_arn),
+            (
+                TAG_KEY_PROVISIONING_PRINCIPAL_ARN,
+                &self.provisioning_principal_arn,
+            ),
+            (
+                TAG_KEY_PROVISIONING_ARTIFACT_IDENTIFIER,
+                &self.provisioning_artifact_id,
+            ),
+        ]
+    }
+}
+
+/// The tags ONE resource of a launch reports: the tags recording the graph Service Catalog
+/// resolved for it (`service_owned`, in the order that reading states them) and the
+/// caller's own after them, in key order.
+///
+/// The ONE composition every projection of a launch's tags goes through — the record of the
+/// request ([`record_tag_list`]), the provisioned product a search reports
+/// ([`provisioned_product_tag_list`]) and the plan of a change to one
+/// ([`planned_change_tag_list`]) — so no two readers disagree about what a launch carries.
+///
+/// A caller key that is one the service owns does not shadow the service's own value and is
+/// not reported twice, exactly as it does not on the deployed stack ([`launch_stack_tags`]).
+/// A tag carries a value of at least one character (`TagValue` and `RecordTagValue` are both
+/// `@length 1..256`), so a graph member this service could not resolve — a resource the
+/// store no longer holds — reports NO tag rather than one with an empty value.
+pub fn composed_tag_pairs(
+    service_owned: &[(&'static str, &str)],
+    requested: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    let owned_keys: BTreeSet<&str> = service_owned.iter().map(|(key, _)| *key).collect();
+    service_owned
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .chain(
+            requested
+                .iter()
+                .filter(|(key, _)| !owned_keys.contains(key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone())),
+        )
+        .collect()
+}
+
+/// The `Tags` of one PROVISIONED PRODUCT: the tags recording the launch graph it was
+/// provisioned through, and the caller's own after them ([`composed_tag_pairs`]).
+///
+/// `graph` is `None` for a provisioned product this service resolved no launch graph for,
+/// which reports the caller's tags alone.
+pub fn provisioned_product_tag_list(
+    graph: Option<&LaunchGraph>,
+    requested: &BTreeMap<String, String>,
+) -> Vec<Tag> {
+    let service_owned = service_owned_pairs(graph.map(LaunchGraph::governance_tags));
+    composed_tag_pairs(&service_owned, requested)
+        .into_iter()
+        .map(|(key, value)| Tag { key, value })
+        .collect()
+}
+
+/// The `Tags` of one PLAN: the tags recording the launch graph the change it plans would go
+/// through ([`LaunchGraph::planned_change_tags`]), and the caller's own after them.
+pub fn planned_change_tag_list(
+    graph: Option<&LaunchGraph>,
+    requested: &BTreeMap<String, String>,
+) -> Vec<Tag> {
+    let service_owned = service_owned_pairs(graph.map(LaunchGraph::planned_change_tags));
+    composed_tag_pairs(&service_owned, requested)
+        .into_iter()
+        .map(|(key, value)| Tag { key, value })
+        .collect()
+}
+
+/// The service-owned pairs of a projection, as [`composed_tag_pairs`] takes them: the
+/// reading's own array where there is a graph to report, and none where there is not — the
+/// two readings state different numbers of tags, so one slice is what both arrive as.
+fn service_owned_pairs<'a, const N: usize>(
+    reported: Option<[(&'static str, &'a str); N]>,
+) -> Vec<(&'static str, &'a str)> {
+    reported.map(|owned| owned.to_vec()).unwrap_or_default()
 }
 
 /// The `RecordTags` of one record: the tags recording the launch GRAPH the provisioning went
@@ -115,30 +214,14 @@ pub fn record_tag_list(
     graph: Option<&LaunchGraph>,
     requested: &BTreeMap<String, String>,
 ) -> Vec<RecordTag> {
-    let mut reported: Vec<RecordTag> = Vec::new();
-    let mut service_owned: BTreeSet<&str> = BTreeSet::new();
-    if let Some(graph) = graph {
-        for (key, value) in graph.governance_tags() {
-            service_owned.insert(key);
-            if value.is_empty() {
-                continue;
-            }
-            reported.push(RecordTag {
-                key: Some(key.to_string()),
-                value: Some(value.to_string()),
-            });
-        }
-    }
-    reported.extend(
-        requested
-            .iter()
-            .filter(|(key, _)| !service_owned.contains(key.as_str()))
-            .map(|(key, value)| RecordTag {
-                key: Some(key.clone()),
-                value: Some(value.clone()),
-            }),
-    );
-    reported
+    let service_owned = service_owned_pairs(graph.map(LaunchGraph::governance_tags));
+    composed_tag_pairs(&service_owned, requested)
+        .into_iter()
+        .map(|(key, value)| RecordTag {
+            key: Some(key),
+            value: Some(value),
+        })
+        .collect()
 }
 
 /// The tag set the stack of one provisioned product carries: the caller's `Tags`, the

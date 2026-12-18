@@ -34,9 +34,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::harness::{
     seed_launch_path, call, call_in, create_portfolio, create_product_with_info,
     create_template_bucket, emulator_with_template_services, error_code,
-    first_provisioning_artifact_id, is_catalog_id, message, stage_template, staged_template_url,
-    tag_list, tag_map,
+    first_provisioning_artifact_id, harness_principal_arn, is_catalog_id, message, stage_template,
+    staged_template_url, tag_list, tag_map,
 };
+
+/// The prefix of every key Service Catalog's own tags use, which is what tells a caller's
+/// own tag from the service's record of the launch a resource belongs to.
+const SERVICE_TAG_PREFIX: &str = "aws:servicecatalog:";
 
 /// The only `ProvisionedProductPlanType` the model declares
 /// (`smithy_query query="shape" shape="ProvisionedProductPlanType"`).
@@ -148,6 +152,9 @@ struct Launch {
     /// The launch-path id of each associated portfolio, in association order: what a
     /// request names as its `PathId`.
     path_ids: Vec<String>,
+    /// The portfolio behind each of those launch paths, in the same order: the resource a
+    /// path leads through, which the plan of a change records as its own.
+    portfolio_ids: Vec<String>,
 }
 
 /// Stage `template`, create one product of `product_type` whose only version names it,
@@ -174,6 +181,7 @@ async fn seed_launch(
     .await;
     let artifact_id = first_provisioning_artifact_id(router, &product_id).await;
     let mut path_ids = Vec::new();
+    let mut portfolio_ids = Vec::new();
     for index in 0..portfolios {
         let portfolio_id = create_portfolio(
             router,
@@ -184,12 +192,44 @@ async fn seed_launch(
         )
         .await;
         path_ids.push(seed_launch_path(router, &product_id, &portfolio_id).await);
+        portfolio_ids.push(portfolio_id);
     }
     Launch {
         product_id,
         artifact_id,
         path_ids,
+        portfolio_ids,
     }
+}
+
+/// The ARN the catalogue itself reports for one portfolio, read back through the API that
+/// owns it rather than spelled here.
+async fn portfolio_arn(router: &MultiServiceRouter, case: &str, portfolio_id: &str) -> String {
+    let (status, described) = call(router, "DescribePortfolio", &json!({"Id": portfolio_id})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected portfolio {portfolio_id} to be described, got {status} with \
+         {described}"
+    );
+    described["PortfolioDetail"]["ARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no portfolio ARN in {described}"))
+        .to_string()
+}
+
+/// The ARN the catalogue itself reports for one product, read back the same way.
+async fn product_arn(router: &MultiServiceRouter, case: &str, product_id: &str) -> String {
+    let (status, described) =
+        call(router, "DescribeProductAsAdmin", &json!({"Id": product_id})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected product {product_id} to be described, got {status} with \
+         {described}"
+    );
+    described["ProductViewDetail"]["ProductARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no ProductARN in {described}"))
+        .to_string()
 }
 
 /// Seed the one launch a suite that does not vary the template needs.
@@ -306,12 +346,21 @@ fn plan_request(
 /// The launch path a row's plan is provisioned through: the one it names, or the
 /// product's only path.
 fn expected_path(case: &PlanCase, launch: &Launch) -> String {
-    let index = if case.names_path {
+    launch.path_ids[planned_path_index(case, launch)].clone()
+}
+
+/// The portfolio behind that launch path, which is the portfolio the plan records.
+fn planned_portfolio_id(case: &PlanCase, launch: &Launch) -> String {
+    launch.portfolio_ids[planned_path_index(case, launch)].clone()
+}
+
+/// Which of the product's launch paths a row's plan goes through.
+fn planned_path_index(case: &PlanCase, launch: &Launch) -> usize {
+    if case.names_path {
         launch.path_ids.len() - 1
     } else {
         0
-    };
-    launch.path_ids[index].clone()
+    }
 }
 
 /// Describe one plan.
@@ -609,9 +658,51 @@ async fn a_plan_lists_the_resources_the_versions_template_declares() {
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
+        // A plan is as governed as the launch it plans: Service Catalog stamps the graph
+        // that change would go through onto it — the portfolio whose launch path granted it,
+        // the product, the principal that asked for it and the version — and the caller's
+        // own tags follow. Each value is checked against the resource the plan itself
+        // reports, so the assertion passes only if the tag names that very resource.
+        let reported_tags = tag_map(case.case, &details["Tags"]);
+        let service_tags: BTreeMap<String, String> = reported_tags
+            .iter()
+            .filter(|(key, _)| key.starts_with(SERVICE_TAG_PREFIX))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let expected_service_tags: BTreeMap<String, String> = [
+            (
+                "aws:servicecatalog:portfolioArn",
+                portfolio_arn(&router, case.case, &planned_portfolio_id(case, &launch)).await,
+            ),
+            (
+                "aws:servicecatalog:productArn",
+                product_arn(&router, case.case, &launch.product_id).await,
+            ),
+            (
+                "aws:servicecatalog:provisioningPrincipalArn",
+                harness_principal_arn(),
+            ),
+            (
+                "aws:servicecatalog:provisioningArtifactIdentifier",
+                launch.artifact_id.clone(),
+            ),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
         assert_eq!(
-            tag_map(case.case, &details["Tags"]),
-            expected_tags,
+            service_tags, expected_service_tags,
+            "case {:?}: expected the plan to carry the graph of the change it plans, got \
+             {described}",
+            case.case
+        );
+        let caller_tags: BTreeMap<String, String> = reported_tags
+            .iter()
+            .filter(|(key, _)| !key.starts_with(SERVICE_TAG_PREFIX))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert_eq!(
+            caller_tags, expected_tags,
             "case {:?}: expected the tags the request asked for, got {described}",
             case.case
         );

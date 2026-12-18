@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, create_portfolio, create_product, create_product_of_type, emulator, error_code,
-    first_provisioning_artifact_id, is_catalog_id, message, seed_launch_path, tag_list, tag_map,
-    ACCOUNT_ID, DEFAULT_REGION,
+    first_provisioning_artifact_id, harness_principal_arn, is_catalog_id, message,
+    seed_launch_path, tag_list, tag_map, ACCOUNT_ID, DEFAULT_REGION,
 };
 
 /// How long a poll keeps looking for a condition the emulator's clock owes before it gives
@@ -526,10 +526,60 @@ async fn provisioning_persists_the_provisioned_product_and_its_record() {
                 attribute[member]
             );
         }
+        // The search reports the tags Service Catalog itself put on the provisioned
+        // product — the five recording the launch graph it was provisioned through — ahead
+        // of the caller's own, and the user the request spoke for.
+        let provisioned_product_arn = format!(
+            "arn:aws:servicecatalog:{DEFAULT_REGION}:{ACCOUNT_ID}:stack/\
+             {provisioned_name}/{provisioned_product_id}"
+        );
+        let expected_service_tags: Vec<(String, String)> = [
+            (
+                "aws:servicecatalog:productArn",
+                format!("arn:aws:catalog:{DEFAULT_REGION}:{ACCOUNT_ID}:product/{product_id}"),
+            ),
+            (
+                "aws:servicecatalog:provisioningPrincipalArn",
+                harness_principal_arn(),
+            ),
+            (
+                "aws:servicecatalog:provisioningArtifactIdentifier",
+                artifact_id.clone(),
+            ),
+            (
+                "aws:servicecatalog:portfolioArn",
+                format!("arn:aws:catalog:{DEFAULT_REGION}:{ACCOUNT_ID}:portfolio/{portfolio_id}"),
+            ),
+            (
+                "aws:servicecatalog:provisionedProductArn",
+                provisioned_product_arn.clone(),
+            ),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
+        let reported_tags: BTreeMap<String, String> = tag_map(case, &attribute["Tags"]);
+        let mut expected_product_tags: BTreeMap<String, String> =
+            expected_service_tags.into_iter().collect();
+        expected_product_tags.extend(expected_tags.clone());
         assert_eq!(
-            tag_map(case, &attribute["Tags"]),
-            expected_tags,
-            "case {case:?}: the search must report the stored tags: {attribute}"
+            reported_tags, expected_product_tags,
+            "case {case:?}: the search must report the launch graph and the stored tags: \
+             {attribute}"
+        );
+        // "The ARN of the user" and "the ARN of the user in the session": the principal the
+        // provisioning request spoke for, which for this caller's long-term credential is
+        // that user both ways.
+        assert_eq!(
+            (
+                attribute["UserArn"].as_str(),
+                attribute["UserArnSession"].as_str()
+            ),
+            (
+                Some(harness_principal_arn().as_str()),
+                Some(harness_principal_arn().as_str())
+            ),
+            "case {case:?}: expected the provisioning user on the attribute, got {attribute}"
         );
 
         // `ProvisionToken` is an idempotency token: the same request repeated replays
@@ -992,9 +1042,14 @@ async fn a_search_query_selects_over_the_searchable_fields() {
             vec!["alpha-stack", "beta-stack"],
         ),
         (
-            "a tag value",
-            vec!["tags:prod".to_string()],
+            "a tag key and value",
+            vec!["tags:env=prod".to_string()],
             vec!["alpha-stack"],
+        ),
+        (
+            "a service-managed tag key every provisioned product carries",
+            vec!["tags:aws:servicecatalog:portfolioArn".to_string()],
+            vec!["alpha-stack", "beta-stack", "gamma-workspace"],
         ),
         (
             "the version name every product carries",

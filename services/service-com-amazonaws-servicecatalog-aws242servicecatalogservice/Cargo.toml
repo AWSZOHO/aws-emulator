@@ -42,6 +42,13 @@ hex = { workspace = true }
 # the account's principals are IAM's own records, read out of IAM's state in this same
 # shared engine (no network client: the store is in-process).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The service that OWNS a CloudFormation template: a provisioning artifact NAMES its
+# template, and what that template DECLARES — its parameters and their constraints, its
+# outputs, its description and its format version — is read with CloudFormation's own reader
+# of that format, out of its state in this same shared engine (no network client: the reader
+# and the staged object are both in-process), so what Service Catalog reports a product
+# version declares is what the service that deploys it reads.
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -51,11 +58,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-# The service that OWNS a CloudFormation template, and the object store a staged template
-# lives in, mounted beside Service Catalog on the one engine the test router builds — the
-# same shape `core/router/src/lib.rs` mounts them in: the parameters a product version
-# declares are read through CloudFormation, which reads the staged object out of Amazon S3.
-service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
+# The object store a staged template lives in, mounted beside Service Catalog on the one
+# engine the test router builds — the same shape `core/router/src/lib.rs` mounts them in: the
+# parameters a product version declares are read out of the template staged in Amazon S3.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 # URL-form-encodes the CloudFormation request the suite that stages a SOURCE STACK sends
 # (the encoder behind the `url` crate), so no suite hand-rolls a percent-encoder.

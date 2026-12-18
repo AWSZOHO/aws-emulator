@@ -22,6 +22,13 @@
 //! whether the operation behind it is implemented (it answers from its own store) or
 //! still scaffolded (it answers the scaffold's `NotImplemented`) — and a path neither
 //! owns reaches nobody rather than being swallowed by either.
+//!
+//! What each model PUBLISHES as its claimed path space is asserted beside the request that
+//! rests on it (`a_request_neither_service_is_addressed_by_reaches_nobody`) rather than as a
+//! test of its own, and this service's own half of it is read in its own crate's
+//! `rpcv2_cbor_route` suite: a check that starts no router and calls no service costs this
+//! crate's one linked test target — which links every service crate — a whole test of
+//! compiled code for nothing, and that code has to stay inside the link budget.
 
 use std::sync::Arc;
 
@@ -30,13 +37,6 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// The signing name both services share.
 const SIGNING_NAME: &str = "servicecatalog";
-
-/// The fixed first path segment of every `rpcv2Cbor` request
-/// (`POST /service/{Service}/operation/{Operation}`), as the build support publishes it in
-/// `ROUTE_PATH_SEGMENTS` for a service that speaks that protocol. Stated here because
-/// `service_common::RPCV2_CBOR_PATH_SEGMENT`, the tree's one declaration of it, is not a
-/// dependency of this test target.
-const RPCV2_CBOR_PATH_SEGMENT: &str = "service";
 
 /// The `X-Amz-Target` prefix of the awsJson1_1 service: its service shape's name.
 const TARGET_PREFIX: &str = "AWS242ServiceCatalogService";
@@ -301,6 +301,38 @@ async fn each_service_sharing_the_servicecatalog_signing_name_serves_its_own_pat
 #[tokio::test]
 async fn a_request_neither_service_is_addressed_by_reaches_nobody() {
     let router = build_router();
+    // The premise the two `can_handle` seams rest on, read from the generated,
+    // model-derived constants rather than from a router: AppRegistry publishes the literal
+    // first segments its `restJson1` operations bind and does NOT publish the root-path
+    // sentinel, Service Catalog — which binds no `smithy.api#http` URI at all — publishes
+    // only the path spaces of the two RPC protocols its model declares, and the two sets are
+    // DISJOINT, so no request addresses both services' modelled wire surfaces at once.
+    // Asserted inside this test rather than as a test of its own: a check that starts no
+    // router costs this crate's one linked test target a whole test of code for nothing.
+    let appregistry_segments =
+        service_com_amazonaws_servicecatalogappregistry_aws242appregistry::ROUTE_PATH_SEGMENTS;
+    assert!(
+        !appregistry_segments.contains(&emulator_server::ROOT_PATH_SEGMENT),
+        "AppRegistry binds no operation to the root path, so it must not claim it: \
+         {appregistry_segments:?}"
+    );
+    for segment in ["applications", "attribute-groups", "configuration"] {
+        assert!(
+            appregistry_segments.contains(&segment),
+            "AppRegistry binds operations under /{segment}, so it must claim that segment: \
+             {appregistry_segments:?}"
+        );
+    }
+    let catalog_segments =
+        service_com_amazonaws_servicecatalog_aws242servicecatalogservice::ROUTE_PATH_SEGMENTS;
+    for segment in catalog_segments {
+        assert!(
+            !appregistry_segments.contains(segment),
+            "the two models' published path spaces must be disjoint, but {segment:?} is in \
+             both: {catalog_segments:?} and {appregistry_segments:?}"
+        );
+    }
+
     // Signed with the shared name, but addressed at NEITHER service's own wire surface:
     // neither may swallow it, so the router answers its own `UnknownService`.
     let rows = [
@@ -372,57 +404,4 @@ async fn a_rest_path_with_an_rpc_target_is_served_by_the_path_owner_alone() {
         "case {case:?}: the refusal must name the member of the PATH OWNER's own input, \
          got {payload}"
     );
-}
-
-#[tokio::test]
-async fn the_two_wire_surfaces_the_claim_rests_on_are_disjoint() {
-    // The premise of the two `can_handle` seams, read from the generated, model-derived
-    // constants: AppRegistry publishes the literal first segments its `restJson1`
-    // operations bind and does NOT publish the root-path sentinel, while Service Catalog —
-    // which binds no `smithy.api#http` URI at all — publishes only the path spaces of the
-    // RPC protocols its model declares, neither of which discriminates between the two
-    // services, which is why its own seam passes its shape id to `claims_request` and is
-    // discriminated by the service its wire form names instead of by a path.
-    let appregistry_segments =
-        service_com_amazonaws_servicecatalogappregistry_aws242appregistry::ROUTE_PATH_SEGMENTS;
-    assert!(
-        !appregistry_segments.is_empty(),
-        "AppRegistry must publish the first segments its restJson1 operations bind"
-    );
-    assert!(
-        !appregistry_segments.contains(&emulator_server::ROOT_PATH_SEGMENT),
-        "AppRegistry binds no operation to the root path, so it must not claim it: \
-         {appregistry_segments:?}"
-    );
-    for segment in ["applications", "attribute-groups", "configuration"] {
-        assert!(
-            appregistry_segments.contains(&segment),
-            "AppRegistry binds operations under /{segment}, so it must claim that segment: \
-             {appregistry_segments:?}"
-        );
-    }
-    // Service Catalog's model declares two RPC protocols and no URI binding
-    // (`smithy_query(query="service_info")`: protocols `["awsJson1_1", "rpcv2Cbor"]`), so
-    // what it publishes is exactly those two protocols' own path spaces: the root path
-    // every `awsJson1_1` operation posts to, and the first segment of the
-    // `/service/{Service}/operation/{Operation}` an `rpcv2Cbor` one posts to. Every RPC
-    // peer under the shared signing name posts to the same two, so neither tells the two
-    // services apart — the claim rests on the service the wire form NAMES.
-    let catalog_segments =
-        service_com_amazonaws_servicecatalog_aws242servicecatalogservice::ROUTE_PATH_SEGMENTS;
-    assert_eq!(
-        catalog_segments,
-        [emulator_server::ROOT_PATH_SEGMENT, RPCV2_CBOR_PATH_SEGMENT],
-        "Service Catalog publishes the path spaces of the two RPC protocols its model \
-         declares, and no path discriminator of its own: {catalog_segments:?}"
-    );
-    // And the premise itself: the two published surfaces are DISJOINT, so no request
-    // addresses both services' modelled wire surfaces at once.
-    for segment in catalog_segments {
-        assert!(
-            !appregistry_segments.contains(segment),
-            "the two models' published path spaces must be disjoint, but {segment:?} is in \
-             both: {catalog_segments:?} and {appregistry_segments:?}"
-        );
-    }
 }

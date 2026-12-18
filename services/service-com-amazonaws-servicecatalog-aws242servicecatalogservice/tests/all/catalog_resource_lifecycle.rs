@@ -684,11 +684,17 @@ async fn every_created_service_action_reads_back_exactly_as_stored() {
             case.description,
             "case {name:?}: expected the requested Description, got {summary}"
         );
-        let expected_definition: BTreeMap<String, String> = case
+        let mut expected_definition: BTreeMap<String, String> = case
             .definition
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
+        // "A map that defines the self-service action" always states what the action's
+        // parameters are: a request that declares none is echoed the empty JSON list, so a
+        // client reading the map back can tell "no parameters" from "not reported".
+        expected_definition
+            .entry("Parameters".to_string())
+            .or_insert_with(|| "[]".to_string());
         assert_eq!(
             string_map(name, &detail["Definition"]),
             expected_definition,
@@ -997,12 +1003,20 @@ async fn an_update_changes_only_the_members_it_supplies() {
                 Some("SSM_AUTOMATION"),
                 "case {case:?}: {source} must keep the stored DefinitionType, got {body}"
             );
+            let mut expected_definition: BTreeMap<String, String> = row
+                .expected_definition
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            // A definition states what the action's parameters are: one that declares none
+            // states the empty JSON list, whichever call stored it. A row that declares its
+            // own `Parameters` keeps the value it declared.
+            expected_definition
+                .entry("Parameters".to_string())
+                .or_insert_with(|| "[]".to_string());
             assert_eq!(
                 string_map(case, &body["ServiceActionDetail"]["Definition"]),
-                row.expected_definition
-                    .iter()
-                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-                    .collect::<BTreeMap<String, String>>(),
+                expected_definition,
                 "case {case:?}: {source} must report the stored Definition, got {body}"
             );
         }

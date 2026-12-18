@@ -189,9 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             definition_type: input.definition_type,
             // The modelled `ServiceActionDefinitionMap` bounds and key enum are already
-            // enforced by the time this handler runs; it is stored in key order so every
-            // read reports the same map.
-            definition: input.definition.into_iter().collect(),
+            // enforced by the time this handler runs. The map is stored through the ONE
+            // reading of a definition (`crate::state::service_action_definition`), in key
+            // order and stating the action's parameters, so every read reports the same map.
+            definition: crate::state::service_action_definition(input.definition),
         };
 
         let detail = action.detail();

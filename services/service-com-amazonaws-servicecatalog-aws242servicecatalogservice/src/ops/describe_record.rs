@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing, so a later caller sees exactly what this one saw. The store's lock is
         // released before the stack behind the launch is read, so no lock is held across an
         // await.
-        let (record_detail, launch, service_action_outputs) = {
+        let (record, launch) = {
             let state = state.lock();
 
             // "The record identifier of the provisioned product. This identifier is
@@ -179,24 +179,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "Information about the product created as the result of a request": the
             // outputs reported belong to the DEPLOYMENT the launch stood up — one stack,
-            // or the stack set a `STACKSET` constraint rolled the product out through —
-            // so only the record of a request that provisioned the product has any, and
-            // only once that provisioning has succeeded, since until then nothing has
-            // been produced. The record of a request that changed or terminated the
-            // provisioned product, and one whose provisioned product no longer exists,
-            // report none — except the record of an EXECUTION of a self-service action,
-            // which reports the action it ran
-            // (`crate::state::service_action_record_outputs`).
-            let launch = (record.provisions_the_product()
+            // or the stack set a `STACKSET` constraint rolled the product out through.
+            // So the records that report them are the one whose request PROVISIONED the
+            // product, once that provisioning has succeeded, since until then nothing has
+            // been produced, and the one whose request was performed ON what the launch
+            // stood up — an EXECUTION of a self-service action, which reports the resources
+            // it affected beside the action it ran
+            // (`crate::state::service_action_record_outputs`). The record of a request that
+            // changed or terminated the provisioned product, and one whose provisioned
+            // product no longer exists, report none.
+            let reports_the_deployment = (record.provisions_the_product()
                 && record.status(now) == crate::state::RECORD_STATUS_SUCCEEDED)
+                || record.service_action.is_some();
+            let launch = reports_the_deployment
                 .then(|| state.provisioned_product(&record.provisioned_product_id, now))
                 .flatten()
                 .and_then(|provisioned| {
                     Some((provisioned.deployment()?, provisioned.region.clone()))
                 });
 
-            (record.detail(now), launch, crate::state::service_action_record_outputs(record))
+            (record.clone(), launch)
         };
+        let record_detail = record.detail(now);
 
         // The launch's outputs are its DEPLOYMENT's, so they are READ from CloudFormation —
         // the stack's own ARN and the key, value and description of every output it holds
@@ -208,8 +212,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A deployment CloudFormation will not answer for leaves this record with no
         // outputs to report: the record itself exists and is reported either way, the
         // outputs being the deployment's rather than the record's.
-        let outputs = match &launch {
-            None => service_action_outputs,
+        let deployed = match &launch {
+            None => Vec::new(),
             Some((deployment, region)) => {
                 match crate::state::deployment_outputs(ctx, region, deployment).await {
                     Ok(outputs) => outputs,
@@ -224,6 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
+        };
+        // The record of an EXECUTION of a self-service action reports what that execution
+        // ran beside the deployment it was performed on; every other record reports the
+        // deployment's outputs alone.
+        let outputs = match record.service_action {
+            Some(_) => crate::state::service_action_record_outputs(&record, deployed),
+            None => deployed,
         };
 
         // `PageToken` pages over those outputs: this service's own opaque cursor, the

@@ -87,6 +87,12 @@ struct StagedTemplate {
     style: Option<Style>,
     product: &'static str,
     expected: &'static [ExpectedParameter],
+    /// The `Description` the row's template declares, which the launch reports as one of
+    /// its usage instructions; `None` for a template that declares none.
+    expected_description: Option<&'static str>,
+    /// The outputs the row's template declares, as key and description, in the order the
+    /// BODY declares them — which is what the launch must report them in.
+    expected_output_keys: &'static [(&'static str, Option<&'static str>)],
 }
 
 /// A JSON template declaring four parameters whose declarations differ in shape, and one
@@ -189,6 +195,39 @@ fn parameterless_template() -> String {
     .to_string()
 }
 
+/// A template declaring its `Outputs` OUT of alphabetical order, written as text so the
+/// body states that order whatever a JSON writer would do with it: the launch must report
+/// the keys in the order the body declares them, not in the order a parsed document holds.
+fn outputs_template() -> String {
+    r#"{
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": "A staged template with outputs",
+        "Parameters": {"Tier": {"Type": "String", "Default": "standard"}},
+        "Resources": {"Data": {"Type": "AWS::S3::Bucket"}},
+        "Outputs": {
+            "Zone": {"Value": "one", "Description": "Where the launch put it"},
+            "Bucket": {"Value": "two"}
+        }
+    }"#
+    .to_string()
+}
+
+/// The one parameter [`outputs_template`] declares.
+const OUTPUTS_TEMPLATE_PARAMETERS: &[ExpectedParameter] = &[ExpectedParameter {
+    key: "Tier",
+    default_value: Some("standard"),
+    parameter_type: "String",
+    is_no_echo: false,
+    description: None,
+    allowed_values: &[],
+}];
+
+/// The outputs it declares, in the order the body states them.
+const OUTPUTS_TEMPLATE_OUTPUT_KEYS: &[(&str, Option<&str>)] = &[
+    ("Zone", Some("Where the launch put it")),
+    ("Bucket", None),
+];
+
 fn staged_templates() -> Vec<StagedTemplate> {
     vec![
         StagedTemplate {
@@ -198,6 +237,8 @@ fn staged_templates() -> Vec<StagedTemplate> {
             style: Some(Style::PathStyle),
             product: "staged-json-path",
             expected: JSON_PARAMETERS,
+            expected_description: Some("A staged product template"),
+            expected_output_keys: &[],
         },
         StagedTemplate {
             case: "the same JSON template addressed virtual-hosted",
@@ -206,6 +247,8 @@ fn staged_templates() -> Vec<StagedTemplate> {
             style: Some(Style::VirtualHosted),
             product: "staged-json-virtual",
             expected: JSON_PARAMETERS,
+            expected_description: Some("A staged product template"),
+            expected_output_keys: &[],
         },
         StagedTemplate {
             case: "a YAML template addressed virtual-hosted",
@@ -214,6 +257,8 @@ fn staged_templates() -> Vec<StagedTemplate> {
             style: Some(Style::VirtualHosted),
             product: "staged-yaml",
             expected: YAML_PARAMETERS,
+            expected_description: None,
+            expected_output_keys: &[],
         },
         StagedTemplate {
             case: "a template declaring no Parameters section",
@@ -222,6 +267,18 @@ fn staged_templates() -> Vec<StagedTemplate> {
             style: Some(Style::PathStyle),
             product: "staged-parameterless",
             expected: &[],
+            expected_description: None,
+            expected_output_keys: &[],
+        },
+        StagedTemplate {
+            case: "a template declaring outputs out of alphabetical order",
+            key: "products/outputs/template.json",
+            template: outputs_template(),
+            style: Some(Style::PathStyle),
+            product: "staged-outputs",
+            expected: OUTPUTS_TEMPLATE_PARAMETERS,
+            expected_description: Some("A staged template with outputs"),
+            expected_output_keys: OUTPUTS_TEMPLATE_OUTPUT_KEYS,
         },
         StagedTemplate {
             case: "a URL naming no staged object",
@@ -230,6 +287,8 @@ fn staged_templates() -> Vec<StagedTemplate> {
             style: None,
             product: "unstaged",
             expected: &[],
+            expected_description: None,
+            expected_output_keys: &[],
         },
     ]
 }
@@ -402,21 +461,65 @@ async fn the_parameters_reported_are_the_ones_the_versions_template_declares() {
         );
         assert_parameters(case, &body, row.expected);
         // Whatever the template says, the rest of the launch's configuration is this
-        // service's own: a product with no constraint on its path reports none, and the
-        // metadata nothing stores is an empty list rather than an absent member.
+        // service's own: a product with no constraint on its path reports none.
         assert_eq!(
             body["ConstraintSummaries"],
             json!([]),
             "case {case:?}: expected no constraint on an unconstrained launch, got {body}"
         );
+        // "Any additional metadata specifically related to the provisioning of the product.
+        // For example, see the Version field of the CloudFormation template": the version's
+        // own metadata, read from the template — the rules it states, the format version in
+        // force, its description where it declares one — and the tag-update rule the
+        // launch's constraints state. A version whose template this account cannot read
+        // reports none of it.
+        let mut expected_instructions: Vec<Value> = Vec::new();
+        if row.style.is_some() {
+            expected_instructions.push(json!({"Type": "rules", "Value": "{}"}));
+            expected_instructions.push(json!({"Type": "version", "Value": "2010-09-09"}));
+            if let Some(description) = row.expected_description {
+                expected_instructions
+                    .push(json!({"Type": "description", "Value": description}));
+            }
+            expected_instructions.push(
+                json!({"Type": "tagUpdateOnProvisionedProduct", "Value": "NOT_ALLOWED"}),
+            );
+        }
         assert_eq!(
             body["UsageInstructions"],
-            json!([]),
-            "case {case:?}: expected no usage instruction, got {body}"
+            Value::Array(expected_instructions),
+            "case {case:?}: expected the version's own metadata, got {body}"
         );
-        assert!(
-            body.get("ProvisioningArtifactPreferences").is_none(),
-            "case {case:?}: expected no preferences without a STACKSET constraint, got {body}"
+        // "An object that contains information about preferences, such as Regions and
+        // accounts": reported for every launch, stating neither without a STACKSET
+        // constraint to state them.
+        assert_eq!(
+            body["ProvisioningArtifactPreferences"],
+            json!({}),
+            "case {case:?}: expected preferences stating nothing without a STACKSET \
+             constraint, got {body}"
+        );
+        // "The output of the provisioning artifact": the deprecated member reports the
+        // VERSION itself — its id, and its description where it has one.
+        assert_eq!(
+            body["ProvisioningArtifactOutputs"],
+            json!([{"Key": version}]),
+            "case {case:?}: expected the version itself as the artifact output, got {body}"
+        );
+        // "A list of the keys and descriptions of the outputs": one entry per output the
+        // template declares, in the order the BODY declares them.
+        let expected_output_keys: Vec<Value> = row
+            .expected_output_keys
+            .iter()
+            .map(|(key, description)| match description {
+                Some(description) => json!({"Key": key, "Description": description}),
+                None => json!({"Key": key}),
+            })
+            .collect();
+        assert_eq!(
+            body["ProvisioningArtifactOutputKeys"],
+            Value::Array(expected_output_keys),
+            "case {case:?}: expected the template's own outputs in declaration order, got {body}"
         );
     }
 }
@@ -805,9 +908,11 @@ async fn the_constraints_reported_are_the_ones_stored_on_the_launchs_path() {
         Some("NOTIFICATION"),
         "case \"another pair's own constraint\": expected its NOTIFICATION constraint, got {body}"
     );
-    assert!(
-        body.get("ProvisioningArtifactPreferences").is_none(),
-        "case \"a launch no STACKSET constraint governs\": expected no preferences, got {body}"
+    assert_eq!(
+        body["ProvisioningArtifactPreferences"],
+        json!({}),
+        "case \"a launch no STACKSET constraint governs\": expected preferences stating \
+         nothing, got {body}"
     );
 }
 

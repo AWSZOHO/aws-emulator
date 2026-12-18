@@ -162,7 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             action.description = Some(description);
         }
         if let Some(definition) = input.definition {
-            action.definition = definition.into_iter().collect();
+            // Stored through the ONE reading of a definition, exactly as the create stores
+            // one (`crate::state::service_action_definition`): a definition that states no
+            // parameters states the empty list.
+            action.definition = crate::state::service_action_definition(definition);
         }
 
         Ok(UpdateServiceActionOutput {

@@ -186,34 +186,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolve(&state, &input, &caller)?
         };
 
-        // "Information about the parameters used to provision the product": the
-        // parameters the version's TEMPLATE declares. The template is CloudFormation's
-        // to read — a provisioning artifact names it rather than holding it — so the
-        // declarations come from CloudFormation's own summary of that template, which
-        // is the read Service Catalog documents an end user's permissions must allow
-        // (`cloudformation:GetTemplateSummary`) for this very call.
-        let provisioning_artifact_parameters =
-            template_parameters(ctx, &launch.template).await;
+        // "Information about the parameters used to provision the product", and what a
+        // launch from this version would OUTPUT, and the metadata of the version itself:
+        // all of it is what the version's TEMPLATE declares. A provisioning artifact names
+        // that template rather than holding it, so the body is read where it lives and read
+        // with the format's owning service's own reader
+        // (`crate::state::provisioning_artifact_template_body`). A template this account
+        // cannot read declares nothing this service can report: the version's own answer
+        // (its constraints, its TagOptions, its preferences) is still this service's to
+        // give, so the call is served with none of it rather than refused.
+        let region = crate::state::request_region(ctx);
+        let body = crate::state::provisioning_artifact_template_body(
+            &*self.engine,
+            ctx,
+            &region,
+            &launch.template,
+        )
+        .await;
+        let declared = body
+            .as_deref()
+            .and_then(crate::state::declared_template)
+            .map(|declared| (body.unwrap_or_default(), declared));
 
         Ok(DescribeProvisioningParametersOutput {
-            provisioning_artifact_parameters: Some(provisioning_artifact_parameters),
+            provisioning_artifact_parameters: Some(
+                declared
+                    .as_ref()
+                    .map(|(body, declared)| {
+                        crate::state::provisioning_artifact_parameters(body, declared)
+                    })
+                    .unwrap_or_default(),
+            ),
             constraint_summaries: Some(launch.constraint_summaries),
             // "Any additional metadata specifically related to the provisioning of the
-            // product": metadata a product's seller publishes beside the version.
-            // Nothing in this service stores any — no operation takes it — so this
-            // launch carries none rather than an invented instruction.
-            usage_instructions: Some(Vec::new()),
+            // product. For example, see the Version field of the CloudFormation template":
+            // the version's own metadata, read from that template and from the constraints
+            // stored on this launch (`crate::state::usage_instructions`).
+            usage_instructions: Some(
+                declared
+                    .as_ref()
+                    .map(|(body, declared)| {
+                        crate::state::usage_instructions(body, declared, launch.tag_update)
+                    })
+                    .unwrap_or_default(),
+            ),
             tag_options: Some(launch.tag_options),
-            provisioning_artifact_preferences: launch.preferences,
-            // "The keys and descriptions of the outputs" are the OUTPUTS the version's
-            // template declares. The template read above is a SUMMARY of that template,
-            // which reports what it declares as parameters and not what it declares as
-            // outputs, and nothing in this service holds the template itself — so no
-            // output is reported rather than one derived from something else. (The
-            // deprecated `ProvisioningArtifactOutputs` reports the same reading, so the
-            // two members cannot disagree.)
-            provisioning_artifact_outputs: None,
-            provisioning_artifact_output_keys: None,
+            // "An object that contains information about preferences, such as Regions and
+            // accounts, for the provisioning artifact": the accounts and Regions a STACKSET
+            // constraint governs this launch with, and an object stating none for a launch
+            // no such constraint governs — the member is reported for every launch, it is
+            // the preferences inside it that a launch may have none of.
+            provisioning_artifact_preferences: Some(launch.preferences),
+            // "The output of the provisioning artifact": the deprecated member, which
+            // "returns the Id and Description of the Provisioning Artifact" — the version
+            // itself, as opposed to the keys the template's own outputs are reported under.
+            provisioning_artifact_outputs: Some(launch.artifact_outputs),
+            // "A list of the keys and descriptions of the outputs. These outputs can be
+            // referenced from a provisioned product launched from this provisioning
+            // artifact": one entry per output the version's template declares.
+            provisioning_artifact_output_keys: Some(
+                declared
+                    .as_ref()
+                    .map(|(body, declared)| {
+                        crate::state::provisioning_artifact_output_keys(body, declared)
+                    })
+                    .unwrap_or_default(),
+            ),
         })
     }
 }
@@ -227,9 +265,14 @@ struct Launch {
     constraint_summaries: Vec<ConstraintSummary>,
     /// The TagOptions this launch offers, one entry per key.
     tag_options: Vec<TagOptionSummary>,
-    /// The accounts and Regions a STACKSET constraint governs this launch with, or
-    /// `None` where no such constraint does.
-    preferences: Option<ProvisioningArtifactPreferences>,
+    /// The accounts and Regions a STACKSET constraint governs this launch with, stating
+    /// neither where no such constraint does.
+    preferences: ProvisioningArtifactPreferences,
+    /// Whether the constraints of this launch allow a provisioned product of it to have its
+    /// tags updated, which the launch reports as one of its usage instructions.
+    tag_update: &'static str,
+    /// The VERSION itself, as the deprecated `ProvisioningArtifactOutputs` reports it.
+    artifact_outputs: Vec<ProvisioningArtifactOutput>,
 }
 
 // Where the template of one provisioning artifact is, as that version's `Info` names
@@ -374,6 +417,11 @@ fn resolve(
         // caller is offered here and what the deployed stack carries cannot disagree.
         tag_options: crate::state::launch_tag_options(state, &path_portfolio_id, &product.id),
         preferences: stack_set_preferences(&constraints),
+        // Whether a provisioned product of this launch may have its tags updated, read
+        // through the ONE reading of that constraint
+        // (`crate::state::tag_update_on_provisioned_product`).
+        tag_update: crate::state::tag_update_on_provisioned_product(constraints.iter().copied()),
+        artifact_outputs: crate::state::provisioning_artifact_outputs(artifact),
     })
 }
 
@@ -420,8 +468,8 @@ fn resolve_path(
 /// A `STACKSET` constraint's `Parameters` document is "a string containing one or more
 /// values: AccountList, RegionList, AdminRole, ExecutionRole" — the accounts and Regions
 /// a stack-set-provisioned product may be deployed to — so a launch governed by one
-/// reports those two lists and a launch governed by none reports no preferences at all
-/// rather than empty ones.
+/// reports those two lists and a launch governed by none states neither, the member itself
+/// being reported for every launch.
 ///
 /// The document is read through the ONE reading of a stack-set constraint
 /// (`crate::state::stack_set_constraint`), which is also what `ProvisionProduct` deploys
@@ -429,103 +477,13 @@ fn resolve_path(
 /// cannot disagree.
 fn stack_set_preferences(
     constraints: &[&crate::state::Constraint],
-) -> Option<ProvisioningArtifactPreferences> {
-    let declared = crate::state::stack_set_constraint(constraints.iter().copied())?;
-    let accounts = declared.accounts;
-    let regions = declared.regions;
-    (accounts.is_some() || regions.is_some()).then_some(ProvisioningArtifactPreferences {
-        stack_set_accounts: accounts,
-        stack_set_regions: regions,
-    })
-}
-
-/// The parameters the version's template declares, as this operation reports them.
-///
-/// The template belongs to CloudFormation: a provisioning artifact names it — by URL or
-/// by the stack that contains it — and CloudFormation is what reads either and reports
-/// what it declares, which is the permission Service Catalog documents an end user
-/// needs for this call (`cloudformation:GetTemplateSummary`). So the declarations are
-/// asked for rather than derived here, and a template this account's CloudFormation
-/// cannot read declares no parameter this service can report: the version's own answer
-/// (its constraints, its TagOptions, its preferences) is still this service's to give,
-/// so the call is served with no parameters rather than refused.
-///
-/// Nothing here opens a socket or leaves the host: the call is dispatched IN PROCESS by
-/// the framework's callback connector, to the CloudFormation mounted beside this service
-/// ([`crate::state::in_process_cloudformation`]).
-async fn template_parameters(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    template: &TemplateSource,
-) -> Vec<ProvisioningArtifactParameter> {
-    let cloudformation = in_process_cloudformation(ctx, &crate::state::request_region(ctx));
-    let summary = cloudformation
-        .get_template_summary()
-        // A summary is NOT a deployment: this call reports what the template declares,
-        // so a resource type CloudFormation's own catalogue does not recognise is a
-        // warning on the summary rather than a refusal of it, and the parameters of
-        // such a template are still the version's parameters.
-        .template_summary_config(
-            ::aws_sdk_cloudformation::types::TemplateSummaryConfig::builder()
-                .treat_unrecognized_resource_types_as_warnings(true)
-                .build(),
-        );
-    let summary = match template {
-        TemplateSource::Url(url) => summary.template_url(url),
-        TemplateSource::Stack(physical_id) => summary.stack_name(physical_id),
-        // A version that addresses no template has none to declare parameters.
-        TemplateSource::Unaddressed => return Vec::new(),
-    };
-    match summary.send().await {
-        Ok(summary) => summary
-            .parameters()
-            .iter()
-            .map(provisioning_artifact_parameter)
-            .collect(),
-        Err(error) => {
-            ::tracing::debug!(
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the provisioning artifact's template could not be summarised, so this launch \
-                 reports no provisioning parameters"
-            );
-            Vec::new()
-        }
+) -> ProvisioningArtifactPreferences {
+    let declared = crate::state::stack_set_constraint(constraints.iter().copied());
+    ProvisioningArtifactPreferences {
+        stack_set_accounts: declared.as_ref().and_then(|declared| declared.accounts.clone()),
+        stack_set_regions: declared.as_ref().and_then(|declared| declared.regions.clone()),
     }
 }
-
-/// One `ProvisioningArtifactParameter`: what the template declares for one parameter,
-/// as CloudFormation reported it.
-///
-/// `IsNoEcho` is `false` where the declaration states nothing, which is that member's
-/// own modelled default. `ParameterConstraints` carries the allowed values the
-/// declaration permits — the one constraint a template summary reports ("although other
-/// constraints might be defined in the stack template, CloudFormation returns only the
-/// AllowedValues property"), so the other members of that shape are left unstated
-/// rather than guessed at — and the EMPTY list for a parameter whose declaration
-/// permits any value of its type.
-fn provisioning_artifact_parameter(
-    declared: &::aws_sdk_cloudformation::types::ParameterDeclaration,
-) -> ProvisioningArtifactParameter {
-    ProvisioningArtifactParameter {
-        parameter_key: declared.parameter_key().map(str::to_string),
-        default_value: declared.default_value().map(str::to_string),
-        parameter_type: declared.parameter_type().map(str::to_string),
-        is_no_echo: declared.no_echo().unwrap_or(false),
-        description: declared.description().map(str::to_string),
-        parameter_constraints: Some(ParameterConstraints {
-            allowed_values: Some(
-                declared
-                    .parameter_constraints()
-                    .map(|constraints| constraints.allowed_values().to_vec())
-                    .unwrap_or_default(),
-            ),
-            ..ParameterConstraints::default()
-        }),
-    }
-}
-
-/// A CloudFormation client whose transport is the framework's in-process callback: the
-/// shared seam (`crate::state::in_process_cloudformation`).
-use crate::state::in_process_cloudformation;
 
 /// This operation's parameter error, carrying `message`.
 fn invalid_parameters(message: String) -> DescribeProvisioningParametersError {
