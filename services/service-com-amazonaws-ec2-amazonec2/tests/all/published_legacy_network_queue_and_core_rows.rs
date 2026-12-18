@@ -300,15 +300,17 @@ async fn published_rows_carry_the_core_counts_of_the_type_as_a_list() {
     let (router, _engine) = super::ec2_query::emulator();
 
     // Rows of four shapes: every second count from FOUR, every second count from two, every
-    // second count up to half a host's cores, and every count at all — so no step, floor or
-    // enumeration can be read off one row.
-    let rows: [(&str, Vec<i32>); 6] = [
+    // second count up to half a host's cores, every count at all, and the multiples of a wider
+    // core group from twice that group — so no step, floor or enumeration can be read off one
+    // row.
+    let rows: [(&str, Vec<i32>); 7] = [
         ("r5d.24xlarge", (2..=24).map(|pair| pair * 2).collect()),
         ("r5dn.24xlarge", (1..=24).map(|pair| pair * 2).collect()),
         ("r5d.4xlarge", (1..=4).map(|pair| pair * 2).collect()),
         ("h1.16xlarge", (1..=16).map(|pair| pair * 2).collect()),
-        ("c8id.24xlarge", (1..=48).collect()),
-        ("c8id.96xlarge", (1..=192).collect()),
+        ("c8id.12xlarge", (1..=24).collect()),
+        ("c8id.24xlarge", (2..=24).map(|group| group * 2).collect()),
+        ("c8id.96xlarge", (2..=32).map(|group| group * 6).collect()),
     ];
 
     for (instance_type, expected) in rows {

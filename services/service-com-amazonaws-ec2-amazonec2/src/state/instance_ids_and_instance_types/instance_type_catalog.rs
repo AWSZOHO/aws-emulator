@@ -1221,6 +1221,19 @@ pub(super) const XEON6_WHOLE_HOST_ENA_QUEUES: i32 = 32;
 /// which is the count this adapter's published ladder carries at every width of it.
 pub(super) const XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD: i32 = 1_536;
 
+/// The processor sockets a whole host of this hardware generation carries, which is also the
+/// network cards a size that holds all of it is given where its family publishes one per socket.
+pub(super) const XEON6_HOST_SOCKETS: i32 = 2;
+
+/// The queues ONE of those cards holds, for a family whose cards are one per socket of the SAME
+/// adapter (`NetworkCardInfo$MaximumEnaQueueCount` being a fact of a card rather than of the
+/// instance): the queues of the adapter that card is, which is the figure the single-card size
+/// holding HALF the host publishes for its own card — a second card does not double what either
+/// one holds. A family whose cards carry an adapter of their own publishes that adapter's own
+/// count instead.
+pub(super) const XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD: i32 =
+    XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD / XEON6_HOST_SOCKETS;
+
 /// The ENA queues each interface of a VIRTUALIZED size on the network optimized Ice Lake host
 /// is given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count the
 /// adapter that host's network cards carry hands an interface, which a size narrower than that

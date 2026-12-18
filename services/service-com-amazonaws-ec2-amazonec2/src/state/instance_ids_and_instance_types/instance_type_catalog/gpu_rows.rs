@@ -906,6 +906,46 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .encryption_in_transit(true)
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
+    // P5en — the same EIGHT NVIDIA H200 accelerators as the row above on a host of its own: an
+    // Intel processor rather than the AMD one, EBS hardware carrying the newest accelerated
+    // families' 100,000 Mbps and 400,000 IOPS (so its 64 volume attachments are the EBS devices'
+    // own limit rather than a share of the Nitro pool), the same eight 3,800 GB local NVMe
+    // devices and 2 TiB of system memory, and the same 3,200 Gigabit of network carried on HALF
+    // as many cards — [`P5EN_NETWORK_CARDS`] of [`P5EN_CARD_GBPS`] Gigabit, each with an Elastic
+    // Fabric Adapter of its own, so each card publishes twice what a card of the row above does.
+    // Its guest holds whole cards, so each of its interfaces is given the full queue count of the
+    // adapter one carries. Like every accelerated family it is offered on no Dedicated Host, the
+    // traffic between two of its instances is encrypted by the card that carries it, the data of
+    // its local devices is what a reboot migration cannot carry over to another host, it takes no
+    // interface attachment from a secondary network — so no private address at all is available
+    // on one — and the packets of a session cannot be copied under its guest.
+    PublishedInstanceTypeFacts::of("p5en.48xlarge")
+        .memory_gib(2_048)
+        .ebs(100_000, 400_000, 100_000, 400_000)
+        .dedicated_ebs_attachments(64)
+        .instance_store(8, H100_LOCAL_DEVICE_GB)
+        // The whole instance's 3,200 Gigabit is the "Network performance" column of its row,
+        // while the Gbps figure beside it is what ONE of its cards carries — and so is the column
+        // that card publishes for itself.
+        .network(P5EN_PERFORMANCE)
+        .network_bandwidth(P5EN_CARD_GBPS, P5EN_CARD_GBPS)
+        .network_card(P5EN_CARD_PERFORMANCE)
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
+        .efa(P5EN_NETWORK_CARDS)
+        .gpus(
+            8,
+            H200_ACCELERATOR.0,
+            NVIDIA,
+            H200_ACCELERATOR.1,
+            ML_AI_WORKLOAD,
+        )
+        .processor("Intel", P5EN_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .ena_srd(true)
+        .encryption_in_transit(true)
+        .traffic_mirroring(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
     // P3dn — the network optimized size of the Volta accelerated family, 2nd generation Intel
     // Xeon Platinum (8175M) at a sustained 2.5 GHz: EIGHT V100 accelerators of 32 GiB each,
     // 768 GiB of system memory and two local 900 GB NVMe devices, none of which follows from the
@@ -974,6 +1014,27 @@ const P5_CARD_PERFORMANCE: &str = "100 Gigabit";
 /// The accelerator the Hopper generation's `e` family carries, and its published memory in MiB:
 /// a 141 GiB device.
 const H200_ACCELERATOR: (&str, i32) = ("H200", 144_384);
+
+/// The network cards the Hopper generation's `en` family carries: half the cards of the `e`
+/// family beside it, each carrying twice the bandwidth, and each offered an Elastic Fabric
+/// Adapter of its own.
+const P5EN_NETWORK_CARDS: i32 = 16;
+
+/// The bandwidth, in Gbps, ONE of those cards carries: the instance's whole published figure
+/// spread over [`P5EN_NETWORK_CARDS`] of them.
+const P5EN_CARD_GBPS: f64 = 200.0;
+
+/// "The network performance" the family's one size publishes: the figure its cards reach
+/// together.
+const P5EN_PERFORMANCE: &str = "3200 Gigabit";
+
+/// And the column ONE of those cards publishes for itself, which names what that card carries
+/// rather than restating the instance's.
+const P5EN_CARD_PERFORMANCE: &str = "200 Gigabit";
+
+/// The sustained all-core frequency, in GHz, of the Intel processor that family runs on, as its
+/// specification page publishes it.
+const P5EN_SUSTAINED_GHZ: f64 = 3.2;
 
 /// The sustained all-core frequency, in GHz, of the 3rd generation AMD EPYC processor the
 /// Hopper accelerated family runs on — the same figure the general purpose families built on

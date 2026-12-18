@@ -160,7 +160,10 @@ const PUBLISHED: [Published; 10] = [
     Published {
         instance_type: "inf1.xlarge",
         memory_mib: Some(8 * 1_024),
-        ebs: (1_190.0, 6_000.0, 4_750.0, 20_000.0),
+        // The narrowest size of the family publishes 4,000 sustained IOPS where the size beside
+        // it publishes 6,000 at the same bandwidth: its own row of the published table, which no
+        // reading of the bandwidth gives.
+        ebs: (1_190.0, 4_000.0, 4_750.0, 20_000.0),
         ebs_attachments: Some(26),
         attachment_limit_type: "shared",
         tcp_established_timeout: 432_000,

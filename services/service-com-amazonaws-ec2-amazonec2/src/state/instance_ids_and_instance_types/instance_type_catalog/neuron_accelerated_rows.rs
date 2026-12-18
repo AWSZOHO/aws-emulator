@@ -57,6 +57,21 @@ const INF2_WIDE_ENA_QUEUES_PER_INTERFACE: i32 = 16;
 /// carries, which is below the turbo frequency of the same part.
 const INF1_SUSTAINED_GHZ: f64 = 2.5;
 
+/// The network bandwidth, in Gbps, each of the two narrowest sizes of that family SUSTAINS: the
+/// figure its published row carries under the ceiling its column names, which is the family's
+/// own rather than the share of the host the size's vCPUs come to — the two sizes publish ONE
+/// figure though one is twice the other's width.
+const INF1_NARROW_BASELINE_GBPS: f64 = 5.0;
+
+/// And the ceiling those rows name, which is the whole figure the two wider sizes carry: the
+/// `Up to 25 Gigabit` of their published column.
+const INF1_BURST_GBPS: f64 = 25.0;
+
+/// The ENA queues each interface of the family is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the published count of the adapter its
+/// host carries, which every size of the family publishes whatever its vCPUs come to.
+const INF1_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
 /// The published hardware facts of the Neuron accelerated families' instance types, one row
 /// per type.
 pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
@@ -66,7 +81,9 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // and the host's whole sixteen on the size that holds it. Its memory is 2 GiB per vCPU
     // rather than the ratio the accelerated root would give, and its EBS figures are its rows
     // of "Amazon EBS optimized instance types" — the two narrowest sizes publish a baseline
-    // they burst above, up to 4,750 Mbps and 20,000 IOPS, and the bandwidth is dedicated from
+    // they burst above, up to 4,750 Mbps and 20,000 IOPS, the narrowest publishing 4,000 of those
+    // IOPS where the size beside it publishes 6,000 at the same bandwidth, and the bandwidth is
+    // dedicated from
     // the `6xlarge` up, reaching 19,000 Mbps and 80,000 IOPS on the whole host. Its volumes,
     // its interfaces AND its accelerators all draw on one shared pool of attachments, so the
     // volume limit a size publishes is what its own devices leave of that pool: 26 where it
@@ -78,17 +95,22 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // the two sizes
     // that hold at least a quarter of one and not for the narrower two; and its cores are taken
     // one per processor socket of the two its host carries, so every size publishes the even
-    // counts alone.
+    // counts alone. Each of its interfaces is given the published queue count of the adapter its
+    // host carries, which is the same at every size of the family — a count no size's vCPUs
+    // produce — and the two narrowest sizes SUSTAIN one published figure under the ceiling their
+    // column names, though one is twice the other's width.
     // The interfaces a size can attach and the private addresses each of them takes are the
     // published ones of the family's own row of the "IP addresses per network interface per
     // instance type" table rather than its step of the general ladder.
     PublishedInstanceTypeFacts::of("inf1.xlarge")
         .memory_gib(8)
         .cores_in_steps_of(2)
-        .ebs(1_190, 6_000, 4_750, 20_000)
+        .ebs(1_190, 4_000, 4_750, 20_000)
         .ebs_attachments(26)
         .ipv4_per_interface(10)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(INF1_NARROW_BASELINE_GBPS, INF1_BURST_GBPS)
+        .ena_queues(INF1_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", INF1_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .encryption_in_transit(true)
@@ -102,6 +124,8 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs_attachments(26)
         .ipv4_per_interface(10)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(INF1_NARROW_BASELINE_GBPS, INF1_BURST_GBPS)
+        .ena_queues(INF1_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", INF1_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .encryption_in_transit(true)
@@ -114,6 +138,7 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs(4_750, 20_000, 4_750, 20_000)
         .ebs_attachments(23)
         .network("25 Gigabit")
+        .ena_queues(INF1_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", INF1_SUSTAINED_GHZ)
         .encryption_in_transit(true)
         .host_features(true, false)
@@ -127,6 +152,7 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .interfaces(11)
         .ipv4_per_interface(30)
         .network("100 Gigabit")
+        .ena_queues(INF1_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", INF1_SUSTAINED_GHZ)
         .encryption_in_transit(true)
         .host_features(true, false)

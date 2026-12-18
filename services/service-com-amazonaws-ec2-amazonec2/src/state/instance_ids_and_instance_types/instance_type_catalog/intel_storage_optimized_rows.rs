@@ -92,6 +92,15 @@ const SEVENTH_GENERATION_LOCAL_DEVICE_GB: i64 = 3_750;
 /// its adapter's own ceiling, which it bursts up to.
 const WHOLE_HOST_NETWORK_PERFORMANCE: &str = "Up to 100 Gigabit";
 
+/// The step the published core counts of a size that holds the WHOLE seventh generation host go
+/// up in (`VCpuInfo$ValidCores`): its cores sit one per processor socket of the two that host
+/// carries, so the counts it publishes are the even ones.
+const SEVENTH_GENERATION_PAIRED_CORE_STEP: i32 = 2;
+
+/// And the smallest of those counts: twice the step, the published list starting at one core per
+/// socket of each of the host's two processors rather than at a single pair.
+const SEVENTH_GENERATION_MINIMUM_PAIRED_CORES: i32 = SEVENTH_GENERATION_PAIRED_CORE_STEP * 2;
+
 /// The published hardware facts of the two Intel storage optimized families' instance types,
 /// one row per type.
 pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
@@ -194,7 +203,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // names a ceiling it may REACH — up to 10 Gigabit at the two smallest sizes, 12 at the
     // `2xlarge`, the 25 its adapter reaches at the `4xlarge` and the `8xlarge`, and the size's
     // own share from the `12xlarge` up, where what it sustains IS what it reaches. Each interface
-    // is given the [`super::SEVENTH_GENERATION_INTEL_ENA_QUEUES`] of that adapter.
+    // of a size that SHARES the host is given one ENA queue per vCPU up to the eight its adapter
+    // hands out by default, while a size whose guest holds the whole adapter — the one that holds
+    // the whole host, and the bare metal size of that width — is given the
+    // [`super::SEVENTH_GENERATION_INTEL_ENA_QUEUES`] of that adapter.
     // Its processor runs a hypervisor inside the guest and the same silicon is offered as a bare
     // metal size, so every VIRTUALIZED size publishes nested virtualization and metal
     // compatibility as its processor features, while a bare metal size — which runs no hypervisor
@@ -203,8 +215,9 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // metal sizes, the sizes under it carrying less network bandwidth than its transport needs.
     // No size is offered reboot migration — the local data of an instance store cannot be
     // carried over to another host — while a local PTP hardware clock is offered on every size,
-    // the bare metal ones included; its cores are taken one at a time at every size, the
-    // published counts of a size being every count up to its own; and each bare metal size is
+    // the bare metal ones included; its cores are taken one at a time up to the `24xlarge`, the
+    // published counts of such a size being every count up to its own, while the sizes that hold
+    // the whole host publish them in twos from four up; and each bare metal size is
     // offered the legacy BIOS boot mode
     // alone and publishes NO trusted platform module, the published list of the instance types
     // offered NitroTPM leaving every bare metal instance out of it.
@@ -214,7 +227,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(1, 468)
         .network("Up to 10 Gigabit")
         .network_bandwidth(1.171, 10.0)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
@@ -229,7 +241,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(1, 937)
         .network("Up to 10 Gigabit")
         .network_bandwidth(2.343, 10.0)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
@@ -244,7 +255,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(1, 1_875)
         .network("Up to 12 Gigabit")
         .network_bandwidth(4.687, 12.0)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
@@ -259,7 +269,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(1, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 25 Gigabit")
         .network_bandwidth(9.375, 25.0)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
@@ -274,7 +283,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(2, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 25 Gigabit")
         .network_bandwidth(18.75, 25.0)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
@@ -292,7 +300,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         // share is that ceiling.
         .network("Up to 28.125 Gigabit")
         .network_bandwidth(28.125, 28.125)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
@@ -306,7 +313,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(4, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 37.5 Gigabit")
         .network_bandwidth(37.5, 37.5)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
@@ -320,7 +326,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(6, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 56.25 Gigabit")
         .network_bandwidth(56.25, 56.25)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
@@ -330,6 +335,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
     PublishedInstanceTypeFacts::of("i7i.48xlarge")
+        // The size that holds the whole host publishes its cores in twos, from twice that pair
+        // up, where the sizes that share the host publish every count up to their own.
+        .cores_in_steps_of(SEVENTH_GENERATION_PAIRED_CORE_STEP)
+        .cores_from(SEVENTH_GENERATION_MINIMUM_PAIRED_CORES)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(12, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
@@ -350,7 +359,6 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .instance_store(6, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 56.25 Gigabit")
         .network_bandwidth(56.25, 56.25)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .ena_srd(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
@@ -359,6 +367,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
     PublishedInstanceTypeFacts::of("i7i.metal-48xl")
+        // The bare metal size of the whole host publishes the core counts its widest
+        // virtualized size does, the two being the same processors.
+        .cores_in_steps_of(SEVENTH_GENERATION_PAIRED_CORE_STEP)
+        .cores_from(SEVENTH_GENERATION_MINIMUM_PAIRED_CORES)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .shared_ebs_attachments(79)
         .instance_store(12, SEVENTH_GENERATION_LOCAL_DEVICE_GB)

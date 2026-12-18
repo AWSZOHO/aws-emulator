@@ -35,8 +35,7 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // its interfaces and its devices, so every virtualized size reports the `dedicated` kind of
     // limit — 32 volumes up to the `12xlarge`, then 48 and 64 as the size grows and 128 from
     // the `32xlarge` up — while each bare metal size shares its host's one pool between every
-    // device and reports that pool: 79 attachments on the whole host and 39 on the half of it
-    // the smaller one holds. Its local store is ONE device of the share of the host's storage
+    // device and reports that pool, which is the published figure of its own width. Its local store is ONE device of the share of the host's storage
     // the size holds up to the 3,800 GB device this hardware carries, and whole or halved
     // devices of that size above it, so the `96xlarge` and the bare metal size of the same
     // width hold six of them. The network performance is the host's ladder, up to 12.5 Gigabit
@@ -74,8 +73,11 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // caller's software with no hypervisor under it — publishes neither of. It takes no interface
     // attachment from a secondary
     // network, so no private address at all is available on one, and the packets of a session
-    // cannot be copied under its guest. Its cores are enabled one at a time at every size, so
-    // the counts a size publishes are every one up to its own. The Elastic Fabric
+    // cannot be copied under its guest. Its cores are enabled one at a time up to the
+    // `16xlarge`, so the counts those sizes publish are every one up to their own, while a size
+    // holding a quarter of the host or more publishes them in the GROUPS that width is enabled
+    // in — two at a time on the `24xlarge` and the `32xlarge`, three on the sizes that hold half
+    // the host and six on the ones that hold all of it — from twice the group up. The Elastic Fabric
     // Adapter is offered on the two largest virtualized sizes and on both bare metal ones, each
     // of which boots the host's own firmware — the legacy BIOS mode alone — and publishes no
     // trusted platform module, the published list of the types offered NitroTPM leaving every
@@ -221,6 +223,8 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.24xlarge")
+        .cores_in_steps_of(XEON6_PAIRED_CORE_STEP)
+        .cores_from(XEON6_MINIMUM_PAIRED_CORES)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .instance_store(2, 2_850)
@@ -241,6 +245,8 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.32xlarge")
+        .cores_in_steps_of(XEON6_PAIRED_CORE_STEP)
+        .cores_from(XEON6_MINIMUM_PAIRED_CORES)
         .ebs(40_000, 160_000, 40_000, 160_000)
         // The step of the published limit ladder between the 64 the size below carries and the
         // 128 the size above does, which is the host's own figure for this width of it.
@@ -263,6 +269,8 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.48xlarge")
+        .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
+        .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
@@ -287,6 +295,8 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.96xlarge")
+        .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
+        .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(80_000, 480_000, 80_000, 480_000)
         .dedicated_ebs_attachments(128)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
@@ -311,8 +321,10 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.metal-48xl")
+        .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
+        .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
-        .shared_ebs_attachments(39)
+        .shared_ebs_attachments(HALF_HOST_BARE_METAL_EBS_ATTACHMENTS)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
@@ -336,6 +348,8 @@ pub(super) static INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8id.metal-96xl")
+        .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
+        .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(80_000, 480_000, 80_000, 480_000)
         .shared_ebs_attachments(79)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
@@ -376,6 +390,33 @@ const XEON6_WHOLE_HOST_NETWORK_PERFORMANCE: &str = "100 Gigabit";
 /// this is more devices of this size, and a size whose share of the host's storage is below it
 /// holds one device of that share.
 const XEON6_LOCAL_DEVICE_GB: i64 = 3_800;
+
+/// The step the published core counts of a size holding a QUARTER of this host or more go up in
+/// (`VCpuInfo$ValidCores`): its cores sit on hardware enabled two at a time, so the counts it
+/// publishes are the multiples of two from [`XEON6_MINIMUM_PAIRED_CORES`] up.
+const XEON6_PAIRED_CORE_STEP: i32 = 2;
+
+/// The smallest of those counts: twice the step, the published list of such a size starting at
+/// two groups rather than at one.
+const XEON6_MINIMUM_PAIRED_CORES: i32 = XEON6_PAIRED_CORE_STEP * TWICE_THE_CORE_GROUP;
+
+/// The step the size that holds HALF the host publishes its cores in: three at a time, the group
+/// this host enables at that width.
+const XEON6_HALF_HOST_CORE_STEP: i32 = 3;
+
+/// And the step the size that holds the WHOLE host publishes, its cores sitting on both of the
+/// host's processor sockets: twice the group the half-host size names.
+const XEON6_WHOLE_HOST_CORE_STEP: i32 = XEON6_HALF_HOST_CORE_STEP * 2;
+
+/// Where every one of those published lists STARTS, as a multiple of the step: twice the group
+/// the size enables its cores in, no size publishing a single group on its own.
+const TWICE_THE_CORE_GROUP: i32 = 2;
+
+/// The attachments the bare metal size of HALF this host publishes
+/// (`EbsInfo$MaximumEbsAttachments`): the pool its guest shares between its volumes, its
+/// interfaces and its local devices, as "Instance volume limits" publishes it for that size — a
+/// figure of the type rather than a share of the pool its devices leave.
+const HALF_HOST_BARE_METAL_EBS_ATTACHMENTS: i32 = 64;
 
 /// The network performance ceiling, in Gbps, the two smallest sizes reach: the figure behind the
 /// `Up to` of [`XEON6_BURST_NETWORK_PERFORMANCE`], above the share of the host each of them

@@ -260,8 +260,11 @@ pub(super) static EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS: &[
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
+        // One card per processor socket, each holding the queues of the adapter it IS — the
+        // figure the single-card size of half this host publishes for its own card — rather than
+        // the count the two cards hold together.
         .ena_queue_limits(
-            XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
             WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
         )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)

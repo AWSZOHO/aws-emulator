@@ -569,9 +569,10 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // the whole count of the adapter its guest has to itself; one interface may be given up to
     // the published ceiling of its size; and no size takes an interface beyond the ones it
     // publishes once those queues are configured. From the `24xlarge` up its cores sit on
-    // hardware enabled two at a time and the counts it publishes start at four, while the two
-    // widest sizes take their cores ALL at once — the widest of them carrying the cores of both
-    // processor sockets.
+    // hardware enabled in GROUPS, and the published counts of such a size are the multiples of
+    // its group from twice that group up: two at a time on the `24xlarge` and the `32xlarge`,
+    // three on the `48xlarge` and six on the size that holds the whole host, whose cores sit on
+    // both processor sockets.
     //
     // The figures come from the family's own instance-type specification page (the network
     // column and the ENA queue counts of its adapter), the "Amazon EBS optimized instance
@@ -733,9 +734,10 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8ib.48xlarge")
-        // The widest size that SHARES the host takes its cores all at once, so the one count it
-        // can be configured with is its default, where the sizes below it publish them in twos.
-        .cores_all_at_once()
+        // The widest size that SHARES the host publishes its cores in THREES, from twice that
+        // group up, where the sizes below it publish them in twos.
+        .cores_in_steps_of(3)
+        .cores_from(6)
         .ebs(150_000, 720_000, 150_000, 720_000)
         .dedicated_ebs_attachments(128)
         .network_bandwidth(C8IB_PER_CARD_GBPS, C8IB_PER_CARD_GBPS)
@@ -753,11 +755,14 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .efa(1),
     // The whole host: its 400 Gigabit is carried on one network card per processor socket, so
     // the instance's own column names the 400 while each CARD names the 200 it carries, each
+    // card holds the queues of the adapter it IS rather than the host's whole count, each
     // card is offered an Elastic Fabric Adapter of its own, the volumes are spread over one EBS
-    // card per socket, and its cores sit on both sockets and are taken all at once like the
-    // size below it.
+    // card per socket, and its cores sit on both sockets and are published in sixes.
     PublishedInstanceTypeFacts::of("c8ib.96xlarge")
-        .cores_all_at_once()
+        // Twice the group the size below it publishes, its cores sitting on both of the host's
+        // processor sockets, and from twice that group up.
+        .cores_in_steps_of(6)
+        .cores_from(12)
         .ebs(300_000, 1_440_000, 300_000, 1_440_000)
         .dedicated_ebs_attachments(128)
         .ebs_cards(C8IB_WHOLE_HOST_CARDS)
@@ -768,7 +773,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
         .ena_queue_limits(
-            XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
             WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
         )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)

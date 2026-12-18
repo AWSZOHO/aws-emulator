@@ -312,8 +312,10 @@ async fn valid_cores_is_the_published_list_of_the_type() {
     // Rows: a list that enumerates counts no step describes, on three sizes of one accelerated
     // family; a list with a step and a floor on the largest virtualized size of two general
     // purpose families; a list with a step alone on three network optimized ones and on the
-    // sizes of a block storage optimized ladder whose cores are enabled two at a time; every
-    // count on a size below that step; and one count on the size that holds a whole host.
+    // sizes of a block storage optimized ladder whose cores are enabled in groups — two at a
+    // time up to the `32xlarge`, three on the size that holds half its host and six on the one
+    // that holds all of it, each list starting at twice its own group; and every count on a size
+    // below that step.
     let rows: [(&str, Vec<i64>); 14] = [
         ("inf2.8xlarge", vec![4, 6, 8, 10, 12, 14, 16]),
         ("inf2.24xlarge", vec![4, 6, 8, 10, 12, 14, 16, 32, 48]),
@@ -326,8 +328,8 @@ async fn valid_cores_is_the_published_list_of_the_type() {
         ("c8ib.12xlarge", (1..=24).collect()),
         ("c8ib.24xlarge", (2..=24).map(|step| step * 2).collect()),
         ("c8ib.32xlarge", (2..=32).map(|step| step * 2).collect()),
-        ("c8ib.48xlarge", vec![96]),
-        ("c8ib.96xlarge", vec![192]),
+        ("c8ib.48xlarge", (2..=32).map(|step| step * 3).collect()),
+        ("c8ib.96xlarge", (2..=32).map(|step| step * 6).collect()),
         ("x1.32xlarge", (1..=16).map(|step| step * 4).collect()),
     ];
 

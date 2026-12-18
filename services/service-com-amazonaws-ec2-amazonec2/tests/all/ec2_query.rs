@@ -639,6 +639,38 @@ fn reported_instance_type<'a, 'i>(
         .unwrap_or_else(|| panic!("case {case:?}: no reported instance type in {body}"))
 }
 
+/// EVERY `<item>` of the reported instance type's `networkCards` list, in the order the type
+/// reported them, each as its member names and their text.
+///
+/// Here, beside the rest of the plumbing every suite shares, because the readers above answer
+/// the FIRST entry of a list of structures alone, and a type whose host carries one card per
+/// processor socket is exactly the case where each entry has to be read.
+pub fn reported_network_cards(
+    case: &str,
+    body: &str,
+) -> Vec<std::collections::BTreeMap<String, String>> {
+    let parsed = super::wire::document(case, body);
+    let item = reported_instance_type(case, &parsed, body);
+    let cards = super::wire::child(item, "networkInfo")
+        .and_then(|network| super::wire::child(network, "networkCards"))
+        .unwrap_or_else(|| panic!("case {case:?}: no networkCards reported, got {body}"));
+    cards
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .map(|card| {
+            card.children()
+                .filter(roxmltree::Node::is_element)
+                .map(|member| {
+                    (
+                        member.tag_name().name().to_string(),
+                        member.text().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// The `ResourceId.N` and `Tag.N.*` form fields of a tagging request (`CreateTags` and
 /// `DeleteTags`), as ec2Query flattens the `Resources` and `Tags` lists into indexed keys.
 ///

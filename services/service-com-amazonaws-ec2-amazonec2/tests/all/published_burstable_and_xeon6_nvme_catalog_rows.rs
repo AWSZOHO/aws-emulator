@@ -491,27 +491,31 @@ async fn published_rows_serve_the_host_features_of_the_type() {
 
 /// Rule, for the member whose published value is a LIST rather than one count: the core counts a
 /// size can be configured with (`VCpuInfo$ValidCores`) are the ones its own row publishes — the
-/// cores of this NVMe compute family are enabled one at a time at every size, so each size
-/// publishes every count up to its own, where a family whose cores sit on more than one socket
-/// publishes the multiples of them.
+/// cores of a size of this NVMe compute family that SHARES its host are enabled one at a time, so
+/// such a size publishes every count up to its own, while a size holding a quarter of the host or
+/// more publishes the multiples of the GROUP that width is enabled in, from twice that group up.
 #[tokio::test]
 async fn published_rows_serve_the_core_counts_of_the_type() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // Rows: the three widest sizes of the family, whose published list is every count up to the
-    // cores they hold, and a narrower size of the same family as the other end of the ladder.
+    // Rows: the three widest sizes of the family, each publishing the multiples of its own core
+    // group from twice that group up — two at a time on the `24xlarge`, three on the size that
+    // holds half the host and six on the one that holds all of it — and a narrower size of the
+    // same family, whose cores are enabled one at a time, as the other end of the ladder.
     for (instance_type, expected) in [
         (
             "c8id.24xlarge",
-            (1..=48).map(|cores| cores.to_string()).collect::<Vec<_>>(),
+            (2..=24)
+                .map(|group| (group * 2).to_string())
+                .collect::<Vec<_>>(),
         ),
         (
             "c8id.48xlarge",
-            (1..=96).map(|cores| cores.to_string()).collect(),
+            (2..=32).map(|group| (group * 3).to_string()).collect(),
         ),
         (
             "c8id.96xlarge",
-            (1..=192).map(|cores| cores.to_string()).collect(),
+            (2..=32).map(|group| (group * 6).to_string()).collect(),
         ),
         (
             "c8id.12xlarge",
