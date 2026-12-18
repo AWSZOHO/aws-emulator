@@ -642,6 +642,209 @@ async fn a_replayed_client_token_returns_the_first_resource() {
     );
 }
 
+/// One pair of create requests that ask for DIFFERENT resources while an encoding joining
+/// the fingerprinted members on a separator character renders them alike.
+struct Collision {
+    /// Where the ambiguity sits, for the case label.
+    case: &'static str,
+    /// The path the create is `POST`ed to.
+    path: &'static str,
+    /// The request that creates the resource.
+    first: Value,
+    /// The request sent under the SAME `ClientToken`, asking for something else.
+    second: Value,
+    /// The status and error code this create answers a token reused with different
+    /// parameters with: `ConflictException` (409) where the operation's model declares that
+    /// error, `ValidationException` (400) for `CreateSafetyRule`, whose model declares no
+    /// conflict error (`smithy_query(query="operation",operation="CreateCluster,CreateControlPanel,CreateSafetyRule")`).
+    refusal: (u16, &'static str),
+    /// Where the created resource's ARN sits in the create's output body.
+    arn_member: [&'static str; 2],
+}
+
+/// `body` with its `ClientToken` member set — the `@idempotencyToken` member every create
+/// of this service takes.
+fn with_token(mut body: Value, token: &str) -> Value {
+    body["ClientToken"] = json!(token);
+    body
+}
+
+/// The `Tags` member of a create request, as the object it carries; an absent member is the
+/// empty tag set.
+fn tags_member(body: &Value) -> Value {
+    Value::Object(body["Tags"].as_object().cloned().unwrap_or_default())
+}
+
+/// The tags `ListTagsForResource` reports for `arn` — the tag set actually stored on the
+/// resource, whichever kind of resource it is.
+async fn stored_tags(router: &MultiServiceRouter, arn: &str) -> Value {
+    let (status, body) = call(router, "GET", &format!("/tags/{}", enc(arn)), None).await;
+    assert_eq!(
+        status, 200,
+        "case list the tags of {arn}: expected 200, got {status} {body:?}"
+    );
+    Value::Object(body["Tags"].as_object().cloned().unwrap_or_default())
+}
+
+/// A `ClientToken` makes a create a retry only of the request it first stood for: two
+/// requests that differ in ANY parameter are two requests, whatever characters their values
+/// carry, so the second is refused and the first resource keeps what it was created with.
+///
+/// The rows are pairs of DIFFERENT requests that an encoding joining the fingerprinted
+/// members on a separator character renders identically — every character such an encoding
+/// could separate on is legal inside the values: a name targets `__stringMin1Max64PatternS`
+/// (pattern `^\S+$`), the `Tags` map's key targets the unconstrained `__string` and its
+/// value `__stringMin0Max256PatternS`, the same `^\S+$` class
+/// (`smithy_query(query="shape",shape="__mapOf__stringMin0Max256PatternS")`). They differ
+/// along where the ambiguity sits — inside a tag value, inside a tag key, and across the
+/// boundary between a name and the tag set — over the creates that carry those members.
+///
+/// Each row also checks the OTHER half of the rule: the identical request under the same
+/// token is still answered with the resource the first call created.
+#[tokio::test]
+async fn a_token_replayed_with_different_parameters_is_refused_whatever_the_values_carry() {
+    let router = router();
+    let parent = create_cluster(&router, json!({ "ClusterName": "collide-parent" })).await;
+    let parent_arn = parent["ClusterArn"].as_str().unwrap_or_default().to_string();
+    let (panel_arn, controls) = panel_with_controls(&router, "collide", 1).await;
+
+    let rows = [
+        Collision {
+            case: "a tag value carrying both halves of a key=value,key=value rendering",
+            path: "/cluster",
+            first: json!({ "ClusterName": "collide-value", "Tags": { "a": "b,c=d" } }),
+            second: json!({
+                "ClusterName": "collide-value",
+                "Tags": { "a": "b", "c": "d" }
+            }),
+            refusal: (409, "ConflictException"),
+            arn_member: ["Cluster", "ClusterArn"],
+        },
+        Collision {
+            case: "a tag key carrying the key/value separator",
+            path: "/cluster",
+            first: json!({ "ClusterName": "collide-key", "Tags": { "a=b": "c" } }),
+            second: json!({ "ClusterName": "collide-key", "Tags": { "a": "b=c" } }),
+            refusal: (409, "ConflictException"),
+            arn_member: ["Cluster", "ClusterArn"],
+        },
+        Collision {
+            case: "the boundary between a cluster name and its tag set moved",
+            path: "/cluster",
+            first: json!({
+                "ClusterName": "collide-name",
+                "NetworkType": "IPV4",
+                "Tags": { "IPV4|a": "b" }
+            }),
+            second: json!({
+                "ClusterName": "collide-name|IPV4",
+                "NetworkType": "IPV4",
+                "Tags": { "a": "b" }
+            }),
+            refusal: (409, "ConflictException"),
+            arn_member: ["Cluster", "ClusterArn"],
+        },
+        Collision {
+            case: "the boundary between a control panel name and its tag set moved",
+            path: "/controlpanel",
+            first: json!({
+                "ClusterArn": parent_arn,
+                "ControlPanelName": "collide-panel|k=v"
+            }),
+            second: json!({
+                "ClusterArn": parent_arn,
+                "ControlPanelName": "collide-panel",
+                "Tags": { "k": "v|" }
+            }),
+            refusal: (409, "ConflictException"),
+            arn_member: ["ControlPanel", "ControlPanelArn"],
+        },
+        Collision {
+            case: "a safety rule's tag value carrying both halves of the rendering",
+            path: "/safetyrule",
+            first: json!({
+                "AssertionRule": {
+                    "AssertedControls": [controls[0]],
+                    "ControlPanelArn": panel_arn,
+                    "Name": "collide-rule",
+                    "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                    "WaitPeriodMs": 5000
+                },
+                "Tags": { "a": "b,c=d" }
+            }),
+            second: json!({
+                "AssertionRule": {
+                    "AssertedControls": [controls[0]],
+                    "ControlPanelArn": panel_arn,
+                    "Name": "collide-rule",
+                    "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                    "WaitPeriodMs": 5000
+                },
+                "Tags": { "a": "b", "c": "d" }
+            }),
+            refusal: (400, "ValidationException"),
+            arn_member: ["AssertionRule", "SafetyRuleArn"],
+        },
+    ];
+
+    for (n, row) in rows.iter().enumerate() {
+        let case = format!("{} ({})", row.case, row.path);
+        let token = format!("collision-token-{n}");
+        let first = with_token(row.first.clone(), &token);
+
+        let (status, created) = call(&router, "POST", row.path, Some(first.clone())).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the first create to succeed, got {status} {created:?}"
+        );
+        let arn = created[row.arn_member[0]][row.arn_member[1]]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !arn.is_empty(),
+            "case {case}: expected a created resource ARN, got {created:?}"
+        );
+
+        // The same token carrying the OTHER parameters is not a retry of that request.
+        let (status, refused) = call(
+            &router,
+            "POST",
+            row.path,
+            Some(with_token(row.second.clone(), &token)),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            row.refusal,
+            "case {case}: expected the replay with different parameters to be refused \
+             {:?}, got {status} {refused:?}",
+            row.refusal
+        );
+
+        // Nothing the refused request asked for reached the store: the resource still
+        // carries the tag set the request that created it asked for.
+        let stored = stored_tags(&router, &arn).await;
+        let expected = tags_member(&row.first);
+        assert_eq!(
+            stored, expected,
+            "case {case}: expected the first request's tags {expected:?}, got {stored:?}"
+        );
+
+        // The identical request under the same token is still a retry.
+        let (status, replayed) = call(&router, "POST", row.path, Some(first)).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the identical request to replay, got {status} {replayed:?}"
+        );
+        assert_eq!(
+            replayed[row.arn_member[0]][row.arn_member[1]],
+            json!(arn),
+            "case {case}: expected the first resource {arn} back, got {replayed:?}"
+        );
+    }
+}
+
 /// A name identifies a resource within its parent, at the levels where this service
 /// scopes names to one: a control panel inside its cluster, a routing control inside its
 /// control panel. The refusal is of the request's input (400), not a transient collision.

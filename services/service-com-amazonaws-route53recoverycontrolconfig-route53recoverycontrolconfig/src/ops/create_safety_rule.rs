@@ -164,6 +164,11 @@ fn arn_refused(refused: crate::state::ArnRefused) -> CreateSafetyRuleError {
 
 /// The `ClientToken` fingerprint of one create request: every value that decides what is
 /// created, so a token replayed with a different rule is told from a true retry.
+///
+/// The values are length-prefixed fields of one encoding
+/// ([`crate::state::RequestFingerprint`]) rather than values joined on a separator, so a
+/// rule name or a tag carrying whatever that separator would have been cannot make two
+/// different requests fingerprint alike.
 fn fingerprint(
     panel_arn: &str,
     name: &str,
@@ -172,14 +177,16 @@ fn fingerprint(
     controls: &crate::state::SafetyRuleControls,
     tags: Option<&std::collections::HashMap<String, String>>,
 ) -> String {
-    format!(
-        "{}|{panel_arn}|{name}|{wait_period_ms}|{}|{}|{}|{}",
-        controls.fingerprint(),
-        rule_config.inverted,
-        rule_config.threshold,
-        rule_config.r#type,
-        crate::state::tags_fingerprint(tags)
-    )
+    crate::state::RequestFingerprint::new()
+        .field(panel_arn)
+        .field(name)
+        .value(wait_period_ms)
+        .nested(controls.fingerprint())
+        .value(rule_config.inverted)
+        .value(rule_config.threshold)
+        .field(&rule_config.r#type)
+        .tags(tags)
+        .finish()
 }
 
 /// The `CreateSafetyRule` operation.

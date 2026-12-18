@@ -38,6 +38,13 @@
 /// beside the records above.
 pub mod associated_health_checks;
 
+/// How a create request's parameters become the string its `ClientToken` stands for: one
+/// encoding no caller-supplied value can be read across, so two requests fingerprint alike
+/// only when they ask for the same thing.
+pub mod request_fingerprint;
+
+pub use request_fingerprint::RequestFingerprint;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -504,25 +511,25 @@ impl SafetyRuleControls {
             .any(|referenced| referenced == routing_control_arn)
     }
 
-    /// This rule's kind and controls as a deterministic string, for an idempotency
-    /// fingerprint.
+    /// This rule's kind and controls as fingerprinted parameters, for an idempotency
+    /// fingerprint ([`RequestFingerprint`]).
     ///
-    /// Each member is labelled and joined on its own, so two requests that differ only in
-    /// how the same controls are split between a gating rule's two lists fingerprint
-    /// differently.
-    pub fn fingerprint(&self) -> String {
+    /// The kind leads and each control list is nested on its own, so two requests that
+    /// differ only in how the same controls are split between a gating rule's two lists —
+    /// or in which kind of rule holds them — fingerprint differently, whatever the control
+    /// ARNs themselves carry.
+    pub fn fingerprint(&self) -> RequestFingerprint {
+        let fingerprint = RequestFingerprint::new().field(self.kind());
         match self {
             Self::Assertion { asserted_controls } => {
-                format!("{ASSERTION_RULE_KIND}|asserted={}", asserted_controls.join(","))
+                fingerprint.list(asserted_controls.iter().map(String::as_str))
             }
             Self::Gating {
                 gating_controls,
                 target_controls,
-            } => format!(
-                "{GATING_RULE_KIND}|gating={}|target={}",
-                gating_controls.join(","),
-                target_controls.join(",")
-            ),
+            } => fingerprint
+                .list(gating_controls.iter().map(String::as_str))
+                .list(target_controls.iter().map(String::as_str)),
         }
     }
 
@@ -923,6 +930,9 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
     ///
     /// A request with no token is always [`TokenOutcome::Fresh`]: `@idempotencyToken`
     /// makes the member optional, and without one there is nothing to replay.
+    ///
+    /// Equal fingerprints are taken to be the SAME request, so the fingerprint a handler
+    /// builds must stand for its request alone ([`RequestFingerprint`]).
     pub fn token_outcome(
         &self,
         operation: &str,
@@ -1600,19 +1610,6 @@ pub fn network_type_refusal(network_type: &str) -> Option<String> {
             NETWORK_TYPE_VALUES.join(", ")
         )
     })
-}
-
-/// A request's `Tags` map as a deterministic string, for an idempotency fingerprint.
-pub fn tags_fingerprint(tags: Option<&std::collections::HashMap<String, String>>) -> String {
-    let mut pairs: Vec<(&str, &str)> = tags
-        .map(|t| t.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
-        .unwrap_or_default();
-    pairs.sort_unstable();
-    pairs
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// A request's `Tags` map as the ordered map a record stores.

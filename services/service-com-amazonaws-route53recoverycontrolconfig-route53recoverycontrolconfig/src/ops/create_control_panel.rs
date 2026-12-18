@@ -203,12 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let fingerprint = format!(
-            "{}|{}|{}",
-            input.cluster_arn,
-            input.control_panel_name,
-            crate::state::tags_fingerprint(input.tags.as_ref())
-        );
+        // The request this `ClientToken` stands for, as length-prefixed fields of one
+        // encoding ([`crate::state::RequestFingerprint`]): a replay of the SAME request
+        // returns the first control panel and a replay with different parameters is
+        // refused, and no character a name or a tag carries can make two different requests
+        // fingerprint alike.
+        let fingerprint = crate::state::RequestFingerprint::new()
+            .field(&input.cluster_arn)
+            .field(&input.control_panel_name)
+            .tags(input.tags.as_ref())
+            .finish();
         let mut guard = state.lock();
 
         match guard.token_outcome(Self::NAME, input.client_token.as_deref(), &fingerprint) {

@@ -224,11 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The request this `ClientToken` stands for, so a replay of the SAME request
         // returns the first routing control and a replay with different parameters is
-        // refused.
-        let fingerprint = format!(
-            "{}|{panel_arn}|{}",
-            input.cluster_arn, input.routing_control_name
-        );
+        // refused. The members are length-prefixed fields of one encoding
+        // ([`crate::state::RequestFingerprint`]), so a name carrying whatever a separator
+        // would have been cannot make two different requests fingerprint alike.
+        let fingerprint = crate::state::RequestFingerprint::new()
+            .field(&input.cluster_arn)
+            .field(&panel_arn)
+            .field(&input.routing_control_name)
+            .finish();
 
         match guard.token_outcome(Self::NAME, input.client_token.as_deref(), &fingerprint) {
             crate::state::TokenOutcome::Replay(arn) => {

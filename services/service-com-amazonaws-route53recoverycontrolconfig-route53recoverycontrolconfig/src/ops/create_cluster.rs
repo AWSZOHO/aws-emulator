@@ -223,11 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The request this `ClientToken` stands for, so a replay of the SAME request
         // returns the first cluster and a replay with different parameters is refused.
-        let fingerprint = format!(
-            "{}|{network_type}|{}",
-            input.cluster_name,
-            crate::state::tags_fingerprint(input.tags.as_ref())
-        );
+        // Each member is a length-prefixed field of one encoding
+        // ([`crate::state::RequestFingerprint`]) rather than a value joined on a separator
+        // character a name or a tag could itself carry, so two requests fingerprint alike
+        // only when they ask for the same cluster.
+        let fingerprint = crate::state::RequestFingerprint::new()
+            .field(&input.cluster_name)
+            .field(&network_type)
+            .tags(input.tags.as_ref())
+            .finish();
         let mut guard = state.lock();
 
         match guard.token_outcome(Self::NAME, input.client_token.as_deref(), &fingerprint) {
