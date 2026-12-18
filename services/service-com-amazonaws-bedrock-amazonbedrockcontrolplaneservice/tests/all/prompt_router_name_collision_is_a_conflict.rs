@@ -26,6 +26,13 @@
 //! REQUEST — a different routing criteria, extra optional members, a `clientRequestToken`,
 //! and a body identical to the first — because the name is what the refusal turns on.
 //!
+//! The refusal is BOUNDED by the same rule: it turns on the name the request asks for being
+//! the one another router holds, so a name that merely resembles a held one — differing in a
+//! separator the pattern admits, in a character, or in length — is a name of its own and is
+//! admitted ([`a_name_that_only_resembles_a_held_one_is_admitted`]). The other dimension the
+//! uniqueness is keyed by, the REGION the request addresses, is held at this operation by
+//! `crate::prompt_routers::a_name_is_unique_per_region`.
+//!
 //! The requests go through `crate::support` — the ONE harness every suite in this crate
 //! drives the emulator with.
 
@@ -278,4 +285,95 @@ async fn a_name_another_router_holds_is_refused_as_the_conflict_it_is() {
             read.body
         );
     }
+}
+
+/// The CONTROL that bounds the refusal: it turns on the name the request asks for being the
+/// one another router HOLDS, not on resembling it. Each candidate below differs from the held
+/// name by one thing `PromptRouterName` admits — a different separator, no separator, one
+/// more character, a digit appended — so each is a name of its own: it is admitted, mints a
+/// router of its own, and reads back under the name its create carried. The held name itself
+/// still conflicts afterwards, so the candidates did not take it over.
+#[tokio::test]
+async fn a_name_that_only_resembles_a_held_one_is_admitted() {
+    let held = "collision router";
+
+    let emu = emulator();
+    let first = create(&emu, create_body(held, 0.0)).await;
+    assert_eq!(
+        first.status, 200,
+        "the create holding {held:?} must be admitted, got {} {:?}",
+        first.status, first.body
+    );
+    let held_arn = first.text("promptRouterArn");
+
+    // Each row differs from `held` in exactly one way the member's pattern
+    // `^([0-9a-zA-Z][ _-]?)+$` admits (`smithy_query(query="shape",shape="PromptRouterName")`).
+    let candidates = [
+        "collision_router",
+        "collision-router",
+        "collisionrouter",
+        "collision router 2",
+        "collision route",
+    ];
+    let mut minted_arns: Vec<String> = vec![held_arn.clone()];
+    for candidate in candidates {
+        let case = format!("promptRouterName={candidate:?}");
+        assert_ne!(
+            candidate, held,
+            "case {case}: a control row must differ from the held name"
+        );
+
+        let reply = create(&emu, create_body(candidate, 0.0)).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: a name no router holds must be admitted, got {} {:?}",
+            reply.status, reply.body
+        );
+        let arn = reply.text("promptRouterArn");
+        assert!(
+            !minted_arns.contains(&arn),
+            "case {case}: the create must mint a router of its own, got {arn:?} which is \
+             already held by {minted_arns:?}"
+        );
+        minted_arns.push(arn.clone());
+
+        let read = get(&emu, &arn).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: the minted router must be readable, got {} {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.body.get("promptRouterName").and_then(Value::as_str),
+            Some(candidate),
+            "case {case}: the read reports the name its create carried, got {:?}",
+            read.body
+        );
+    }
+
+    // And the held name is still held, by the router that took it first.
+    let refused = create(&emu, create_body(held, 20.0)).await;
+    assert_eq!(
+        refused.status, 400,
+        "case promptRouterName={held:?}: the held name must still be refused, got {} {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        refused.error.as_deref(),
+        Some("ConflictException"),
+        "case promptRouterName={held:?}: the held name conflicts with the router holding it, \
+         got {:?}",
+        refused.error
+    );
+    let expected = already_exists(held, &job_id_of(&held_arn));
+    let stated = refused
+        .body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        stated, expected,
+        "case promptRouterName={held:?}: expected the message {expected:?}, got {:?}",
+        refused.body
+    );
 }
