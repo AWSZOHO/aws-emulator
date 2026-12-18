@@ -5,6 +5,11 @@
 //! Looks the execution up in state and reports it. The execution must belong to
 //! the named pipeline: an id this pipeline never minted is not found.
 //!
+//! The read is decided against the calling principal's own identity-based IAM policies
+//! FIRST ([`crate::state::identity_authorization`]), on the ARN of the PIPELINE the
+//! request names — the resource type this action operates on — and before anything the
+//! request names is resolved.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -141,6 +146,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Authorization comes before every lookup, as AWS decides it: the resource is the
+        // ARN of the PIPELINE the request names, computed rather than looked up, so a
+        // caller holding no grant cannot learn from the refusal whether it exists, and
+        // nothing is materialised for it.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::identity_authorization::pipeline_resource(
+                &crate::state::request_region(&ctx.parts().headers),
+                &input.pipeline_name,
+            ),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
         let state = crate::state::require_state(&*self.engine)?;
         // Materialise every step of this pipeline's executions the clock has already
         // made due, so this report is of the execution as it stands now rather than as

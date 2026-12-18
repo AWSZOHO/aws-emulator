@@ -14,6 +14,10 @@
 //! to materialise a change the clock already made due" case, which is also why two
 //! consecutive calls agree once no step is owed.
 //!
+//! The state of a pipeline is readable only by a caller its own identity-based IAM
+//! policies allow it to ([`crate::state::identity_authorization`]), decided on the ARN of
+//! the PIPELINE the request names before anything is resolved or materialised.
+//!
 //! The members the stage- and action-execution plane owns (`latestExecution`,
 //! `inboundExecution`, an action's `latestExecution`, its approval token and its error
 //! details) are reported from the execution plane this crate now runs
@@ -161,6 +165,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Authorization comes before every lookup, as AWS decides it: the resource is the
+        // ARN of the PIPELINE the request names — the resource type this action operates
+        // on — computed rather than looked up, so a caller holding no grant cannot learn
+        // from the refusal whether it exists, and nothing is materialised for it.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::identity_authorization::pipeline_resource(
+                &crate::state::request_region(&ctx.parts().headers),
+                &input.name,
+            ),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
         let state = crate::state::require_state(&*self.engine)?;
         // The state reported is the state as of NOW, so every step the clock has
         // already made due is materialised first (see `state::driver`).

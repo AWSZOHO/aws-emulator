@@ -63,6 +63,21 @@ pub fn action_for(operation: &str) -> String {
     format!("{}:{operation}", super::ARN_SERVICE)
 }
 
+/// The ARN of the pipeline `pipeline_name` in `region`: the resource type the pipeline's own
+/// actions operate on ("Resource types defined by AWS CodePipeline", IAM Service
+/// Authorization Reference, `pipeline`:
+/// `arn:<partition>:codepipeline:<region>:<account>:<pipeline-name>`), and so the resource an
+/// authorization decision about one of them is taken on.
+///
+/// The SAME ARN the pipeline reports as its `PipelineMetadata$pipelineArn`, minted by the one
+/// ARN rule this service holds ([`::engine::emulator_arn`] under [`super::ARN_SERVICE`]), so a
+/// policy naming what a caller read back is the policy the decision is taken against. Computed
+/// from the request rather than read from the store, so the decision does not depend on
+/// whether that pipeline exists.
+pub fn pipeline_resource(region: &str, pipeline_name: &str) -> String {
+    ::engine::emulator_arn(super::ARN_SERVICE, region, pipeline_name)
+}
+
 /// The ARN of the STAGE `stage_name` of the pipeline `pipeline_name` in `region`: the
 /// resource type the stage-transition actions operate on ("Resource types defined by AWS
 /// CodePipeline", IAM Service Authorization Reference, `stage`:

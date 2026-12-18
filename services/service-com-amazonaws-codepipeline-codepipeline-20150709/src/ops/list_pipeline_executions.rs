@@ -5,6 +5,11 @@
 //! Pages the pipeline's stored executions, newest first, with an opaque `nextToken`
 //! naming the execution the next page starts at.
 //!
+//! The listing is decided against the calling principal's own identity-based IAM policies
+//! FIRST ([`crate::state::identity_authorization`]), on the ARN of the PIPELINE the
+//! request names — the resource type this action operates on — and before anything the
+//! request names is resolved.
+//!
 //! The `succeededInStage` filter is refused with the scaffold's 501: it selects on
 //! which stage an execution succeeded in, and stage-level execution state belongs to
 //! the action-execution plane (`GetPipelineState`, `PollForJobs`,
@@ -161,7 +166,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // Authorization comes before every input check and every lookup, as AWS decides
+        // it: the resource is the ARN of the PIPELINE the request names, computed rather
+        // than looked up, so a caller holding no grant cannot learn from the refusal
+        // whether it exists, and nothing is materialised for it.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::identity_authorization::pipeline_resource(
+                &crate::state::request_region(&ctx.parts().headers),
+                &input.pipeline_name,
+            ),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
         // A `succeededInStage` filter selects on stage-level execution state, which
         // nothing in this emulator records yet: answering it would mean inventing
         // stage outcomes, so it is refused as not implemented rather than answered.
