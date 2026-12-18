@@ -840,6 +840,70 @@ pub fn data_integration_association_not_created(data_integration_id: &str) -> St
 pub const EXECUTION_MODE_ON_DEMAND: &str = "ON_DEMAND";
 pub const EXECUTION_MODE_SCHEDULED: &str = "SCHEDULED";
 
+/// The two values `AuthType` accepts, from the model's enum
+/// (`smithy_query(query="shape", shape="AuthType")`).
+pub const AUTH_TYPE_API_KEY: &str = "API_KEY";
+pub const AUTH_TYPE_CONNECT_JWT: &str = "CONNECT_JWT";
+
+/// The host an `AudienceOverride` may not name, from the member's own documentation
+/// (`smithy_query(query="doc", shape="AuthConfig", member="AudienceOverride")`): the
+/// audience of a token this service issues is the application's, never the service's own.
+const RESERVED_AUDIENCE_SUBSTRING: &str = "connect.amazonaws.com";
+
+/// Why `config` is not a valid `AuthConfig`, or `None` when it is.
+///
+/// ONE rule, shared by the create and the update of an application so the two cannot
+/// disagree: `AuthType` ("the type of authentication that Connect Customer uses to call
+/// the external application endpoint") selects which of the other members an
+/// authentication setting may carry, so a member the named type does not take is never
+/// part of a configuration this service could act on — a `CredentialProviderIdentifier`
+/// is what `API_KEY` authenticates WITH ("you must specify this ARN when `AuthType` is
+/// `API_KEY`. Don't specify it when `AuthType` is `CONNECT_JWT`") and an
+/// `AudienceOverride` is a claim only the token `CONNECT_JWT` issues carries ("you can
+/// specify this parameter only when `AuthType` is `CONNECT_JWT`"). On top of that an
+/// `AudienceOverride` names the audience of that token, so it may not name this service
+/// itself ("the value can't contain `connect.amazonaws.com`").
+///
+/// A configuration that names no `AuthType` at all is left to the caller: the model makes
+/// the member optional, and the two rules keyed to a type then name none — except
+/// `AudienceOverride`, which is allowed ONLY alongside `CONNECT_JWT` and so has no type
+/// to travel with.
+///
+/// The returned sentence is built from the request (the member and the constraint it
+/// broke), which is what the caller needs to fix it; the operations report it as the
+/// `InvalidRequestException` ("the request is not valid") they model.
+pub fn auth_config_problem(config: &AuthConfig) -> Option<String> {
+    let auth_type = config.auth_type.as_deref();
+    let credential = config.credential_provider_identifier.is_some();
+    match auth_type {
+        Some(AUTH_TYPE_CONNECT_JWT) if credential => {
+            return Some(
+                "AuthConfig.CredentialProviderIdentifier must not be specified when AuthType is \
+                 CONNECT_JWT."
+                    .to_string(),
+            );
+        }
+        Some(AUTH_TYPE_API_KEY) if !credential => {
+            return Some(
+                "AuthConfig.CredentialProviderIdentifier must be specified when AuthType is \
+                 API_KEY."
+                    .to_string(),
+            );
+        }
+        _ => {}
+    }
+    let audience = config.audience_override.as_deref()?;
+    if auth_type != Some(AUTH_TYPE_CONNECT_JWT) {
+        return Some(
+            "AuthConfig.AudienceOverride can be specified only when AuthType is CONNECT_JWT."
+                .to_string(),
+        );
+    }
+    audience.contains(RESERVED_AUDIENCE_SUBSTRING).then(|| {
+        format!("AuthConfig.AudienceOverride must not contain {RESERVED_AUDIENCE_SUBSTRING}.")
+    })
+}
+
 /// `value` read as the "Unix/epoch string in milliseconds" an `OnDemandConfiguration`
 /// time is documented to be, or `None` when it is not one.
 fn epoch_millis(value: &str) -> Option<u64> {

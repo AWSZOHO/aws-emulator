@@ -189,6 +189,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let id = state.application_id(&input.arn).ok_or_else(not_found)?;
 
+        // The same shared rule the create applies, so the two cannot disagree about which
+        // members an `AuthConfig` may carry. It judges the REQUEST rather than the stored
+        // resource, so it runs before the state the request would collide with is read: a
+        // request that is invalid in itself is invalid whatever else is stored. Nothing is
+        // written either way, so a refused update leaves the record, timestamp included,
+        // as it was.
+        if let Some(problem) = input
+            .auth_config
+            .as_ref()
+            .and_then(crate::state::auth_config_problem)
+        {
+            return Err(UpdateApplicationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(problem),
+                },
+            )
+            .into());
+        }
+
         // An application's identity is its (`Namespace`, `Name`) pair — the invariant
         // `CreateApplication` keeps with its `DuplicateResourceException` — and this
         // operation cannot move an application to another namespace (the model binds no
