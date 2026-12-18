@@ -746,13 +746,13 @@ async fn the_tag_store_is_bounded_per_resource() {
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case \"one past the cap\": expected HTTP 400, got {status} {body:?}"
+        status, 402,
+        "case \"one past the cap\": expected HTTP 402, got {status} {body:?}"
     );
     assert_eq!(
         error_code(&body),
-        "ValidationException",
-        "case \"one past the cap\": expected ValidationException, got {body:?}"
+        "ServiceQuotaExceededException",
+        "case \"one past the cap\": expected ServiceQuotaExceededException, got {body:?}"
     );
     let tags = list_tags(&router, &arn).await;
     assert_eq!(

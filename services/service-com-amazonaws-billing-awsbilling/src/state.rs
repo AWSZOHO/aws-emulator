@@ -348,8 +348,18 @@ pub const SOURCE_VIEWS_QUOTA_CODE: &str = "SourceViewsPerBillingView";
 /// reason [`MAX_BILLING_VIEWS`] exists. 200 is the figure the model itself
 /// names: `ResourceTagList` is `@length` 0..200. That modelled length bounds ONE
 /// request's list; this bounds what a resource ends up holding across requests,
-/// and `TagResource` refuses past it with the modeled `ValidationException`.
+/// and `TagResource` refuses past it with the modeled
+/// `ServiceQuotaExceededException` ("exceeded the size of an individual
+/// resource"), the quota error that operation declares.
 pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+
+/// The `quotaCode` the modeled `ServiceQuotaExceededException` reports for the
+/// per-resource tag count.
+///
+/// Synthesised in the same shape as [`BILLING_VIEWS_QUOTA_CODE`]: the real
+/// service's quota code for this limit is not published or modelled, so a later
+/// fix can replace the string without re-deriving anything else here.
+pub const TAGS_QUOTA_CODE: &str = "TagsPerResource";
 
 /// The `ValidationExceptionReason` a refusal that names the offending member
 /// carries (one of `unknownOperation | cannotParse | fieldValidationFailed |

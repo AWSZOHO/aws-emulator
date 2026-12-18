@@ -19,7 +19,9 @@
 //!
 //! The stored set grows with every call, so it carries the explicit ceiling
 //! [`crate::state::MAX_TAGS_PER_RESOURCE`]: a request that would leave the
-//! resource holding more than that is refused, and attaches nothing.
+//! resource holding more than that is refused with the modeled
+//! `ServiceQuotaExceededException` (402), the quota error this operation
+//! declares, and attaches nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +78,8 @@
 //! * `InternalServerException` (HTTP 500) — The request processing failed because of an
 //!   unknown error, exception, or failure.
 //! * `ResourceNotFoundException` (HTTP 404) — The specified ARN in the request doesn't exist.
+//! * `ServiceQuotaExceededException` (HTTP 402) — You've reached the limit of resources you
+//!   can create, or exceeded the size of an individual resource.
 //! * `ThrottlingException` (HTTP 429) — The request was denied due to request throttling.
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
 //!   by an Amazon Web Services service.
@@ -100,6 +104,7 @@ pub enum TagResourceErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }
@@ -235,16 +240,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ceiling is checked against what the resource WOULD hold — the stored
         // set grows with every request, which the modeled `resourceTags` length
         // (one request's list) does not bound — and a refusal leaves the stored
-        // tags exactly as they were.
+        // tags exactly as they were. A ceiling on what ONE resource may hold is
+        // what the modeled quota error states ("exceeded the size of an
+        // individual resource"), so it is the error this refusal carries, in the
+        // same shape every other quota refusal of this service uses.
         if merged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(invalid_field(
-                "resourceTags",
-                &format!(
-                    "the request would leave this resource with {} tags, over the limit of {}",
-                    merged.len(),
-                    crate::state::MAX_TAGS_PER_RESOURCE
-                ),
-            ));
+            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "A resource can hold at most {} tags",
+                        crate::state::MAX_TAGS_PER_RESOURCE
+                    ),
+                    resource_id: input.resource_arn.clone(),
+                    resource_type: crate::state::BILLING_VIEW_RESOURCE_TYPE.to_string(),
+                    service_code: crate::state::BILLING_SERVICE_CODE.to_string(),
+                    quota_code: crate::state::TAGS_QUOTA_CODE.to_string(),
+                },
+            )
+            .into());
         }
         view.tags = merged;
 
