@@ -297,9 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(opened) => Some(opened),
             Err(reason) => {
                 // An emulator that could open no socket for this domain name still publishes a
-                // value of the member — the NAME minted for the record, below — and this
-                // emulator's own front door answers the domain name for a client that states it
-                // as the `Host` of a request made there
+                // value of the member — the address of this emulator's own front door, below,
+                // which answers the domain name for a client that states it as the `Host` of a
+                // request made there
                 // (`crate::service::invoke::custom_domain_arrival`). Its whole control plane is
                 // unaffected.
                 ::tracing::warn!(
@@ -322,18 +322,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which is what tells one record's endpoint from another's, since the core assigns the
         // port of every socket it opens.
         //
-        // A record this emulator could open NO socket for has no address of its own to hand out,
-        // and publishes the NAME minted for it instead
-        // (`crate::state::api_gateway_domain_host`, the tree's one composer of such a name): a
-        // value of the member's modelled shape for an emulator that can hand out no dialable
-        // address at all.
+        // A record this emulator could open NO socket for has no address OF ITS OWN to hand out,
+        // and publishes the address of this emulator's own FRONT DOOR instead
+        // (`crate::state::api_gateway_domain_address`): that door answers the record for a client
+        // that states its name as the `Host` of a request made there
+        // (`crate::service::invoke::custom_domain_arrival`), so the value stays an address the
+        // client handed it can reach rather than a name nothing on its machine resolves.
         let api_gateway_domain_name = match socket.as_ref() {
             Some(socket) => ::service_common::data_plane_addressing::published_listener_authority(
                 &socket.listener,
                 ctx.parts(),
             ),
             ::std::option::Option::None => {
-                crate::state::api_gateway_domain_host(ctx, &domain_id, &region)
+                crate::state::api_gateway_domain_address(ctx.parts(), ctx.endpoint().as_str())
             }
         };
         let mut store = state.lock();

@@ -14,11 +14,12 @@
 //! service publishes for a plane it serves on a core listener of its own
 //! ([`::service_common::data_plane_addressing::published_listener_authority`]).
 //!
-//! A record this emulator could open NO socket for has no such address to hand out, and publishes
-//! the NAME minted for it instead ([`::service_common::regional_custom_domain_host`], the tree's
-//! one composer of it, shared with API Gateway's own `regionalDomainName`). Whichever of the two a
-//! record publishes is announced as one this emulator answers at, beside the socket's own
-//! `host:port` ([`super::listener_registry::ListenerRegistry::announces`]).
+//! A record this emulator could open NO socket for has no address of its OWN to hand out, and
+//! publishes the address of this emulator's own FRONT DOOR instead
+//! ([`super::api_gateway_domain_address`]), which answers the record for a client that states its
+//! name there. Whichever of the two a record publishes is announced as one this emulator answers
+//! at, beside the socket's own `host:port`
+//! ([`super::listener_registry::ListenerRegistry::announces`]).
 //!
 //! The socket is the ADDRESS, not the data plane: what a request it accepts is answered BY —
 //! the api and stage its api mapping names, that stage's routes, authorizers, throttles and
