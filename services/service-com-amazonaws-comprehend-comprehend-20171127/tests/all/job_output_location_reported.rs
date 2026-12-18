@@ -8,7 +8,13 @@
 //! location of the output file", the service "creates an output file in a directory
 //! specific to the job", and the `S3Uri` field then "contains the location of the
 //! output file, called `output.tar.gz`" — so the value is
-//! `<submitted-prefix>/<account-id>-<job-type-code>-<JobId>/output/output.tar.gz`. It
+//! `<submitted-prefix>/<account-id>-<job-type-code>-<JobId>/output/output.tar.gz` for
+//! a family whose output is that one archive, and the job's output DIRECTORY
+//! `<submitted-prefix>/<account-id>-<job-type-code>-<JobId>/output/` for a family
+//! whose output is a file per analysed input file, which has no single output file to
+//! name: the member documents that exception too — "for a PII entity detection job,
+//! the output file is plain text, not a compressed archive. The output file name is
+//! the same as the input file, with `.out` appended at the end". It
 //! is a property of the JOB rather than of its outcome: resolved when the job is
 //! created, it is the same value in every status the job reaches and in every
 //! projection of the record, so a family's `List*DetectionJobs` page and its
@@ -74,6 +80,11 @@ struct Family {
     /// requires one (the PII family's `Mode` is `@required`); `None` for every other
     /// family, whose request models none.
     mode: Option<&'static str>,
+    /// Is this family's output the one compressed archive `OutputDataConfig$S3Uri`
+    /// documents, so the location it reports names that file? The PII family's is
+    /// not: `PiiOutputDataConfig$S3Uri` documents its output as plain text named
+    /// after each input file, so what that family reports is the output DIRECTORY.
+    output_is_archive: bool,
 }
 
 /// Every family whose jobs this suite submits: the five the `List*` side covers, plus
@@ -92,6 +103,7 @@ const FAMILIES: &[Family] = &[
         analysis_type: "LANGUAGE",
         models_language_code: false,
         mode: None,
+        output_is_archive: true,
     },
     Family {
         start: "StartEntitiesDetectionJob",
@@ -106,6 +118,7 @@ const FAMILIES: &[Family] = &[
         analysis_type: "NER",
         models_language_code: true,
         mode: None,
+        output_is_archive: true,
     },
     Family {
         start: "StartKeyPhrasesDetectionJob",
@@ -119,6 +132,7 @@ const FAMILIES: &[Family] = &[
         analysis_type: "KP",
         models_language_code: true,
         mode: None,
+        output_is_archive: true,
     },
     Family {
         start: "StartSentimentDetectionJob",
@@ -132,6 +146,7 @@ const FAMILIES: &[Family] = &[
         analysis_type: "SENTIMENT",
         models_language_code: true,
         mode: None,
+        output_is_archive: true,
     },
     Family {
         start: "StartTargetedSentimentDetectionJob",
@@ -145,6 +160,7 @@ const FAMILIES: &[Family] = &[
         analysis_type: "TS",
         models_language_code: true,
         mode: None,
+        output_is_archive: true,
     },
     Family {
         start: "StartPiiEntitiesDetectionJob",
@@ -155,6 +171,7 @@ const FAMILIES: &[Family] = &[
         analysis_type: "PII",
         models_language_code: true,
         mode: Some("ONLY_OFFSETS"),
+        output_is_archive: false,
     },
 ];
 
@@ -167,14 +184,20 @@ const OUTPUT_PREFIXES: &[(&str, &str)] = &[
     ("the bucket root", ""),
 ];
 
-/// The `OutputDataConfig$S3Uri` a job of `analysis_type` reports, given the
-/// `submitted` URI: the prefix, the directory specific to the job, and the output
-/// file the member names.
-fn expected_output_uri(submitted: &str, analysis_type: &str, job_id: &str) -> String {
-    format!(
-        "{}/{ACCOUNT_ID}-{analysis_type}-{job_id}/output/output.tar.gz",
-        submitted.trim_end_matches('/')
-    )
+/// The `OutputDataConfig$S3Uri` a job of `family` reports, given the `submitted` URI:
+/// the prefix, the directory specific to the job, and — for a family whose output is
+/// the one archive the member names — that file inside it.
+fn expected_output_uri(submitted: &str, family: &Family, job_id: &str) -> String {
+    let directory = format!(
+        "{}/{ACCOUNT_ID}-{}-{job_id}/output/",
+        submitted.trim_end_matches('/'),
+        family.analysis_type,
+    );
+    if family.output_is_archive {
+        format!("{directory}output.tar.gz")
+    } else {
+        directory
+    }
 }
 
 /// A submission to `family` writing under `output_prefix` of [`OUTPUT_BUCKET`].
@@ -247,7 +270,7 @@ fn expected_output_config(family: &Family, submitted: &Value, job_id: &str) -> V
     let mut expected = submitted.clone();
     expected["S3Uri"] = json!(expected_output_uri(
         submitted["S3Uri"].as_str().unwrap_or_default(),
-        family.analysis_type,
+        family,
         job_id,
     ));
     expected
@@ -286,6 +309,57 @@ async fn a_job_reports_its_own_output_location_under_the_submitted_prefix() {
                  {described}",
                 family.describe
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_location_names_the_output_archive_only_where_the_output_is_that_archive() {
+    // The job-specific directory is the same for every family; what differs is
+    // WHICH location inside it the member names. `OutputDataConfig$S3Uri` names "the
+    // output file, called `output.tar.gz`" for a job whose output is that one
+    // compressed archive, and the member states the exception —
+    // `PiiOutputDataConfig$S3Uri` repeats it — that a PII entity detection job's
+    // output is plain text "with `.out` appended" to each input file's name, so such
+    // a job has no single output file to name and reports the directory itself.
+    let comprehend = Comprehend::new();
+
+    for family in FAMILIES {
+        for (prefix_case, output_prefix) in OUTPUT_PREFIXES {
+            let case = format!("{}/{prefix_case}", family.start);
+            let body = submission(family, "output-form-job", output_prefix);
+            let job_id = start(&comprehend, family, &case, &body).await;
+            let described = describe(&comprehend, family, &job_id).await;
+            let reported = described["OutputDataConfig"]["S3Uri"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected an S3Uri, got {described}"))
+                .to_string();
+
+            let directory = format!("/{ACCOUNT_ID}-{}-{job_id}/output/", family.analysis_type);
+            assert!(
+                reported.contains(&directory),
+                "case {case:?}: expected the job's own output directory {directory:?}, got \
+                 {reported:?}"
+            );
+            let submitted = body["OutputDataConfig"]["S3Uri"].as_str().unwrap_or_default();
+            assert!(
+                reported.starts_with(submitted.trim_end_matches('/')),
+                "case {case:?}: expected a location under the submitted prefix \
+                 {submitted:?}, got {reported:?}"
+            );
+            if family.output_is_archive {
+                assert!(
+                    reported.ends_with("/output/output.tar.gz"),
+                    "case {case:?}: expected the location to name the output archive, got \
+                     {reported:?}"
+                );
+            } else {
+                assert!(
+                    reported.ends_with("/output/"),
+                    "case {case:?}: expected the location to name the job's output \
+                     directory and no file in it, got {reported:?}"
+                );
+            }
         }
     }
 }

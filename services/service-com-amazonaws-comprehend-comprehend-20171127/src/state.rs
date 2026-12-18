@@ -684,7 +684,7 @@ impl JobFamily {
     /// prefix for the actual location of the output file" and that "the service
     /// creates an output file in a directory specific to the job"; AWS names that
     /// directory `<account-id>-<ANALYSIS_TYPE>-<JobId>`, which is what
-    /// [`output_archive_key`] builds from this token.
+    /// [`output_directory_key`] builds from this token.
     pub fn output_analysis_type(self) -> &'static str {
         match self {
             Self::SentimentDetection => "SENTIMENT",
@@ -708,6 +708,23 @@ impl JobFamily {
             // performs.
             Self::DocumentClassification => "CLN",
         }
+    }
+
+    /// Whether a finished job of this family has ONE output file — the compressed
+    /// archive `OutputDataConfig$S3Uri` documents — so the location it reports names
+    /// that file rather than the directory the job's output is written in.
+    ///
+    /// The member documents the archive for an analysis job's output: "the service
+    /// creates an output file in a directory specific to the job" and the `S3Uri`
+    /// field "contains the location of the output file, called `output.tar.gz`". It
+    /// then states the one exception, which `PiiOutputDataConfig$S3Uri` repeats: "For
+    /// a PII entity detection job, the output file is plain text, not a compressed
+    /// archive. The output file name is the same as the input file, with `.out`
+    /// appended at the end." A job whose output is one file PER ANALYSED INPUT FILE
+    /// has no single output file to name, so what it reports is the directory those
+    /// files are written in.
+    pub fn output_is_archive(self) -> bool {
+        !matches!(self, Self::PiiEntitiesDetection)
     }
 }
 
@@ -920,16 +937,17 @@ pub struct SubmissionKey {
     pub request_digest: String,
 }
 
-/// The S3 object key an analysis job's output archive is written to under the
-/// submitted output prefix.
+/// The S3 key prefix of the directory an analysis job's output is written in, under
+/// the submitted output prefix.
 ///
 /// `OutputDataConfig$S3Uri` documents the layout: the submitted URI "is used as the
-/// prefix for the actual location of the output file", the service "creates an output
-/// file in a directory specific to the job", and that file is "called
-/// `output.tar.gz`". The per-job directory is `<account-id>-<ANALYSIS_TYPE>-<JobId>`.
-pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> String {
+/// prefix for the actual location of the output file" and the service "creates an
+/// output file in a directory specific to the job". The per-job directory is
+/// `<account-id>-<ANALYSIS_TYPE>-<JobId>/output/`, and the key keeps its trailing
+/// delimiter because it names a directory rather than an object.
+pub fn output_directory_key(prefix: &str, family: JobFamily, job_id: &str) -> String {
     let directory = format!(
-        "{}-{}-{job_id}/output/{OUTPUT_ARCHIVE_FILE}",
+        "{}-{}-{job_id}/output/",
         ::engine::EMULATOR_ACCOUNT_ID,
         family.output_analysis_type(),
     );
@@ -939,6 +957,16 @@ pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> Stri
     }
 }
 
+/// The S3 object key an analysis job's output archive is written to under the
+/// submitted output prefix: the [`OUTPUT_ARCHIVE_FILE`] the member names, inside the
+/// job's own output directory ([`output_directory_key`]).
+pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> String {
+    format!(
+        "{}{OUTPUT_ARCHIVE_FILE}",
+        output_directory_key(prefix, family, job_id)
+    )
+}
+
 /// The `OutputDataConfig$S3Uri` an analysis job of `family` reports, given the URI
 /// its submission supplied.
 ///
@@ -946,10 +974,16 @@ pub fn output_archive_key(prefix: &str, family: JobFamily, job_id: &str) -> Stri
 /// that "the location is used as the prefix for the actual location of the output
 /// file" and that the `S3Uri` field "contains the location of the output file, called
 /// `output.tar.gz`", inside "a directory specific to the job". So the location a job
-/// reports is its OWN — [`output_archive_key`] under the submitted bucket — and it is
-/// a property of the job rather than of its outcome: resolved when the job is
-/// created, it is the same value in every status the job ever reports and in every
-/// projection of the record.
+/// reports is its OWN — under the submitted bucket, inside the job's own output
+/// directory — and it is a property of the job rather than of its outcome: resolved
+/// when the job is created, it is the same value in every status the job ever reports
+/// and in every projection of the record.
+///
+/// WHICH location inside that directory follows from the family's output: the
+/// [`output_archive_key`] of the one archive a family whose output is that archive
+/// writes, and the directory itself ([`output_directory_key`]) for a family whose
+/// output is a file per analysed input file, which has no single output file to name
+/// ([`JobFamily::output_is_archive`]).
 ///
 /// A URI the modelled `S3Uri` pattern would not have admitted has no bucket to resolve
 /// against and is reported as submitted; such a submission's run reports the modelled
@@ -958,11 +992,12 @@ pub fn job_output_s3_uri(submitted: &str, family: JobFamily, job_id: &str) -> St
     let Some(location) = parse_s3_uri(submitted) else {
         return submitted.to_string();
     };
-    format!(
-        "s3://{}/{}",
-        location.bucket,
+    let key = if family.output_is_archive() {
         output_archive_key(&location.key, family, job_id)
-    )
+    } else {
+        output_directory_key(&location.key, family, job_id)
+    };
+    format!("s3://{}/{key}", location.bucket)
 }
 
 /// One persisted asynchronous analysis job.
@@ -1199,9 +1234,13 @@ impl AnalysisJob {
     /// `PiiOutputDataConfig`, and models neither a volume key nor a VPC
     /// configuration.
     ///
-    /// `OutputDataConfig` carries the location the submission supplied — the member
-    /// documents exactly that: "The output data configuration that you supplied when
-    /// you created the PII entities detection job."
+    /// `OutputDataConfig` is the family's own `PiiOutputDataConfig` over the record's
+    /// output configuration, whose `S3Uri` is already the job's OWN output location
+    /// ([`job_output_s3_uri`]). For this family that location is the job's output
+    /// DIRECTORY: `PiiOutputDataConfig$S3Uri` documents that "for a PII entity
+    /// detection job, the output file is plain text, not a compressed archive" and
+    /// that its "output file name is the same as the input file, with `.out` appended
+    /// at the end", so there is no one output file for the member to name.
     pub fn pii_entities_detection_job_properties(&self) -> PiiEntitiesDetectionJobProperties {
         PiiEntitiesDetectionJobProperties {
             job_id: Some(self.job_id.clone()),

@@ -156,26 +156,32 @@ async fn run(comprehend: &Comprehend, case: &str, body: &Value) -> (Vec<String>,
     }
 }
 
-/// The entries of the `output.tar.gz` the job reported, fetched from the location the
-/// completed job reports in `OutputDataConfig$S3Uri`.
+/// The entries of the `output.tar.gz` the job wrote, fetched from the output
+/// directory the completed job reports in `OutputDataConfig$S3Uri`.
+///
+/// The reported location is that DIRECTORY for this family — `PiiOutputDataConfig`
+/// documents a PII job's output as plain text named after the input file rather than
+/// one compressed archive — and the archive this emulator's run writes for every
+/// family sits in it.
 async fn output_entries(comprehend: &Comprehend, case: &str, properties: &Value) -> Vec<Value> {
     assert_eq!(
         properties["JobStatus"].as_str(),
         Some("COMPLETED"),
         "case {case:?}: expected the run to COMPLETE, got {properties}"
     );
-    let archive_uri = properties["OutputDataConfig"]["S3Uri"]
+    let directory_uri = properties["OutputDataConfig"]["S3Uri"]
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let path = archive_uri
+    let directory = directory_uri
         .strip_prefix("s3://")
-        .unwrap_or_else(|| panic!("case {case:?}: expected an S3 URI, got {archive_uri:?}"));
+        .unwrap_or_else(|| panic!("case {case:?}: expected an S3 URI, got {directory_uri:?}"));
     assert!(
-        path.ends_with("output.tar.gz"),
-        "case {case:?}: expected the reported location to name the archive, got \
-         {archive_uri:?}"
+        directory.ends_with("/output/"),
+        "case {case:?}: expected the reported location to name the job's output \
+         directory, got {directory_uri:?}"
     );
+    let path = format!("{directory}output.tar.gz");
     let (status, archive) = comprehend.s3("GET", &format!("/{path}"), &[]).await;
     assert_eq!(
         status, 200,

@@ -256,10 +256,13 @@ async fn a_started_job_is_persisted_and_described_from_the_store() {
         }
         // `OutputDataConfig$S3Uri` documents the submitted URI as the prefix of a
         // directory specific to the job; AWS names a PII job's directory
-        // `<account-id>-PII-<JobId>`.
+        // `<account-id>-PII-<JobId>`. For this family the member names that output
+        // DIRECTORY, not an `output.tar.gz`: `PiiOutputDataConfig$S3Uri` documents
+        // the output of a PII job as plain text named after the input file, so
+        // there is no single output file to name.
         let mut expected_output = body["OutputDataConfig"].clone();
         expected_output["S3Uri"] = json!(format!(
-            "{}/{ACCOUNT_ID}-PII-{job_id}/output/output.tar.gz",
+            "{}/{ACCOUNT_ID}-PII-{job_id}/output/",
             body["OutputDataConfig"]["S3Uri"]
                 .as_str()
                 .unwrap_or_default()
