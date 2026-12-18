@@ -60,3 +60,58 @@ Per-run values (queue/role/schedule names, the generated payload string, the acc
 7. scheduler DeleteSchedule(Name=<name>); GetSchedule -> ResourceNotFoundException "Schedule <name> does not exist.".
 8. While reproducing, use a lead time well inside the per-check harness budget (the recorded check uses at(now+70s) with a 30-240 s adaptive receive budget) so a missing SendMessage is not confused with a lead-time-bound observation.
 9. Replay check scheduler__sqs.target-without-arn-refused-while-queue-arn-twin-delivers to confirm the fix.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value: the fire instant the check itself asks for,
+which the Evidence above already lists among the values that "are not part of the
+requirement".
+
+The requirement halves the issue states — that the occurrence exists as one `sqs:SendMessage`
+to `Target.Arn` under `Target.RoleArn`, and that its `MessageBody` is `Target.Input` — hold
+against the code base, for a plain standard-queue target in the built-in group with no
+`SqsParameters` as much as for the grouped and FIFO shapes:
+
+* the dispatch is
+  `services/service-com-amazonaws-scheduler-awschronosservice/src/state/invocation.rs` (the
+  invocation clock, `perform_due` and `deliver`), whose queue arm resolves `Target.RoleArn`
+  against IAM, decides `sqs:SendMessage` on the target queue against that role's own
+  permissions and the queue's own policy, resolves the queue's served url and sends the
+  rendered `Target.Input` as the message body — passing `MessageGroupId` only where the
+  target states one, so a standard queue's target needs no block at all;
+* the clock is not the only thing that performs what it owes: `src/state/owed_invocations.rs`
+  records this store's hand-over in the engine's register of owed queue deliveries, which
+  Amazon SQS's own `ReceiveMessage` consults before it decides what there is to deliver and
+  again on its hand-over cadence while a long poll is in flight — so the consumer of this
+  check, which calls Amazon SQS and nothing else, is reached by the occurrence;
+* the write-side validation, storage and read-back in front of it are the ones the issue
+  reports as already correct, and are unchanged.
+
+Driven with a lead time inside the window a consumer observes, exactly as the Observation
+caveat above asks a fixer to do, the recorded wiring DOES deliver. The rule its failing leg
+states is now pinned by
+`services/service-com-amazonaws-scheduler-awschronosservice/tests/all/queue_target_long_poll_consumer.rs`:
+the whole shape end to end over the wire, with Amazon SQS and IAM mounted beside EventBridge
+Scheduler on one engine — a standard queue, an execution role trusted by the scheduler
+principal under the `aws:SourceAccount` guard and granted `sqs:SendMessage` on that queue
+only, a one-time `at(...)` schedule in the built-in group with `FlexibleTimeWindow` `Mode=OFF`
+— whose occurrence is observed exactly as the check observes it, by a consumer whose only
+call is a LONG-POLLING `ReceiveMessage` on the target queue. Its rows span the class rather
+than the recorded case: the payload is plain text, well-formed JSON, the one character
+`Input`'s `@length` minimum admits and text outside ASCII; the occurrence is stated at
+differing leads; and the target carries either no `SqsParameters` at all or a block stating no
+message group. Each row asserts that nothing reaches the queue in a poll that both began and
+ended before the named instant, that the body the waiting consumer is handed is the schedule's
+own `Input` verbatim, and that no other body follows.
+
+What the recorded check reaches no verdict on is therefore the lead instant it states: it arms
+its one occurrence at `at(now+70s)` and polls the queue for a receive budget that collapsed to
+its 30 s floor, so the window in which anything is observable closes some forty seconds before
+the instant the request asked for. An `at(<instant>)` occurrence is due when the caller said
+and never earlier — a message that appeared before the named instant is itself a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— so no faithful change makes that check reach its delivery assertion. The same check id and
+replay key were resolved the same way in
+`issues/things-that-now-work/20261209T100820Z-scheduler-sqs-a-one-time-schedule-re-created.md`,
+and its sibling checks in
+`issues/things-that-now-work/20261206T102929Z-scheduler-sqs-a-one-time-schedule-whose-target.md`.
