@@ -1353,6 +1353,18 @@ pub const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token.";
 /// cursor is reflected.
 pub const INVALID_MARKER_STRING: &str = "Invalid marker string";
 
+/// A SCHEMA REGISTRY listing handed a `NextToken` it cannot resolve to a position of its own
+/// enumeration (`crate::ops::list_schemas`).
+///
+/// RECORDED template, and a fourth wording of that one refusal — Glue words it per surface, as
+/// the three above already show. The fixed text is "The provided value for pagination token is
+/// invalid, NextToken: " and the one variable part is the token the request submitted, echoed
+/// as sent: the registry's own sentence names the value it could not read, where the catalog's
+/// and the job listing's name none.
+pub fn pagination_token_not_valid(token: &str) -> String {
+    format!("The provided value for pagination token is invalid, NextToken: {token}")
+}
+
 /// A listing whose `MaxResults` asks for a page LARGER than the service admits at that
 /// member (`crate::ops::get_tables`): refused at the request boundary, as a value outside
 /// a member's range is, rather than served as a bigger page.

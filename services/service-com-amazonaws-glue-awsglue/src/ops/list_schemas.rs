@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSchemas
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSchemas`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSchemas::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Reports the schema sets this endpoint holds, read from
+//! [`crate::state::ComAmazonawsGlueAwsglueState::registries`] — so what `CreateSchema`
+//! persisted is what this lists, one `MaxResults`-sized page at a time, and a store holding
+//! none answers an EMPTY list rather than a refusal. "When the RegistryId is not provided,
+//! all the schemas across registries will be part of the API response", so a request naming
+//! no registry pages over every registry's sets at once, while one naming a registry this
+//! endpoint holds none of is refused with `EntityNotFoundException`, stating the ADDRESS the
+//! listing resolved by ([`crate::state::registry_miss`]). A schema set in the `DELETING`
+//! status is left out, as is every set of a registry a delete is draining. A `MaxResults`
+//! outside the range its modelled type declares is the registry's own input refusal, worded
+//! before any handler runs (`crate::service`). A reporting operation: the one write it makes
+//! is materialising the registry removals the CLOCK had already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +85,43 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The page size a request that names no `MaxResults` is served, documented by the member
+/// itself: "Maximum number of results required per page. If the value is not supplied, this
+/// will be defaulted to 25 per page" (`ListSchemasInput$MaxResults`).
+const DEFAULT_PAGE_SIZE: i32 = 25;
+
+/// The largest page `MaxResults` accepts, from the member's own range
+/// (`MaxResultsNumber`, range 1..100).
+const MAX_PAGE_SIZE: i32 = 100;
+
+/// What joins the two names that address one schema set into the single cursor a
+/// continuation resumes after.
+///
+/// A control character, which is BELOW every character a registry or a schema set can be
+/// named with (`SchemaRegistryNameString`, pattern `^[a-zA-Z0-9-_$#.]+$`, whose lowest
+/// admitted character is `#`) — so the joined cursor orders exactly as the
+/// registry-and-schema pair it names does, which is the order the sets are listed in.
+const CURSOR_SEPARATOR: char = '\u{1f}';
+
+/// The scope part a listing that names NO registry is bound to: no registry is named by the
+/// empty string (`SchemaRegistryNameString` is at least one character), so a token issued for
+/// the listing across every registry can never resume a listing of one registry, nor the
+/// other way round ([`crate::state::listing_scope`]).
+const EVERY_REGISTRY: &str = "";
+
+/// One schema set's place in this listing, as the continuation token renders it: the registry
+/// that holds it and then its own name, which together are what the sets are ordered by.
+fn page_cursor(registry_name: &str, schema_name: &str) -> String {
+    format!("{registry_name}{CURSOR_SEPARATOR}{schema_name}")
+}
+
+/// Whether this schema set is one the listing reports: "Schemas in Deleting status will not
+/// be included in the results", so a set a delete is draining is left out and every other
+/// status the enum carries is listed.
+fn is_listed(schema: &crate::state::SchemaEntry) -> bool {
+    schema.status != crate::state::SCHEMA_STATUS_DELETING
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -151,18 +194,166 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSchemas` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSchemasErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSchemas"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(ListSchemasErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue schema registry store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+        // A schema set's ARN is minted for the Region the call is served in, the way every
+        // other schema-registry read mints it.
+        let region = crate::state::request_region(ctx.parts());
+
+        // "When the RegistryId is not provided, all the schemas across registries will be
+        // part of the API response": a request carrying one is a listing of THAT registry,
+        // resolved by name or by ARN the way every schema-registry operation resolves a
+        // `RegistryId`, and a reference that names neither is a bad parameter rather than a
+        // miss.
+        let listed_registry = match input.registry_id.as_ref() {
+            Some(registry_id) => match crate::state::registry_reference(registry_id, &region) {
+                Ok(crate::state::Reference::Local(name)) => Some(name),
+                // A registry ARN of another account or another Region names a registry of an
+                // estate this endpoint does not serve, so it names none here whatever this
+                // store holds under that name.
+                Ok(crate::state::Reference::Elsewhere(_)) => {
+                    return Err(registry_not_found(registry_id))
+                }
+                Err(message) => return Err(invalid_input(message)),
+            },
+            None => None,
+        };
+
+        // Absent, the page is the size the member documents as its default — which is
+        // SMALLER than the largest it accepts; the clamp re-states the modelled range here so
+        // the page size is never 0 even if the boundary validator ever stops enforcing it.
+        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE))
+            .unwrap_or(DEFAULT_PAGE_SIZE as usize)
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        // Reporting only: the stored schema sets are projected out and the one write made is
+        // materialising the removals the CLOCK had already made due, so a registry a delete
+        // has finished draining holds nothing this lists.
+        let mut store = state.lock();
+        store.settle_due_registry_removals(::std::time::SystemTime::now());
+        // Taken off the store before the records it is about to report are borrowed; a clone
+        // shares the positions this store issued ([`crate::state::PageTokens`]).
+        let token_key = store.page_tokens.clone();
+
+        // Each namespace is keyed by name and iterated in key order, so the sets are listed
+        // in registry-then-schema order and one page follows another deterministically.
+        let listed: Vec<&crate::state::SchemaEntry> = match (&input.registry_id, &listed_registry) {
+            (Some(registry_id), Some(registry_name)) => {
+                // A registry a delete has accepted serves no read of what it holds
+                // ([`crate::state::ComAmazonawsGlueAwsglueState::live_registry`]), so a
+                // listing scoped to one is refused exactly as a listing of a registry nothing
+                // created is.
+                let Some(registry) = store.live_registry(registry_name) else {
+                    return Err(registry_not_found(registry_id));
+                };
+                registry.schemas.values().filter(|schema| is_listed(schema)).collect()
+            }
+            // "All the schemas across registries": every registry's sets at once, leaving out
+            // the registries a delete is draining for the reason above.
+            _ => store
+                .registries
+                .values()
+                .filter(|registry| !registry.is_deleting())
+                .flat_map(|registry| registry.schemas.values())
+                .filter(|schema| is_listed(schema))
+                .collect(),
+        };
+
+        // "A continuation token, if this is a continuation call": the token is opaque and
+        // bound to THIS listing of THIS scope ([`crate::state::pagination`]), so a value this
+        // store did not issue for it names no position and is refused rather than resolved
+        // against a name that happens to sort somewhere. The position it names is the set the
+        // next page resumes AFTER, so a page resumes at the first set sorting strictly after
+        // it — which stays correct across schema sets created or deleted between two calls.
+        let token_scope = crate::state::listing_scope(
+            Self::NAME,
+            &[listed_registry.as_deref().unwrap_or(EVERY_REGISTRY)],
+        );
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(invalid_input(
+                        crate::state::messages::pagination_token_not_valid(token),
+                    ));
+                };
+                listed.partition_point(|schema| {
+                    page_cursor(&schema.registry_name, &schema.name) <= cursor
+                })
+            }
+            None => 0,
+        };
+        // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
+        // never index outside the set.
+        let page: Vec<&crate::state::SchemaEntry> =
+            listed.iter().copied().skip(start).take(page_size).collect();
+        let end = start.saturating_add(page.len());
+        // "A continuation token … returned if the current segment of the list is not the
+        // last": it names the last entry of the page, taken from the page itself so there is
+        // no index arithmetic to underflow on an empty page.
+        let next_token = if end < listed.len() {
+            page.last().map(|schema| {
+                crate::state::encode_page_token(
+                    &token_key,
+                    &token_scope,
+                    &page_cursor(&schema.registry_name, &schema.name),
+                )
+            })
+        } else {
+            None
+        };
+
+        // "Empty results will be returned if there are no schemas available": the member is
+        // the empty LIST, not an absent member and not a refusal.
+        Ok(ListSchemasOutput {
+            schemas: Some(
+                page.iter()
+                    .map(|schema| SchemaListItem {
+                        registry_name: Some(schema.registry_name.clone()),
+                        schema_name: Some(schema.name.clone()),
+                        schema_arn: Some(crate::state::schema_arn(
+                            &region,
+                            &schema.registry_name,
+                            &schema.name,
+                        )),
+                        description: schema.description.clone(),
+                        schema_status: Some(schema.status.clone()),
+                        created_time: Some(crate::state::to_timestamp_string(schema.created_time)),
+                        updated_time: Some(crate::state::to_timestamp_string(schema.updated_time)),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// This operation's modelled refusal for a `RegistryId` that resolves to a registry this
+/// endpoint holds none of: the refusal reports the ADDRESS the listing resolved by — both
+/// `RegistryId` members as the request sent them — so a caller holding several registries can
+/// tell which lookup missed ([`crate::state::registry_miss`]).
+fn registry_not_found(registry_id: &RegistryId) -> ListSchemasError {
+    ListSchemasErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::registry_miss(registry_id)),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a request member whose value this listing cannot
+/// read: a `RegistryId` addressing no registry, and a `NextToken` naming no position.
+fn invalid_input(message: String) -> ListSchemasError {
+    ListSchemasErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }

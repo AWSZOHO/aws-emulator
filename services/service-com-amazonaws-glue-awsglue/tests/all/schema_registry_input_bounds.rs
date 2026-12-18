@@ -176,11 +176,10 @@ async fn a_page_size_outside_the_published_range_is_the_registrys_own_refusal() 
     given_schema(&router).await;
 
     // (the listing, the request members it needs beside `MaxResults`, whether this emulator
-    //  serves the listing at all — `ListSchemas` is still scaffolded, so only its input
-    //  refusal is observable)
+    //  serves the listing at all)
     let listings: [(&str, Value, bool); 3] = [
         ("ListRegistries", json!({}), true),
-        ("ListSchemas", json!({}), false),
+        ("ListSchemas", json!({}), true),
         (
             "ListSchemaVersions",
             json!({ "SchemaId": { "RegistryName": DEFAULT_REGISTRY_NAME, "SchemaName": SCHEMA } }),

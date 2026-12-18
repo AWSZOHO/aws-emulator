@@ -60,6 +60,14 @@ pub const REGISTRY_DELETE_SETTLES_AFTER: Duration = Duration::from_secs(3);
 /// passing through `PENDING`.
 pub const SCHEMA_STATUS_AVAILABLE: &str = "AVAILABLE";
 
+/// `SchemaStatus` for a schema set a delete is draining, one of the three values the enum
+/// carries (`AVAILABLE | PENDING | DELETING`).
+///
+/// A listing leaves a schema set in this status out of its results ("Schemas in Deleting
+/// status will not be included in the results" — `ListSchemas`), so the value is named here
+/// rather than spelled in each reader.
+pub const SCHEMA_STATUS_DELETING: &str = "DELETING";
+
 /// `SchemaVersionStatus` for a stored schema version that may be used, for the same reason
 /// as [`SCHEMA_STATUS_AVAILABLE`]: a version is stored by the time its registration
 /// answers, so it is readable at once rather than passing through `PENDING`.
