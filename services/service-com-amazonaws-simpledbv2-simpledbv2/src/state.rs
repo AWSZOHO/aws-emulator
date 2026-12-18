@@ -540,10 +540,15 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
     /// own smoke test shows an export id taking.
     ///
     /// The 128 bits are the leading half of a SHA-256 over this store's strictly
-    /// increasing counter and the current nanosecond, with the version and variant
-    /// nibbles set as RFC 4122 requires. Because the counter is part of the digest's
-    /// input and advances on every call, no two ids this store mints are ever equal,
-    /// whatever the clock does.
+    /// increasing counter and the current nanosecond — this store's own rule for how
+    /// unpredictable a minted id is. Because the counter is part of the digest's input
+    /// and advances on every call, no two ids this store mints are ever equal, whatever
+    /// the clock does.
+    ///
+    /// Only the LAYOUT comes from elsewhere: those bytes are rendered by
+    /// [`::service_common::uuid_from_random_bytes`], which writes the version and variant
+    /// bits and the group boundaries through the maintained `uuid` crate, so this crate
+    /// spells out neither a bit mask nor a hex slice of its own.
     pub fn fresh_id(&mut self) -> String {
         use ::sha2::Digest;
         self.id_counter = self.id_counter.wrapping_add(1);
@@ -556,19 +561,7 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
         let digest = hasher.finalize();
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest[..16]);
-        // Version 4 in the high nibble of octet 6, and the RFC 4122 variant in the two
-        // high bits of octet 8.
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let hex = ::hex::encode(bytes);
-        format!(
-            "{}-{}-{}-{}-{}",
-            &hex[0..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..32]
-        )
+        ::service_common::uuid_from_random_bytes(bytes)
     }
 
     /// How many exports are stored.

@@ -13,6 +13,9 @@ engine = { workspace = true }
 # `@pattern` requirement (`src/service.rs`, `override_refusal`). `page_tokens`: the one
 # way an enumeration authenticates the continuation tokens it issues, so neither of this
 # service's listings carries a token scheme of its own (`src/state.rs`).
+# `uuid_from_random_bytes`: the one rendering of a minted identifier's UUID text, so this
+# crate spells out neither the version/variant bit masks nor the group boundaries
+# (`src/state.rs`, `fresh_id`).
 service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
@@ -27,8 +30,7 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# `hex`: the opaque rendering of the 2009-04-15 `ListDomains` continuation token, and
-# the rendering of a minted identifier.
+# `hex`: the opaque rendering of the 2009-04-15 `ListDomains` continuation token.
 hex = { workspace = true }
 # `sha2`: the digest behind a minted export id / client token.
 sha2 = { workspace = true }
