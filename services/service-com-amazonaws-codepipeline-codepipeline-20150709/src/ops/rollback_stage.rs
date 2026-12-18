@@ -211,6 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     RollbackStageErrorModeled::PipelineExecutionNotFoundException(
                         PipelineExecutionNotFoundException {
                             message: Some(crate::state::pipeline_execution_not_found_message(
+                                crate::state::PipelineExecutionNotFoundWording::Target,
                                 &input.pipeline_name,
                                 &input.target_pipeline_execution_id,
                             )),

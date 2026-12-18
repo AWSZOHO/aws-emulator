@@ -193,6 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         PipelineExecutionNotFoundException {
                             message: Some(
                                 crate::state::pipeline_execution_not_found_message(
+                                    crate::state::PipelineExecutionNotFoundWording::Named,
                                     &input.pipeline_name,
                                     &input.pipeline_execution_id,
                                 ),

@@ -4117,6 +4117,26 @@ pub fn pipeline_name_in_use_message(name: &str) -> String {
     )
 }
 
+/// Which role the execution a refusal could not resolve played in the request.
+///
+/// One modelled error — 400, `PipelineExecutionNotFoundException`, `errorKind=client`
+/// (`smithy_query(query="shape", shape="PipelineExecutionNotFoundException")`) — with
+/// the execution named as the request names it, so a caller that sent more than one
+/// execution id learns WHICH of them was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipelineExecutionNotFoundWording {
+    /// The operations whose request names exactly ONE execution, the one they report on
+    /// or act on (`pipelineExecutionId`): `GetPipelineExecution`,
+    /// `ListActionExecutions`, `ListRuleExecutions`, `RetryStageExecution`.
+    Named,
+    /// The operations whose request names the execution to go back TO — a `target…`
+    /// member beside the execution the call itself mints (`RollbackStage`'s
+    /// `targetPipelineExecutionId`, `smithy_query(query="operation",
+    /// operation="RollbackStage")`) — so the sentence qualifies the execution as the
+    /// target one.
+    Target,
+}
+
 /// The message an execution lookup that found no such execution carries, for every
 /// operation that raises it.
 ///
@@ -4124,11 +4144,20 @@ pub fn pipeline_name_in_use_message(name: &str) -> String {
 /// pipeline the id was looked up IN — because an execution id is only ever resolved
 /// within one pipeline (`PipelineExecutionNotFoundException` is documented for an
 /// execution that "cannot be found, or an execution ID does not belong to the specified
-/// pipeline", so the refusal names both halves of that lookup).
-pub fn pipeline_execution_not_found_message(pipeline_name: &str, execution_id: &str) -> String {
+/// pipeline", so the refusal names both halves of that lookup); `wording` adds the
+/// qualifier the request member carries.
+pub fn pipeline_execution_not_found_message(
+    wording: PipelineExecutionNotFoundWording,
+    pipeline_name: &str,
+    execution_id: &str,
+) -> String {
+    let qualifier = match wording {
+        PipelineExecutionNotFoundWording::Named => "",
+        PipelineExecutionNotFoundWording::Target => "Target ",
+    };
     format!(
-        "Pipeline Execution with id '{execution_id}' does not exist in pipeline with name \
-         '{pipeline_name}'"
+        "{qualifier}Pipeline Execution with id '{execution_id}' does not exist in pipeline \
+         with name '{pipeline_name}'"
     )
 }
 
@@ -4226,8 +4255,8 @@ pub fn action_not_found_message(
 ) -> String {
     match wording {
         ActionNotFoundWording::Definition => format!(
-            "Stage '{stage_name}' of pipeline '{pipeline_name}' does not have an action with \
-             name '{action_name}'"
+            "Pipeline '{pipeline_name}' does not have an action with name '{action_name}' in \
+             stage '{stage_name}'"
         ),
         ActionNotFoundWording::Approval => format!(
             "{stage_name} does not include an action named {action_name}. Make sure you are \
@@ -4322,15 +4351,13 @@ pub const AUTHENTICATION_CONFIGURATION_NO_PROPERTY_MESSAGE: &str =
 /// this service.
 ///
 /// Built from the request: the rejected cursor is quoted back so a paginating client can
-/// log WHICH cursor it lost, and the sentence states what the caller has to do about it.
-/// One formatter for every listing, so two paginated operations cannot disagree about
-/// the wording of one rule — the token is the only part that varies, and the operation
-/// that refused it is already named by the request it answers.
+/// log WHICH cursor it lost, and nothing else — the sentence states only that the token
+/// presented is not one this service issued. One formatter for every listing, so two
+/// paginated operations cannot disagree about the wording of one rule: the token is the
+/// only part that varies, and the operation that refused it is already named by the
+/// request it answers.
 pub fn invalid_next_token_message(token: &str) -> String {
-    format!(
-        "The nextToken value '{token}' is not valid. Specify a valid nextToken value, and then \
-         try again."
-    )
+    format!("The next token '{token}' is not valid.")
 }
 
 /// The message `TooManyTagsException` carries: which RESOURCE the tag limit was

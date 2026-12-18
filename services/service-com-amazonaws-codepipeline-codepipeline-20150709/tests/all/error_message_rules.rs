@@ -13,7 +13,10 @@
 //! * a pipeline-VERSION lookup that found no such version names the account, the
 //!   pipeline name and the version asked for;
 //! * an execution lookup that found no such execution names the execution id and the
-//!   pipeline it was looked up in;
+//!   pipeline it was looked up in, qualified as the TARGET execution where the request
+//!   named it as one;
+//! * an action name the declaration does not carry is stated pipeline-first, with the
+//!   stage it was looked for in last;
 //! * a stage lookup that found no such stage names the pipeline and the stage;
 //! * a refused `nextToken` quotes the rejected cursor back, identically from every
 //!   paginated listing;
@@ -185,7 +188,12 @@ async fn a_missing_pipeline_version_names_the_account_the_name_and_the_version()
 /// The rows differ in the shape of the id (an id nothing ever minted, and the id of a
 /// REAL execution of ANOTHER pipeline, which is the "does not belong to the specified
 /// pipeline" half of the same rule) and in the operation that resolves it, since
-/// `GetPipelineExecution`, `ListActionExecutions` and `ListRuleExecutions` all raise it.
+/// `GetPipelineExecution`, `ListActionExecutions`, `ListRuleExecutions` and
+/// `RollbackStage` all raise it. Which of the two sentences the refusal carries follows
+/// the request member the id arrived on: an operation whose request names the execution
+/// to go back TO (`RollbackStage$targetPipelineExecutionId`) qualifies it as the target,
+/// because a rollback request carries more than one execution and the caller has to learn
+/// which was rejected.
 #[tokio::test]
 async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in() {
     let emulator = Emulator::new();
@@ -218,21 +226,43 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
         ),
     ];
 
-    // (case, the operation, how the request names the execution)
-    let operations: Vec<(&str, ExecutionRequest)> = vec![
-        ("GetPipelineExecution", |pipeline, id| {
-            json!({"pipelineName": pipeline, "pipelineExecutionId": id})
-        }),
-        ("ListActionExecutions", |pipeline, id| {
-            json!({"pipelineName": pipeline, "filter": {"pipelineExecutionId": id}})
-        }),
-        ("ListRuleExecutions", |pipeline, id| {
-            json!({"pipelineName": pipeline, "filter": {"pipelineExecutionId": id}})
-        }),
+    // (case, the operation, how the request names the execution, the qualifier the
+    // sentence carries)
+    let operations: Vec<(&str, ExecutionRequest, &str)> = vec![
+        (
+            "GetPipelineExecution",
+            |pipeline, id| json!({"pipelineName": pipeline, "pipelineExecutionId": id}),
+            "",
+        ),
+        (
+            "ListActionExecutions",
+            |pipeline, id| {
+                json!({"pipelineName": pipeline, "filter": {"pipelineExecutionId": id}})
+            },
+            "",
+        ),
+        (
+            "ListRuleExecutions",
+            |pipeline, id| {
+                json!({"pipelineName": pipeline, "filter": {"pipelineExecutionId": id}})
+            },
+            "",
+        ),
+        (
+            "RollbackStage",
+            |pipeline, id| {
+                json!({
+                    "pipelineName": pipeline,
+                    "stageName": "Build",
+                    "targetPipelineExecutionId": id,
+                })
+            },
+            "Target ",
+        ),
     ];
 
     for (id_case, id) in &ids {
-        for (operation, build) in &operations {
+        for (operation, build, qualifier) in &operations {
             let (status, code, message) =
                 refusal(&emulator, operation, &build("left", id)).await;
             assert_eq!(
@@ -244,8 +274,8 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
             assert_eq!(
                 message,
                 format!(
-                    "Pipeline Execution with id '{id}' does not exist in pipeline with name \
-                     'left'"
+                    "{qualifier}Pipeline Execution with id '{id}' does not exist in pipeline \
+                     with name 'left'"
                 ),
                 "case {id_case:?} via {operation}: the message is built from the id and the \
                  pipeline, got {message:?}"
@@ -376,6 +406,103 @@ async fn an_unknown_stage_names_the_pipeline_and_the_stage() {
         .await;
 }
 
+/// RULE: an action name the addressed stage of the named pipeline does not declare is
+/// refused with text that states the PIPELINE first, then the action name, and last the
+/// stage the action was looked for in.
+///
+/// The rows differ in the action name's alphabet and length and in which stage of the
+/// declaration was addressed, and include names the pipeline DOES declare — in its other
+/// stage — because the lookup is scoped to one stage and fails for those too. An action
+/// the addressed stage declares is still accepted, so what is pinned is the lookup and
+/// not a blanket refusal.
+#[tokio::test]
+async fn an_unknown_action_names_the_pipeline_the_action_and_the_stage() {
+    let emulator = Emulator::new();
+    emulator
+        .ok("CreatePipeline", &json!({"pipeline": two_stage_declaration("acted")}))
+        .await;
+
+    // Every name satisfies `ActionName`'s pattern and length (1..100)
+    // (`smithy_query(query="operation", operation="PutActionRevision")`), so each
+    // reaches the lookup rather than the boundary validator.
+    // (case, the stage addressed, the action name it does not declare)
+    let rows: Vec<(&str, &str, String)> = vec![
+        ("a plain absent name", "Source", "Missing".to_string()),
+        (
+            "a punctuated absent name",
+            "Build",
+            "No.Such@Action-1_x".to_string(),
+        ),
+        ("a one-character absent name", "Source", "A".to_string()),
+        ("the longest absent name", "Build", "z".repeat(100)),
+        (
+            "an action declared in the other stage",
+            "Source",
+            "Build0".to_string(),
+        ),
+        (
+            "the source action addressed in the build stage",
+            "Build",
+            "Src".to_string(),
+        ),
+    ];
+
+    for (case, stage, action) in rows {
+        let (status, code, message) = refusal(
+            &emulator,
+            "PutActionRevision",
+            &json!({
+                "pipelineName": "acted",
+                "stageName": stage,
+                "actionName": action,
+                "actionRevision": {
+                    "revisionId": "rev-1",
+                    "revisionChangeId": "change-1",
+                    "created": 1_700_000_000,
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "ActionNotFoundException"),
+            "case {case:?}: expected the modelled action refusal, got {status} {code} \
+             {message:?}"
+        );
+        assert_eq!(
+            message,
+            format!(
+                "Pipeline 'acted' does not have an action with name '{action}' in stage \
+                 '{stage}'"
+            ),
+            "case {case:?}: the message names the pipeline, then the action, then the stage, \
+             got {message:?}"
+        );
+    }
+
+    // The action the addressed stage DOES declare is accepted, so the rule is the lookup.
+    let accepted = emulator
+        .ok(
+            "PutActionRevision",
+            &json!({
+                "pipelineName": "acted",
+                "stageName": "Source",
+                "actionName": "Src",
+                "actionRevision": {
+                    "revisionId": "rev-1",
+                    "revisionChangeId": "change-1",
+                    "created": 1_700_000_000,
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        accepted["newRevision"],
+        json!(true),
+        "a declared action accepts the report, got {accepted}"
+    );
+}
+
 /// RULE: a `nextToken` no listing issued is refused with text that QUOTES the rejected
 /// cursor back, and every paginated operation of this service words it identically.
 ///
@@ -427,10 +554,7 @@ async fn every_paginated_listing_words_an_invalid_next_token_the_same_way() {
     ];
 
     for (token_case, token) in &tokens {
-        let expected = format!(
-            "The nextToken value '{token}' is not valid. Specify a valid nextToken value, and \
-             then try again."
-        );
+        let expected = format!("The next token '{token}' is not valid.");
         for (operation, build) in &listings {
             let (status, code, message) =
                 refusal(&emulator, operation, &build(token, &arn)).await;
