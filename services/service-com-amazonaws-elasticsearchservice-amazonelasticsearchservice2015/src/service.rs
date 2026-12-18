@@ -301,19 +301,27 @@ impl<O> StatedPerOperation<O> {
 /// answers in its own envelope.
 ///
 /// The collecting half is the tree's shared one,
-/// `service_common::validation::refusing_violations_with_lists`: one read of the request
-/// yields the framework's own violations (the protocol's deserializer for an absent
-/// `@required` member, `constraints::validate` over the built input) with each value echo
-/// restored to the bytes the caller sent, plus the request's own lists — the value a clause
-/// stated at a COLLECTION member needs and no violation carries. Nothing is re-checked here,
-/// and no second copy of that walk lives in this crate: both halves are bounded where those
-/// bounds are stated.
+/// `service_common::validation::refusing_violations_with_rendered_collections_over`: one read
+/// of the request yields the framework's own violations (the protocol's deserializer for an
+/// absent `@required` member, `constraints::validate` over the built input) with each value
+/// echo restored to the bytes the caller sent, plus the COLLECTIONS the request carried,
+/// rendered from the member positions that walk reached and keyed by the member path a clause
+/// about each is stated at — the value a clause stated at a COLLECTION member needs and no
+/// violation carries. The three renderings a collection of structures needs are this
+/// service's, stated once in [`validation`]. Nothing is re-checked here, and no second copy of
+/// that walk lives in this crate: both halves are bounded where those bounds are stated.
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (violations, lists) =
-        ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+        ::service_common::validation::refusing_violations_with_rendered_collections_over::<O>(
+            protocol,
+            req,
+            validation::RENDERED_POSITIONS,
+            validation::PRINTED_STRUCTURES,
+            validation::PRINTED_INSTANTS,
+        );
     let stated = validation::refusal(&violations, || lists)?;
     Some((violations, stated))
 }

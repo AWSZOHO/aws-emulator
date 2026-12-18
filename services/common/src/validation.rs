@@ -345,6 +345,55 @@ pub fn refusing_violations_with_lists_quoting_up_to<O: Operation>(
     (refusing.violations, refusing.lists)
 }
 
+/// [`refusing_violations_with_lists`], with the collection a clause quotes RENDERED from the
+/// member positions the walk reached rather than rebuilt from the request's string leaves —
+/// so a collection whose elements are STRUCTURES is quoted too — over as many positions as
+/// the SERVICE states.
+///
+/// What it is for: [`submitted_lists`] builds a list out of the string LEAVES one step below
+/// it, so a list of structures contributes no entry at all and a clause about such a member
+/// states no value, where AWS quotes the value the member held whatever its elements are.
+/// The renderings here are the walk's own composed ones — a list from its elements, a
+/// structure from its members — keyed by the member path the validating walk reports each
+/// position at ([`refusing_violations_with_printed_echoes_redacting_over`] hands back the same
+/// map), so a clause stated AT a collection member reads its value under that path and one
+/// stated at an ELEMENT reads it under the collection's.
+///
+/// `structures` and `instants` are the renderings the SERVICE states for a structure and for
+/// an instant: a clause quoting a collection of structures quotes their members, so there is
+/// no rendering of such a value without those two choices. `max_positions` is the ceiling
+/// [`refusing_violations_with_echoes_over`] takes, and is stated for the same reason — a
+/// composite renders only when every one of its children was walked, so a model whose list
+/// admits `n` elements of an `m`-member element needs about `n * (m + 1)` positions before
+/// that list can be quoted at all. It is read from the declared maximum of the largest
+/// collection the model declares, so no response is sized by the request.
+///
+/// A value the model marks `@sensitive` renders as NOTHING, and so does every composite
+/// holding it: the framework already drops a `@sensitive` LEAF's value as it records the
+/// violation, while a collection's own `@length` is checked on the member before the walk
+/// descends into it, so the collection a clause quotes is the one place such a value could
+/// still reach a message. A MAP renders as nothing too, so a service whose recordings show
+/// the valueless clause for one keeps it. Everything else is
+/// [`refusing_violations_with_lists`]'s: the same collecting walk, the same violations under
+/// the same restoration, and the collections collected only for a refusal that has a clause
+/// about one.
+#[must_use]
+pub fn refusing_violations_with_rendered_collections_over<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    structures: PrintedStructures,
+    instants: InstantRendering,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    let refusing = walked!(
+        O,
+        protocol,
+        req,
+        Echoes::SubmittedWithRenderedCollectionsOver(max_positions, structures, instants),
+    );
+    (refusing.violations, refusing.lists)
+}
+
 /// Every violation that refuses `req` before `O`'s handler runs, with the framework's own
 /// rendering of each value kept — except where the validating walk WITHHELD it, which is
 /// put back as that walk itself would have stored it ([`with_withheld_values`]).
@@ -990,6 +1039,11 @@ pub(crate) enum Echoes {
     /// As [`Self::SubmittedWithLists`], pairing each violation with how a clause can state
     /// its value as well ([`refusing_violations_with_lists_and_echoes`]).
     SubmittedWithListsEchoed,
+    /// As [`Self::SubmittedWithLists`], with the collection a clause quotes RENDERED from
+    /// the member positions the walk reached — a list of STRUCTURES included — over as many
+    /// positions as the SERVICE states
+    /// ([`refusing_violations_with_rendered_collections_over`]).
+    SubmittedWithRenderedCollectionsOver(usize, PrintedStructures, InstantRendering),
     /// As [`Self::SubmittedWithLists`], quoting one value up to the bound the SERVICE
     /// states ([`with_submitted_values_up_to`]) instead of [`MAX_RESTORED_ECHO`].
     SubmittedWithListsUpTo(usize),
@@ -1832,6 +1886,49 @@ fn refusing_of_built_input(
                         echoes,
                     }
                 }
+                Echoes::SubmittedWithRenderedCollectionsOver(
+                    max_positions,
+                    structures,
+                    instants,
+                ) => {
+                    // The collections are only ever READ for a clause about one: a
+                    // constraint a list's ELEMENT broke, which AWS states at the list, or a
+                    // collection member's own `@length`, whose stored echo is the walk's own
+                    // count of what it held. Every other refusal — which is every request
+                    // that satisfies the model — pays nothing for them.
+                    let wanted = violations.iter().any(|violation| {
+                        list_of_element(&violation.path).is_some()
+                            || violation
+                                .value
+                                .as_deref()
+                                .is_some_and(|stored| collection_count(stored).is_some())
+                    });
+                    let lists = if wanted {
+                        rendered_positions(renderings_in(
+                            input,
+                            schema,
+                            max_positions,
+                            structures.form(),
+                            MapForm::Unrendered,
+                            MAX_RESTORED_ECHO,
+                            MAX_RESTORED_ECHO,
+                            SensitiveValues::Withheld,
+                            Some(instants),
+                            // Only the collections: this map is read by the member path a
+                            // clause about a COLLECTION is stated at, and the renderings of
+                            // a long collection's own elements would otherwise spend the
+                            // bytes the walk may hold before that collection is recorded.
+                            RecordedPositions::CollectionsOnly,
+                        ))
+                    } else {
+                        HashMap::new()
+                    };
+                    Refusing {
+                        violations: with_submitted_values(violations, input, schema),
+                        lists,
+                        echoes: Vec::new(),
+                    }
+                }
                 Echoes::SubmittedWithListsUpTo(max_echo) => {
                     // The same one read as `SubmittedWithLists`, under the service's own
                     // quoting ceiling: the lists are collected on the same condition and
@@ -2415,6 +2512,9 @@ fn echoed_and_rendered_over(
         max_render,
         sensitive_values,
         instants,
+        // Every position: this walk answers a clause about whichever member a violation
+        // names, which is as often a leaf as a collection.
+        RecordedPositions::Every,
     );
     // ONE pass over the renderings builds the lookup, so the cost is O(positions) rather
     // than O(violations x positions).
@@ -3663,12 +3763,14 @@ pub fn submitted_renderings_over(
         MAX_RESTORED_ECHO,
         SensitiveValues::Disclosed,
         None,
+        RecordedPositions::Every,
     )
 }
 
 /// [`submitted_renderings_over`], with the STRUCTURE and MAP forms the caller states, the
 /// ceiling one LEAF rendering is kept up to, the ceiling one COMPOSITE rendering is kept
-/// up to and the rendering an INSTANT takes: the one walk every form runs.
+/// up to, the rendering an INSTANT takes and which positions are RECORDED: the one walk
+/// every form runs.
 #[allow(clippy::too_many_arguments)]
 fn renderings_in(
     input: &dyn SerializableStruct,
@@ -3680,6 +3782,7 @@ fn renderings_in(
     max_render: usize,
     sensitive_values: SensitiveValues,
     instants: Option<InstantRendering>,
+    positions: RecordedPositions,
 ) -> Vec<(String, Option<String>)> {
     // The ONLY walk that composes renderings: a caller that reads one named leaf
     // ([`submitted_leaves`], [`submitted_lists`]) pays nothing for them.
@@ -3692,6 +3795,7 @@ fn renderings_in(
         maps,
         sensitive_values,
         instants,
+        positions,
         ..SubmittedValues::default()
     };
     let _ = walk.write_struct(schema, input);
@@ -4072,8 +4176,31 @@ fn declared_members(schema: &Schema) -> Vec<String> {
 enum Clause {
     /// The rendering answers a clause about this very position, and the composite above it.
     Own,
+    /// [`Self::Own`] for a position that is a COLLECTION — the one kind of position a
+    /// caller reading the value a clause stated AT a collection member quotes ever looks up
+    /// ([`RecordedPositions::CollectionsOnly`]).
+    OwnCollection,
     /// The rendering is the enclosing composite's only.
     ParentOnly,
+}
+
+/// Which of the positions it reaches this walk RECORDS a rendering for, to be read back by
+/// member path.
+///
+/// Only the recording is at stake: every position is walked and every composite still renders
+/// from all of its children either way, so neither choice changes what any rendering says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RecordedPositions {
+    /// Every position, leaves included — what a caller that reads the value of ONE reported
+    /// violation needs, whatever member that violation names.
+    #[default]
+    Every,
+    /// The COLLECTION positions alone, for a caller that reads only the value a clause
+    /// stated at a collection member quotes: the renderings this walk may hold are bounded
+    /// ([`MAX_RECORDED_RENDERED_BYTES`]), and a long collection's own elements would
+    /// otherwise spend that budget before the collection they belong to is recorded — so the
+    /// one position such a caller asks about would be the one missing.
+    CollectionsOnly,
 }
 
 /// A frame of the collection stack, mirroring the one the validating walk keeps so a
@@ -4124,6 +4251,10 @@ struct SubmittedValues {
     /// Which members a STRUCTURE renders over, as the caller stated it
     /// ([`StructureForm`]).
     structures: StructureForm,
+    /// Which of the positions it reaches this walk RECORDS a rendering for, as the caller
+    /// stated it ([`RecordedPositions`]). Every one by default, so a caller that reads one
+    /// reported violation's own value finds it whatever member that violation names.
+    positions: RecordedPositions,
     /// Whether a MAP renders at all, as the caller stated it ([`MapForm`]).
     maps: MapForm,
     /// How the rendering of a value the model marks `@sensitive` reaches a clause, as the
@@ -4309,20 +4440,30 @@ impl SubmittedValues {
         self.leaves.push((leaf_path, value.to_string()));
     }
 
+    /// Whether the position now being written is one this walk records a rendering for: a
+    /// position whose rendering only its PARENT prints never is, and under
+    /// [`RecordedPositions::CollectionsOnly`] neither is a leaf or a structure.
+    fn records(&self, clause: Clause) -> bool {
+        match clause {
+            Clause::ParentOnly => false,
+            Clause::OwnCollection => true,
+            Clause::Own => self.positions == RecordedPositions::Every,
+        }
+    }
+
     /// Record the position now being written with how a clause renders the value it held,
     /// and hand that rendering to the composite this value is a child of, if any.
     ///
     /// Called with the path still naming this value, and AFTER a composite's own frame is
     /// closed, so the child lands on its PARENT.
-    fn produced(&mut self, schema: &Schema, rendering: Option<String>) {
-        self.produced_as(schema, rendering, Clause::Own);
-    }
-
-    /// [`Self::produced`], with `clause` saying whether the rendering is also the one a
-    /// clause ABOUT this position may quote: [`Clause::ParentOnly`] hands it to the composite
-    /// this value is a child of and records nothing for the position itself, which is what a
-    /// BLOB needs — its enclosing structure prints it as the buffer it was read into, while a
-    /// clause about the blob member itself states no value at all.
+    ///
+    /// `clause` says whether the rendering is also the one a clause ABOUT this position may
+    /// quote: [`Clause::ParentOnly`] hands it to the composite this value is a child of and
+    /// records nothing for the position itself, which is what a BLOB needs — its enclosing
+    /// structure prints it as the buffer it was read into, while a clause about the blob
+    /// member itself states no value at all — and [`Clause::OwnCollection`] is the one kind
+    /// of position a caller reading collections alone records
+    /// ([`RecordedPositions::CollectionsOnly`]).
     fn produced_as(&mut self, schema: &Schema, rendering: Option<String>, clause: Clause) {
         if !self.renders {
             return;
@@ -4346,7 +4487,7 @@ impl SubmittedValues {
             SensitiveValues::Redacted => rendering,
         };
         let bytes = position.len() + rendering.as_ref().map_or(0, String::len);
-        if clause == Clause::Own
+        if self.records(clause)
             && self.renderings.len() < self.recorded_renderings_bound()
             && self.rendered + bytes <= MAX_RECORDED_RENDERED_BYTES.max(self.echo_bound())
         {
@@ -4505,13 +4646,19 @@ impl SubmittedValues {
             self.abandoned();
             return Ok(());
         }
+        // A LIST or a MAP position is the one a clause stated at a collection member quotes
+        // (a struct's is not), which is what a caller reading collections alone records.
+        let clause = match frame {
+            Frame::List { .. } | Frame::Map { .. } => Clause::OwnCollection,
+            Frame::Struct => Clause::Own,
+        };
         self.collections.push(frame);
         if self.renders {
             self.open.push(Composite::default());
         }
         let out = write_children(self);
         let rendering = self.close_children(schema);
-        self.produced(schema, rendering);
+        self.produced_as(schema, rendering, clause);
         out
     }
 
