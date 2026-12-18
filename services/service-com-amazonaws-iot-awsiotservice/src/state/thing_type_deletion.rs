@@ -12,9 +12,9 @@
 //! registry holds — and every one of them is decided BEFORE anything is removed, so a
 //! refused delete leaves the type exactly as it was, still (un)deprecated.
 //!
-//! The deprecation also has to have had TIME to take effect: AWS IoT requires a wait after
-//! a type is deprecated before it can be deleted ([`DEPRECATION_DELETION_WAIT`]), and the
-//! wait is measured from the recorded deprecation instant against the clock, so nothing is
+//! The deprecation also has to have had TIME to take effect: a type whose deprecation the
+//! registry has not settled yet cannot be deleted ([`DEPRECATION_EFFECTIVE_SPAN`]), and the
+//! span is measured from the recorded deprecation instant against the clock, so nothing is
 //! slept for and a reader of the type observes the same record throughout.
 //!
 //! Those preconditions are all about a type the registry HOLDS. A name it holds none under
@@ -27,13 +27,20 @@ use std::time::{Duration, SystemTime};
 
 use super::ComAmazonawsIotAwsiotserviceState;
 
-/// How long after a thing type is DEPRECATED it may be deleted.
+/// How long after a thing type is DEPRECATED the deprecation has taken effect, so the
+/// record may leave the registry.
 ///
-/// AWS IoT states the wait in the refusal it answers an earlier delete with — "Please wait
-/// for 5 minutes after deprecation and then retry" — so the duration is the service's own
-/// documented one rather than a span this emulator chose, and the sentence below states it
-/// from this constant so the two cannot drift.
-pub const DEPRECATION_DELETION_WAIT: Duration = Duration::from_secs(5 * 60);
+/// Becoming deletable is a TRANSITION the clock owes: `DeprecateThingType` answers while the
+/// deprecation is still settling, so the delete it enables falls due afterwards rather than
+/// at the same instant. This emulator serves such a transition at its OWN span — the one
+/// every other owed transition of this service is served at
+/// ([`super::thing_registration::REGISTRATION_SPAN`],
+/// [`super::topic_rule_destinations::CONFIRMATION_SPAN`], [`super::INDEX_BUILD_SPAN`]) — so
+/// the span is never zero, a caller deleting straight after the deprecation still observes
+/// the refusal below, and the documented deprecate-then-delete procedure completes in bounded
+/// time instead of blocking on minutes of wall clock. The due instant is derived from the
+/// recorded deprecation instant against the clock, so nothing is slept for.
+pub const DEPRECATION_EFFECTIVE_SPAN: Duration = Duration::from_secs(3);
 
 /// What a delete the registry ACCEPTED did to it: either the record left the registry, or
 /// there was no record to remove because the name is already absent.
@@ -62,7 +69,7 @@ pub enum ThingTypeDeletionRefusal {
     /// The type was never deprecated (or its deprecation was undone), so the first step of
     /// the documented procedure has not been taken.
     NotDeprecated(String),
-    /// The type IS deprecated, but [`DEPRECATION_DELETION_WAIT`] has not passed since.
+    /// The type IS deprecated, but [`DEPRECATION_EFFECTIVE_SPAN`] has not passed since.
     WithinDeprecationWait(String),
     /// Things in the registry are still associated with the type, so deleting it would
     /// leave those records pointing at a type that does not exist.
@@ -76,10 +83,14 @@ impl ThingTypeDeletionRefusal {
             Self::NotDeprecated(thing_type_name) => {
                 format!("Cannot delete non deprecated thing type {thing_type_name}")
             }
+            // AWS IoT words this refusal with a five-minute wait, whatever the registry
+            // itself takes to settle the deprecation, so the sentence is its fixed text: the
+            // only variable part is the name the request addressed. A caller that waits the
+            // five minutes the sentence names always succeeds; one that retries sooner
+            // succeeds as soon as the registry has settled ([`DEPRECATION_EFFECTIVE_SPAN`]).
             Self::WithinDeprecationWait(thing_type_name) => format!(
-                "Cannot delete thing type : {thing_type_name}. Please wait for {} minutes \
-                 after deprecation and then retry",
-                DEPRECATION_DELETION_WAIT.as_secs() / 60
+                "Cannot delete thing type : {thing_type_name}. Please wait for 5 minutes \
+                 after deprecation and then retry"
             ),
             // The clause states the rule the operation's own documentation states, in the
             // form this family words a refusal about one thing type in: the family noun,
@@ -120,7 +131,7 @@ impl ComAmazonawsIotAwsiotserviceState {
     ///
     /// Every precondition of the documented procedure is read first, so a refused delete
     /// writes nothing: the type has to have been deprecated, that deprecation has to be at
-    /// least [`DEPRECATION_DELETION_WAIT`] old, and no thing may still be associated with
+    /// least [`DEPRECATION_EFFECTIVE_SPAN`] old, and no thing may still be associated with
     /// it. The removal is the record leaving the registry, which is what makes every later
     /// reader of it — the describe path, the listings, and `CreateThing`'s own resolution of
     /// a `thingTypeName` — stop reporting it.
@@ -142,12 +153,12 @@ impl ComAmazonawsIotAwsiotserviceState {
                 thing_type.thing_type_name.clone(),
             ));
         };
-        // The wait is read from the recorded instant against the clock the call runs at. A
-        // deprecation whose instant is somehow ahead of `now` has not waited either, which
+        // The span is read from the recorded instant against the clock the call runs at. A
+        // deprecation whose instant is somehow ahead of `now` has not settled either, which
         // is what the `is_ok_and` reading of the elapsed duration says.
         let waited = now
             .duration_since(deprecated_at)
-            .is_ok_and(|elapsed| elapsed >= DEPRECATION_DELETION_WAIT);
+            .is_ok_and(|elapsed| elapsed >= DEPRECATION_EFFECTIVE_SPAN);
         if !waited {
             return Err(ThingTypeDeletionRefusal::WithinDeprecationWait(
                 thing_type.thing_type_name.clone(),

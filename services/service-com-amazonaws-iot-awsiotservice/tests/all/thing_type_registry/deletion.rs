@@ -13,8 +13,9 @@
 //! * `DeleteThingType` removes the type only once every step of its documented procedure
 //!   has been taken — "You cannot delete a thing type if it has things associated with it.
 //!   To delete a thing type, first mark it as deprecated by calling `DeprecateThingType`,
-//!   then remove any associated things … and finally use `DeleteThingType`" — and a
-//!   deprecation has to be at least the service's published wait old. Each step that has
+//!   then remove any associated things … and finally use `DeleteThingType`" — and the
+//!   deprecation has to have settled, which is a transition this service serves at its own
+//!   span. Each step that has
 //!   not been taken is the modelled `InvalidRequestException` (400) stating that step, and
 //!   the type survives the refusal exactly as it was; a name the account holds no type
 //!   under is no refusal at all — the delete states the end state, so it answers the empty
@@ -26,16 +27,16 @@
 //!   variable part is the `thingTypeName` the request carried.
 //!
 //! Each table spans the class the rules generalise over — the form and length of a thing
-//! type name, how many things are associated with the type, and where the wait boundary
+//! type name, how many things are associated with the type, and where the settle boundary
 //! falls (one instant short of it, exactly on it, and well past it) — rather than one
-//! recorded request. The wait is driven by MOVING the stored deprecation instant back, so
+//! recorded request. The span is driven by MOVING the stored deprecation instant back, so
 //! no case waits on the clock.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_iot_awsiotservice::state::{service_state, DEPRECATION_DELETION_WAIT};
+use service_com_amazonaws_iot_awsiotservice::state::{service_state, DEPRECATION_EFFECTIVE_SPAN};
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -172,8 +173,8 @@ impl Emulator {
     }
 
     /// Move the instant a stored thing type was DEPRECATED back by `age`, so a case can
-    /// observe both sides of the post-deprecation wait without waiting for it. Nothing a
-    /// request can reach does this; it stands in for minutes of clock.
+    /// observe both sides of the span a deprecation takes to settle without waiting for it.
+    /// Nothing a request can reach does this; it stands in for the clock.
     fn age_deprecation(&self, thing_type_name: &str, age: Duration) {
         let state = service_state(&*self.engine).expect("the IoT service store");
         let mut store = state.lock();
@@ -197,7 +198,8 @@ fn not_deprecated_message(thing_type_name: &str) -> String {
     format!("Cannot delete non deprecated thing type {thing_type_name}")
 }
 
-/// The sentence the service refuses the delete of a type deprecated too recently with.
+/// The sentence the service refuses the delete of a type deprecated too recently with: AWS
+/// IoT's fixed text, which names a five-minute wait whatever the registry takes to settle.
 fn within_wait_message(thing_type_name: &str) -> String {
     format!(
         "Cannot delete thing type : {thing_type_name}. Please wait for 5 minutes after \
@@ -228,9 +230,9 @@ fn thing_type_names() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: a thing type is deleted only after it has been deprecated and the service's
-/// post-deprecation wait has passed; each step that has not been taken is refused 400
-/// stating that step, with the type left exactly as it was.
+/// RULE: a thing type is deleted only after it has been deprecated and that deprecation has
+/// settled; each step that has not been taken is refused 400 stating that step, with the
+/// type left exactly as it was.
 #[tokio::test]
 async fn a_thing_type_is_deleted_only_after_a_deprecation_the_wait_has_passed() {
     for (case, thing_type_name) in thing_type_names() {
@@ -276,18 +278,18 @@ async fn a_thing_type_is_deleted_only_after_a_deprecation_the_wait_has_passed() 
             "case {case:?}: DeprecateThingType must succeed, got {deprecated:?}"
         );
 
-        // The wait has not passed: a delete straight after the deprecation, and one an
-        // instant short of the published wait, are both refused — the published bound is
-        // read from the service's own constant rather than written out here.
+        // The deprecation has not settled: a delete straight after it, and one an instant
+        // short of the service's own span, are both refused — the bound is read from the
+        // service's own constant rather than written out here.
         for short_of in [
             Duration::ZERO,
-            DEPRECATION_DELETION_WAIT - Duration::from_secs(1),
+            DEPRECATION_EFFECTIVE_SPAN - Duration::from_secs(1),
         ] {
             emulator.age_deprecation(&thing_type_name, short_of);
             let too_soon = emulator.delete_type(&thing_type_name).await;
             assert_eq!(
                 too_soon.status, 400,
-                "case {case:?} aged {short_of:?}: a delete inside the wait must be refused \
+                "case {case:?} aged {short_of:?}: a delete inside the span must be refused \
                  400, got {too_soon:?}"
             );
             assert_eq!(
@@ -315,13 +317,13 @@ async fn a_thing_type_is_deleted_only_after_a_deprecation_the_wait_has_passed() 
             );
         }
 
-        // Exactly the published wait is enough, so the delete goes through and the type
+        // Exactly the service's own span is enough, so the delete goes through and the type
         // stops existing: the reader answers 404 and a new thing can no longer name it.
-        emulator.age_deprecation(&thing_type_name, DEPRECATION_DELETION_WAIT);
+        emulator.age_deprecation(&thing_type_name, DEPRECATION_EFFECTIVE_SPAN);
         let deleted = emulator.delete_type(&thing_type_name).await;
         assert_eq!(
             deleted.status, 200,
-            "case {case:?}: a delete past the wait must succeed, got {deleted:?}"
+            "case {case:?}: a delete past the span must succeed, got {deleted:?}"
         );
         let gone = emulator.describe_type(&thing_type_name).await;
         assert_eq!(
@@ -384,7 +386,7 @@ async fn a_thing_type_things_are_associated_with_is_not_deleted() {
             deprecated.status, 200,
             "case {case:?}: DeprecateThingType must succeed, got {deprecated:?}"
         );
-        emulator.age_deprecation(thing_type_name, DEPRECATION_DELETION_WAIT);
+        emulator.age_deprecation(thing_type_name, DEPRECATION_EFFECTIVE_SPAN);
 
         let refused = emulator.delete_type(thing_type_name).await;
         assert_eq!(

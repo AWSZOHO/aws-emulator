@@ -3739,10 +3739,10 @@ pub mod thing_group_hierarchy;
 pub use thing_group_hierarchy::{over_deep_hierarchy_message, MAX_THING_GROUP_HIERARCHY_DEPTH};
 
 // WHEN a thing type may be DELETED — the steps of the documented delete procedure and the
-// wait a deprecation owes — lives in `state/thing_type_deletion.rs`.
+// span a deprecation takes to settle — lives in `state/thing_type_deletion.rs`.
 pub mod thing_type_deletion;
 pub use thing_type_deletion::{
-    ThingTypeDeletion, ThingTypeDeletionRefusal, DEPRECATION_DELETION_WAIT,
+    ThingTypeDeletion, ThingTypeDeletionRefusal, DEPRECATION_EFFECTIVE_SPAN,
 };
 
 // What a thing type's PROPERTIES may carry, and how a write of them changes a registered

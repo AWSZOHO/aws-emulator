@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::{
-    service_state, AUDIT_CHECK_NAMES, DEPRECATION_DELETION_WAIT,
+    service_state, AUDIT_CHECK_NAMES, DEPRECATION_EFFECTIVE_SPAN,
 };
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -204,12 +204,12 @@ impl Emulator {
             deprecated.status, 200,
             "case {case:?}: DeprecateThingType must succeed, got {deprecated:?}"
         );
-        self.age_deprecation(thing_type_name, DEPRECATION_DELETION_WAIT);
+        self.age_deprecation(thing_type_name, DEPRECATION_EFFECTIVE_SPAN);
     }
 
     /// Move the instant a stored thing type was DEPRECATED back by `age`, so a case can get
-    /// past the post-deprecation wait without waiting for it. Nothing a request can reach
-    /// does this; it stands in for minutes of clock.
+    /// past the span a deprecation takes to settle without waiting for it. Nothing a request
+    /// can reach does this; it stands in for the clock.
     fn age_deprecation(&self, thing_type_name: &str, age: Duration) {
         let state = service_state(&*self.engine).expect("the IoT service store");
         let mut store = state.lock();
