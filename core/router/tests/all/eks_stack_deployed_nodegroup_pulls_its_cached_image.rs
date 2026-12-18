@@ -51,6 +51,28 @@ use crate::eks_service_endpoints::{
 use crate::eks_wire::{base64url, eks, send, Answer, REGION};
 use crate::query_wire::{elements, form_encode, outputs_of};
 
+/// How many times the deploy below looks again for a settled stack, at [`POLL_INTERVAL`].
+///
+/// GENEROUS, and its own rather than the shared count: a stack that provisions a cluster, the
+/// node group on it and that group's instances settles one transition span per dependency
+/// level, so how long the whole chain takes is a property of the estate rather than of this
+/// test — the same reason the started leg of this suite waits [`STARTED_DEADLINE`]. Nothing
+/// here measures elapsed time; the deadline is only so a failure is a failure rather than a
+/// hang, and the loop returns the moment the stack is no longer in progress.
+const DEPLOY_POLLS: usize = 1_200;
+
+/// Wait one [`POLL_INTERVAL`] ON THE RUNTIME the estate is served by, rather than by parking
+/// this thread.
+///
+/// The in-process leg drives a current-thread runtime, which runs the work a handler spawned —
+/// a stack's own provisioning, a launched instance coming up, a node joining its cluster —
+/// only while something is awaiting on it. Parking the thread between looks therefore stops the
+/// very work each loop is waiting for, so a condition that needs it never arrives however long
+/// the deadline is.
+fn look_again(runtime: &tokio::runtime::Runtime) {
+    runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+}
+
 /// The CloudFormation API version a client sends in an awsQuery body.
 const CFN_VERSION: &str = "2010-05-15";
 
@@ -416,7 +438,7 @@ fn deployed(
         created.status, 200,
         "case {case:?}: CreateStack must be accepted, got {created:?}"
     );
-    for _ in 0..POLLS {
+    for _ in 0..DEPLOY_POLLS {
         let described = cfn(router, runtime, "DescribeStacks", &[("StackName", stack)]);
         let status = elements(&described.text, "StackStatus")
             .into_iter()
@@ -440,7 +462,7 @@ fn deployed(
             );
             return described.text;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        look_again(runtime);
     }
     panic!("case {case:?}: the deploy of {stack:?} must settle");
 }
@@ -582,7 +604,7 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                     if !ready.is_empty() {
                         break;
                     }
-                    std::thread::sleep(POLL_INTERVAL);
+                    look_again(&runtime);
                 }
                 assert!(
                     !ready.is_empty(),
@@ -651,7 +673,7 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                         concluded = Some(read);
                         break;
                     }
-                    std::thread::sleep(POLL_INTERVAL);
+                    look_again(&runtime);
                 }
                 let concluded = concluded.unwrap_or_else(|| {
                     panic!("case {case:?}: the pod must reach a terminal phase")

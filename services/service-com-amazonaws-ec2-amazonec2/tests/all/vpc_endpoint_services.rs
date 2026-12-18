@@ -262,6 +262,11 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
 /// about the report is tied to one Region.
 const REGIONS: [&str; 3] = ["us-east-1", "eu-west-2", "ap-southeast-2"];
 
+/// The DNS suffix Amazon Web Services publishes the endpoints of the commercial partition under
+/// (Amazon Web Services General Reference, "AWS service endpoints"), which every Region of this
+/// suite belongs to. Written out here rather than read from the code.
+const PARTITION_SUFFIX: &str = "amazonaws.com";
+
 /// Whether `value` is an endpoint service id of the shape AWS publishes: `vpce-svc-` and 17
 /// lowercase hexadecimal digits, the longer of the two forms an EC2 resource id takes.
 ///
@@ -361,8 +366,8 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                 // reached — an interface endpoint through PrivateLink, whose names sit in the
                 // Region's PrivateLink domain, and a gateway endpoint through the service's
                 // own prefix list, which leaves the service's own endpoint as the one name
-                // there is for it — announced in the zone this emulator answers in, a name a
-                // consumer resolves and dials.
+                // there is for it — in the domain Amazon Web Services publishes the service in,
+                // the service's own DNS identity.
                 let domain = if *endpoint_type == "Interface" {
                     endpoint_domain()
                 } else {
@@ -487,19 +492,20 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
 }
 
 /// The PrivateLink endpoint domain an interface endpoint service's base endpoint DNS name is
-/// ANNOUNCED in: the `vpce` label Amazon Web Services publishes those names under, in the DNS
-/// zone THIS emulator answers in — the name a consumer extends and then dials has to lead back to
-/// this process. Written out here rather than read from the code that builds it, so the suite
-/// pins the announced form.
+/// PUBLISHED in: the `vpce` label Amazon Web Services publishes those names under, in the DNS
+/// suffix of the Region's partition (Amazon Web Services General Reference, "AWS service
+/// endpoints"; every Region of this suite belongs to the commercial partition) — the name a
+/// consumer validates and builds its own endpoint's name under. Written out here rather than read
+/// from the code that builds it, so the suite pins the published form.
 fn endpoint_domain() -> String {
-    format!("vpce.{}", super::ec2_query::announced_zone())
+    format!("vpce.{PARTITION_SUFFIX}")
 }
 
-/// The domain a GATEWAY endpoint service's one base endpoint DNS name is announced in: this
-/// emulator's own zone and no PrivateLink label, there being no PrivateLink name for an
+/// The domain a GATEWAY endpoint service's one base endpoint DNS name is published in: the
+/// partition's own suffix and no PrivateLink label, there being no PrivateLink name for an
 /// endpoint that is reached through a prefix list in a route table.
 fn gateway_endpoint_domain() -> String {
-    super::ec2_query::announced_zone().to_string()
+    PARTITION_SUFFIX.to_string()
 }
 
 /// The address families a GATEWAY endpoint service of `label` answers on: IPv4, and IPv6 when
@@ -1483,8 +1489,8 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
         );
     }
     // The catalogue's own name is still the name of the SERVICE — the Region's PrivateLink
-    // labels, announced in the zone this emulator answers in — rather than one endpoint's
-    // address.
+    // labels, in the domain Amazon Web Services publishes the service in — rather than one
+    // endpoint's address.
     let suffix = format!("{REGION}.{}", endpoint_domain());
     assert!(
         base.ends_with(&suffix),
