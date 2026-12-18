@@ -498,8 +498,8 @@ async fn an_event_selector_refusal_states_the_documented_remedy() {
          an event selector"
     );
     let values_remedy = format!(
-        "Specify up to {ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT} values for all conditions \
-         in all advanced event selectors for a trail"
+        "There are too many filters applied. The maximum allowed number of filters is \
+         {ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT}."
     );
 
     // (case, the members the request carries, the refusal it must carry)

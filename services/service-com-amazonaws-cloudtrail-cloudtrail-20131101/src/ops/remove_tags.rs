@@ -274,12 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `InvalidTagParameterException` "can also occur if there are duplicate
         // tags": a tag key is unique for the resource it applies to, so naming one
         // twice is a malformed request rather than two removals.
-        if let Some(duplicate) = crate::state::first_duplicate_tag_key(&input.tags_list) {
+        if crate::state::first_duplicate_tag_key(&input.tags_list).is_some() {
             return Err(RemoveTagsErrorModeled::InvalidTagParameterException(
                 InvalidTagParameterException {
-                    message: Some(format!(
-                        "TagsList carries the tag key '{duplicate}' more than once"
-                    )),
+                    message: Some(crate::state::DUPLICATE_TAG_KEY_MESSAGE.to_string()),
                 },
             )
             .into());

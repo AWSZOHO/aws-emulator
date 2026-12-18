@@ -197,13 +197,10 @@ fn judged_resources(
 /// `region`.
 fn addressed_arn(kind: Option<ResourceKind>, identifier: &str, region: &str) -> Option<String> {
     if identifier.starts_with("arn:") {
-        let (_region, _account, resource) = crate::state::cloudtrail_arn_fields(identifier)?;
-        let named = ResourceKind::ALL.into_iter().any(|candidate| {
-            resource
-                .strip_prefix(candidate.resource_prefix())
-                .is_some_and(|name| !name.is_empty())
-        });
-        return named.then(|| identifier.to_string());
+        // Read through the one reading of a CloudTrail resource ARN this crate owns, so the
+        // decision taken on a request and the record of it classify the same value alike.
+        return crate::state::named_cloudtrail_resource(identifier)
+            .map(|_named| identifier.to_string());
     }
     let kind = kind?;
     (!identifier.is_empty()).then(|| kind.resource_arn(region, identifier))

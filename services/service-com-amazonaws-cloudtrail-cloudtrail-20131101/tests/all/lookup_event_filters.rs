@@ -54,6 +54,11 @@ const UNREADABLE_VALUE: &str = "Lookup attribute value cannot be null or empty."
 /// CloudTrail's fixed sentence for a lookup attribute that is otherwise not valid.
 const INVALID_ATTRIBUTE: &str = "Lookup attribute key is invalid.";
 
+/// CloudTrail's fixed sentence for an `AttributeValue` past the longest one a lookup reads
+/// (`@length` 1..2000 on `LookupAttributeValue`), which states the limit and nothing of the
+/// value.
+const OVER_LONG_VALUE: &str = "The maximum attribute value length is 2000 characters.";
+
 /// CloudTrail's fixed sentence for an `EventCategory` outside the categories a lookup
 /// selects on.
 const INVALID_CATEGORY: &str = "Invalid event category specified.";
@@ -159,7 +164,7 @@ async fn every_lookup_refusal_states_its_description_in_the_modelled_member() {
                 {"AttributeKey": "EventName", "AttributeValue": over_long_value()},
             ]}),
             code: "InvalidLookupAttributesException",
-            sentence: INVALID_ATTRIBUTE.to_string(),
+            sentence: OVER_LONG_VALUE.to_string(),
         },
         RefusalCase {
             case: "a flag value outside the domain its key filters on",

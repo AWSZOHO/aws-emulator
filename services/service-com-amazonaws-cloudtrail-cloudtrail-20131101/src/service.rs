@@ -148,9 +148,13 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///   must satisfy enum value set: [InsightsEvents]`. An enum violation INSIDE an event
 ///   selector never reaches here: [`invalid_event_selectors`] is read first and answers
 ///   it in the error that model declares.
+/// * a COLLECTION outside its `@length` states the bound it broke and leaves the value
+///   slot empty, which is the one length class AWS renders that way — see
+///   [`collection_length_clause`], where the recorded answer behind it is quoted. A
+///   SCALAR's length failure keeps the framework's own clause, value and all.
 ///
 /// Every other class keeps the framework's own sentence ([`Violation::message`], value
-/// and all): these four are the classes this service has recorded wording for, and a
+/// and all): these five are the classes this service has recorded wording for, and a
 /// class with no recorded wording is better left as the framework states it than
 /// reworded on a guess.
 ///
@@ -180,6 +184,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// or a `services/common` clause renderer taking the requirement from the framework —
 /// and replaces every copy, this one included, with a call to it.
 fn clause(violation: &Violation) -> String {
+    if let Some(rendered) = collection_length_clause(violation) {
+        return rendered;
+    }
     match &violation.kind {
         ViolationKind::MissingRequiredMember => format!(
             "Value at '{}' failed to satisfy constraint: Member must not be null",
@@ -211,9 +218,13 @@ fn clause(violation: &Violation) -> String {
 }
 
 /// Whether `violation` is a class this service rewords value-free: an absent `@required`
-/// member, a violated `@pattern`, a violated `@range` bound, or a value outside an
-/// enumerated type's value set (see [`clause`] for the recorded answer behind each).
+/// member, a violated `@pattern`, a violated `@range` bound, a value outside an
+/// enumerated type's value set, or a COLLECTION outside its `@length` (see [`clause`] for
+/// the recorded answer behind each).
 fn is_value_free(violation: &Violation) -> bool {
+    if collection_length_clause(violation).is_some() {
+        return true;
+    }
     matches!(
         violation.kind,
         ViolationKind::MissingRequiredMember
@@ -222,6 +233,35 @@ fn is_value_free(violation: &Violation) -> bool {
             | ViolationKind::MaxValue(_)
             | ViolationKind::EnumValue(_)
     )
+}
+
+/// The clause a COLLECTION's `@length` violation states, or `None` for a violation that is
+/// not one — a scalar's length included.
+///
+/// AWS states a list's or a map's `@length` failure with NO value in the slot: the recorded
+/// answer to a `PutEventConfiguration` carrying a second `AggregationConfigurations` entry
+/// (the member's modelled `@length` maximum is 1) is `1 validation error detected: Value at
+/// 'aggregationConfigurations' failed to satisfy constraint: Member must have length less
+/// than or equal to 1`. A SCALAR's length failure keeps the value, as the recorded answer to
+/// an over-short `ListInsightsData` `InsightSource` shows (`Value 'ab' at 'insightSource'
+/// …`), so the two cannot share one clause.
+///
+/// Both halves are the shared ones rather than spelled here: WHICH shape a length violation
+/// is about is read through `service_common::validation_message::submitted_collection` (the
+/// violation carries the constraint that was broken and not the kind of shape that broke it,
+/// so the walk's own summary of a collection it length-checked is the only signal), and the
+/// clause is the framework's own with its value half dropped
+/// (`service_common::validation_message::valueless_clause`), which keeps the requirement, the
+/// member path and the punctuation around them single-homed in the framework.
+fn collection_length_clause(violation: &Violation) -> Option<String> {
+    if !matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) {
+        return None;
+    }
+    ::service_common::validation_message::submitted_collection(violation)?;
+    ::service_common::validation_message::valueless_clause(violation)
 }
 
 /// The `ValidationException` message for a refused request: the AWS validation envelope

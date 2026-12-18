@@ -192,11 +192,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `InvalidTimeRangeException` "occurs if the timestamp values are not valid. Either
         // the start time occurs after the end time, or the time range is outside the range of
         // possible values": a window whose start is after its end is refused, in the fixed
-        // sentence this operation words that refusal with ([`INVERTED_WINDOW_MESSAGE`]).
+        // sentence this operation words that refusal with — and the sentence names the bound
+        // the request actually crossed, which for a request that stated no `EndTime` is the
+        // instant of the call and not an end time it never gave
+        // ([`start_after_the_upper_bound_message`]).
         if from > to {
             return Err(ListPublicKeysErrorModeled::InvalidTimeRangeException(
                 InvalidTimeRangeException {
-                    message: Some(INVERTED_WINDOW_MESSAGE.to_string()),
+                    message: Some(
+                        start_after_the_upper_bound_message(input.end_time.is_some()).to_string(),
+                    ),
                 },
             )
             .into());
@@ -269,16 +274,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How this operation words a window whose start is after its end: the fixed sentence for
-/// that error class, carrying no part of the request.
+/// How this operation words a window whose start is after its upper bound: the fixed
+/// sentence for that error class, carrying no part of the request.
 ///
-/// `InvalidTimeRangeException` "occurs if the timestamp values are not valid. Either the
-/// start time occurs after the end time, or the time range is outside the range of possible
-/// values", and the recorded refusal of an inverted window here is this one sentence. It is
-/// NOT the sentence `LookupEvents` carries for the same error shape ("The start time precedes
-/// the end time.", `crate::ops::lookup_events`): the two operations word this refusal
-/// differently, so each keeps the wording recorded for it.
-const INVERTED_WINDOW_MESSAGE: &str = "Invalid input parameter! Start time is after end time";
+/// A refusal names the bound the request CROSSED, and which bound that is depends on
+/// whether the request stated one: "If not specified, the current time is used"
+/// (`ListPublicKeysRequest$EndTime`), so a request carrying no `EndTime` is refused
+/// against the instant of the call and the sentence says so, while a request carrying
+/// both instants is refused against the end time it gave. Telling a caller its start is
+/// after an end time it never sent sends it looking for a parameter it did not write.
+///
+/// Neither sentence is the one `LookupEvents` carries for the same error shape ("The start
+/// time precedes the end time.", `crate::ops::lookup_events`): the two operations word this
+/// refusal differently, so each keeps the wording recorded for it.
+fn start_after_the_upper_bound_message(end_time_stated: bool) -> &'static str {
+    if end_time_stated {
+        "Invalid input parameter! Start time is after end time"
+    } else {
+        "Invalid input parameter! Start time is after current time"
+    }
+}
 
 /// How this operation words the OTHER arm of that refusal: a time range outside the range of
 /// possible values, in the same fixed form, carrying no part of the request.

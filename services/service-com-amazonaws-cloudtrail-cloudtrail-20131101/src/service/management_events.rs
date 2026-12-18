@@ -203,9 +203,13 @@ const NAMED_BY_OPERATION: &[(&str, ResourceKind)] = &[
     ("CreateDashboard", ResourceKind::Dashboard),
 ];
 
-/// The members carrying a CloudTrail resource ARN, whose own resource segment names both
-/// the kind and the resource: `ResourceId` on the tagging pair, `ResourceArn` on the
-/// resource-policy operations.
+/// The members carrying the ARN of ANY CloudTrail resource: `ResourceId` on the tagging
+/// pair, `ResourceArn` on the resource-policy operations.
+///
+/// Each is declared for no single resource kind — the tagging pair takes "the ARN of a
+/// trail, event data store, dashboard, or channel" — so such a member says WHICH resource
+/// the call acted on and not what kind of resource it is, which is why a resource addressed
+/// through one is recorded untyped (see [`named_resource`]).
 const ARN_MEMBERS: &[&str] = &["ResourceId", "ResourceArn"];
 
 /// The members carrying a LIST of resource identifiers: the trail names or ARNs
@@ -215,7 +219,8 @@ const ARN_MEMBERS: &[&str] = &["ResourceId", "ResourceArn"];
 /// other member name here — because the set is matched on the modelled name.
 const IDENTIFIER_LIST_MEMBERS: &[(&str, Option<ResourceKind>)] = &[
     ("trailNameList", Some(ResourceKind::Trail)),
-    // Every entry is an ARN, which names its own kind.
+    // Every entry is the ARN of any CloudTrail resource, so it names which resource the
+    // call read the tags of and not what kind it is.
     ("ResourceIdList", None),
     // Each entry is an event data store's ARN or the ID suffix of one: the destination an
     // import writes to (`StartImportRequest$Destinations`) and the store a generated query
@@ -335,26 +340,40 @@ fn name_member_kind(operation: &str) -> Option<ResourceKind> {
         .map(|(_, kind)| *kind)
 }
 
-/// The resource `identifier` names: its kind and its user-created name.
+/// The resource `identifier` names: the name it folds to, and the type the CALL gives it.
 ///
-/// An `arn:` value names its own kind, read off the ARN's resource segment, so a caller
-/// that addresses a resource by ARN and one that addresses it by name are recorded as the
-/// same resource. `kind` is the kind the MEMBER names, used for a bare identifier; an ARN
-/// that is not a CloudTrail resource ARN of a known kind names no resource.
+/// An `arn:` value and the bare name of one resource fold to the same name
+/// ([`crate::state::folded_resource_name`]), so a caller that addresses a resource by ARN
+/// and one that addresses it by name are recorded as the same resource. An ARN that is not
+/// a CloudTrail resource ARN of a known kind names no resource.
+///
+/// `kind` is the kind the MEMBER names, which is also what decides whether the record TYPES
+/// the resource: a member declared for one kind of resource says what kind the call acted
+/// on, while a member that carries the ARN of ANY CloudTrail resource ([`ARN_MEMBERS`]) says
+/// only which resource — so a call addressing a resource through one of those is recorded
+/// untyped ([`crate::state::UNTYPED_AUDITED_RESOURCE`]) rather than typed from the ARN the
+/// caller happened to write. A bare identifier under such a member names no resource at all,
+/// since nothing in the request says what it is.
 fn named_resource(kind: Option<ResourceKind>, identifier: &str) -> Option<AuditedResource> {
     if identifier.starts_with("arn:") {
-        let (_region, _account, resource) = crate::state::cloudtrail_arn_fields(identifier)?;
-        let (kind, name) = ResourceKind::ALL.into_iter().find_map(|candidate| {
-            resource
-                .strip_prefix(candidate.resource_prefix())
-                .map(|name| (candidate, name))
-        })?;
-        return (!name.is_empty())
-            .then(|| AuditedResource::new(kind.audited_resource_type(), name.to_string()));
+        let (_named_by_the_arn, name) = crate::state::named_cloudtrail_resource(identifier)?;
+        return Some(AuditedResource::new(
+            audited_resource_type(kind),
+            name.to_string(),
+        ));
     }
     let kind = kind?;
     (!identifier.is_empty())
         .then(|| AuditedResource::new(kind.audited_resource_type(), identifier.to_string()))
+}
+
+/// The `Resource$ResourceType` a record states for a resource the call named a kind for, or
+/// none when it named no kind.
+fn audited_resource_type(kind: Option<ResourceKind>) -> &'static str {
+    kind.map_or(
+        crate::state::UNTYPED_AUDITED_RESOURCE,
+        ResourceKind::audited_resource_type,
+    )
 }
 
 /// The text a record's `requestParameters` holds at the modelled member `member`.

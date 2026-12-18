@@ -863,6 +863,45 @@ pub fn cloudtrail_arn_fields(value: &str) -> Option<(&str, &str, &str)> {
         .then_some((arn.region, arn.account, arn.resource))
 }
 
+/// The resource a CloudTrail resource ARN names: the kind its resource segment spells and
+/// the user-created name that segment carries after the `<type>/` prefix.
+///
+/// `None` for a value that is not a CloudTrail resource ARN of a kind this service has, or
+/// one whose name part is empty.
+pub fn named_cloudtrail_resource(value: &str) -> Option<(ResourceKind, &str)> {
+    let (_region, _account, resource) = cloudtrail_arn_fields(value)?;
+    ResourceKind::ALL.into_iter().find_map(|candidate| {
+        resource
+            .strip_prefix(candidate.resource_prefix())
+            .filter(|name| !name.is_empty())
+            .map(|name| (candidate, name))
+    })
+}
+
+/// The user-created NAME an identifier of a CloudTrail resource folds to: the name an ARN's
+/// resource segment carries, or the identifier itself when it is already a bare name.
+///
+/// Every surface that identifies a resource by a value a caller wrote takes both forms of
+/// that value — "the name of the trail or trail ARN" is how this model documents a trail
+/// identifier — so the ONE fold is stated here and read by both sides of event history: the
+/// recorder names the resource a call addressed by this name
+/// (`crate::service::management_events`), and a `LookupEvents` filter on `ResourceName`
+/// folds the value it is given the same way, so a resource addressed by ARN and the same
+/// resource looked up by name select each other.
+pub fn folded_resource_name(identifier: &str) -> &str {
+    named_cloudtrail_resource(identifier).map_or(identifier, |(_kind, name)| name)
+}
+
+/// The `Resource$ResourceType` a record carries for a resource whose call does not name its
+/// KIND: none at all.
+///
+/// A recorded resource holds its type as text
+/// ([`::service_common::management_events::AuditedResource`]), and the absence of a type is
+/// the empty text: `LookupEvents` reports it as an absent `ResourceType`
+/// (`crate::ops::lookup_events`), and no `ResourceType` lookup selects it, because a lookup
+/// attribute's value is never empty.
+pub const UNTYPED_AUDITED_RESOURCE: &str = "";
+
 /// Read `arn:<partition>:cloudtrail:<region>:<account>:trail/<name>`.
 ///
 /// Two refusals come out of here, and they are different answers: a value that is not
@@ -1394,11 +1433,24 @@ impl ImportRecord {
 /// iterates id-ordered, which is the order `ListImports` pages through.
 pub type ImportKey = (String, String);
 
+/// How CloudTrail words a tag list that assigns one key twice: the fixed sentence for that
+/// error class, carrying no part of the request.
+///
+/// `InvalidTagParameterException` covers duplicate tags — "Tag key names must be unique;
+/// you cannot have two keys with the same name but different values" — and the recorded
+/// refusal of such a list is this one sentence, which names neither the repeated key nor
+/// the member that carried it. Stated ONCE for the whole service because the rule is the
+/// tag set's and not any one operation's: every operation whose input carries a tag list
+/// reads it here, so the create that seeds tags and the tagging pair cannot word the same
+/// refusal differently.
+pub const DUPLICATE_TAG_KEY_MESSAGE: &str = "Multiple tags cannot have the same key.";
+
 /// The first tag key that appears more than once in `tags`, if any.
 ///
 /// `InvalidTagParameterException` covers duplicate tags, and a tag set is a map on
 /// the wire even though the model carries it as a list — so the rule holds for every
-/// taggable resource, not just one of them.
+/// taggable resource, not just one of them. The refusal itself states no key
+/// ([`DUPLICATE_TAG_KEY_MESSAGE`]); the key is what a log line or a test names.
 pub fn first_duplicate_tag_key(tags: &[Tag]) -> Option<&str> {
     let mut seen = ::std::collections::BTreeSet::new();
     tags.iter()

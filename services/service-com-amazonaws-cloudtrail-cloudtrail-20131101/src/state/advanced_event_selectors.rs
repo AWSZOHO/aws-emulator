@@ -282,12 +282,19 @@ pub fn too_many_values_message(field: &str, limit: usize) -> String {
 pub const RESOURCES_TYPE_NOT_VALID_MESSAGE: &str = "The resources.type field value is not valid.";
 
 /// How CloudTrail words a selector set past the documented condition-value bound: the
-/// remedy the model's own `InvalidEventSelectorsException` doc states for it ("Specify up
-/// to 500 values for all conditions in all advanced event selectors for a trail").
+/// fixed two-sentence refusal for that class, naming the bound and nothing of the request.
+///
+/// A condition value is a FILTER, which is the noun the refusal states the bound in: the
+/// recorded answer to a selector set carrying one value too many is "There are too many
+/// filters applied. The maximum allowed number of filters is
+/// [`ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT`]." — it quotes neither the number of values
+/// the request carried nor the selector that carried them, so every set past the bound is
+/// refused with the same words. The bound comes from the one constant that states it, so
+/// the sentence cannot drift from the limit it is checked against.
 pub fn too_many_condition_values_message() -> String {
     format!(
-        "Specify up to {ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT} values for all conditions in \
-         all advanced event selectors for a trail"
+        "There are too many filters applied. The maximum allowed number of filters is \
+         {ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT}."
     )
 }
 

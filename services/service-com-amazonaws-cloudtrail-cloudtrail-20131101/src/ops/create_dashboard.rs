@@ -251,12 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if let Some(duplicate) = crate::state::first_duplicate_tag_key(&tags) {
+        if crate::state::first_duplicate_tag_key(&tags).is_some() {
             return Err(CreateDashboardErrorModeled::InvalidTagParameterException(
                 InvalidTagParameterException {
-                    message: Some(format!(
-                        "TagsList carries the tag key '{duplicate}' more than once"
-                    )),
+                    message: Some(crate::state::DUPLICATE_TAG_KEY_MESSAGE.to_string()),
                 },
             )
             .into());

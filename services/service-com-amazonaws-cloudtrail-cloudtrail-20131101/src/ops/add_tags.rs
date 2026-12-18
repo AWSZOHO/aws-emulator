@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::first_duplicate_tag_key(&input.tags_list).is_some() {
             return Err(AddTagsErrorModeled::InvalidTagParameterException(
                 InvalidTagParameterException {
-                    message: Some("Multiple tags cannot have the same key.".to_string()),
+                    message: Some(crate::state::DUPLICATE_TAG_KEY_MESSAGE.to_string()),
                 },
             )
             .into());
