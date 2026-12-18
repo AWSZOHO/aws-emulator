@@ -112,6 +112,12 @@ base64 = "0.22"
 # deployed stage expensive. Also matches an `Authorizer$identityValidationExpression`
 # against the audience of the token a `COGNITO_USER_POOLS` authorizer was presented.
 regex = "1"
+# Reads a routing rule condition's `RoutingRuleMatchHeaderValue$ValueGlob` — a GLOB over a
+# header field's value, which decides which api stage a request to a custom domain name is
+# served by (`service::routing_rule_matching`). globset is the pure-Rust glob implementation
+# this tree matches caller-written globs with; its translation is run by the `regex` engine
+# above under explicit budgets.
+globset = "0.4"
 # A `COGNITO_USER_POOLS` authorizer's decision is a function of the token presented and of
 # the user pools its `providerARNs` name, and every pool this emulator serves publishes its
 # own key set in this same process: the data plane reads that PUBLIC key set from the pool

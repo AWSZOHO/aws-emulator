@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a request ADDRESSED TO A CUSTOM DOMAIN NAME of this account reaches: the record the
-//! host names, the base path mapping of that record which answers the path, and the path
-//! WITHIN the api that mapping selects.
+//! host names, the statement of that record which answers the request — a ROUTING RULE whose
+//! conditions it meets, or the BASE PATH MAPPING whose base path its path begins with, as the
+//! record's `routingMode` admits — and the path WITHIN the api that statement selects.
 //!
 //! A custom domain name is a host of the CALLER's own choosing — "the custom domain name as
-//! an API host name" — and what it serves is decided by the `BasePathMapping`s created
-//! against it: each one "relates a path to an API". So a request that arrived on such a host
-//! names its api and its stage nowhere in the request itself; they are read out of this
-//! service's own records, here.
+//! an API host name" — and what it serves is decided by the statements created against it:
+//! each `BasePathMapping` "relates a path to an API", and each `RoutingRule` conditions the
+//! selection on the request itself and names the `{apiId, stage}` a matched request is
+//! invoked on. So a request that arrived on such a host names its api and its stage nowhere
+//! in the request itself; they are read out of this service's own records, here.
+//!
+//! WHICH of the two kinds of statement is read is the record's own `routingMode`
+//! (`BASE_PATH_MAPPING_ONLY | ROUTING_RULE_ONLY | ROUTING_RULE_THEN_BASE_PATH_MAPPING`): the
+//! rules of a record are evaluated in `Priority` order, lowest value first, and the first
+//! match serves; a request no rule matches reaches no api under `ROUTING_RULE_ONLY` and falls
+//! through to the base path mappings under `ROUTING_RULE_THEN_BASE_PATH_MAPPING`. The rules
+//! themselves are modelled only on API Gateway's SECOND control plane, which writes them into
+//! the record this plane holds ([`crate::state::custom_domain_routing_rules`]) — so the two
+//! planes are joined here, where the front door reads them, and not only where they are
+//! written. Whether one request MEETS a rule's conditions is the one reading both of the
+//! account's front doors share ([`super::routing_rule_matching`]).
 //!
 //! ONE reading, asked by both halves of that front door:
 //!
 //! * the SOCKET a regional custom domain name publishes as its `regionalDomainName`
-//!   ([`crate::service::custom_domain_socket`]), which refuses a path no mapping of the
+//!   ([`crate::service::custom_domain_socket`]), which refuses a request no statement of the
 //!   record answers before it relays anything;
 //! * the DATA PLANE the relayed request is then served by, which asks it ahead of resolving
 //!   the request ([`super::Addressed::arriving_on`]) and reads the api, the stage and the
@@ -55,13 +68,26 @@
 //!
 //! Nothing here writes: every reading is of records the control plane persisted.
 
+use super::routing_rule_matching::{
+    matched_conditions, HeaderGlob, MatchedCondition, MatchedHeaders,
+};
+use crate::state::custom_domain_routing_rules::RoutingRuleEntry;
 use crate::state::{
     BasePathMappingEntry, ComAmazonawsApigatewayBackplanecontrolserviceState as ApiGatewayState,
     DomainNameEntry,
 };
 
+/// The `routingMode` values that admit the record's ROUTING RULES, and the one that admits
+/// its base path mappings after them, from the `RoutingMode` enum
+/// (`crate::ops::types::ROUTING_MODE_VALUES`: `BASE_PATH_MAPPING_ONLY`, `ROUTING_RULE_ONLY`,
+/// `ROUTING_RULE_THEN_BASE_PATH_MAPPING`). The remaining value admits base path mappings
+/// only, which is what a record stating no mode at all — and any value this emulator does not
+/// know — is read as.
+const ROUTING_RULE_ONLY: &str = "ROUTING_RULE_ONLY";
+const ROUTING_RULE_THEN_BASE_PATH_MAPPING: &str = "ROUTING_RULE_THEN_BASE_PATH_MAPPING";
+
 /// What a request addressed to a custom domain name reaches: the record it arrived on, the
-/// api its mapping names, and the path within that api's endpoint.
+/// api the statement that answers it names, and the path within that api's endpoint.
 ///
 /// OWNED, and read under ONE acquisition of the store: a request is served with nothing of
 /// this service's store held, so what the serving carries across is the answer rather than a
@@ -72,7 +98,7 @@ pub(crate) struct Arrival {
     /// this front door, which is what says the request did NOT arrive on the api's own
     /// default `execute-api` endpoint.
     pub(crate) domain_name: String,
-    /// The api the base path mapping that answers this path names.
+    /// The api the statement of the record that answers this request names.
     pub(crate) api_id: String,
     /// `/{stage}/{resource-path}`, the path within the api's endpoint — what the stage and
     /// the resource are read from, exactly as for a request that reached the api's own
@@ -80,21 +106,23 @@ pub(crate) struct Arrival {
     pub(crate) invoke_path: String,
 }
 
-/// What a request addressed to `host` with path `path` reaches, read under one acquisition of
-/// `state` — the pre-pass every caller of [`super::resolve`] makes, since the record a host
-/// names and the mapping that answers the path are this service's own records.
+/// What a request addressed to `host` with path `path` carrying `headers` reaches, read under
+/// one acquisition of `state` — the pre-pass every caller of [`super::resolve`] makes, since
+/// the record a host names and the statement that answers the request are this service's own
+/// records.
 pub(crate) fn arrival_of(
     state: &::engine::ServiceState<ApiGatewayState>,
     host: Option<&str>,
     path: &str,
+    headers: &dyn MatchedHeaders,
 ) -> Option<Arrival> {
-    arrival(&state.lock(), host, path)
+    arrival(&state.lock(), host, path, headers)
 }
 
 /// [`arrival_of`] under a store the caller already holds.
 ///
 /// `None` when the request reaches no api of this account: a host that names no custom domain
-/// name of it, and a path no base path mapping of that domain name answers.
+/// name of it, and a request no statement of that domain name answers.
 ///
 /// The host the request addressed is the one it STATED, or — for a client that resolves no
 /// custom domain name of the account — the one it CARRIED in the reserved path namespace,
@@ -103,18 +131,143 @@ pub(crate) fn arrival(
     store: &ApiGatewayState,
     host: Option<&str>,
     path: &str,
+    headers: &dyn MatchedHeaders,
 ) -> Option<Arrival> {
     let (addressed, under) = match carried_host(store, path) {
         Some(carried) => carried,
         None => (host?, path),
     };
     let record = addressed_record(store, addressed)?;
-    let (mapping, remainder) = matching_mapping(record, under)?;
+    let selected = selected_statement(record, under, headers)?;
     Some(Arrival {
         domain_name: record.domain_name.clone(),
-        api_id: mapping.rest_api_id.clone(),
-        invoke_path: invoke_path(mapping, remainder),
+        api_id: selected.api_id.to_string(),
+        invoke_path: invoke_path(&selected),
     })
+}
+
+/// The api stage a statement of the record names for one request, and the path left for it.
+#[derive(Debug, PartialEq, Eq)]
+struct Selected<'r, 'p> {
+    /// The api the selected statement names.
+    api_id: &'r str,
+    /// The stage of that api the request is invoked on, or `None` for a base path mapping
+    /// that names none — such a mapping leaves the stage to the caller, as the first segment
+    /// of the path under its base path.
+    stage: Option<&'r str>,
+    /// What the request carries under the base path the selection matched, with no leading
+    /// separator — the path that follows the stage in the api's own invoke path.
+    under: &'p str,
+}
+
+/// The statement of `record` that serves a request for `path` carrying `headers`, under the
+/// record's own `routingMode`, or `None` when the request reaches no api of the account.
+fn selected_statement<'r, 'p>(
+    record: &'r DomainNameEntry,
+    path: &'p str,
+    headers: &dyn MatchedHeaders,
+) -> Option<Selected<'r, 'p>> {
+    match record.routing_mode.as_deref() {
+        Some(ROUTING_RULE_ONLY) => matching_rule(record, path, headers),
+        Some(ROUTING_RULE_THEN_BASE_PATH_MAPPING) => matching_rule(record, path, headers)
+            .or_else(|| selected_mapping(record, path)),
+        // `BASE_PATH_MAPPING_ONLY`, which is also what a record stating no mode is read as.
+        _ => selected_mapping(record, path),
+    }
+}
+
+/// The base path mapping of `record` that answers `path`, as a [`Selected`].
+///
+/// The selection itself is the one statement of it every reader shares
+/// ([`matching_mapping`]); this only projects it onto the shape a routing rule's selection
+/// answers in, so a caller composes one invoke path for either.
+fn selected_mapping<'r, 'p>(
+    record: &'r DomainNameEntry,
+    path: &'p str,
+) -> Option<Selected<'r, 'p>> {
+    let (mapping, under) = matching_mapping(record, path)?;
+    Some(Selected {
+        api_id: &mapping.rest_api_id,
+        stage: mapping.stage.as_deref(),
+        under,
+    })
+}
+
+/// The routing rule of `record` that serves `path` with `headers`, as a [`Selected`], or
+/// `None` when no rule of the record matches the request.
+///
+/// Rules are evaluated in `Priority` order, lowest value first ("the order in which API
+/// Gateway evaluates a rule"), and the first match serves — so a rule of a lower priority
+/// value takes a request from one of a higher value whose conditions also hold. Two rules
+/// carrying the SAME priority are evaluated in the order their ids order them, which is the
+/// order every reader of the collection reports them in, so one request always resolves to
+/// one rule.
+fn matching_rule<'r, 'p>(
+    record: &'r DomainNameEntry,
+    path: &'p str,
+    headers: &dyn MatchedHeaders,
+) -> Option<Selected<'r, 'p>> {
+    if addresses_no_statement(path) {
+        return None;
+    }
+    let requested = path.trim_start_matches('/');
+    let mut best: Option<(i32, Selected<'r, 'p>)> = None;
+    for rule in record.routing_rules.rules.values() {
+        // "The only supported action is invokeApi", and a rule is stored with at least one
+        // action, so the first action is the one a match is served by.
+        let Some(action) = rule.actions.first().map(|action| &action.invoke_api) else {
+            continue;
+        };
+        let Some(under_base_path) =
+            matched_conditions(&matched_on(rule), requested, headers)
+        else {
+            continue;
+        };
+        // "The strip base path setting" (`RoutingRuleActionInvokeApi$StripBasePath`): the base
+        // path the rule matched is removed from the path the api is given only where the
+        // action asks for it, and the write that stores a rule resolves the setting the rule
+        // is served under, so a stored action that names none is served under the service's
+        // own default of keeping the base path. A rule that matched on headers alone matched
+        // no base path, so there is nothing to remove for it.
+        let under = match action.strip_base_path.unwrap_or(false) {
+            true => under_base_path.unwrap_or(requested),
+            false => requested,
+        };
+        if best.as_ref().is_none_or(|(held, _)| rule.priority < *held) {
+            best = Some((
+                rule.priority,
+                Selected {
+                    api_id: &action.api_id,
+                    stage: Some(&action.stage),
+                    under,
+                },
+            ));
+        }
+    }
+    best.map(|(_priority, selected)| selected)
+}
+
+/// `rule`'s conditions as the shared matching reads them
+/// ([`super::routing_rule_matching`]), borrowed out of this plane's own record form.
+fn matched_on(rule: &RoutingRuleEntry) -> Vec<MatchedCondition<'_>> {
+    rule.conditions
+        .iter()
+        .map(|condition| MatchedCondition {
+            match_base_paths: condition
+                .match_base_paths
+                .as_ref()
+                .map(|any_of| any_of.iter().map(String::as_str).collect()),
+            match_headers: condition.match_headers.as_ref().map(|any_of| {
+                any_of
+                    .iter()
+                    .map(|entry| HeaderGlob {
+                        header: &entry.header,
+                        value_glob: &entry.value_glob,
+                    })
+                    .collect()
+            }),
+        })
+        .collect()
 }
 
 /// The custom domain name a client CARRIED in the reserved path namespace, and the path left
@@ -208,11 +361,15 @@ fn published_addresses(record: &DomainNameEntry) -> impl Iterator<Item = &str> {
     .flatten()
 }
 
-/// Whether `path` reaches any base path mapping of `record` — the question the socket in
-/// front of a custom domain name asks before it relays a request, since a path no mapping
-/// answers reaches no api of the account at all.
-pub(crate) fn reaches_a_mapping(record: &DomainNameEntry, path: &str) -> bool {
-    matching_mapping(record, path).is_some()
+/// Whether `path` carrying `headers` reaches any statement of `record` — the question the
+/// socket in front of a custom domain name asks before it relays a request, since a request
+/// no statement of the record answers reaches no api of the account at all.
+pub(crate) fn reaches_a_statement(
+    record: &DomainNameEntry,
+    path: &str,
+    headers: &dyn MatchedHeaders,
+) -> bool {
+    selected_statement(record, path, headers).is_some()
 }
 
 /// The base path mapping of `record` that answers `path`, and the path left under it.
@@ -231,7 +388,7 @@ fn matching_mapping<'r, 'p>(
     record: &'r DomainNameEntry,
     path: &'p str,
 ) -> Option<(&'r BasePathMappingEntry, &'p str)> {
-    if carries_a_dot_segment(path) || addresses_another_plane(path) {
+    if addresses_no_statement(path) {
         return None;
     }
     let requested = path.trim_start_matches('/');
@@ -263,7 +420,15 @@ fn matching_mapping<'r, 'p>(
     })
 }
 
-/// Whether `path` names a plane of this EMULATOR rather than a path a base path mapping
+/// Whether `path` reaches no statement of a record WHATEVER the record says: a path naming a
+/// plane of this emulator rather than one a statement answers ([`addresses_another_plane`]),
+/// and a path carrying a relative segment ([`carries_a_dot_segment`]). Asked by both kinds of
+/// statement, since neither can name what such a path selects.
+fn addresses_no_statement(path: &str) -> bool {
+    carries_a_dot_segment(path) || addresses_another_plane(path)
+}
+
+/// Whether `path` names a plane of this EMULATOR rather than a path a statement of a record
 /// answers: the reserved namespace a client of this emulator names an api's own endpoint in
 /// ([`super::EMULATOR_PATH_NAMESPACE`]), and this service's own modelled control-plane path
 /// space ([`crate::ROUTE_PATH_SEGMENTS`]).
@@ -273,7 +438,7 @@ fn matching_mapping<'r, 'p>(
 /// plane by the front door — so a request carrying one is served by the plane it names
 /// whatever a mapping would have selected. Answering it from a mapping as well is what this
 /// keeps from happening: the front door in front of a custom domain name relays no such
-/// request at all ([`reaches_a_mapping`]), so one address answers one plane.
+/// request at all ([`reaches_a_statement`]), so one address answers one plane.
 fn addresses_another_plane(path: &str) -> bool {
     ::service_common::data_plane_addressing::first_segment(path).is_some_and(|(first, _)| {
         first == super::EMULATOR_PATH_NAMESPACE || crate::ROUTE_PATH_SEGMENTS.contains(&first)
@@ -290,20 +455,22 @@ fn carries_a_dot_segment(path: &str) -> bool {
     })
 }
 
-/// The path WITHIN the api that `mapping` selects for the path `remainder` left under its
-/// base path.
+/// The path WITHIN the api that `selected` names, for the path left under the base path its
+/// statement matched.
 ///
-/// A mapping that names a `stage` serves that one stage, so the stage is prefixed: the
-/// resolved path is `/{stage}/{remainder}`, which is what a request on the api's own endpoint
+/// A statement that names a `stage` serves that one stage, so the stage is prefixed: the
+/// resolved path is `/{stage}/{under}`, which is what a request on the api's own endpoint
 /// carries — and `/{stage}` alone for a path that is the base path itself, which is the path
-/// such a client sends for the stage's root. A mapping that names NONE leaves the stage to
-/// the caller — the first segment of the path, exactly as on that endpoint — so the remainder
-/// is the whole invoke path.
-fn invoke_path(mapping: &BasePathMappingEntry, remainder: &str) -> String {
-    match (mapping.stage.as_deref(), remainder.is_empty()) {
+/// such a client sends for the stage's root. A base path mapping that names NO stage leaves
+/// the stage to the caller — the first segment of the path, exactly as on that endpoint — so
+/// the remainder is the whole invoke path. A routing rule always names one
+/// (`RoutingRuleActionInvokeApi$Stage` is required), so that case is a mapping's alone.
+fn invoke_path(selected: &Selected<'_, '_>) -> String {
+    let under = selected.under;
+    match (selected.stage, under.is_empty()) {
         (Some(stage), true) => format!("/{stage}"),
-        (Some(stage), false) => format!("/{stage}/{remainder}"),
-        (None, _) => format!("/{remainder}"),
+        (Some(stage), false) => format!("/{stage}/{under}"),
+        (None, _) => format!("/{under}"),
     }
 }
 

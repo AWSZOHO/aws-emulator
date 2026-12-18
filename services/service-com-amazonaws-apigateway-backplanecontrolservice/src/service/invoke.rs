@@ -284,8 +284,8 @@ mod canary_release;
 pub mod cognito_user_pools;
 mod custom_authorizer;
 /// Which api, stage and resource path a request addressed to a CUSTOM DOMAIN NAME of this
-/// account reaches, through that domain name's own base path mappings — the one reading the
-/// socket in front of such a domain name and this plane share.
+/// account reaches, through that domain name's own routing rules and base path mappings — the
+/// one reading the socket in front of such a domain name and this plane share.
 pub(crate) mod custom_domain_arrival;
 pub mod execute_api_authorization;
 /// What an authorizer's `identitySource` declaration extracts from a request, read the one
@@ -301,6 +301,16 @@ mod onward_endpoint;
 /// through, which is what a private api's resource policy is conditioned on.
 mod private_delivery;
 pub mod sigv4_authentication;
+/// Whether a request MEETS the conditions of a custom domain name's routing rule — the one
+/// matching both of the account's custom domain name front doors share, this plane's and the
+/// one in the control plane that models the rules.
+///
+/// Its file sits beside this module's own, with the other halves of this service's custom
+/// domain name front door, while the module itself hangs here: it is read by the arrival this
+/// plane resolves ([`custom_domain_arrival`]) and by the addressing that carries a request's
+/// fields to it ([`Addressed`]).
+#[path = "routing_rule_matching.rs"]
+pub mod routing_rule_matching;
 /// What one `Authorizer` makes of a SIMULATED request, which is what
 /// `TestInvokeAuthorizer` reports. `pub(crate)` because that operation is its one caller.
 pub(crate) mod simulated_authorizer;
@@ -667,6 +677,14 @@ pub struct Addressed<'a> {
     /// ([`serve_resolved`]), which is why a caller cannot name an endpoint its request did
     /// not arrive through.
     delivered_through: Option<&'a str>,
+    /// The HEADER FIELDS the request carries, as the one reading of them a routing rule's
+    /// `matchHeaders` condition is evaluated against
+    /// ([`routing_rule_matching::MatchedHeaders`]).
+    ///
+    /// A routing rule of a custom domain name CONDITIONS which api stage answers a request on
+    /// the fields the request itself sent, so the fields travel with the addressing: resolving
+    /// such a request from its host and path alone would select the wrong api.
+    headers: &'a dyn routing_rule_matching::MatchedHeaders,
     /// What the CUSTOM DOMAIN NAME this request's host names resolves it to, when it names
     /// one: the api, the stage and the resource path its base path mappings select
     /// ([`custom_domain_arrival`]).
@@ -688,6 +706,7 @@ impl<'a> Addressed<'a> {
                 .get(API_ID_HEADER)
                 .and_then(|value| value.to_str().ok()),
             delivered_through: None,
+            headers: &parts.headers,
             arrival: None,
         }
     }
@@ -702,6 +721,7 @@ impl<'a> Addressed<'a> {
             path: path_of(req.uri()),
             api_id_header: req.headers().get(API_ID_HEADER),
             delivered_through: None,
+            headers: req.headers(),
             arrival: None,
         }
     }
@@ -1041,7 +1061,8 @@ fn claims<Eng: Send + Sync + 'static>(engine: &Eng, addressed: Addressed<'_>) ->
     let Some(state) = crate::state::service_state(engine) else {
         return false;
     };
-    let arrival = custom_domain_arrival::arrival_of(&state, addressed.host, addressed.path);
+    let arrival =
+        custom_domain_arrival::arrival_of(&state, addressed.host, addressed.path, addressed.headers);
     let addressed = addressed.arriving_on(arrival.as_ref());
     // The store is taken LAST, so it is released before `addressed` and the arrival it
     // borrows are dropped.
@@ -1395,7 +1416,8 @@ async fn serving<Eng: Send + Sync + 'static>(
     // WHETHER this request arrived on a custom domain name of the account, and what that
     // record's base path mappings make of its path: read ONCE, before the store is held, and
     // carried into every pass of the resolution below ([`custom_domain_arrival`]).
-    let arrival = custom_domain_arrival::arrival_of(&state, addressed.host, addressed.path);
+    let arrival =
+        custom_domain_arrival::arrival_of(&state, addressed.host, addressed.path, addressed.headers);
     let addressed = addressed.arriving_on(arrival.as_ref());
     // What this request RESOLVES to: the integration that is to answer it, what VALIDATING
     // its payload needs, and what METERING it is subject to. All three are read under a
@@ -2671,9 +2693,10 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
 ) -> (EdgeOutcome, Option<waf_logs::LoggedRecord>) {
     let addressed = Addressed::of_request(req);
     // The same reading of a request that arrived on a custom domain name the serving makes,
-    // so the web ACL in front of a stage inspects the invoke path of the api its base path
-    // mapping names — read before this service's store is held.
-    let arrival = custom_domain_arrival::arrival_of(state, addressed.host, addressed.path);
+    // so the web ACL in front of a stage inspects the invoke path of the api the record's own
+    // statement names — read before this service's store is held.
+    let arrival =
+        custom_domain_arrival::arrival_of(state, addressed.host, addressed.path, addressed.headers);
     let addressed = addressed.arriving_on(arrival.as_ref());
     // The stage's ARN, and the invoke path WITHIN the api — which is the path AWS's
     // edge inspects, `/{stage}/{resource-path}`, whichever addressing the client

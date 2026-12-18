@@ -36,14 +36,26 @@
 //! What ONE request costs is bounded by what the WRITE admits rather than by the request:
 //! the rules a domain name may hold are capped
 //! (`crate::state::MAX_ROUTING_RULES_PER_DOMAIN`), each rule carries at most the three
-//! conditions its write admits, each condition matches on at most
+//! conditions its write admits, and each condition matches on at most
 //! `crate::state::MAX_CONDITION_VALUES` values of at most
 //! `crate::state::MAX_CONDITION_VALUE_BYTES` bytes
-//! (`crate::state::validate_routing_rule`), a base path is compared in time linear in its own
-//! length, and a header glob is translated at most once per request per condition entry — not
-//! once per value the client sent — and run under the explicit budgets
-//! [`COMPILED_GLOB_LIMIT`] and [`GLOB_DFA_LIMIT`], so neither the fields a client repeats nor
-//! the pattern a caller stored can make a request expensive.
+//! (`crate::state::validate_routing_rule`); what a base path and a header glob then cost is
+//! bounded where the matching itself lives ([`matching`]).
+
+use ::service_com_amazonaws_apigateway_backplanecontrolservice::service::invoke::routing_rule_matching as matching;
+
+/// The request headers a `matchHeaders` condition is read from: THE reading both of the
+/// account's custom domain name front doors share, stated once in the crate that holds API
+/// Gateway's other control plane ([`matching::MatchedHeaders`]) — a rule written against a
+/// domain name of either plane must hold for the same requests.
+///
+/// It covers this service's three request shapes: `http::HeaderMap` in `Service::can_handle`
+/// and on a core-owned socket, the runtime API's own `Headers` on the serving seams, and the
+/// header FIELD LINES a request head read off a core-owned socket of this service was parsed
+/// into (`crate::service::data_plane::FieldValues`), which is what the opening handshake a
+/// custom domain name's socket accepts carries its fields in
+/// (`crate::service::websocket::transport::Offer`).
+pub(in crate::service) use matching::MatchedHeaders;
 
 use crate::ops::types as wire;
 use crate::state::DomainName;
@@ -69,50 +81,6 @@ pub(in crate::service) struct Target<'r, 'p> {
     pub(in crate::service) under: &'p str,
 }
 
-/// The request headers a `matchHeaders` condition is read from.
-///
-/// Stated as a trait because the two request shapes this service's seams are handed carry
-/// their headers in different types — `http::HeaderMap` in `Service::can_handle` and on a
-/// core-owned socket, the runtime API's own `Headers` everywhere else — and the selection
-/// below has to be the SAME reading for both.
-pub(in crate::service) trait MatchedHeaders: ::std::fmt::Debug {
-    /// Every value the request carries for the field `name`, in the order it sent them. A
-    /// field name is compared case-insensitively, as HTTP defines it (RFC 9110 §5.1).
-    fn values(&self, name: &str) -> Vec<&str>;
-}
-
-impl MatchedHeaders for ::http::HeaderMap {
-    fn values(&self, name: &str) -> Vec<&str> {
-        let Ok(name) = ::http::header::HeaderName::try_from(name) else {
-            return Vec::new();
-        };
-        self.get_all(&name)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .collect()
-    }
-}
-
-impl MatchedHeaders for ::aws_smithy_runtime_api::http::Headers {
-    fn values(&self, name: &str) -> Vec<&str> {
-        self.get_all(name).collect()
-    }
-}
-
-/// The third shape: the header FIELD LINES a request head read off a core-owned socket of this
-/// service was parsed into (`crate::service::data_plane::FieldValues`), which is what the
-/// opening handshake a custom domain name's socket accepts carries its fields in
-/// (`crate::service::websocket::transport::Offer`). A field the client repeated is one entry
-/// per line it sent, in that order, so the reading sees every value a condition is matched
-/// against.
-impl MatchedHeaders for crate::service::data_plane::FieldValues {
-    fn values(&self, name: &str) -> Vec<&str> {
-        self.iter()
-            .filter(|(field, _)| field.eq_ignore_ascii_case(name))
-            .flat_map(|(_, values)| values.iter().map(String::as_str))
-            .collect()
-    }
-}
 
 /// Where a request for `path` carrying `headers` goes on the record `record`, or `None` when
 /// it reaches no api of the account at all.
@@ -177,7 +145,9 @@ fn matching_rule<'r, 'p>(
         let Some(action) = rule.actions.first().map(|action| &action.invoke_api) else {
             continue;
         };
-        let Some(under_base_path) = matched_conditions(&rule.conditions, requested, headers) else {
+        let Some(under_base_path) =
+            matching::matched_conditions(&matched_on(&rule.conditions), requested, headers)
+        else {
             continue;
         };
         // "The strip base path setting" (`RoutingRuleActionInvokeApi$StripBasePath`): the
@@ -206,135 +176,34 @@ fn matching_rule<'r, 'p>(
     best.map(|(_priority, target)| target)
 }
 
-/// Whether EVERY condition of a rule holds for the request `requested` (its path with no
-/// leading separator) carrying `headers`, and — when one of them matched a base path — what
-/// the request carries under that base path.
+/// `conditions` as the shared matching reads them ([`matching`]), borrowed out of this
+/// service's own modelled shapes.
 ///
-/// `Some(None)` is a rule that matched with no base-path condition at all; `None` is a rule
-/// that does not match. The conditions are ANDed, which is the one combination the service
-/// admits: "API Gateway evaluates header conditions and base path conditions together. You
-/// can only use AND between header and base path conditions"
-/// (`CreateRoutingRule$Conditions`).
-fn matched_conditions<'p>(
-    conditions: &[wire::RoutingRuleCondition],
-    requested: &'p str,
-    headers: &dyn MatchedHeaders,
-) -> Option<Option<&'p str>> {
-    let mut under_base_path = None;
-    for condition in conditions {
-        if let Some(base_paths) = &condition.match_base_paths {
-            under_base_path = Some(matched_base_path(&base_paths.any_of, requested)?);
-        }
-        if let Some(match_headers) = &condition.match_headers {
-            if !matched_header(&match_headers.any_of, headers) {
-                return None;
-            }
-        }
-    }
-    Some(under_base_path)
-}
-
-/// What the request carries under the base path of `any_of` that it begins with, or `None`
-/// when it begins with none of them.
-///
-/// "The string of the case sensitive base path to be matched"
-/// (`RoutingRuleMatchBasePaths$AnyOf`): a base path is made of path segments rather than of
-/// characters, so it matches on a segment boundary — a request for `/widgets/42` is under the
-/// base path `widgets`, and one for `/widgetsmith` is not — and the comparison is exact, with
-/// no case folding. The LONGEST of several matching values is the one the request is under,
-/// since it is the most specific statement of the base path the request carried.
-fn matched_base_path<'p>(any_of: &[String], requested: &'p str) -> Option<&'p str> {
-    let mut best: Option<(usize, &'p str)> = None;
-    for candidate in any_of {
-        let base = candidate.trim_matches('/');
-        let under = match base.is_empty() {
-            // An empty value is the root of the domain name: every path is under it.
-            true => Some(requested),
-            false => requested.strip_prefix(base).and_then(|rest| {
-                match rest.strip_prefix('/') {
-                    Some(under) => Some(under),
-                    // The path IS the base path, with nothing under it.
-                    None if rest.is_empty() => Some(rest),
-                    // A longer segment that merely starts with the base path is a different
-                    // path.
-                    None => None,
-                }
+/// What a condition MEANS — the base path matched on a segment boundary, the header field
+/// named case-insensitively and its value glob matched case-sensitively, and the AND of the
+/// two — is stated once for both of the account's custom domain name front doors, so a rule
+/// written against a domain name of either control plane holds for the same requests.
+fn matched_on(conditions: &[wire::RoutingRuleCondition]) -> Vec<matching::MatchedCondition<'_>> {
+    conditions
+        .iter()
+        .map(|condition| matching::MatchedCondition {
+            match_base_paths: condition
+                .match_base_paths
+                .as_ref()
+                .map(|paths| paths.any_of.iter().map(String::as_str).collect()),
+            match_headers: condition.match_headers.as_ref().map(|headers| {
+                headers
+                    .any_of
+                    .iter()
+                    .map(|entry| matching::HeaderGlob {
+                        header: &entry.header,
+                        value_glob: &entry.value_glob,
+                    })
+                    .collect()
             }),
-        };
-        let Some(under) = under else { continue };
-        if best.is_none_or(|(held, _)| held < base.len()) {
-            best = Some((base.len(), under));
-        }
-    }
-    best.map(|(_length, under)| under)
+        })
+        .collect()
 }
-
-/// Whether the request carries a header ANY entry of `any_of` names with a value that entry's
-/// glob matches.
-///
-/// "The header name and header value glob to be matched. The matchHeaders condition is
-/// matched if any of the header name and header value globs are matched"
-/// (`RoutingRuleMatchHeaders$AnyOf`), so one entry holding is the condition holding. A field
-/// the request repeats holds when ANY of its values matches, which is the same reading as a
-/// single field value carrying them in a list (RFC 9110 §5.3).
-///
-/// An entry's glob is translated at most ONCE per request — after the field it names is found
-/// in the request, and then tried against every value that field carries — so neither the
-/// values a client repeats nor the fields it sends can multiply the translation.
-fn matched_header(
-    any_of: &[wire::RoutingRuleMatchHeaderValue],
-    headers: &dyn MatchedHeaders,
-) -> bool {
-    any_of.iter().any(|candidate| {
-        let values = headers.values(&candidate.header);
-        if values.is_empty() {
-            return false;
-        }
-        let Some(matcher) = compiled_glob(&candidate.value_glob) else {
-            // A glob neither the grammar nor the budgets below admit selects nothing, the
-            // same answer this service's other caller-stored pattern gives for a pattern it
-            // cannot evaluate (`crate::state::integration_response_key`): a condition that
-            // cannot be evaluated does not hold.
-            return false;
-        };
-        values
-            .iter()
-            .any(|value| matcher.is_match(value.as_bytes()))
-    })
-}
-
-/// The glob `pattern` as the expression a field value is matched by, compiled under the
-/// budgets below, or `None` for a pattern the grammar or those budgets refuse.
-///
-/// `RoutingRuleMatchHeaderValue$ValueGlob` is a GLOB over the field's value, so it is read by
-/// the maintained glob matcher this tree already matches caller-written globs with rather than
-/// by a comparison written here — and it is RUN by the same engine the other caller-stored
-/// pattern of this service is run by, under the same kind of explicit budgets
-/// (`crate::state::integration_response_key`), which is what keeps a stored pattern from
-/// deciding what a request costs. A field value is matched as BYTES because that is the
-/// alphabet a glob's expression is written over.
-fn compiled_glob(pattern: &str) -> Option<::regex::bytes::Regex> {
-    let glob = ::globset::GlobBuilder::new(pattern)
-        // A header value is not a path: `*` stands for any run of characters in it, separator
-        // or not.
-        .literal_separator(false)
-        .build()
-        .ok()?;
-    ::regex::bytes::RegexBuilder::new(glob.regex())
-        .size_limit(COMPILED_GLOB_LIMIT)
-        .dfa_size_limit(GLOB_DFA_LIMIT)
-        .build()
-        .ok()
-}
-
-/// The compiled-program budget one caller-STORED header glob may take, so a glob inside the
-/// length its write admits (`crate::state::MAX_CONDITION_VALUE_BYTES`) still cannot compile
-/// into an arbitrarily large automaton. The same budget the other caller-stored pattern of
-/// this service is compiled under (`crate::state::integration_response_key`).
-const COMPILED_GLOB_LIMIT: usize = 64 * 1024;
-
-/// See [`COMPILED_GLOB_LIMIT`]: the budget for the lazy DFA a match runs through.
-const GLOB_DFA_LIMIT: usize = 64 * 1024;
 
 #[cfg(test)]
 mod tests {

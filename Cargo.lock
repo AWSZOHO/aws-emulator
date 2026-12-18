@@ -11387,6 +11387,7 @@ dependencies = [
  "csv",
  "flate2",
  "form_urlencoded",
+ "globset",
  "hex",
  "http",
  "http-body-util",

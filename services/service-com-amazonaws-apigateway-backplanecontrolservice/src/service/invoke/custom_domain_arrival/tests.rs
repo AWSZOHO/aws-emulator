@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What this module's pure readings make of a record and a path: which base path mapping
-//! answers a request, which host addresses a record, and the path within the api a mapping
-//! selects.
+//! What this module's pure readings make of a record and a request: which statement of the
+//! record answers it — a routing rule whose conditions it meets, or the base path mapping whose
+//! base path its path begins with, as the record's `routingMode` admits — which host addresses
+//! a record, and the path within the api a selection makes.
 //!
 //! The wire behaviour — a request on the address a regional custom domain name publishes,
-//! served by the stage its mapping names — is driven end to end over a real socket in
+//! served by the stage its statement names — is driven end to end over a real socket in
 //! `tests/all/regional_custom_domain_front_door.rs` and
-//! `tests/all/custom_domain_arrival.rs`.
+//! `tests/all/custom_domain_arrival.rs`, and for a record whose routing rules answer in the
+//! crate that models them (`rest_custom_domain_routing_rule_invoke.rs`).
 
 use super::*;
 
+use crate::state::custom_domain_routing_rules::{
+    RoutingRuleActionEntry, RoutingRuleConditionEntry, RoutingRuleEntry,
+    RoutingRuleHeaderMatchEntry, RoutingRuleInvokeApiEntry,
+};
 use crate::state::{BasePathMappingEntry, DomainNameEntry, NONE_BASE_PATH};
 
 /// One row of the base-path table: the request path, and the api, stage and remaining path
@@ -83,7 +89,7 @@ fn the_longest_base_path_on_a_segment_boundary_serves_the_path() {
             "case {path:?}: expected {expected:?}, got {rendered:?}"
         );
         assert_eq!(
-            reaches_a_mapping(&record, path),
+            reaches_a_statement(&record, path, &::http::HeaderMap::new()),
             expected.is_some(),
             "case {path:?}: the socket's own reading must agree with the plane's"
         );
@@ -140,7 +146,11 @@ fn the_selected_invoke_path_carries_the_stage_the_mapping_names() {
     for (path, expected) in cases {
         let (mapping, remainder) = matching_mapping(&record, path)
             .unwrap_or_else(|| panic!("case {path:?}: a mapping must answer it"));
-        let composed = invoke_path(mapping, remainder);
+        let composed = invoke_path(&Selected {
+            api_id: &mapping.rest_api_id,
+            stage: mapping.stage.as_deref(),
+            under: remainder,
+        });
         assert_eq!(
             composed, *expected,
             "case {path:?}: expected {expected:?}, got {composed:?}"
@@ -206,7 +216,8 @@ fn a_record_is_addressed_by_its_name_or_by_the_address_it_published() {
         ("no host at all", None, None),
     ];
     for (case, host, expected) in cases {
-        let reached = arrival(&store, *host, "/pets").map(|arrival| arrival.api_id.to_string());
+        let reached = arrival(&store, *host, "/pets", &::http::HeaderMap::new())
+            .map(|arrival| arrival.api_id.to_string());
         assert_eq!(
             reached.as_deref(),
             *expected,
@@ -246,12 +257,180 @@ fn a_record_is_addressed_by_its_name_or_by_the_address_it_published() {
     for (case, path, expected) in carried {
         // The host a client that carries one states is the emulator's own endpoint, which
         // stands for no record at all.
-        let reached =
-            arrival(&store, Some("127.0.0.1:9297"), path).map(|arrival| arrival.api_id.to_string());
+        let reached = arrival(
+            &store,
+            Some("127.0.0.1:9297"),
+            path,
+            &::http::HeaderMap::new(),
+        )
+        .map(|arrival| arrival.api_id.to_string());
         assert_eq!(
             reached.as_deref(),
             *expected,
             "case {case:?}: expected {expected:?}, got {reached:?}"
+        );
+    }
+}
+
+/// One routing rule conditioned on the single header `(header, value_glob)`, invoking
+/// `api`/`stage` at `priority` — the form of rule API Gateway's second control plane writes
+/// into a record of this plane.
+fn header_rule(
+    id: &str,
+    priority: i32,
+    (header, value_glob): (&str, &str),
+    api: &str,
+    stage: &str,
+) -> RoutingRuleEntry {
+    RoutingRuleEntry {
+        routing_rule_id: id.to_string(),
+        routing_rule_arn: format!(
+            "arn:aws:apigateway:us-east-1::/domainnames/api.example.com/routingrules/{id}"
+        ),
+        priority,
+        conditions: vec![RoutingRuleConditionEntry {
+            match_base_paths: None,
+            match_headers: Some(vec![RoutingRuleHeaderMatchEntry {
+                header: header.to_string(),
+                value_glob: value_glob.to_string(),
+            }]),
+        }],
+        actions: vec![RoutingRuleActionEntry {
+            invoke_api: RoutingRuleInvokeApiEntry {
+                api_id: api.to_string(),
+                stage: stage.to_string(),
+                strip_base_path: Some(false),
+            },
+        }],
+    }
+}
+
+/// The fields a row sends.
+fn headers(sent: &[(&str, &str)]) -> ::http::HeaderMap {
+    let mut headers = ::http::HeaderMap::new();
+    for (name, value) in sent {
+        headers.append(
+            ::http::header::HeaderName::try_from(*name).expect("the row's field name is one"),
+            ::http::HeaderValue::from_str(value).expect("the row's field value is one"),
+        );
+    }
+    headers
+}
+
+/// One row of the routing-mode table: the mode the record carries, the fields the request
+/// sends, and the api and invoke path it reaches (`None` where it reaches no api at all).
+struct ModeRow {
+    case: &'static str,
+    mode: Option<&'static str>,
+    sent: &'static [(&'static str, &'static str)],
+    reached: Option<(&'static str, &'static str)>,
+}
+
+/// RULE: the record's `routingMode` decides which of its statements answer a request — its
+/// routing rules, its base path mappings, or the rules and then the mappings — the matching
+/// rule of the LOWEST `Priority` value serves on the api stage its action names, a header
+/// condition names its field case-insensitively and matches its glob case-sensitively, and a
+/// request no rule matches falls through to the mappings only where the mode admits them.
+#[test]
+fn the_routing_mode_decides_which_statement_answers_a_request() {
+    // The rows span what the rule generalises over: the three modes the enum declares and the
+    // record that states none, a request both globs match (so the lowest priority value wins),
+    // one only the higher priority number matches, the field name in another case, the field
+    // VALUE in another case (which the glob does not match), and a request no rule matches.
+    let rows = [
+        ModeRow {
+            case: "rules then mappings, a value both globs match",
+            mode: Some("ROUTING_RULE_THEN_BASE_PATH_MAPPING"),
+            sent: &[("x-version", "beta")],
+            reached: Some(("api-beta", "/live/x")),
+        },
+        ModeRow {
+            case: "rules then mappings, a value only the higher priority number matches",
+            mode: Some("ROUTING_RULE_THEN_BASE_PATH_MAPPING"),
+            sent: &[("x-version", "alpha")],
+            reached: Some(("api-suffix", "/live/x")),
+        },
+        ModeRow {
+            case: "rules then mappings, the field name in another case",
+            mode: Some("ROUTING_RULE_THEN_BASE_PATH_MAPPING"),
+            sent: &[("X-VERSION", "gamma")],
+            reached: Some(("api-suffix", "/live/x")),
+        },
+        ModeRow {
+            case: "rules then mappings, the value in another case, matched case-sensitively",
+            mode: Some("ROUTING_RULE_THEN_BASE_PATH_MAPPING"),
+            sent: &[("x-version", "Beta")],
+            reached: Some(("api-suffix", "/live/x")),
+        },
+        ModeRow {
+            case: "rules then mappings, a request no rule matches",
+            mode: Some("ROUTING_RULE_THEN_BASE_PATH_MAPPING"),
+            sent: &[("x-version", "bet")],
+            reached: Some(("api-root", "/live/x")),
+        },
+        ModeRow {
+            case: "rules then mappings, a request carrying no field at all",
+            mode: Some("ROUTING_RULE_THEN_BASE_PATH_MAPPING"),
+            sent: &[],
+            reached: Some(("api-root", "/live/x")),
+        },
+        ModeRow {
+            case: "rules only, a request a rule matches",
+            mode: Some("ROUTING_RULE_ONLY"),
+            sent: &[("x-version", "beta")],
+            reached: Some(("api-beta", "/live/x")),
+        },
+        ModeRow {
+            case: "rules only, a request no rule matches",
+            mode: Some("ROUTING_RULE_ONLY"),
+            sent: &[("x-version", "bet")],
+            reached: None,
+        },
+        ModeRow {
+            case: "mappings only, a request a rule would match",
+            mode: Some("BASE_PATH_MAPPING_ONLY"),
+            sent: &[("x-version", "beta")],
+            reached: Some(("api-root", "/live/x")),
+        },
+        ModeRow {
+            case: "a record stating no mode at all, which reads its mappings",
+            mode: None,
+            sent: &[("x-version", "beta")],
+            reached: Some(("api-root", "/live/x")),
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let mut record = record_with(&[(NONE_BASE_PATH, "api-root", Some("live"))]);
+        record.routing_mode = row.mode.map(str::to_string);
+        for rule in [
+            header_rule("rule-beta", 100, ("x-version", "beta*"), "api-beta", "live"),
+            header_rule("rule-suffix", 200, ("x-version", "*a"), "api-suffix", "live"),
+        ] {
+            record
+                .routing_rules
+                .rules
+                .insert(rule.routing_rule_id.clone(), rule);
+        }
+        let sent = headers(row.sent);
+        let selected = selected_statement(&record, "/x", &sent);
+        let reached = selected
+            .as_ref()
+            .map(|selected| (selected.api_id, invoke_path(selected)));
+        let rendered = reached
+            .as_ref()
+            .map(|(api, path)| (*api, path.as_str()));
+        assert_eq!(
+            rendered, row.reached,
+            "case {case:?}: expected {:?}, got {rendered:?}",
+            row.reached
+        );
+        // The socket in front of the record asks the SAME question before it relays anything,
+        // so one address cannot refuse a request the plane would serve.
+        assert_eq!(
+            reaches_a_statement(&record, "/x", &sent),
+            row.reached.is_some(),
+            "case {case:?}: the socket's own reading must agree with the plane's"
         );
     }
 }

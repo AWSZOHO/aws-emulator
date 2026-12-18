@@ -432,14 +432,21 @@ impl CustomDomainSocket {
         let Some(config) = tls_server_config(&certificates, anchors.is_some()) else {
             // No certificate to present: the connection is served by the core's own TLS
             // server, under the emulator's own certificate. Such a connection asks for no
-            // client certificate, so it is reached only by a record that enforces no mutual
-            // TLS: one that does is presented the certificate this socket minted for it (see
-            // [`Self::material_of`]), which is what lets a client certificate be asked for.
+            // client certificate — so a record that ENFORCES mutual TLS has none of its
+            // truststore's to trust on it, exactly as it has none on a request sent in the
+            // clear, and the connection reaches no api of the account. (A record that
+            // enforces it is normally presented the certificate this socket minted for it
+            // instead, which is what lets a client certificate be asked for at all; this is
+            // the path left when no material could be prepared for it either.)
+            let verdict = match anchors.is_some() {
+                true => ClientVerdict::Untrusted,
+                false => ClientVerdict::NotEnforced,
+            };
             let upgrader = self.upgrader.clone()?;
             return match upgrader.accept(prefixed, None).await {
                 Ok((upgraded, _negotiated)) => Some(Accepted {
                     conn: upgraded,
-                    verdict: ClientVerdict::NotEnforced,
+                    verdict,
                     // The core's TLS server asks for no client certificate, so such a
                     // connection presented none.
                     presented: None,
@@ -821,7 +828,7 @@ async fn answer(
 
 /// The host a request on this socket addresses, when this socket serves it at all, and
 /// `None` when it reaches no api of the account: a client that addressed a host this domain
-/// name is not reached at, a path no base path mapping of the record answers, and a domain
+/// name is not reached at, a request no statement of the record answers, and a domain
 /// name this store no longer holds.
 ///
 /// A client states the host it addressed, and that host has to be one THIS record is reached
@@ -844,7 +851,8 @@ fn addressed(
         }
         None => record.domain_name.clone(),
     };
-    custom_domain_arrival::reaches_a_mapping(record, parts.uri.path()).then_some(host)
+    custom_domain_arrival::reaches_a_statement(record, parts.uri.path(), &parts.headers)
+        .then_some(host)
 }
 
 /// The host the request STATED, or `None` for a request carrying none.

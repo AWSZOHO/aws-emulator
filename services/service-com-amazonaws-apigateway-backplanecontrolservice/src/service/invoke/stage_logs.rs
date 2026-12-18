@@ -426,9 +426,14 @@ fn planned<Eng: Send + Sync + 'static>(
     let state = crate::state::service_state(engine)?;
     // Which api, stage and resource path this request reaches is the same reading the serving
     // makes, so the request a custom domain name's front door relayed is logged under the api
-    // and stage its base path mapping names — read, like there, before the store is held.
+    // and stage the record's own statement names — read, like there, before the store is held.
     let addressed = super::Addressed::of_request(req);
-    let arrival = super::custom_domain_arrival::arrival_of(&state, addressed.host, addressed.path);
+    let arrival = super::custom_domain_arrival::arrival_of(
+        &state,
+        addressed.host,
+        addressed.path,
+        addressed.headers,
+    );
     let addressed = addressed.arriving_on(arrival.as_ref());
     let store = state.lock();
     // The account's CloudWatch role is what API Gateway writes as; see the module docs. It is
