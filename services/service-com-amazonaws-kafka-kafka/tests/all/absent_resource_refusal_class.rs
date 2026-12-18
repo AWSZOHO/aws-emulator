@@ -20,13 +20,15 @@
 //!    sentence naming the calling principal, the action and the ARN as submitted,
 //!    closing on the clause for a decision no resource-based policy allowed).
 //! 2. That report is ONE answer for every resource family of this service whose
-//!    reader models it: HTTP 404 `NotFoundException` whose message is the
+//!    reader models it: HTTP 404 `NotFoundException` whose message states the
 //!    service's single fixed sentence, with the input
 //!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
-//!    request's own value in the text — the REPLICATOR family included, which names its
-//!    member there and never in the sentence. (The
+//!    request's own value in the text. The cluster-keyed families state that
+//!    sentence bare; the REPLICATOR family states it behind the framing it puts in
+//!    front of every refusal it makes about a parameter of its own, naming its
+//!    member there as well. (The
 //!    CONFIGURATION family is the one this does not cover: its readers answer that
 //!    surface's own recorded parameter refusal, which `configuration_*` suites
 //!    pin.)
@@ -53,6 +55,12 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 /// The whole message it carries (the apostrophe is U+2019, as the service writes
 /// it), likewise written out.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+
+/// The whole message the REPLICATOR surface states that condition with: the sentence
+/// above behind the `Invalid parameter <member>: ` framing that surface puts in front
+/// of every refusal it makes about a parameter of its own.
+const REPLICATOR_NOT_FOUND: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// The status and wire code an authorization refusal carries.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -338,7 +346,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: RESOURCE_NOT_FOUND.to_string(),
+                    message: REPLICATOR_NOT_FOUND.to_string(),
                 });
                 rows.push(Reference {
                     case: format!("DeleteReplicator, {identifier_case}, {region}/{account}"),
@@ -347,7 +355,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: RESOURCE_NOT_FOUND.to_string(),
+                    message: REPLICATOR_NOT_FOUND.to_string(),
                 });
                 // `UpdateReplicationInfo` is NOT a row of rule 2: it addresses the
                 // replicator together with the version quoted over it, so an ARN it

@@ -17,9 +17,11 @@
 //!    `CreateVpcConnection` included — the shape is this SERVICE's, so an
 //!    operation whose own union does not list it widens it in and answers the
 //!    same payload (`vpc_connection_target_resolution.rs`). Every
-//!    resource family of this service states that one sentence, whether or not
-//!    this endpoint ever held one — the REPLICATOR surface included, which names its
-//!    member in `invalidParameter` and never in the sentence either.
+//!    cluster-keyed resource family of this service states that one sentence,
+//!    whether or not this endpoint ever held one, while the REPLICATOR surface
+//!    states it behind the `Invalid parameter <member>: ` framing it puts in
+//!    front of every refusal it makes about one of its own parameters — naming
+//!    its member in `invalidParameter` as well.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request
 //!    that both names a resource this endpoint holds none of and carries a member
 //!    the service would not accept is answered about the RESOURCE.
@@ -47,6 +49,23 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 /// for with (the apostrophe is U+2019, as the service writes it): one fixed
 /// sentence, which is why every row below asserts it EQUAL rather than contained.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+
+/// The member the replicator surface resolves its target through, as the wire
+/// spells it — the one surface of this service that states the member at fault in
+/// the not-found message as well as in `invalidParameter`.
+const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
+
+/// The WHOLE not-found message the surface that carried `member` answers: the
+/// fixed sentence alone on the cluster-keyed families, and that same sentence
+/// behind the `Invalid parameter <member>: ` framing on the replicator surface,
+/// which frames every refusal it makes about one of its own parameters that way.
+fn not_found_message(member: &str) -> String {
+    if member == REPLICATOR_ARN_MEMBER {
+        format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
+    } else {
+        RESOURCE_NOT_FOUND.to_string()
+    }
+}
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
 /// accept as the ARN of a taggable MSK resource with. Also fixed end to end.
@@ -92,9 +111,11 @@ fn ghost_replicator(name: &str) -> String {
 /// parameter at fault and carrying NOTHING of `reference` — the reference itself,
 /// the region or the account — in its message.
 fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
-    // The WHOLE message, for every family of this service alike: the member at fault is
-    // reported in `invalidParameter` rather than in the text.
-    let expected = RESOURCE_NOT_FOUND;
+    // The WHOLE message of the surface that carried the reference: the member at
+    // fault is reported in `invalidParameter` on every family, and stated in the
+    // sentence as well on the one surface that frames it there.
+    let expected = not_found_message(member);
+    let expected = expected.as_str();
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),
@@ -319,7 +340,7 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
     // resolve nothing for, with no part of the ARN in it — and the version refusal the
     // UPDATE answers for one, which addresses the replicator together with the version
     // quoted over it.
-    let released_message = RESOURCE_NOT_FOUND.to_string();
+    let released_message = not_found_message(REPLICATOR_ARN_MEMBER);
     let unreadable_version = "Invalid parameter currentVersion.";
 
     // The rows differ along which operation addresses the released replicator —

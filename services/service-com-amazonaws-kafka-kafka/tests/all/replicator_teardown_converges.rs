@@ -35,6 +35,12 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/msk-replicat
 /// TYPOGRAPHIC one (U+2019), not ASCII.
 const NOT_FOUND_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 
+/// The whole message the REPLICATOR surface answers that same condition with: the
+/// sentence above behind the `Invalid parameter <member>: ` framing that surface puts
+/// in front of every refusal it makes about a parameter of its own.
+const REPLICATOR_NOT_FOUND_MESSAGE: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+
 /// Sleep past the span a replicator takes to leave `CREATING`, the service's own
 /// published constant plus a margin, so the read after it is the FIRST read of a
 /// settled replicator.
@@ -268,8 +274,8 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
     }
 
     // And the replicator itself: a reference this endpoint resolves nothing for is
-    // the service's one fixed not-found sentence, with `replicatorArn` named in
-    // `invalidParameter` rather than glued onto the sentence.
+    // the service's fixed not-found sentence behind this surface's framing of the
+    // parameter at fault, which `invalidParameter` names as well.
     let deleted = emulator
         .call(
             "DELETE",
@@ -285,7 +291,7 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
     assert_absent(
         &describe_replicator(&emulator, &replicator).await,
         "the deleted replicator",
-        NOT_FOUND_SENTENCE,
+        REPLICATOR_NOT_FOUND_MESSAGE,
     );
     let listed = emulator
         .call("GET", "/replication/v1/replicators", None)

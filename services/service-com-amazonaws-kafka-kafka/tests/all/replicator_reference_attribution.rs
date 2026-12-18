@@ -62,10 +62,12 @@ const VERSION_NOT_CURRENT: &str = "Invalid parameter currentVersion: The version
                                    and try again.";
 
 /// What the service answers a resource reference it resolves nothing for on THIS surface:
-/// its one fixed sentence (the apostrophe is U+2019, as the service writes it) and nothing
-/// else — the member the reference arrived in is named in `invalidParameter`, never glued
-/// onto the sentence.
-const REPLICATOR_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+/// its fixed sentence for an absence (the apostrophe is U+2019, as the service writes it)
+/// behind the `Invalid parameter <member>: ` framing this surface puts in front of every
+/// refusal it makes about a parameter of its own — the member travelling in
+/// `invalidParameter` as well.
+const REPLICATOR_NOT_FOUND: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// And what the update answers a `currentVersion` it would not read \u2014 a version the
 /// replicator is not at, or one quoted over a reference that resolves to no

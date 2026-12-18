@@ -16,7 +16,10 @@
 //! it ([`crate::state::invalid_replicator_arn`]) — the path-bound ARN is what could
 //! not be read, whether or not the request also quoted a version — and a
 //! well-formed one this endpoint's region holds no replicator for is a
-//! `NotFoundException` naming the input member at fault. A `CurrentVersion` the
+//! `NotFoundException` naming the input member at fault, both in
+//! `invalidParameter` and in front of the fixed not-found sentence as this
+//! surface frames what it refuses about one of its own parameters
+//! ([`crate::state::replicator_not_found`]). A `CurrentVersion` the
 //! caller supplies must be the version the replicator is actually at, so a delete
 //! quoting a stale version is refused rather than applied to a replicator the caller
 //! has not seen.
@@ -193,13 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             std::time::SystemTime::now(),
         ) else {
             // A reference this endpoint resolves nothing for is reported as the
-            // absence it is, in the service's ONE fixed not-found sentence whatever
-            // family the reference names, with the member that carried the reference
-            // named where the model puts that attribution
-            // (`NotFoundException$InvalidParameter`) rather than glued onto the
-            // sentence.
+            // absence it is, with the member that carried the reference named
+            // where the model puts that attribution
+            // (`NotFoundException$InvalidParameter`) and the service's fixed
+            // not-found sentence stated behind the framing this surface puts in
+            // front of every refusal it makes about one of its own parameters.
             return Err(DeleteReplicatorErrorModeled::NotFoundException(
-                crate::state::resource_not_found(crate::state::REPLICATOR_ARN_MEMBER),
+                crate::state::replicator_not_found(),
             )
             .into());
         };

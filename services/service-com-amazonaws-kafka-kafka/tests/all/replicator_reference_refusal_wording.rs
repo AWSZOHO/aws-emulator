@@ -4,9 +4,9 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's one fixed not-found sentence and nothing else — the
-//! replicator operations report the absence of their own `replicatorArn` as every family of
-//! this service reports one — with the input member that carried
+//! whose message is the service's fixed not-found sentence stated behind the
+//! `Invalid parameter <member>: ` framing the replicator surface puts in front of every
+//! refusal it makes about one of its own parameters — with the input member that carried
 //! the reference in
 //! `invalidParameter`, which is where the model puts the attribution, and nothing of the
 //! request's own value in the text. How a well-formed replicator ARN
@@ -28,9 +28,9 @@
 //! The second test is the other end of that generalisation: one replicator this endpoint
 //! really held, released by its own delete, whose ARN is of exactly the form the first test's
 //! rows take — answered in the same words, so the release changes nothing about the wording.
-//! The third is the rule's REACH: the same absence reached through another surface's member
-//! answers the same sentence, so what the surfaces differ in is only the member each names
-//! at fault.
+//! The third is the rule's EDGE: the cluster-keyed surfaces the same absence reaches answer
+//! the fixed sentence ALONE, so what the two surfaces differ in is the framing and the member
+//! each names at fault.
 
 use serde_json::json;
 
@@ -62,11 +62,11 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     format!("arn:aws:kafka:{region}:{account}:replicator/{name}/{identifier}")
 }
 
-/// The whole message every one of these refusals carries: the service's one fixed not-found
-/// sentence, with the member the reference arrived in travelling in `invalidParameter`
-/// rather than in the text.
+/// The whole message every one of these refusals carries: the service's fixed not-found
+/// sentence behind this surface's framing of the parameter at fault, with that same member
+/// travelling in `invalidParameter` as well.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -292,10 +292,10 @@ async fn a_replicator_this_endpoint_released_is_worded_the_same_way() {
     .await;
 }
 
-/// The REACH of the rule: the sentence is the SERVICE's, so the same condition reached
-/// through a member of another surface — a cluster ARN, the cluster a topic or a channel
-/// hangs off — is answered in those same words, and only the member named at fault differs.
-/// Read side by side in one test, so the two cannot be pinned apart.
+/// The EDGE of the rule: the framing is the replicator surface's, so the same condition
+/// reached through a member of a cluster-keyed surface — a cluster ARN, the cluster a topic
+/// or a channel hangs off — is answered in the fixed sentence alone, and the member at fault
+/// differs too. Read side by side in one test, so the two cannot be pinned apart.
 #[tokio::test]
 async fn the_sentence_is_the_services_whichever_surface_answers_it() {
     let emulator = Emulator::new();

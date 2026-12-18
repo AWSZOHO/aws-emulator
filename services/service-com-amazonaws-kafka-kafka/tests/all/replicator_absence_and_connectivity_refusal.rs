@@ -48,6 +48,12 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 /// TYPOGRAPHIC one, U+2019, as the service writes it).
 const NOT_FOUND_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 
+/// The whole message the REPLICATOR surface carries for that same absence: the sentence
+/// above behind the `Invalid parameter <member>: ` framing that surface puts in front of
+/// every refusal it makes about a parameter of its own.
+const REPLICATOR_NOT_FOUND_MESSAGE: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
+
 /// The status and wire code of the authorization refusal rule 2 calls for.
 const ACCESS_DENIED_STATUS: u16 = 403;
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
@@ -144,7 +150,8 @@ fn the_service_states_the_one_sentence_this_suite_pins() {
 }
 
 /// RULE 1: every replicator operation that resolves its target by ARN answers a reference it
-/// resolves no replicator for with the service's one not-found sentence and nothing else,
+/// resolves no replicator for with the service's not-found sentence behind this surface's
+/// framing of the parameter at fault,
 /// naming the member that carried the reference in `invalidParameter` — whatever the ARN
 /// spells, whichever Region and account it names, and whichever operation was called.
 #[tokio::test]
@@ -208,14 +215,14 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                NOT_FOUND_SENTENCE,
+                REPLICATOR_NOT_FOUND_MESSAGE,
             );
         }
     }
 
     // The CONTRAST that makes rule 1 one condition for every family: a cluster reference this
-    // endpoint resolves nothing for carries the same sentence about the resource, naming its
-    // own member.
+    // endpoint resolves nothing for carries the same sentence about the resource, bare and
+    // naming its own member.
     let absent_cluster = cluster_arn("never-created", ISSUED_IDENTIFIER);
     let reply = emulator
         .call(

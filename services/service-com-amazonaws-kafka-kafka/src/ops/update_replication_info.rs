@@ -322,7 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // shape is above: this operation reports no absence of its own, which
             // is why its target is named in `invalidParameter` rather than
             // described. The READERS of a replicator do report that absence
-            // ([`crate::state::resource_not_found`]).
+            // ([`crate::state::replicator_not_found`]).
             return Err(unreadable_current_version());
         };
         // A quoted version must be the one the replicator is actually at; a stale

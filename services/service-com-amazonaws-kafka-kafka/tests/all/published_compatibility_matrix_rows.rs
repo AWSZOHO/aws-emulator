@@ -26,13 +26,13 @@
 //! resource-based policy allowed.
 //!
 //! RULE 3 — a reference that resolves to NO resource is one condition across this
-//! service: HTTP 404 `NotFoundException` whose message is the service's single
+//! service: HTTP 404 `NotFoundException` whose message states the service's single
 //! fixed sentence, with the member that carried the reference
-//! reported in `invalidParameter`. EVERY family answers that sentence bare, the
-//! REPLICATOR surface included: the `Invalid parameter <member>: ` framing that surface
-//! states what it refuses about one of its own parameters with — its state and
-//! version refusals, which `guarded_update_sequences.rs` and
-//! `create_and_update_input_gates.rs` pin — has no part in reporting an absence.
+//! reported in `invalidParameter`. The cluster-keyed families answer that sentence bare;
+//! the REPLICATOR surface states it behind the `Invalid parameter <member>: ` framing it
+//! states everything it refuses about one of its own parameters with — its state and
+//! version refusals included, which `guarded_update_sequences.rs` and
+//! `create_and_update_input_gates.rs` pin.
 //!
 //! The rows of each test differ along what its rule generalises over: for rule 1,
 //! every row of the published table (the input space is the table itself), the
@@ -54,6 +54,11 @@ use crate::kafka_harness::{
 /// (the apostrophe is U+2019, as the service writes it). Written out here rather than
 /// imported, so an assertion cannot agree with a constant that is wrong.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+
+/// The whole message the REPLICATOR surface states that same condition with: the sentence
+/// above behind that surface's framing of the parameter at fault.
+const REPLICATOR_NOT_FOUND: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// The status and wire code an authorization refusal carries.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -533,10 +538,11 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
 }
 
 /// RULE 3: every replicator operation that resolves its target by ARN answers a
-/// reference it resolves no replicator for in the service's one fixed sentence — whatever
+/// reference it resolves no replicator for in the service's fixed sentence behind this
+/// surface's framing of the parameter at fault — whatever
 /// the ARN spells, whichever Region and account it names — with the member that carried
-/// the reference named in `invalidParameter` and nothing of it in the sentence. The UPDATE
-/// is not among them: it addresses the
+/// the reference named in `invalidParameter` and nothing of its VALUE in the sentence. The
+/// UPDATE is not among them: it addresses the
 /// replicator together with the version quoted over it, so it answers that version instead
 /// (`replication_info_update` owns that rule).
 #[tokio::test]
@@ -598,13 +604,14 @@ async fn a_replicator_reference_that_resolves_to_nothing_is_the_one_fixed_senten
                 &format!("{reference_case}/{operation}"),
                 "replicatorArn",
                 reference,
-                RESOURCE_NOT_FOUND,
+                REPLICATOR_NOT_FOUND,
             );
         }
     }
 
-    // The other end of the generalisation: the other resource families answer the
-    // same condition in the same sentence, so the sentence is the condition's.
+    // The other end of the generalisation: the cluster-keyed families answer the
+    // same condition in the bare sentence, so the sentence is the condition's and the
+    // framing is one surface's.
     let cluster = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/never-minted/{ISSUED_IDENTIFIER}");
     let connection = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:vpc-connection/{ACCOUNT}/never-minted/\

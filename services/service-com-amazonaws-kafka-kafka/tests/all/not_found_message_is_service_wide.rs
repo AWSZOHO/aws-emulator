@@ -5,12 +5,14 @@
 //! (the shared `kafka_harness`).
 //!
 //! RULE: a well-formed Amazon MSK ARN this endpoint holds no resource under is HTTP 404
-//! `NotFoundException` whose `message` carries the service's ONE fixed not-found sentence
+//! `NotFoundException` whose `message` states the service's ONE fixed not-found sentence
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it — on EVERY family, the REPLICATOR surface included: the member's name is
-//! never glued onto the sentence, so no family frames an absence as a parameter fault.
+//! the model puts it. What differs between families is the FRAMING in front of that
+//! sentence: the cluster-keyed families state it bare, and the REPLICATOR surface states it
+//! behind the `Invalid parameter <member>: ` framing it puts in front of every refusal it
+//! makes about a parameter of its own — naming that member in both places.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -34,9 +36,14 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
-/// The framing this service states a PARAMETER fault behind, which an ABSENCE is never
-/// stated behind: no family's not-found message may carry it.
+/// The framing the REPLICATOR surface states what it refuses about a parameter of its own
+/// behind, which the cluster-keyed families' not-found messages never carry.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
+
+/// The whole message a surface that frames the member at fault answers this condition with.
+fn framed_message(member: &str) -> String {
+    format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}")
+}
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -98,7 +105,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: framed_message(REPLICATOR_ARN_MEMBER),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -107,7 +114,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: framed_message(REPLICATOR_ARN_MEMBER),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -149,16 +156,26 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, ex
             reply.error_message()
         );
     }
+    // Whatever the framing, the sentence about the resource is the service's own and the
+    // message ends with it.
     assert!(
-        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
-        "case {case:?}: an absence is not stated as a parameter fault, so the message must not \
-         carry {PARAMETER_FAULT_FRAMING:?}, got {:?}",
+        reply.error_message().ends_with(RESOURCE_NOT_FOUND),
+        "case {case:?}: the message must state the service's sentence {RESOURCE_NOT_FOUND:?}, \
+         got {:?}",
+        reply.error_message()
+    );
+    assert_eq!(
+        reply.error_message().contains(PARAMETER_FAULT_FRAMING),
+        expected != RESOURCE_NOT_FOUND,
+        "case {case:?}: only the surface that frames the member at fault carries \
+         {PARAMETER_FAULT_FRAMING:?}, got {:?}",
         reply.error_message()
     );
 }
 
 /// RULE: one sentence for one condition, across the families and the operations that
-/// resolve a reference — the replicator surface's paths included.
+/// resolve a reference — the replicator surface's paths included, which state it behind
+/// their own framing of the member at fault.
 #[tokio::test]
 async fn every_family_words_an_unresolvable_reference_alike() {
     let emulator = Emulator::new();
@@ -246,13 +263,14 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        RESOURCE_NOT_FOUND,
+        &framed_message(REPLICATOR_ARN_MEMBER),
     );
 }
 
-/// RULE, read across families in ONE run: the sentence is the SERVICE's, so the message two
-/// different families answer for this one condition is the same string — what differs between
-/// them is only the member each names in `invalidParameter`.
+/// RULE, read across families in ONE run: the sentence is the SERVICE's, so the sentence two
+/// different families state for this one condition is the same string — what differs between
+/// them is the member each names in `invalidParameter` and whether that member is framed in
+/// front of the sentence.
 ///
 /// The families are those whose readers model the refusal and resolve a reference of their own
 /// kind: a cluster, a replicator, a channel's cluster, a VPC connection and a cluster
@@ -303,7 +321,14 @@ async fn two_families_answer_the_same_condition_with_the_same_string() {
             "case {case:?}: expected the refusal to blame {member:?}, got {}",
             reply.body
         );
-        answered.push((case.to_string(), reply.error_message().to_string()));
+        // The sentence each family states about the resource, read out from behind the
+        // framing the surface that answered puts in front of it.
+        let message = reply.error_message().to_string();
+        let sentence = message
+            .strip_prefix(&format!("Invalid parameter {member}: "))
+            .unwrap_or(&message)
+            .to_string();
+        answered.push((case.to_string(), sentence));
     }
     let (first_case, first_message) = answered
         .first()

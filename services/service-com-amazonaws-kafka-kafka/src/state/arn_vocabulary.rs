@@ -334,7 +334,7 @@ pub const VALUE_NOT_VALID_MESSAGE: &str = "The provided value is not valid.";
 /// replication update cannot drift apart on how an unusable replicator reference
 /// is reported: one condition, one envelope, whichever operation met it. A
 /// well-formed ARN no live replicator holds is the DIFFERENT refusal those
-/// operations answer with [`resource_not_found`].
+/// operations answer with [`replicator_not_found`].
 pub fn invalid_replicator_arn() -> BadRequestException {
     parameter_refusal(REPLICATOR_ARN_MEMBER, VALUE_NOT_VALID_MESSAGE)
 }
@@ -432,7 +432,7 @@ pub fn is_replicator_arn(value: &str) -> bool {
 /// front of the resource and around its segments. What the two segments SPELL is
 /// not read beyond their being there: a well-formed ARN this endpoint holds no
 /// replicator for is absent, whatever its name and identifier look like
-/// (`super::resource_not_found`).
+/// (`super::replicator_not_found`).
 pub(super) fn replicator_arn_identity(value: &str) -> Option<(&str, &str)> {
     let resource = kafka_arn_resource(value)?;
     let mut segments = resource.split('/');

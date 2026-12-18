@@ -5,9 +5,9 @@
 //! `CreateReplicator` registered in [`crate::state::ComAmazonawsKafkaKafkaState`].
 //! A value that is not shaped like a replicator ARN is a `BadRequestException`; a
 //! well-formed ARN this region holds no replicator for is a `NotFoundException`
-//! carrying the service's one fixed not-found sentence, with the member that
-//! carried the unresolvable reference named in `invalidParameter`
-//! ([`crate::state::resource_not_found`]).
+//! carrying the service's fixed not-found sentence behind this surface's framing
+//! of the parameter at fault, with that same member named in `invalidParameter`
+//! ([`crate::state::replicator_not_found`]).
 //!
 //! REPORTING, not mutating: the one write it makes materialises the transition the
 //! clock already owed THAT replicator — `CREATING` into `RUNNING`, or into the
@@ -213,14 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 std::time::SystemTime::now(),
             );
             let Some(settled) = settled else {
-                // A reference this endpoint resolves nothing for is reported as the
-                // absence it is, in the service's ONE fixed not-found sentence
-                // whatever family the reference names, with the member that carried
-                // the reference named where the model puts that attribution
-                // (`NotFoundException$InvalidParameter`) rather than glued onto the
-                // sentence. Nothing of this endpoint's own state is reported.
+                // A reference this endpoint resolves nothing for is reported as
+                // the absence it is, with the member that carried the reference
+                // named where the model puts that attribution
+                // (`NotFoundException$InvalidParameter`) and the service's fixed
+                // not-found sentence stated behind the framing this surface puts
+                // in front of every refusal it makes about one of its own
+                // parameters. Nothing of this endpoint's own state is reported.
                 return Err(DescribeReplicatorErrorModeled::NotFoundException(
-                    crate::state::resource_not_found(crate::state::REPLICATOR_ARN_MEMBER),
+                    crate::state::replicator_not_found(),
                 )
                 .into());
             };

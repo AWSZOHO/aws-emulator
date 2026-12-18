@@ -17,11 +17,11 @@
 //!
 //! RULE 2 — the REPLICATOR surface states every refusal it makes about one of its own
 //! parameters behind the `Invalid parameter <member>: ` framing: a `CurrentVersion` the
-//! replicator has moved past, and the one an unresolvable `ReplicatorArn` leaves naming
-//! no version of anything. A reference that resolves to no replicator AT ALL is NOT one of
-//! those: it is the absence rule 1 reports, so its two READERS answer it in the service's
-//! one sentence bare, as every other family does, with the member that carried it named in
-//! `invalidParameter`.
+//! replicator has moved past, the one an unresolvable `ReplicatorArn` leaves naming
+//! no version of anything, and the ABSENCE a well-formed `ReplicatorArn` names — which its
+//! two READERS state behind that framing too, with the member that carried the reference
+//! in `invalidParameter` as well, while the cluster-keyed families of rule 1 state the
+//! same sentence bare.
 //!
 //! The rows differ along what each rule generalises over: for rule 1, the OPERATION that
 //! resolves the cluster (both readers, the updates that reshape the brokers, the
@@ -454,18 +454,17 @@ fn replication_update_body(region: &str, account: &str) -> Value {
 
 /// RULE 2: the replicator surface states behind its framing of the parameter at fault
 /// every refusal it makes about one — the version an unresolvable `ReplicatorArn` leaves
-/// naming nothing, and the version a replicator has moved past — while the reference its
-/// READERS resolve no replicator for is the ABSENCE of rule 1, answered in the bare
-/// sentence every family answers it in, whatever the ARN spells and whether or not this
-/// endpoint ever held the replicator.
+/// naming nothing, the version a replicator has moved past, and the reference its READERS
+/// resolve no replicator for — whatever the ARN spells and whether or not this
+/// endpoint ever held the replicator, while the cluster-keyed families of rule 1 state the
+/// same sentence bare.
 #[tokio::test]
 async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
     let emulator = Emulator::new();
     let unreadable_version = parameter_fault_only(CURRENT_VERSION_MEMBER);
-    // The absence of the replicator the ARN names is NOT framed as a parameter fault:
-    // this surface reports it as every other family does, naming the member that carried
-    // the reference in `invalidParameter` instead.
-    let absent = RESOURCE_NOT_FOUND.to_string();
+    // The absence of the replicator the ARN names is stated behind that same framing,
+    // naming the member that carried the reference in `invalidParameter` as well.
+    let absent = format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}");
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint
     // asked, as `(case, ARN, the endpoint's Region, the account the ARN names)`.
@@ -658,8 +657,9 @@ async fn the_replicator_surface_frames_the_parameter_it_could_not_act_on() {
         updated.body
     );
 
-    // The other end of the generalisation: the other families answer the same condition
-    // in the same bare sentence, so the sentence is the condition's.
+    // The other end of the generalisation: the cluster-keyed families answer the same
+    // condition in the bare sentence, so the framing is this surface's and the sentence is
+    // the condition's.
     let cluster = kafka_arn(
         REGION,
         ACCOUNT,
