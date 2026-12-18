@@ -1139,9 +1139,9 @@ async fn described_consumer(
 /// A `ConsumerARN` is its stream's ARN extended, so the `ShardId` of a subscription is
 /// resolved inside THAT stream and no other: a shard id another stream's map carries is, to
 /// the consumer's stream, a shard its map does not carry, and is refused with the modelled
-/// `ResourceNotFoundException` (HTTP 400) stating `Shard <shardId> in stream <streamName>
-/// under account <accountId> does not exist` — no trailing period — for the stream the
-/// `ConsumerARN` resolves to,
+/// `ResourceNotFoundException` (HTTP 400) stating `Could not find shard <shardId> in stream
+/// <streamName> under account <accountId>.` — the sentence this service words the SEARCH of a
+/// resolved stream's shard map with — naming the stream the `ConsumerARN` resolves to,
 /// whichever position the request named, and leaving the consumer, its ability to subscribe
 /// and both streams' records exactly as they were.
 ///

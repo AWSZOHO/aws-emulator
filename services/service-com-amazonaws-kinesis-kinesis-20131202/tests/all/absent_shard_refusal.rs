@@ -23,8 +23,8 @@
 //! is asked for (one of a shape this service mints but the map does not carry, one of another
 //! stream's map, one of no shape it mints at all, and one at each end of the length range the
 //! model admits), which IDENTIFIER resolved the stream the shard is searched for in
-//! (`StreamName`, `StreamARN`, or both), and whether the stream the request addresses is one
-//! this account holds.
+//! (`StreamName`, `StreamARN`, or both), which NAME that resolved stream carries, and whether
+//! the stream the request addresses is one this account holds.
 //!
 //! The sentence is read from the crate's own statement of it
 //! (`state::shard_not_found_message`) as well as written out here, so neither can drift from
@@ -54,6 +54,11 @@ const SHARD_ID_MIN_LENGTH: usize = 1;
 
 /// The upper bound of that same range.
 const SHARD_ID_MAX_LENGTH: usize = 128;
+
+/// The longest `StreamName` the model admits, from its own `@length` constraint
+/// (`smithy_query(query="shape", shape="com.amazonaws.kinesis#StreamName")` -> len 1..128,
+/// pattern `^[a-zA-Z0-9_.-]+$`).
+const STREAM_NAME_MAX_LENGTH: usize = 128;
 
 /// The error code this service answers a value the MODEL's own constraints refuse with, which
 /// is what a shard id OUTSIDE that range gets instead of any shard search.
@@ -507,6 +512,85 @@ async fn the_search_sentence_states_the_requested_shard_and_the_resolved_streams
             "case {case}: expected the iterator to be handed out, got {} with {}",
             served.0, served.1
         );
+    }
+}
+
+/// Stream names spanning the forms `StreamName` admits (source: `smithy_query(query="shape",
+/// shape="com.amazonaws.kinesis#StreamName")` -> len 1..128, pattern `^[a-zA-Z0-9_.-]+$`):
+/// one written with every punctuation character that pattern admits, one in mixed case with
+/// digits, and one at the published maximum length.
+fn stream_names() -> Vec<(String, String)> {
+    let longest = {
+        let prefix = "absent-shard-max-";
+        format!("{prefix}{}", "n".repeat(STREAM_NAME_MAX_LENGTH - prefix.len()))
+    };
+    vec![
+        (
+            "a name written with the punctuation the pattern admits".to_string(),
+            "absent-shard.named_1-9".to_string(),
+        ),
+        (
+            "a mixed-case name with digits".to_string(),
+            "AbsentShardNamed09".to_string(),
+        ),
+        (
+            format!("a name of {STREAM_NAME_MAX_LENGTH} characters"),
+            longest,
+        ),
+    ]
+}
+
+/// RULE, applied to the variable parts of the PUSH reader's own sentence: `SubscribeToShard`
+/// carries no stream identifier, so the stream its search sentence states is the one its
+/// `ConsumerARN` resolved — by NAME, whatever form that name takes, never the ARN the
+/// subscription reached it through — beside the `ShardId` the request carried verbatim and the
+/// account the caller speaks for.
+///
+/// The rows differ along the NAME the resolved stream carries (every form the model's
+/// `StreamName` admits) and along the FORM of the absent shard id, since the sentence is built
+/// from both.
+#[tokio::test]
+async fn the_push_readers_sentence_names_the_consumers_own_stream_and_this_account() {
+    let emulator = Emulator::new();
+    // Shard ids that name no shard of any stream here, in the forms the model's `ShardId`
+    // admits: the class the push reader searches its resolved stream's map for in vain.
+    let absent = [
+        (
+            format!("a shard id of {SHARD_ID_MAX_LENGTH} characters"),
+            "s".repeat(SHARD_ID_MAX_LENGTH),
+        ),
+        (
+            "a shard id of only the punctuation the pattern admits".to_string(),
+            "_.-".to_string(),
+        ),
+    ];
+
+    for (named, stream) in stream_names() {
+        let arn = active_stream(&emulator, &stream, 1).await;
+        let consumer_arn = active_consumer(&emulator, &arn, "push-sentence-probe").await;
+        for (shape, shard) in &absent {
+            let case = format!("{shape} against {named}");
+            let answer = emulator
+                .call(
+                    "SubscribeToShard",
+                    &json!({
+                        "ConsumerARN": consumer_arn,
+                        "ShardId": shard,
+                        "StartingPosition": { "Type": "TRIM_HORIZON" },
+                    }),
+                )
+                .await;
+            assert_shard_search_failed(&case, &answer, &stream, shard);
+
+            // The stream is stated by NAME: the ARN the ConsumerARN extends is not what a
+            // client reads back out of the refusal.
+            let message = error_message(&answer.1);
+            assert!(
+                !message.contains(&arn),
+                "case {case}: the sentence names the resolved stream, not its ARN, got \
+                 {message:?}"
+            );
+        }
     }
 }
 
