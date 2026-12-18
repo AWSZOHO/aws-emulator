@@ -18,6 +18,11 @@
 //! * [`routing_control_state_outside_value_set`] — both state updates;
 //! * [`registry_unavailable`] — every handler of this API.
 //!
+//! Where the same refusal guards the same STEP in more than one handler, the step is here
+//! too rather than copied into each of them: [`routing_control_state`] is the one reading of
+//! a `RoutingControlState` member this API performs, so the two state updates cannot come to
+//! read one value set two ways, or to state two different answers for a value outside it.
+//!
 //! A refusal only ONE operation can answer (the batch quota, a duplicate entry, a batch
 //! spanning two clusters) stays with that operation, where nothing can disagree with it —
 //! but the SHAPE every modelled `ValidationException` of this API is stated in is decided
@@ -183,6 +188,25 @@ pub fn routing_control_state_outside_value_set(member_path: &str) -> ValidationE
     )
 }
 
+/// The `RoutingControlState` a member carrying `value` asks for, or the refusal above when
+/// the value is outside the modelled value set — `member_path` being where in the request
+/// that value sat.
+///
+/// Reading the value is what the refusal guards, so the two are one step of this API and
+/// live together: every handler that takes a `RoutingControlState` from a request turns it
+/// into the typed switch this service stores ([`crate::state::RoutingControlState`]) here,
+/// and WHICH member carried it changes the member path the refusal reports and nothing
+/// else. The modelled value set is enforced at the boundary before any handler runs, so the
+/// refusal answers no request the framework lets through; reading the value here is what
+/// keeps the stored state a switch rather than whatever string arrived.
+pub fn routing_control_state(
+    member_path: &str,
+    value: &str,
+) -> Result<crate::state::RoutingControlState, ValidationException> {
+    crate::state::RoutingControlState::from_wire(value)
+        .ok_or_else(|| routing_control_state_outside_value_set(member_path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +254,82 @@ mod tests {
                  {expected_requirement:?}, got {:?}",
                 fields[0]
             );
+        }
+    }
+
+    /// RULE: a `RoutingControlState` member is read into the switch this service stores
+    /// exactly when its value is one the model declares, and every other value is refused
+    /// with this API's one enum refusal naming the member that carried it — the same reading
+    /// and the same answer whichever member of the request that is.
+    #[test]
+    fn a_state_member_is_read_or_refused_the_same_way_whichever_member_carried_it() {
+        // (case, the value a member carried, the wire form of the stored switch it asks for —
+        // `None` for a value outside the declared set). The accepted rows are the model's own
+        // enum values (`ROUTING_CONTROL_STATE_VALUES`); the refused ones differ in form: wrong
+        // case, a prefix or suffix of a declared value, surrounding space, empty, and an
+        // unrelated word.
+        let mut rows: Vec<(&str, &str, Option<&str>)> = vec![
+            ("upper case", "ON", None),
+            ("lower case", "on", None),
+            ("upper case, the other value", "OFF", None),
+            ("lower case, the other value", "off", None),
+            ("a declared value with a suffix", "Offline", None),
+            ("a declared value with a trailing space", "On ", None),
+            ("a declared value with a leading space", " Off", None),
+            ("a prefix of a declared value", "Of", None),
+            ("an empty value", "", None),
+            ("an unrelated word", "Unknown", None),
+        ];
+        for value in ROUTING_CONTROL_STATE_VALUES {
+            rows.push(("a value the model declares", value, Some(value)));
+        }
+
+        // The sentence and the requirement clause every such refusal carries, spelled out
+        // rather than taken from the constructor under test.
+        let expected_message = "RoutingControlState must satisfy enum value set: [Off, On]";
+        let expected_requirement = "Member must satisfy enum value set: [Off, On]";
+
+        // The two places this model carries a `RoutingControlState`: the single update's own
+        // member and a batch entry's.
+        for member_path in [
+            "RoutingControlState",
+            "UpdateRoutingControlStateEntries.RoutingControlState",
+        ] {
+            for (case, value, expected) in &rows {
+                let case = format!("{case} {value:?} at {member_path:?}");
+                match (expected, routing_control_state(member_path, value)) {
+                    // The switch asked for is the one whose wire form is the value read, so a
+                    // mapping that answered the other value would fail here.
+                    (Some(expected), Ok(actual)) => assert_eq!(
+                        actual.as_wire(),
+                        *expected,
+                        "case {case}: expected the switch for {expected:?}, got {actual:?}"
+                    ),
+                    (None, Err(refusal)) => {
+                        assert_eq!(
+                            (refusal.message.as_str(), refusal.reason.as_deref()),
+                            (expected_message, Some(REASON_FIELD_VALIDATION_FAILED)),
+                            "case {case}: expected this API's enum refusal, got {refusal:?}"
+                        );
+                        let named: Vec<(String, String)> = refusal
+                            .fields
+                            .iter()
+                            .flatten()
+                            .map(|field| (field.name.clone(), field.message.clone()))
+                            .collect();
+                        let expected_named =
+                            vec![(member_path.to_string(), expected_requirement.to_string())];
+                        assert_eq!(
+                            named, expected_named,
+                            "case {case}: expected the refusal to name {expected_named:?}, got \
+                             {named:?}"
+                        );
+                    }
+                    (expected, actual) => panic!(
+                        "case {case}: expected {expected:?}, got {actual:?}"
+                    ),
+                }
+            }
         }
     }
 

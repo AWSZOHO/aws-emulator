@@ -286,24 +286,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut batch_cluster: Option<String> = None;
 
         for entry in entries {
-            // The modelled `RoutingControlState` value set is enforced at the boundary
-            // before this handler runs, so this branch answers no request the framework
-            // lets through; parsing the value again here keeps the stored state a typed
-            // switch rather than whatever string arrived, and the refusal it would state is
-            // the one its sibling handler states
-            // ([`crate::service::handler_refusal::routing_control_state_outside_value_set`]).
-            let Some(new_state) =
-                crate::state::RoutingControlState::from_wire(&entry.routing_control_state)
-            else {
-                return Err(
-                    UpdateRoutingControlStatesErrorModeled::ValidationException(
-                        crate::service::handler_refusal::routing_control_state_outside_value_set(
-                            "UpdateRoutingControlStateEntries.RoutingControlState",
-                        ),
-                    )
-                    .into(),
-                );
-            };
+            // The state asked for, read into the typed switch this service stores through
+            // the one reading of a `RoutingControlState` member this API performs
+            // ([`crate::service::handler_refusal::routing_control_state`]) — so a value
+            // outside the modelled value set is answered here exactly as its sibling handler
+            // answers it, naming the member of a batch entry that carried the value.
+            let new_state = crate::service::handler_refusal::routing_control_state(
+                "UpdateRoutingControlStateEntries.RoutingControlState",
+                &entry.routing_control_state,
+            )
+            .map_err(UpdateRoutingControlStatesErrorModeled::ValidationException)?;
 
             if resolved
                 .iter()
