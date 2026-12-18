@@ -9,14 +9,14 @@
 //! clip: a server timestamp is an instant THIS service stamped as it ingested,
 //! so the end of a server-stamped range must fall inside the stream's retention
 //! period, which starts its `DataRetentionInHours` before the present instant
-//! and reaches back over whatever media the archive still holds. The stream's
-//! own CREATION does not bound it: the period is the span the retention names,
-//! not the stretch of it the stream has existed for. A window ending before the
+//! and reaches back over whatever media the archive still holds — and never
+//! behind the stream's own CREATION, because nothing was stamped into a stream
+//! that did not exist yet. A window ending before the
 //! period is refused as the argument error it is (`InvalidArgumentException`,
 //! 400) with the end it asked for named in the sentence; a window the period
 //! admits is answered from the archive, as the absence of fragments or as the
-//! media it holds, however far ahead of the clock it reaches and however far
-//! behind the stream's own creation. A range read on PRODUCER timestamps
+//! media it holds, however far ahead of the clock it reaches. A range read on
+//! PRODUCER timestamps
 //! carries instants a producer stamped, which the service never stamped and this
 //! period does not bound.
 //!
@@ -288,16 +288,20 @@ const ARCHIVE_BOUNDED: &str = "archive-bounded-stream";
 
 /// RULE: a range whose `EndTimestamp` lies before the addressed stream's
 /// retention period — its `DataRetentionInHours` before the present instant,
-/// reaching back over the media the archive still holds — is refused with HTTP
+/// reaching back over the media the archive still holds and never behind the
+/// stream's own creation — is
+/// refused with HTTP
 /// 400 `InvalidArgumentException` and [`out_of_retention`] naming that end, in
 /// every read whose range end carries the documented clause, while every window
-/// the period admits is answered from the archive instead — a window behind the
-/// stream's own creation included, since the stream's age bounds nothing; and a
+/// the period admits is answered from the archive instead — a window ahead of the
+/// clock included, since nothing is stamped there and the archive answers it as
+/// the empty window it is; and a
 /// range read on producer timestamps is never refused for that period, because
 /// the service stamps none of them.
 ///
-/// The rows differ along what the rule generalises over: which of the two bounds
-/// decides the period (the retention span, the media still held), how far the end
+/// The rows differ along what the rule generalises over: which of the three
+/// bounds decides the period (the retention span, the media still held, the
+/// stream's creation), how far the end
 /// lies from that bound (a second before it, exactly at it, a second after it,
 /// days before it, at the clock, ahead of the clock, behind the stream's own
 /// creation), and the value the refusal must interpolate; each is driven through
@@ -367,14 +371,21 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // Behind the stream's own creation, and the period admits it: what
-            // the archive holds no fragment in is the absence, not an argument
-            // error.
+            case: "lying wholly ahead of the clock",
+            stream: RETENTION_BOUNDED,
+            start_secs: now + HOUR_SECS,
+            end_secs: now + 2 * HOUR_SECS,
+            server_answer: Answer::NoFragments,
+            producer_answer: Answer::NoFragments,
+        },
+        Row {
+            // Behind the stream's own creation: nothing was stamped into a stream
+            // that did not exist yet, so the period does not reach there.
             case: "ending one second before the stream was created",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: creation_start - 61,
             end_secs: creation_start - 1,
-            server_answer: Answer::NoFragments,
+            server_answer: Answer::OutOfRetention,
             producer_answer: Answer::NoFragments,
         },
         Row {
@@ -386,18 +397,18 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // The retention is a year, so half a day behind a stream ten minutes
-            // old is well inside the period.
+            // The retention is a year, but the stream is ten minutes old: half a
+            // day behind its creation is a stretch nothing was stamped in.
             case: "half a day before the stream was created, inside a year of retention",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: creation_start - DAY_SECS / 2 - 60,
             end_secs: creation_start - DAY_SECS / 2,
-            server_answer: Answer::NoFragments,
+            server_answer: Answer::OutOfRetention,
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // Past the far end of a year of retention: the span bounds this one,
-            // long after the stream's own age stopped mattering.
+            // Past the far end of a year of retention, and so also behind the
+            // stream's creation: the later of the two bounds this one.
             case: "a day before a year of retention reaches",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: now - 366 * DAY_SECS - 60,

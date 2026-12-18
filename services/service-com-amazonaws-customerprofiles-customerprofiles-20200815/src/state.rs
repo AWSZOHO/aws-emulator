@@ -1239,18 +1239,17 @@ pub struct StoredProfile {
 }
 
 impl StoredProfile {
-    /// This profile as a response projection reports it: the stored profile, with its
-    /// custom attribute map PRESENT for as long as the profile exists — the attributes it
-    /// holds, and the empty map for a profile holding none.
+    /// This profile as a response projection reports it: the stored profile exactly as the
+    /// writes that made it left it, its custom attribute map included.
     ///
-    /// `Profile$Attributes` is "a key value pair of attributes of a customer profile", a
-    /// map every profile has, so a caller that merges or iterates it can tell "this
-    /// profile holds no custom attribute" from "its attributes were not reported" — the
-    /// same distinction [`Domain::reported_tags`] draws for a tag map.
+    /// `Profile$Attributes` is "a key value pair of attributes of a customer profile" and
+    /// the member is optional, so a profile carries the map a write GAVE it: a profile
+    /// whose writes never carried the member reports none, while one whose write carried a
+    /// map keeps reporting it for as long as it stands — the empty map included, which is
+    /// what a profile whose last attribute was removed holds. Nothing is synthesised here:
+    /// a projection reports the profile the store holds.
     pub fn reported_profile(&self) -> Profile {
-        let mut profile = self.profile.clone();
-        profile.attributes.get_or_insert_with(HashMap::new);
-        profile
+        self.profile.clone()
     }
 }
 

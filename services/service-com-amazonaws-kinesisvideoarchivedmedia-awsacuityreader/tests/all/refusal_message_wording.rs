@@ -484,8 +484,9 @@ fn now_secs() -> i64 {
 ///
 /// The rows differ along what the rule generalises over: which timestamp the
 /// selector reads, how far ahead of or behind the clock the end lies (a day, an
-/// hour, seconds, exactly at it, and well in the past), and the operation and
-/// playback mode the range is asked for in.
+/// hour, seconds, exactly at it, and well in the past), whether the window starts
+/// ahead of the clock as well, and the operation and playback mode the range is
+/// asked for in.
 #[tokio::test]
 async fn a_range_ending_ahead_of_the_clock_is_answered_from_the_archive_wherever_it_is_bounded() {
     let harness = seeded();
@@ -493,21 +494,28 @@ async fn a_range_ending_ahead_of_the_clock_is_answered_from_the_archive_wherever
     // (case, FragmentSelectorType, StartTimestamp, EndTimestamp, expectation)
     let rows: &[(&str, &str, i64, i64, EndExpectation)] = &[
         (
-            "a day ahead of the clock, on server timestamps",
+            "a day ahead of the clock, starting at the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now,
             now + MAX_RANGE_SPAN_SECS,
             EndExpectation::NoFragments,
         ),
         (
-            "an hour ahead of the clock, on server timestamps",
+            "wholly ahead of the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now + 600,
+            now + 1200,
+            EndExpectation::NoFragments,
+        ),
+        (
+            "an hour ahead of the clock, from behind it, on server timestamps",
             "SERVER_TIMESTAMP",
             now - 3600,
             now + 3600,
             EndExpectation::NoFragments,
         ),
         (
-            "ten seconds ahead of the clock, on server timestamps",
+            "ten seconds ahead of the clock, from behind it, on server timestamps",
             "SERVER_TIMESTAMP",
             now - 3600,
             now + 10,
@@ -534,6 +542,13 @@ async fn a_range_ending_ahead_of_the_clock_is_answered_from_the_archive_wherever
             "PRODUCER_TIMESTAMP",
             now,
             now + MAX_RANGE_SPAN_SECS,
+            EndExpectation::NoFragments,
+        ),
+        (
+            "wholly ahead of the clock, on producer timestamps",
+            "PRODUCER_TIMESTAMP",
+            now + 600,
+            now + 1200,
             EndExpectation::NoFragments,
         ),
         (
@@ -616,8 +631,8 @@ enum RangeAnswer {
     /// A clause refuses it: HTTP 400 `InvalidArgumentException` with this
     /// sentence and nothing of the request in it.
     Refused(&'static str),
-    /// The clause on a server-stamped end refuses it, because the end lies
-    /// before the stream's retention period: HTTP 400 `InvalidArgumentException`
+    /// The clause on a server-stamped range refuses it, because it ends before
+    /// the stream's retention period begins: HTTP 400 `InvalidArgumentException`
     /// with that end named in the sentence.
     OutOfRetention,
     /// Every clause admits it and the archive holds no fragment in it: HTTP 404
@@ -662,8 +677,8 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
     // (case, FragmentSelectorType, StartTimestamp, EndTimestamp, answer)
     let rows: &[(&str, &str, i64, i64, RangeAnswer)] = &[
         (
-            // No clause bounds an end by the clock: a window wholly ahead of it
-            // names media nothing has ingested yet, so the archive answers.
+            // The clauses on the range itself admit it, and so does the period,
+            // which is bounded at its start alone.
             "a window wholly ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now + HOUR_SECS,
@@ -671,6 +686,8 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             RangeAnswer::NoFragments,
         ),
         (
+            // Reaching from behind the clock to ahead of it: the period reaches
+            // the stretch this window starts in, so the archive answers.
             "a window reaching from behind the clock to ahead of it, on server timestamps",
             "SERVER_TIMESTAMP",
             now - HOUR_SECS,
@@ -678,8 +695,9 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             RangeAnswer::NoFragments,
         ),
         (
-            // Breaks the ORDER clause while sitting ahead of the clock, which
-            // bounds nothing: the order clause decides it.
+            // Breaks the ORDER clause while sitting ahead of the clock: the
+            // clauses on the range itself are decided first, so the order clause
+            // decides it.
             "an end before its start, both ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now + 2 * HOUR_SECS,
@@ -694,8 +712,9 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             RangeAnswer::Refused(END_NOT_AFTER_THE_START),
         ),
         (
-            // Breaks the SPAN clause while ending ahead of the clock, which
-            // bounds nothing: the span clause decides it.
+            // Breaks the SPAN clause while ending ahead of the clock: the clauses
+            // on the range itself are decided first, so the span clause decides
+            // it.
             "a window wider than a day ending ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now - MAX_RANGE_SPAN_SECS - HOUR_SECS,
@@ -757,8 +776,9 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             RangeAnswer::NoFragments,
         ),
         (
-            // No clause names the clock, so a window ahead of it is admitted and
-            // the archive answers it: 404, because nothing is stamped there.
+            // The clause names the server-stamped selector only, so a producer-
+            // stamped window ahead of the clock is admitted and the archive
+            // answers it: 404, because nothing is stamped there.
             "a window wholly ahead of the clock, on producer timestamps",
             "PRODUCER_TIMESTAMP",
             now + HOUR_SECS,

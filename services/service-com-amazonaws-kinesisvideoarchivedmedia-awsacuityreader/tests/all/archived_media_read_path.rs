@@ -606,6 +606,19 @@ pub(crate) fn register_stream(engine: &engine::InMemoryEngine, archived: &Archiv
     let registry = control_plane::state::service_state(engine).expect("the control-plane store");
     let mut registry = registry.lock();
     let version = registry.mint_version();
+    // The instant the record was created at is the one its ARN was minted from —
+    // a stream's creation instant is the last segment of its ARN — so a stream
+    // seeded as created in the past IS a record the registry holds as created
+    // then, which is what a read that bounds a window by the stream's own
+    // retention period reads.
+    let creation_time_millis = archived
+        .arn
+        .rsplit('/')
+        .next()
+        .and_then(|created_secs| created_secs.parse::<i64>().ok())
+        .map_or_else(control_plane::state::now_millis, |created_secs| {
+            created_secs.saturating_mul(1_000)
+        });
     registry.region_mut(REGION).insert_stream(
         control_plane::state::Stream {
             stream_name: archived.name.clone(),
@@ -615,7 +628,7 @@ pub(crate) fn register_stream(engine: &engine::InMemoryEngine, archived: &Archiv
             kms_key_id: control_plane::state::default_kms_key_id(REGION),
             version,
             status: control_plane::state::STATUS_ACTIVE.to_string(),
-            creation_time_millis: control_plane::state::now_millis(),
+            creation_time_millis,
             data_retention_in_hours: i32::try_from(archived.data_retention_in_hours)
                 .unwrap_or(i32::MAX),
             tags: BTreeMap::new(),

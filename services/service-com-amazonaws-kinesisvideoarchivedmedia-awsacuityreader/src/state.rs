@@ -503,6 +503,10 @@ pub struct ResolvedStream<'a> {
     /// The content type of the archived container, reported by
     /// `GetMediaForFragmentList$ContentType`.
     pub archive_content_type: String,
+    /// When the control plane created THIS stream record, in epoch milliseconds:
+    /// the first instant anything can have been stamped into its archive, which
+    /// is where its retention period begins ([`Self::retention_period_start_millis`]).
+    pub creation_time_millis: i64,
     /// This stream's archive, in ingestion order (ascending fragment number) —
     /// empty for a stream that retains no data, which holds no archive.
     pub fragments: &'a [StoredFragment],
@@ -523,10 +527,11 @@ impl ResolvedStream<'_> {
     ///
     /// A stream retains "the data in the stream" for its
     /// `DataRetentionInHours`, so the period reaches that far back from the
-    /// present instant — and no further, whatever the stream's own age: the
-    /// period is the span the retention names, not the stretch of it the stream
-    /// has existed for, so a window reaching behind a freshly created stream is
-    /// one the period admits and the archive holds no fragment in. The media the
+    /// present instant — and no further, and never behind the stream's own
+    /// creation: a server timestamp is one THIS service stamped as it ingested,
+    /// and nothing was ingested into a stream that did not exist yet, so the
+    /// stretch of timeline a server-stamped read may ask a stream about begins
+    /// at the later of the two. The media the
     /// archive still HOLDS is inside the period whatever the span says, because
     /// media a read can still serve is media the stream still retains.
     #[must_use]
@@ -535,7 +540,9 @@ impl ResolvedStream<'_> {
             .data_retention_in_hours
             .max(0)
             .saturating_mul(MILLIS_PER_HOUR);
-        let start = epoch_millis(now).saturating_sub(retained_for_millis);
+        let start = epoch_millis(now)
+            .saturating_sub(retained_for_millis)
+            .max(self.creation_time_millis);
         self.fragments
             .iter()
             .map(|fragment| epoch_millis(origin.of(fragment)))
@@ -553,15 +560,16 @@ impl ResolvedStream<'_> {
     /// range alone: a server timestamp is an instant THIS service stamped as it
     /// ingested, so a window ending before the stream's retention period
     /// ([`Self::retention_period_start_millis`]) names a stretch of that
-    /// timeline the stream cannot be asked about at all. That is a parameter
+    /// timeline the stream cannot be asked about at all — the stretch before the
+    /// stream existed included, since nothing was stamped into a stream that was
+    /// not there yet. That is a parameter
     /// restriction, and it carries [`out_of_retention_end_message`]. A range
     /// read on PRODUCER timestamps carries instants a producer stamped, which
     /// this service does not stamp and this period does not bound.
     ///
     /// Only the START of the period bounds the end: nothing is retained ahead of
-    /// the clock either, and nothing was ingested before the stream was created,
-    /// but a window reaching there is a window the archive holds no fragment in,
-    /// which each operation reports as the absence its
+    /// the clock either, but a window reaching there is a window the archive
+    /// holds no fragment in, which each operation reports as the absence its
     /// `ResourceNotFoundException` documents rather than as an argument error.
     #[must_use]
     pub fn out_of_retention_refusal(
@@ -1572,7 +1580,8 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
 /// retention period holds carries, worded with that end in epoch milliseconds.
 ///
 /// The retention period of a stream starts its `DataRetentionInHours` before the
-/// present instant, so a range ending before it asks for a stretch of the
+/// present instant, and never before the stream's own creation, so a range
+/// ending before it asks for a stretch of the
 /// stream's timeline no retention period covers
 /// ([`ResolvedStream::out_of_retention_refusal`], the one caller). The
 /// end the request stated is the one variable part of the sentence; the rest is
@@ -2023,6 +2032,7 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
             name: registered.name,
             arn: registered.arn,
             data_retention_in_hours: registered.data_retention_in_hours,
+            creation_time_millis: registered.creation_time_millis,
             archive_content_type: archive.map_or_else(
                 || ARCHIVE_CONTENT_TYPE.to_string(),
                 |held| held.archive_content_type.clone(),
@@ -2151,6 +2161,8 @@ struct RegisteredStream {
     arn: String,
     /// The stream's retention AS OF THIS CALL.
     data_retention_in_hours: i64,
+    /// When the control plane created this record, in epoch milliseconds.
+    creation_time_millis: i64,
     /// The stream's `Status` AS OF THIS CALL, which decides whether the record
     /// is one an archived-media read may serve.
     status: String,
@@ -2202,6 +2214,7 @@ fn registered_stream<Eng: Send + Sync + 'static>(
         name: stream.stream_name.clone(),
         arn: stream.stream_arn.clone(),
         data_retention_in_hours: i64::from(stream.data_retention_in_hours),
+        creation_time_millis: stream.creation_time_millis,
         status: stream.status.clone(),
     })
 }

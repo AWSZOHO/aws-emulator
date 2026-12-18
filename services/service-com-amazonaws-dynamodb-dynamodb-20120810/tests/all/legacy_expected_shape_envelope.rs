@@ -10,11 +10,12 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
-//! same on every write that carries the map; the FORM it is stated in follows that write: the
-//! two that hand over a payload count it in the `<N> validation error(s) detected: ` envelope,
-//! while the single-item DELETE states the sentence as it is. The same clauses, raised by the
-//! same checks about the legacy filter of a READ, are stated bare too: a read narrows a result
-//! rather than stating an intent.
+//! same on every write that carries the map, and so is the FORM it is stated in: `Expected` is
+//! the member a conditional write states its condition through, so the clause is counted in the
+//! `<N> validation error(s) detected: ` envelope. The one clause whose form follows the write
+//! is the expectation of EXISTENCE with no value, which the single-item DELETE states as the
+//! sentence it is. The same clauses, raised by the same checks about the legacy filter of a
+//! READ, are stated bare: a read narrows a result rather than stating an intent.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -42,13 +43,10 @@ use crate::table_items::create_active_table;
 /// The table every row addresses.
 const TABLE: &str = "LegacyExpectedShape";
 
-/// The clause every refusal of a parameter value opens with, which is the whole of the
-/// message: a legacy condition entry's refusal carries no count envelope in front of it.
+/// The clause every refusal of a parameter value opens with.
 const INVALID: &str = "One or more parameter values were invalid";
 
-/// The envelope the two writes that hand over a PAYLOAD count such a clause in: `Expected` is
-/// the member a conditional write states its condition through, and those two are observed to
-/// count the clause its entry earns. The single-item DELETE states it bare.
+/// The envelope a write that states its condition through `Expected` counts such a clause in.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The one seeded item's key, which every row addresses.
@@ -100,12 +98,12 @@ impl Write {
         }
     }
 
-    /// The whole message this write states `clause` in: counted in the envelope by the two
-    /// writes that hand over a payload, and stated bare by the delete.
-    fn states(self, clause: &str) -> String {
+    /// The whole message this write states `clause` in: counted in the envelope by every write
+    /// that carries the map, save the one clause the delete states as the sentence it is.
+    fn states(self, clause: &str, bare_on_the_delete: bool) -> String {
         match self {
-            Self::Put | Self::Update => format!("{ENVELOPE}{clause}"),
-            Self::Delete => clause.to_string(),
+            Self::Delete if bare_on_the_delete => clause.to_string(),
+            _ => format!("{ENVELOPE}{clause}"),
         }
     }
 
@@ -148,15 +146,17 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     let before = stored(&router).await;
 
     // (case, the attribute the entry is keyed by, the entry, the clause it earns, the family it
-    // belongs to). Every row keys its entry by its own attribute name, so a clause that states
-    // some other name — or none — fails here.
-    let rows: Vec<(&str, &str, Value, String, Family)> = vec![
+    // belongs to, whether the single-item delete states that clause bare). Every row keys its
+    // entry by its own attribute name, so a clause that states some other name — or none —
+    // fails here.
+    let rows: Vec<(&str, &str, Value, String, Family, bool)> = vec![
         (
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
             format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
             Family::Expectation,
+            true,
         ),
         (
             "a value beside an expectation of absence",
@@ -164,6 +164,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
             Family::Expectation,
+            false,
         ),
         (
             "an entry stating neither member",
@@ -171,6 +172,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
             json!({}),
             format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
             Family::Expectation,
+            false,
         ),
         (
             "an existence test beside a comparison",
@@ -181,6 +183,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  Attribute: delta"
             ),
             Family::Comparison,
+            false,
         ),
         (
             "a value beside the operands of a comparison",
@@ -192,6 +195,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  Attribute: echo"
             ),
             Family::Comparison,
+            false,
         ),
         (
             "a comparison with nothing to compare",
@@ -202,6 +206,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  EQ for Attribute: foxtrot"
             ),
             Family::Comparison,
+            false,
         ),
         (
             "operands naming no comparison",
@@ -212,13 +217,14 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
                  Attribute: golf"
             ),
             Family::Comparison,
+            false,
         ),
     ];
 
-    for (case, attribute, entry, clause, family) in rows {
+    for (case, attribute, entry, clause, family, bare_on_the_delete) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = write.states(&clause);
+            let expected = write.states(&clause, bare_on_the_delete);
             let stated = crate::probe::refusal(
                 &router,
                 &case,

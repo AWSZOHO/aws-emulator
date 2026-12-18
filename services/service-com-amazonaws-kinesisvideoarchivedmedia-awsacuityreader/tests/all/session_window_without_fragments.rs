@@ -329,7 +329,7 @@ async fn an_admitted_window_holding_no_fragment_is_the_no_fragments_answer() {
     let arn = harness.active_stream(stream).await;
     harness.seed_archive(stream, &arn, &archive_secs);
 
-    for (case, start_from_now_secs, end_from_now_secs, before_the_period) in rows {
+    for (case, start_from_now_secs, end_from_now_secs, outside_the_period) in rows {
         let now = now_secs();
         let start_secs = now + start_from_now_secs;
         let end_secs = now + end_from_now_secs;
@@ -390,7 +390,7 @@ async fn an_admitted_window_holding_no_fragment_is_the_no_fragments_answer() {
                     let message = reported["Message"].as_str().unwrap_or_default().to_string();
                     // A server-stamped end before the stream's retention period
                     // is the argument refusal; everything else is the absence.
-                    let expected = match *before_the_period
+                    let expected = match *outside_the_period
                         && selector_type == "SERVER_TIMESTAMP"
                     {
                         true => (

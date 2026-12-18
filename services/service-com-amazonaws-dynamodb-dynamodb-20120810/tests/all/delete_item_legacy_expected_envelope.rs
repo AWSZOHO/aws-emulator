@@ -3,13 +3,14 @@
 //! How `DeleteItem` states a refusal about the legacy `Expected` map it guards the delete
 //! with, driven end to end.
 //!
-//! The rule under test: a refusal about one `Expected` entry is stated BARE on this
-//! operation — both families of clause, the COMPARISON an entry names (that it has operands at
-//! all, how many it takes and of which types) and the EXPECTATION it states (`Value` beside
-//! `Exists`) alike: the clause is a PARAMETER refusal this service's own request code words
-//! rather than a bound the request validator reported, and the single-item DELETE is the write
-//! observed to state it as the sentence it is, while the two writes that hand over a payload
-//! count the same clause in the `<N> validation error(s) detected: ` envelope.
+//! The rule under test: a refusal about one `Expected` entry is COUNTED in the
+//! `<N> validation error(s) detected: ` envelope on this operation, as it is on every write
+//! that carries the map — both families of clause, the COMPARISON an entry names (that it has
+//! operands at all, how many it takes and of which types) and the EXPECTATION it states
+//! (`Value` beside `Exists`) alike: `Expected` is the member a conditional write states its
+//! condition through, and the envelope follows that member. The ONE clause this write states
+//! as the sentence it is, with nothing in front of it, is the expectation of EXISTENCE with no
+//! value to match.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
@@ -18,9 +19,9 @@
 //! * every clause of each family, each keyed by its own attribute name, so a clause that
 //!   hard-codes one name or states the wrong form on one branch fails;
 //! * and the CONTROLS: the same operand list inside a READ's legacy filter earns the same
-//!   CLAUSE, stated bare as this delete states it, while the write that hands over a payload
-//!   beside its condition counts it, and an entry this service can read states a condition that
-//!   is evaluated rather than refused.
+//!   CLAUSE, stated bare because a read narrows a result rather than stating an intent, while
+//!   the write that hands over a payload counts it exactly as this delete does, and an entry
+//!   this service can read states a condition that is evaluated rather than refused.
 //!
 //! Nothing here is written back: the addressed item is read after every row to show the
 //! refused delete removed nothing.
@@ -34,12 +35,12 @@ use crate::table_items::create_active_table;
 /// The table every row addresses.
 const TABLE: &str = "DeleteExpectedEnvelope";
 
-/// The clause every refusal of a parameter value opens with, which is the whole of the
-/// message: a legacy condition entry's refusal carries no count envelope in front of it.
+/// The clause every refusal of a parameter value opens with.
 const INVALID: &str = "One or more parameter values were invalid";
 
-/// The envelope the writes that hand over a PAYLOAD count such a clause in; the delete states
-/// it bare, and so does a read's legacy filter.
+/// The envelope a write that states its condition through `Expected` counts such a clause in.
+/// This delete counts every one of them but the expectation of existence with no value, and a
+/// read's legacy filter counts none.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The one seeded item's key, which every row addresses.
@@ -78,14 +79,15 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated bare, the
-/// expectation family and the comparison family alike.
+/// RULE: every clause a `DeleteItem` request's `Expected` map earns is counted in the
+/// envelope, the expectation family and the comparison family alike — all but the expectation
+/// of existence with no value, which this write states as the sentence it is.
 #[tokio::test]
 async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
     let router = seeded().await;
     let before = stored(&router).await;
 
-    // (case, the entry's attribute name, the entry, the clause it earns)
+    // (case, the entry's attribute name, the entry, the whole message it earns)
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "an expectation of existence with no value",
@@ -97,20 +99,26 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
-            format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value cannot be used when Exists is false for \
+                 Attribute: bravo"
+            ),
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
-            format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for \
+                 Attribute: charlie"
+            ),
         ),
         (
             "an existence test beside a comparison",
             "delta",
             json!({"Exists": true, "ComparisonOperator": "NOT_NULL"}),
             format!(
-                "{INVALID}: Exists and ComparisonOperator cannot be used together for \
+                "{ENVELOPE}{INVALID}: Exists and ComparisonOperator cannot be used together for \
                  Attribute: delta"
             ),
         ),
@@ -120,7 +128,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
             json!({"ComparisonOperator": "EQ", "Value": {"S": "beta"},
                    "AttributeValueList": [{"S": "beta"}]}),
             format!(
-                "{INVALID}: Value and AttributeValueList cannot be used together for \
+                "{ENVELOPE}{INVALID}: Value and AttributeValueList cannot be used together for \
                  Attribute: echo"
             ),
         ),
@@ -129,8 +137,8 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
             "foxtrot",
             json!({"ComparisonOperator": "EQ"}),
             format!(
-                "{INVALID}: Value or AttributeValueList must be used with ComparisonOperator: \
-                 EQ for Attribute: foxtrot"
+                "{ENVELOPE}{INVALID}: Value or AttributeValueList must be used with \
+                 ComparisonOperator: EQ for Attribute: foxtrot"
             ),
         ),
         (
@@ -138,8 +146,8 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
             "golf",
             json!({"AttributeValueList": [{"S": "beta"}]}),
             format!(
-                "{INVALID}: AttributeValueList can only be used with a ComparisonOperator for \
-                 Attribute: golf"
+                "{ENVELOPE}{INVALID}: AttributeValueList can only be used with a \
+                 ComparisonOperator for Attribute: golf"
             ),
         ),
         (
@@ -147,7 +155,10 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
             "hotel",
             json!({"ComparisonOperator": "IN",
                    "AttributeValueList": [{"S": "beta"}, {"N": "3"}]}),
-            format!("{INVALID}: AttributeValues inside AttributeValueList must be of same type"),
+            format!(
+                "{ENVELOPE}{INVALID}: AttributeValues inside AttributeValueList must be of \
+                 same type"
+            ),
         ),
     ];
 
@@ -177,8 +188,8 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_on_its_own() {
 /// The CONTROL on the rule: the CLAUSE does not depend on the member the condition arrived
 /// in nor on the operation that carried it — the same operand list earns the same sentence
 /// inside a READ's legacy filter and inside every write that carries the legacy `Expected`
-/// map. What DOES follow the operation is the envelope around it: the delete states the
-/// sentence as it is, as the read does, and the write that hands over a payload counts it.
+/// map. What DOES follow the operation is the envelope around it: a read states the sentence
+/// as it is, and every write that states its condition through `Expected` counts it.
 #[tokio::test]
 async fn a_read_and_every_expected_bearing_write_state_the_one_clause_alike() {
     let router = seeded().await;
@@ -206,7 +217,7 @@ async fn a_read_and_every_expected_bearing_write_state_the_one_clause_alike() {
             "a delete whose Expected map carries the same operands",
             "DeleteItem",
             delete(json!({"s": mixed.clone()})),
-            clause.clone(),
+            format!("{ENVELOPE}{clause}"),
         ),
         (
             "a put whose Expected map carries the same operands",

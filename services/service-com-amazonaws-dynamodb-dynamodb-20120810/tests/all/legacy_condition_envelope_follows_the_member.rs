@@ -5,16 +5,13 @@
 //!
 //! The rule under test: the CLAUSE a legacy condition earns belongs to the condition and is one
 //! sentence wherever the condition arrived, and WHICH envelope it is reported in follows the
-//! MEMBER the request states its intent through and, on the single-item DELETE, what the clause
-//! is about. A clause about a VALUE the member carried — the documented nesting depth of a value
-//! compared against — is what the request VALIDATOR reports about the members a request states
-//! its intent through, so it is counted in the `<N> validation error(s) detected: ` envelope on
-//! every write that guards itself with the `Expected` map, exactly as that write's
-//! `ConditionExpression` is, and stated bare in the legacy filters a read narrows its result
-//! with (`ScanFilter`, `QueryFilter`). A clause about the SHAPE of an entry — the members it
-//! states its condition through, the comparison it names and the operands it names it over — is
-//! the write's own refusal of the parameter values that entry carried, and the DELETE was
-//! observed stating it bare.
+//! MEMBER the request states its intent through. A clause about a VALUE the member carried — the
+//! documented nesting depth of a value compared against — and a clause about the SHAPE of an
+//! entry — the members it states its condition through, the comparison it names and the operands
+//! it names it over — are alike here: both are counted in the
+//! `<N> validation error(s) detected: ` envelope on every write that guards itself with the
+//! `Expected` map, exactly as that write's `ConditionExpression` is, and both are stated bare in
+//! the legacy filters a read narrows its result with (`ScanFilter`, `QueryFilter`).
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -101,10 +98,9 @@ fn states_an_intent(operation: &str) -> bool {
     matches!(operation, "PutItem" | "UpdateItem" | "DeleteItem")
 }
 
-/// Which check a family's clause comes from, which is what decides the FORM the single-item
-/// DELETE states it in: a refusal about the ENTRY's own shape is that write's own parameter
-/// refusal, stated bare, while a refusal about a VALUE the entry carried is counted in the
-/// envelope on every write.
+/// Which check a family's clause comes from, kept as a column of the table below so each row
+/// states which of the two it exercises — both of which are reported in the one envelope on a
+/// write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Clause {
     /// The shape of the entry: the comparison it names and the operands it names it over.
@@ -113,13 +109,11 @@ enum Clause {
     ValueRule,
 }
 
-/// The whole message a row earns for `clause`: counted in the envelope on the writes — except
-/// on the DELETE, which states an entry-shape clause bare — and bare on the reads.
-fn stated_by(operation: &str, clause: &str, kind: Clause) -> String {
+/// The whole message a row earns for `clause`: counted in the envelope on every write that
+/// states its condition through `Expected`, and bare on the reads — whichever of the two
+/// checks the clause came from ([`Clause`], which each row states and the case names).
+fn stated_by(operation: &str, clause: &str) -> String {
     if !states_an_intent(operation) {
-        return clause.to_string();
-    }
-    if operation == "DeleteItem" && kind == Clause::EntryShape {
         return clause.to_string();
     }
     format!("{ENVELOPE}{clause}")
@@ -170,7 +164,7 @@ fn surfaces(entry: &Value) -> Vec<(&'static str, &'static str, Value)> {
 }
 
 /// RULE: one legacy condition entry earns ONE clause whichever member carried it, and the
-/// envelope around it follows the member and, on the delete, the clause's own subject.
+/// envelope around it follows the member the request states its intent through.
 #[tokio::test]
 async fn one_clause_is_stated_in_the_envelope_its_subject_follows() {
     let router = seeded().await;
@@ -217,8 +211,8 @@ async fn one_clause_is_stated_in_the_envelope_its_subject_follows() {
 
     for (family, entry, clause, kind) in families {
         for (surface, operation, request) in surfaces(&entry) {
-            let case = format!("{family} through {surface}");
-            let expected = stated_by(operation, &clause, kind);
+            let case = format!("{family} ({kind:?}) through {surface}");
+            let expected = stated_by(operation, &clause);
             let stated = crate::probe::refusal(&router, &case, operation, request).await;
             assert_eq!(
                 stated, expected,
@@ -284,7 +278,7 @@ async fn the_combining_member_is_reported_in_the_envelope_of_the_member_it_combi
     for (case, operation, request) in rows {
         // The member that COMBINES the entries is the request's own, not one entry's, so it
         // keeps the envelope on every write.
-        let expected = stated_by(operation, clause, Clause::ValueRule);
+        let expected = stated_by(operation, clause);
         let stated = crate::probe::refusal(&router, case, operation, request).await;
         assert_eq!(
             stated, expected,

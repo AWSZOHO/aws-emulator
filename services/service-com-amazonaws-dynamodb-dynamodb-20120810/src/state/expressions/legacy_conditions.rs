@@ -191,29 +191,34 @@ pub fn write_condition_satisfied(
 /// ONE of its entries — the expectation its `Value` and `Exists` members state, and the
 /// comparison it names over the operands it names it with.
 ///
-/// Such a refusal is a PARAMETER refusal the request code words, not a bound the validating
-/// walk reported, and the two writes that state an item state it inside the counting envelope
-/// all the same ([`Self::Counted`]) while the single-item DELETE states the sentence alone
-/// ([`Self::Bare`]). Nothing about the model distinguishes them — the same member, the same
-/// map, the same clause — so the write that carried the map is what decides it, and the
-/// decision is made by the handler that knows which write it is rather than guessed in here.
-/// The member that COMBINES the entries (`ConditionalOperator`) keeps the envelope on every
-/// write, because that one is a refusal about the request's own member rather than about an
-/// entry of the map.
+/// Every such clause is COUNTED in the `<N> validation error(s) detected: ` envelope, on
+/// every write that carries the map, exactly as a clause about a value the map compares
+/// against is: `Expected` is a member a write states its CONDITION through, and the envelope
+/// follows that member. The one exception is the single-item DELETE's clause for an entry
+/// that asked for an attribute to EXIST without the value it must hold
+/// ([`Self::CountsAllButTheExistenceExpectation`]), which that write is observed to state as
+/// the sentence it is. Nothing about the model distinguishes the writes — the same member,
+/// the same map, the same clause — so the write that carried the map is what decides it, and
+/// the decision is made by the handler that knows which write it is rather than guessed in
+/// here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpectedEntryForm {
-    /// Counted in the `<N> validation error(s) detected: ` envelope.
+    /// Every clause about an entry counted in the envelope.
     Counted,
-    /// Stated as the sentence it is, with nothing in front of it.
-    Bare,
+    /// Every clause counted in the envelope EXCEPT the expectation of existence with no
+    /// value, which this write states with nothing in front of it.
+    CountsAllButTheExistenceExpectation,
 }
 
 impl ExpectedEntryForm {
-    /// `error` as this form states it.
-    fn stated(self, error: RequestError) -> RequestError {
+    /// The one clause whose form differs between the writes: an entry asking an attribute to
+    /// exist and naming no value it must hold. Every other clause about an entry is counted
+    /// whichever write carried the map ([`in_the_validation_envelope`]), so this is the only
+    /// question the form answers.
+    fn stated_existence_expectation(self, error: RequestError) -> RequestError {
         match self {
             Self::Counted => in_the_validation_envelope(error),
-            Self::Bare => without_envelope(error),
+            Self::CountsAllButTheExistenceExpectation => without_envelope(error),
         }
     }
 }
@@ -336,11 +341,14 @@ pub(super) fn expected_entry_satisfied(
     held: Option<&AttributeValue>,
     form: ExpectedEntryForm,
 ) -> Result<bool, RequestError> {
-    // Every refusal about this entry is stated the way every other refusal about this map is
-    // on the write that carried it, whichever check below notices: the ones the helpers of the
-    // legacy comparison raise are restated in the same form as the ones stated here.
-    let as_stated = |error: RequestError| form.stated(error);
-    let shape_refusal = |clause: String| form.stated(legacy_parameter_refusal(clause));
+    // Every refusal about this entry is COUNTED in the envelope, whichever check below
+    // notices and whichever write carried the map: the ones the helpers of the legacy
+    // comparison raise are restated in the same form as the ones stated here. The one clause
+    // whose form follows the write is the expectation of existence below
+    // ([`ExpectedEntryForm`]).
+    let as_stated = in_the_validation_envelope;
+    let shape_refusal =
+        |clause: String| in_the_validation_envelope(legacy_parameter_refusal(clause));
     let comparison = condition.comparison_operator.as_deref();
     let operands = condition
         .attribute_value_list
@@ -398,7 +406,8 @@ pub(super) fn expected_entry_satisfied(
     }
     // What the entry EXPECTS, read off the two members an expectation is stated through. These
     // refusals follow the same member as every other refusal about this map, so they are stated
-    // in the same form ([`legacy_parameter_refusal`]).
+    // in the same form ([`legacy_parameter_refusal`]) — all but the ONE clause the single-item
+    // delete states bare ([`ExpectedEntryForm`]), the expectation of existence with no value.
     let expectation_refusal = shape_refusal;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
@@ -412,9 +421,11 @@ pub(super) fn expected_entry_satisfied(
             "{INVALID_PARAMETER_CLAUSE}: Value cannot be used when Exists is false for \
              Attribute: {name}"
         ))),
-        (None, Some(true)) => Err(expectation_refusal(format!(
-            "{INVALID_PARAMETER_CLAUSE}: Value must be provided when Exists is true for \
-             Attribute: {name}"
+        (None, Some(true)) => Err(form.stated_existence_expectation(legacy_parameter_refusal(
+            format!(
+                "{INVALID_PARAMETER_CLAUSE}: Value must be provided when Exists is true for \
+                 Attribute: {name}"
+            ),
         ))),
         (None, Some(false)) => Ok(held.is_none()),
         // An entry that states NEITHER member expects nothing: `Exists` defaults to

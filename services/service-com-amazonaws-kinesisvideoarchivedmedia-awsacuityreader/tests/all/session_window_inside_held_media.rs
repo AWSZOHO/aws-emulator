@@ -115,6 +115,12 @@ const RANGED_PLAYBACK_MODES: [&str; 2] = ["ON_DEMAND", "LIVE_REPLAY"];
 const SERVER_TIMESTAMP: &str = "SERVER_TIMESTAMP";
 const PRODUCER_TIMESTAMP: &str = "PRODUCER_TIMESTAMP";
 
+/// How long every stream of this suite has EXISTED for before the instant the
+/// rows are placed relative to: longer than the furthest window any row reaches
+/// back to, so the bound a row meets is the retention span or the media held
+/// rather than the stream's own creation, which no row here is about.
+const STREAM_AGE_SECS: i64 = 30 * 24 * HOUR_SECS;
+
 /// One stream this suite reads: its name, the retention the registry holds it
 /// with, and where its archived fragments sit relative to the present instant.
 struct SeededStream {
@@ -255,10 +261,17 @@ impl Harness {
     /// Register `stream` in the Kinesis Video Streams registry with its retention
     /// and seed its archive, the way `CreateStream` plus the ingest plane leave the
     /// two stores.
+    ///
+    /// The record is created [`STREAM_AGE_SECS`] before `now`: every window these
+    /// rows ask for sits inside a stream that had already EXISTED then, so what
+    /// bounds a row is the retention span and the media held rather than the
+    /// stream's own creation, which no row here is about.
     fn seed(&self, stream: &SeededStream, now: SystemTime) {
         let state = service_state(&*self.engine).expect("the archived-media store");
         let mut state = state.lock();
-        let archived = ArchivedStream::new(stream.name, REGION, now, stream.retention_hours);
+        let created_at = now
+            - Duration::from_secs(u64::try_from(STREAM_AGE_SECS).expect("a positive age"));
+        let archived = ArchivedStream::new(stream.name, REGION, created_at, stream.retention_hours);
         register_stream(&self.engine, &archived);
         state.put_stream(archived);
         for (index, ago_secs) in stream.fragments_ago_secs.iter().rev().enumerate() {

@@ -318,7 +318,10 @@ fn apply_address(stored: &mut Option<Address>, update: Option<UpdateAddress>) {
 
 /// `Attributes` updated entry by entry: an entry whose value is the empty string removes
 /// that attribute, any other value sets it, and a key the request does not mention keeps
-/// whatever is stored under it. A profile left with no attribute carries none.
+/// whatever is stored under it. An update that carried the member leaves the profile
+/// holding a map — the empty one when its last attribute was removed — because the write
+/// gave the profile that map; an update that carried no `Attributes` member at all leaves
+/// whatever the profile held, which for a profile never written with one is nothing.
 ///
 /// The update MERGES into what is stored, so one request's map does not bound what
 /// accumulates on a profile: the merged map is refused past
@@ -346,7 +349,7 @@ fn apply_attributes(
             crate::state::MAX_ATTRIBUTES_PER_PROFILE
         )));
     }
-    *stored = (!attributes.is_empty()).then_some(attributes);
+    *stored = Some(attributes);
     Ok(())
 }
 

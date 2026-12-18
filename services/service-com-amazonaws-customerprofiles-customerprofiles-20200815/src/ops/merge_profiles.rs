@@ -383,6 +383,10 @@ fn resolve<T>(
 /// `Attributes` merged key by key: the keys of every profile in the merge, each taken by
 /// the same rule [`resolve`] applies to a standard field, with
 /// `FieldSourceProfileIds$Attributes` naming the source per attribute key.
+///
+/// The merge RECOMPUTES the map from its sources, so the profile it leaves behind carries
+/// one — the empty map when no participant held an attribute — rather than none: a merged
+/// profile is written with an attribute map whatever its sources held.
 fn merge_attributes(
     participants: &[(String, Profile)],
     sources: Option<&::std::collections::HashMap<String, String>>,
@@ -405,7 +409,7 @@ fn merge_attributes(
             merged.insert(key.clone(), value);
         }
     }
-    Ok((!merged.is_empty()).then_some(merged))
+    Ok(Some(merged))
 }
 
 /// The request is invalid — HTTP 400, the error code a client branches on.

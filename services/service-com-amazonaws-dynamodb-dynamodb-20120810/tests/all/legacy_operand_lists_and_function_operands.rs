@@ -33,8 +33,9 @@
 //! walks), the comparison (`IN`, `BETWEEN`, `EQ`), the operand types (`S`, `N`, `B`, `SS`)
 //! and the list's length — and every row states the CLAUSE it must earn, which is one sentence
 //! whichever member the condition arrived in; the `<N> validation error(s) detected: ` envelope
-//! around it follows the write that carried the map — the two that hand over a PAYLOAD count it,
-//! the single-item DELETE and both legacy filters of a READ state it as the sentence it is
+//! around it follows the MEMBER the condition arrived in — every single-item write counts it
+//! behind the `Expected` map it states its condition through, while both legacy filters of a
+//! READ state it as the sentence it is
 //! ([`crate::legacy_expected_shape_envelope`] owns that rule).
 
 use serde_json::{json, Value};
@@ -129,14 +130,12 @@ struct Row {
 }
 
 /// The whole message a row earns: its clause, inside the `<N> validation error(s) detected: `
-/// envelope on the two single-item writes that hand over a PAYLOAD, bare on the single-item
-/// DELETE — whose refusal about one `Expected` entry is stated as the sentence it is — and bare
-/// on the two table walks, whose legacy condition narrows a result
-/// ([`crate::legacy_expected_shape_envelope`] owns that rule). Every row of this suite states
-/// its condition through the legacy `Expected` map, so the delete's rows are bare throughout.
+/// envelope on every single-item write that states its condition through the legacy `Expected`
+/// map — the DELETE included — and bare on the two table walks, whose legacy condition narrows
+/// a result ([`crate::legacy_expected_shape_envelope`] owns that rule).
 fn stated_by(operation: &str, clause: &str) -> String {
     match operation {
-        "PutItem" | "UpdateItem" => format!("{ENVELOPE}{clause}"),
+        "PutItem" | "UpdateItem" | "DeleteItem" => format!("{ENVELOPE}{clause}"),
         _ => clause.to_string(),
     }
 }

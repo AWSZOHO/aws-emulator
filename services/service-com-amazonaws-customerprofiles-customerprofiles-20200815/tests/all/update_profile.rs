@@ -641,15 +641,17 @@ async fn attributes_accumulate_only_up_to_the_per_profile_cap() {
         .expect("the stored profile must still be readable");
     assert_eq!(
         attribute_count(&still_bare),
-        Some(0),
-        "case \"one-past-the-cap-in-one-request\": a refused update must write nothing, got {:?} attributes",
+        None,
+        "case \"one-past-the-cap-in-one-request\": a refused update must write nothing, so the \
+         profile its create carried no Attributes member for must still report none, got {:?} \
+         attributes",
         attribute_count(&still_bare)
     );
 }
 
-/// How many attributes a profile read back carries. The member is always reported — empty
-/// for a profile that holds no custom attribute — so `None` means it was not reported at
-/// all, which is itself a failure.
+/// How many attributes a profile read back carries. `None` means the profile reports no
+/// `Attributes` member at all, which is what a profile no write ever carried the member for
+/// reports.
 fn attribute_count(profile: &Value) -> Option<usize> {
     profile
         .get("Attributes")

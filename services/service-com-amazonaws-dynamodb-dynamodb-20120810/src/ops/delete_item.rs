@@ -550,13 +550,13 @@ fn store_unavailable() -> DeleteItemError {
 const CONDITION_ASK: usize = 0;
 
 /// How this write states a refusal about the SHAPE of one entry of its legacy `Expected`
-/// map: as the sentence it is, with no counting envelope in front of it — the one write
-/// observed to state it that way, while the two that carry an item count it
-/// ([`crate::state::ExpectedEntryForm`] records the difference and why it is the write that
-/// decides it). The clauses of this write's `ConditionExpression` are counted all the same:
-/// those are the validator's own.
+/// map: counted in the `<N> validation error(s) detected: ` envelope, as every write that
+/// carries the map states such a clause, EXCEPT the clause for an entry that asked for an
+/// attribute to exist without the value it must hold — the one clause this write is observed
+/// to state as the sentence it is ([`crate::state::ExpectedEntryForm`] records the difference
+/// and why it is the write that decides it).
 const EXPECTED_ENTRY_FORM: crate::state::ExpectedEntryForm =
-    crate::state::ExpectedEntryForm::Bare;
+    crate::state::ExpectedEntryForm::CountsAllButTheExistenceExpectation;
 
 /// Lift a store refusal into this operation's error channel.
 fn lift(error: crate::state::RequestError) -> DeleteItemError {
