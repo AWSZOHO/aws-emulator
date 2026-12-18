@@ -7,15 +7,19 @@
 //! of the preference plane) report exactly what this call stored. `@idempotent`: a replay
 //! of the same request answers with the ARN the first call minted.
 //!
-//! Three requirements no modelled constraint can express are refused with the modelled
+//! The requirements no modelled constraint can express are refused with the modelled
 //! `ValidationException`, by the rules every write of a preference reaches:
-//! `MarketplacePunchOutPreference` is required while `MarketplacePunchOutEnabled` is true
-//! — for the one portal this operation's own member states that for
-//! ([`crate::state::PunchOutConfigRequirement::CoupaOnly`]) — the approval redirect
+//! `MarketplacePunchOutPreference` is required while `MarketplacePunchOutEnabled` is true,
+//! for the one portal both writes' own member states that for
+//! ([`crate::state::resolve_marketplace_punch_out`]); the approval redirect
 //! URL this write stores has to name the host of the instance endpoint it stores beside it
-//! ([`crate::state::check_marketplace_punch_out_redirect_host`]), and an endpoint member
+//! ([`crate::state::check_marketplace_punch_out_redirect_host`]); an endpoint member
 //! this write states that its own input documents as a secure URL has to be a valid HTTPS
-//! URL ([`crate::state::check_secure_endpoint_url`]).
+//! URL ([`crate::state::check_secure_endpoint_url`]); the contacts it leaves on the
+//! preference have to be what the portal and the enabled planes require
+//! ([`crate::state::check_contacts`]); and a preference naming the one value of the portal
+//! enum that names NO portal may state none of the members its own documentation excludes
+//! for it ([`crate::state::check_custom_preference_members`]).
 //!
 //! ## Shape of an operation
 //!
@@ -71,30 +75,42 @@
 //!   A unique, case-sensitive identifier that you provide to ensure idempotency of the
 //!   request.
 //! * `Contacts` (Contacts, len 0..1) — List of contact information for portal
-//!   administrators and technical contacts responsible for the e-invoice integration.
+//!   administrators and technical contacts responsible for the e-invoice integration. Specify
+//!   exactly one contact when EinvoiceDeliveryEnabled or PurchaseOrderRetrievalEnabled is
+//!   true, for every procurement portal except CUSTOM. For a CUSTOM preference, omit this
+//!   member.
 //! * `EinvoiceDeliveryEmail` (EmailString, len 1..1024, pattern
 //!   ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$, @sensitive) — The production email
 //!   address that receives customer invoices for Zip.
 //! * `EinvoiceDeliveryEnabled` (Boolean) **required** — Indicates whether e-invoice delivery
 //!   is enabled for this procurement portal preference. Set to true to enable e-invoice
-//!   delivery, false to disable.
+//!   delivery, false to disable. A CUSTOM preference sends events only when this is true.
 //! * `EinvoiceDeliveryPreference` (EinvoiceDeliveryPreference) — Specifies the e-invoice
 //!   delivery configuration including document types, attachment types, and customization
 //!   settings for the portal.
-//! * `MarketplacePunchOutEnabled` (Boolean) — Defaults to false if not provided.
-//! * `MarketplacePunchOutPreference` (MarketplacePunchOutPreference) — Required for Coupa
-//!   when MarketplacePunchOutEnabled is true.
+//! * `MarketplacePunchOutEnabled` (Boolean) — Specifies whether Amazon Web Services
+//!   Marketplace PunchOut is enabled for this procurement portal connection. The default value
+//!   is false.
+//! * `MarketplacePunchOutPreference` (MarketplacePunchOutPreference) — The configuration for
+//!   Amazon Web Services Marketplace PunchOut. This member is required for Coupa when
+//!   MarketplacePunchOutEnabled is true.
 //! * `ProcurementPortalInstanceEndpoint` (BasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The endpoint URL where e-invoices will be delivered to the procurement portal.
-//!   Must be a valid HTTPS URL.
+//!   Must be a valid HTTPS URL. Not supported for a CUSTOM preference.
 //! * `ProcurementPortalName` (ProcurementPortalName, one of: COUPA | CUSTOM | JAGGAER |
-//!   SAP_BUSINESS_NETWORK | ZIP) **required** — The name of the procurement portal.
+//!   SAP_BUSINESS_NETWORK | ZIP) **required** — The name of the procurement portal. Valid
+//!   values: SAP_BUSINESS_NETWORK (deliver e-invoices to SAP Business Network), COUPA (deliver
+//!   e-invoices to Coupa), CUSTOM (receive an Amazon EventBridge event for each matching
+//!   e-invoice instead of delivering e-invoices to a procurement portal; after you create the
+//!   preference, Amazon Web Services sends one test event with the e-invoice ID
+//!   TEST-EINVOICE).
 //! * `ProcurementPortalSharedSecret` (SensitiveBasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The shared secret or authentication credential used to establish secure
-//!   communication with the procurement portal. This value must be encrypted at rest.
+//!   communication with the procurement portal. This value must be encrypted at rest. Not
+//!   supported for a CUSTOM preference.
 //! * `PurchaseOrderRetrievalEnabled` (Boolean) **required** — Indicates whether purchase
 //!   order retrieval is enabled for this procurement portal preference. Set to true to enable
-//!   PO retrieval, false to disable.
+//!   PO retrieval, false to disable. Must be false for a CUSTOM preference.
 //! * `ResourceTags` (ResourceTagList, len 0..200) — The tags to apply to this procurement
 //!   portal preference resource. Each tag consists of a key and an optional value.
 //! * `Selector` (ProcurementPortalPreferenceSelector) — Specifies criteria for selecting
@@ -104,9 +120,8 @@
 //! * `SupplierIdentifier` (BasicStringWithoutSpace, len 0..1024, pattern ^\S+$) **required**
 //!   — The unique identifier for the supplier in the procurement portal.
 //! * `TestEnvPreference` (TestEnvPreferenceInput) — Configuration settings for the test
-//!   environment of the procurement portal. Includes test credentials, endpoints and the
-//!   test-environment delivery email that are used for validation before production
-//!   deployment.
+//!   environment of the procurement portal. Includes test credentials and endpoints that are
+//!   used for validation before production deployment. Not supported for a CUSTOM preference.
 //!
 //! ## Output
 //!
@@ -209,17 +224,12 @@ impl<Eng> CreateProcurementPortalPreference<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateProcurementPortalPreference<Eng>
 {
-    type Input = crate::ops::types::BoundaryCreateProcurementPortalPreferenceInput;
+    type Input = CreateProcurementPortalPreferenceInput;
     type Output = CreateProcurementPortalPreferenceOutput;
     type Error = CreateProcurementPortalPreferenceError;
 
     const NAME: &'static str = "CreateProcurementPortalPreference";
-    /// This request as the boundary reads it: the modelled shape with the whole
-    /// `ProcurementPortalName` value set on its portal member, which the model SNAPSHOT
-    /// declares narrower than the service serves. See
-    /// `crate::ops::types::procurement_portal_value_set`.
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        crate::ops::types::BOUNDARY_CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROCUREMENT_PORTAL_PREFERENCE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -229,8 +239,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The modelled input every other layer of this crate speaks.
-        let input = input.into_modelled();
+
+        // The members a preference naming the portal enum's one NON-portal value may not
+        // state, each refused as the modelled 400 before anything is minted or persisted,
+        // by the one rule `crate::state::check_custom_preference_members` holds for every
+        // write of a preference.
+        crate::state::check_custom_preference_members(
+            &input.procurement_portal_name,
+            input.procurement_portal_shared_secret.as_deref(),
+            input.procurement_portal_instance_endpoint.as_deref(),
+            input.test_env_preference.as_ref(),
+            input.purchase_order_retrieval_enabled,
+            input.einvoice_delivery_preference.as_ref(),
+        )
+        .map_err(CreateProcurementPortalPreferenceErrorModeled::ValidationException)?;
+
+        // The contacts this create would leave on the preference have to be the ones its
+        // portal and its enabled planes require, the one rule `crate::state::check_contacts`
+        // holds for every write of a preference.
+        crate::state::check_contacts(
+            &input.procurement_portal_name,
+            input.contacts.as_deref(),
+            input.einvoice_delivery_enabled,
+            input.purchase_order_retrieval_enabled,
+        )
+        .map_err(CreateProcurementPortalPreferenceErrorModeled::ValidationException)?;
 
         // The delivery endpoint this create states has to be a valid HTTPS URL, the one
         // rule `crate::state::check_secure_endpoint_url` holds for every write of a member
@@ -243,16 +276,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(CreateProcurementPortalPreferenceErrorModeled::ValidationException)?;
 
         // `MarketplacePunchOutEnabled`'s default, the combination no modelled constraint
-        // can express — enabled for a portal without the configuration that portal
-        // requires, refused as the modelled 400 — and the configuration that belongs with
-        // an enabled flag are the one rule every write of a preference applies, which this
-        // create and the configuration update both reach at
+        // can express — enabled for the portal whose configuration the member requires,
+        // refused as the modelled 400 — and the configuration that belongs with an enabled
+        // flag are the one rule every write of a preference applies, which this create and
+        // the configuration update both reach at
         // `crate::state::resolve_marketplace_punch_out`. A create states the portal on its
-        // own input, and the scope its own member states is the narrower one:
+        // own input, and both writes' own member states the same scope:
         // `CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` is
         // "required for Coupa when MarketplacePunchOutEnabled is true".
         let marketplace_punch_out = crate::state::resolve_marketplace_punch_out(
-            crate::state::PunchOutConfigRequirement::CoupaOnly,
             &input.procurement_portal_name,
             input.marketplace_punch_out_enabled,
             input.marketplace_punch_out_preference,
@@ -394,6 +426,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let arn = store.mint_procurement_portal_preference_arn();
         let created_at = crate::state::now();
+        // `ProcurementPortalPreference$Contacts` "is empty for a CUSTOM preference"
+        // (`smithy_query(query="doc", shape="ProcurementPortalPreference",
+        // member="Contacts")`) — the other face of the rule
+        // `crate::state::check_contacts` applied above: a preference naming that value
+        // states no contact, so what a reader reports for it is the empty list. Every
+        // other preference reports the list the request stated, and nothing when it
+        // stated none.
+        let contacts = if input.procurement_portal_name
+            == crate::ops::types::PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL
+        {
+            Some(Vec::new())
+        } else {
+            input.contacts
+        };
         let mut preference = ProcurementPortalPreference {
             aws_account_id: ::engine::emulator_account_id().to_string(),
             procurement_portal_preference_arn: arn.clone(),
@@ -434,9 +480,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             marketplace_punch_out_preference: marketplace_punch_out.preference,
             // `Contacts` is an optional member of this request
             // (`smithy_query(query="operation",
-            // operation="CreateProcurementPortalPreference")`), so the preference reports
-            // the list the request stated and nothing when it stated none.
-            contacts: input.contacts,
+            // operation="CreateProcurementPortalPreference")`), resolved above with the
+            // rule its own documentation states for it.
+            contacts,
             // The verification state of each plane is what
             // `crate::state::apply_plane_verification_statuses` applies below, from the
             // configuration this create states — the same rule the configuration update

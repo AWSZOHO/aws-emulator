@@ -29,13 +29,20 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::{
+    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+};
 use service_com_amazonaws_invoicing_invoicing::state::ComAmazonawsInvoicingInvoicingState;
 
-/// Every value `ProcurementPortalName` accepts, taken from the model's own value set
-/// (`smithy_query(query="shape", shape="ProcurementPortalName")`) rather than restated
-/// here, so a table over the portals follows the model.
-pub(crate) const PORTAL_NAMES: &[&str] = PROCUREMENT_PORTAL_NAME_VALUES;
+/// Every procurement PORTAL a preference can route to, taken from the crate's own
+/// partition of the model's value set
+/// (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES`,
+/// which `src/ops/types/procurement_portal_value_set.rs` pins against
+/// `smithy_query(query="shape", shape="ProcurementPortalName")`) rather than restated
+/// here, so a table over the portals follows the model. The one value of that enum which
+/// names NO portal has member rules of its own, which
+/// `custom_procurement_portal_preference.rs` drives.
+pub(crate) const PORTAL_NAMES: &[&str] = PROCUREMENT_PORTAL_NAMES;
 
 /// The portal the row at `index` of a table routes to. A table may carry more rows than
 /// the model declares portals, so a row past the end wraps round the value set: the rows
@@ -45,13 +52,12 @@ pub(crate) fn portal_at(index: usize) -> &'static str {
     PORTAL_NAMES[index % PORTAL_NAMES.len()]
 }
 
-/// The portal the CREATE's own member states its Marketplace PunchOut configuration
-/// requirement for (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`:
-/// "Required for Coupa when MarketplacePunchOutEnabled is true"); the UPDATE states it for
-/// every portal, which is what makes one row's update refusable.
+/// The portal both writes' own member state their Marketplace PunchOut configuration
+/// requirement for (`MarketplacePunchOutPreference`: "This member is required for Coupa
+/// when MarketplacePunchOutEnabled is true").
 pub(crate) const PORTAL_REQUIRING_PUNCH_OUT_CONFIG: &str = "COUPA";
 
-/// A portal whose create states no Marketplace PunchOut configuration requirement: the
+/// A portal whose writes state no Marketplace PunchOut configuration requirement: the
 /// first value `ProcurementPortalName` admits other than
 /// [`PORTAL_REQUIRING_PUNCH_OUT_CONFIG`], so a row that enables Marketplace PunchOut
 /// without stating its configuration is accepted.
@@ -60,7 +66,7 @@ pub(crate) fn portal_without_punch_out_requirement() -> &'static str {
         .iter()
         .copied()
         .find(|portal| *portal != PORTAL_REQUIRING_PUNCH_OUT_CONFIG)
-        .expect("the model declares a portal beside the one its create requires a configuration for")
+        .expect("the model declares a portal beside the one its writes require a configuration for")
 }
 
 /// A status every plane of a preference may hold: one of the values
@@ -171,6 +177,22 @@ pub(crate) fn minimal_create(portal: &str, buyer: &str, supplier: &str) -> Value
         "EinvoiceDeliveryEnabled": true,
         "PurchaseOrderRetrievalEnabled": true,
         "Contacts": contact("Initial Contact"),
+    })
+}
+
+/// A create request like [`minimal_create`] for a preference naming the one value of
+/// `ProcurementPortalName` that names NO portal, stating the members the model marks
+/// required as that value's own documentation states them: purchase order retrieval "Must
+/// be `false`" for such a preference, and `Contacts` is omitted for it.
+pub(crate) fn minimal_custom_create(buyer: &str, supplier: &str) -> Value {
+    json!({
+        "ProcurementPortalName": PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+        "BuyerDomain": "NetworkID",
+        "BuyerIdentifier": buyer,
+        "SupplierDomain": "NetworkID",
+        "SupplierIdentifier": supplier,
+        "EinvoiceDeliveryEnabled": true,
+        "PurchaseOrderRetrievalEnabled": false,
     })
 }
 

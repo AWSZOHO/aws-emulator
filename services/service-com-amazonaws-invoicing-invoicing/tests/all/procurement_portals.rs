@@ -26,12 +26,13 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES;
 
 /// The portals this service serves, each with the `PortalIdentifier` a caller names it
-/// by: one per value of `ProcurementPortalName` (`smithy_query(query="shape",
-/// shape="ProcurementPortalName")`, read here from the model's own value set rather than
-/// restated), identified by that name lowercased with its underscores hyphenated. The
+/// by: one per value of `ProcurementPortalName` that NAMES a portal
+/// (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES`, read
+/// here from the crate's own partition of the model's value set rather than restated),
+/// identified by that name lowercased with its underscores hyphenated. The
 /// model publishes no identifier for a portal, so this is the identifier the emulator
 /// derives, and it is the one `ListProcurementPortalSuppliers` already resolves a portal
 /// by.
@@ -39,7 +40,7 @@ use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NA
 /// In the order the listing owes them — by identifier — so a row here is also the
 /// position a page resumes at.
 fn portals() -> Vec<(String, &'static str)> {
-    let mut portals: Vec<(String, &'static str)> = PROCUREMENT_PORTAL_NAME_VALUES
+    let mut portals: Vec<(String, &'static str)> = PROCUREMENT_PORTAL_NAMES
         .iter()
         .map(|name| (name.to_lowercase().replace('_', "-"), *name))
         .collect();

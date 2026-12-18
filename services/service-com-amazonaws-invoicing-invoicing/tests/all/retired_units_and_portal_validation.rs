@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use service_com_amazonaws_invoicing_invoicing::ops::types::{
-    ProcurementPortalPreference, PROCUREMENT_PORTAL_NAME_VALUES,
+    ProcurementPortalPreference, PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_VALUES,
+    PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
 };
 use service_com_amazonaws_invoicing_invoicing::state::{
     self, ComAmazonawsInvoicingInvoicingState, StoredProcurementPortalPreference,
@@ -45,9 +46,11 @@ const TAGS_PER_CALL_MAX: usize = 200;
 /// calls could ever reach it — which is exactly the defect the rows below span.
 const _: () = assert!(TAG_QUOTA < TAGS_PER_CALL_MAX);
 
-/// Every value `ProcurementPortalName` accepts, taken from the model's own value set:
-/// `smithy_query(query="shape", shape="ProcurementPortalName")`.
-const PORTAL_NAMES: &[&str] = PROCUREMENT_PORTAL_NAME_VALUES;
+/// Every procurement PORTAL a preference can route to: the values of
+/// `ProcurementPortalName` that name one, taken from the crate's own partition of the
+/// model's value set
+/// (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES`).
+const PORTAL_NAMES: &[&str] = PROCUREMENT_PORTAL_NAMES;
 
 /// The portal the row at `index` of a table routes to, wrapping round the value set: a
 /// table may carry more rows than the model declares portals.
@@ -1001,7 +1004,23 @@ async fn portal_validation_accepts_only_the_code_it_issued() {
 /// The `CreateProcurementPortalPreference` request for `portal`, with every member the
 /// model marks required (`smithy_query(query="operation",
 /// operation="CreateProcurementPortalPreference")`).
+///
+/// The one value of the enum that names NO portal documents two of those members
+/// differently — purchase order retrieval "Must be `false`" for it and `Contacts` is
+/// omitted — so a request naming it states what its own documentation states, and what a
+/// row turns on stays the portal value alone.
 fn create_preference_request(portal: &str) -> Value {
+    if portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
+        return json!({
+            "ProcurementPortalName": portal,
+            "BuyerDomain": "NetworkID",
+            "BuyerIdentifier": "AN01234567890",
+            "SupplierDomain": "NetworkID",
+            "SupplierIdentifier": "AWS",
+            "EinvoiceDeliveryEnabled": false,
+            "PurchaseOrderRetrievalEnabled": false,
+        });
+    }
     json!({
         "ProcurementPortalName": portal,
         "BuyerDomain": "NetworkID",
@@ -1047,7 +1066,7 @@ async fn every_declared_procurement_portal_name_is_accepted_and_enumerated() {
         .unwrap_or_else(|| panic!("case NOT_A_REAL_PORTAL: expected an enumerated set in {message:?}"));
     let mut reported: Vec<&str> = enumerated.split(", ").collect();
     reported.sort_unstable();
-    let mut expected: Vec<&str> = PORTAL_NAMES.to_vec();
+    let mut expected: Vec<&str> = PROCUREMENT_PORTAL_NAME_VALUES.to_vec();
     expected.sort_unstable();
     assert_eq!(
         reported, expected,
@@ -1056,7 +1075,7 @@ async fn every_declared_procurement_portal_name_is_accepted_and_enumerated() {
 
     // And every declared value passes the enum constraint, so what matters here is that
     // the request is NOT refused for the value it carries.
-    for portal in PORTAL_NAMES {
+    for portal in PROCUREMENT_PORTAL_NAME_VALUES {
         let (status, body) = call(
             &router,
             "CreateProcurementPortalPreference",

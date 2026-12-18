@@ -29,7 +29,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::{
+    PROCUREMENT_PORTAL_NAME_VALUES, PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+};
 
 /// The member a refusal of this input names, as the wire spells it: the lowerCamelCase
 /// form of the modelled member name, which is what AWS's constraint envelope states.
@@ -75,7 +77,22 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
 
 /// A `CreateProcurementPortalPreference` request for one portal and identity: every member
 /// the model marks required, well formed, so what a row turns on is the portal name.
+///
+/// The one value of the enum that names NO portal documents two of those members
+/// differently — purchase order retrieval "Must be `false`" for it and `Contacts` is
+/// omitted — so a request naming it states what its own documentation states.
 fn create_request(portal: &str, label: &str) -> Value {
+    if portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
+        return json!({
+            "ProcurementPortalName": portal,
+            "BuyerDomain": "NetworkID",
+            "BuyerIdentifier": format!("{label}-buyer"),
+            "SupplierDomain": "NetworkID",
+            "SupplierIdentifier": format!("{label}-supplier"),
+            "EinvoiceDeliveryEnabled": false,
+            "PurchaseOrderRetrievalEnabled": false,
+        });
+    }
     json!({
         "ProcurementPortalName": portal,
         "BuyerDomain": "NetworkID",

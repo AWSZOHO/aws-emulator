@@ -109,7 +109,7 @@ use crate::ops::types::{
     ProcurementPortalPreferenceSummary, ProcurementPortalSupplier, ResourceNotFoundException,
     ResourceTag, TestEnvPreferenceInput, ValidationException,
     EINVOICE_DELIVERY_ATTACHMENT_TYPE_VALUES, EINVOICE_DELIVERY_DOCUMENT_TYPE_VALUES,
-    PROCUREMENT_PORTAL_NAME_VALUES,
+    PROCUREMENT_PORTAL_NAMES,
 };
 
 /// Per-service state for com-amazonaws-invoicing-invoicing. A handler reaches it through [`service_state`].
@@ -1381,19 +1381,28 @@ pub fn check_plane_enabled_for_status(
     })
 }
 
-/// `ProcurementPortalName$COUPA` — the portal the CREATE's own member states its
+/// `ProcurementPortalName$COUPA` — the portal both writes of a preference state their
 /// Marketplace PunchOut configuration requirement for
-/// (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "Required
-/// for Coupa when MarketplacePunchOutEnabled is true"), which is the narrower of the two
-/// scopes [`PunchOutConfigRequirement`] carries. One of the values the modelled enum
-/// admits ([`crate::ops::types::PROCUREMENT_PORTAL_NAME_VALUES`]).
+/// (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` and
+/// `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "This member is
+/// required for Coupa when MarketplacePunchOutEnabled is true"). One of the values the
+/// modelled enum admits ([`crate::ops::types::PROCUREMENT_PORTAL_NAME_VALUES`]).
 ///
 /// It lives beside the preference registry rather than inside one operation's module
 /// because the combination it gates is a rule about the RESOURCE: every write that sets
 /// a preference's Marketplace PunchOut configuration — the create and the update —
-/// applies the one rule [`resolve_marketplace_punch_out`] holds, each with the scope its
-/// own input member states.
+/// applies the one rule [`resolve_marketplace_punch_out`] holds.
 pub const PORTAL_COUPA: &str = "COUPA";
+
+/// `ProcurementPortalName$CUSTOM` — the one value of that enum which names NO procurement
+/// portal, under the preference plane's own name for it. The partition it is one side of is
+/// declared in one place ([`crate::ops::types::PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL`],
+/// beside [`crate::ops::types::PROCUREMENT_PORTAL_NAMES`]), which stays the crate's one
+/// public spelling: this is a private alias, so what the rules below read is that same
+/// constant. This plane's use of it is the value every member the model documents as
+/// unsupported for such a preference is refused against
+/// ([`check_custom_preference_members`]).
+use crate::ops::types::PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL as PORTAL_CUSTOM;
 
 /// The Marketplace PunchOut pair a write of a procurement portal preference stores: the
 /// `MarketplacePunchOutEnabled` flag and the `MarketplacePunchOutPreference` that belongs
@@ -1408,50 +1417,6 @@ pub struct MarketplacePunchOut {
     pub preference: Option<MarketplacePunchOutPreference>,
 }
 
-/// Which portals a write's own `MarketplacePunchOutPreference` member states the
-/// configuration requirement for: the one part of the Marketplace PunchOut rule the two
-/// writes of a preference state differently, so the rule itself stays in one place
-/// ([`resolve_marketplace_punch_out`]) and each write hands it the scope its own input
-/// member documents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PunchOutConfigRequirement {
-    /// Every portal, with no qualification —
-    /// `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`:
-    /// "Configuration for Marketplace PunchOut. Required when MarketplacePunchOutEnabled
-    /// is true."
-    EveryPortal,
-    /// Only [`PORTAL_COUPA`] —
-    /// `CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`:
-    /// "Required for Coupa when MarketplacePunchOutEnabled is true."
-    CoupaOnly,
-}
-
-impl PunchOutConfigRequirement {
-    /// Whether a write to `procurement_portal_name` has to state the configuration to
-    /// enable Marketplace PunchOut.
-    fn applies_to(self, procurement_portal_name: &str) -> bool {
-        match self {
-            Self::EveryPortal => true,
-            Self::CoupaOnly => procurement_portal_name == PORTAL_COUPA,
-        }
-    }
-
-    /// The refusal's text, worded as the member that states the requirement words it: the
-    /// scope that names no portal states none, and the scope stated FOR one portal names
-    /// the portal the write is acting on.
-    fn missing_config_message(self, procurement_portal_name: &str) -> String {
-        match self {
-            Self::EveryPortal => "MarketplacePunchOutPreference is required when \
-                                  MarketplacePunchOutEnabled is true"
-                .to_string(),
-            Self::CoupaOnly => format!(
-                "MarketplacePunchOutPreference is required when MarketplacePunchOutEnabled is \
-                 true and ProcurementPortalName is {procurement_portal_name}"
-            ),
-        }
-    }
-}
-
 /// The Marketplace PunchOut rule a write of a procurement portal preference applies, in
 /// one place: the flag and the configuration the write stores, or the modelled 400 it is
 /// refused with when it enables Marketplace PunchOut without stating the configuration
@@ -1461,10 +1426,10 @@ impl PunchOutConfigRequirement {
 /// member is `false` here rather than anything that was stored — and
 /// `MarketplacePunchOutPreference` is REQUIRED while that flag is true, which is a
 /// combination of members the model cannot express: the boundary validator passes it and
-/// it is refused here as the modelled `ValidationException`. How far that requirement
-/// reaches is `requirement`, the scope the write's own member states
-/// ([`PunchOutConfigRequirement`]) — the one part of the rule the two writes differ on.
-/// The message is worded from what the write is acting on rather than from a constant.
+/// it is refused here as the modelled `ValidationException`. How far the requirement
+/// reaches is what the member states it FOR — [`PORTAL_COUPA`], on both writes alike — so
+/// a write of any other portal may enable the feature without stating a configuration for
+/// it. The message is worded from what the write is acting on rather than from a constant.
 ///
 /// The CONFIGURATION is part of the same rule, the way a disabled plane's status and
 /// reason are part of [`apply_plane_verification_statuses`]:
@@ -1486,16 +1451,17 @@ impl PunchOutConfigRequirement {
 /// can reach differently: a create states it on the input, an update takes it off the
 /// stored preference, whose portal no update can change.
 pub fn resolve_marketplace_punch_out(
-    requirement: PunchOutConfigRequirement,
     procurement_portal_name: &str,
     marketplace_punch_out_enabled: Option<bool>,
     requested_preference: Option<MarketplacePunchOutPreference>,
 ) -> Result<MarketplacePunchOut, ValidationException> {
     let enabled = marketplace_punch_out_enabled.unwrap_or(false);
-    if enabled && requirement.applies_to(procurement_portal_name) && requested_preference.is_none()
-    {
+    if enabled && procurement_portal_name == PORTAL_COUPA && requested_preference.is_none() {
         return Err(ValidationException {
-            message: Some(requirement.missing_config_message(procurement_portal_name)),
+            message: Some(format!(
+                "MarketplacePunchOutPreference is required when MarketplacePunchOutEnabled is \
+                 true and ProcurementPortalName is {procurement_portal_name}"
+            )),
             // `invalidInput` is one of the model's `ValidationExceptionReason` values
             // ([`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]).
             reason: Some("invalidInput".to_string()),
@@ -1635,6 +1601,246 @@ pub fn check_marketplace_punch_out_redirect_host(
     })
 }
 
+/// The member the two writes of a preference state the portal's authentication credential
+/// on, as a refusal about it names it (`ProcurementPortalSharedSecret`).
+pub const PROCUREMENT_PORTAL_SHARED_SECRET_MEMBER: &str = "ProcurementPortalSharedSecret";
+
+/// The member the two writes of a preference state the test-environment configuration on,
+/// as a refusal about it names it (`TestEnvPreference`).
+pub const TEST_ENV_PREFERENCE_MEMBER: &str = "TestEnvPreference";
+
+/// The member the two writes of a preference state the purchase-order plane's flag on, as
+/// a refusal about it names it (`PurchaseOrderRetrievalEnabled`).
+pub const PURCHASE_ORDER_RETRIEVAL_ENABLED_MEMBER: &str = "PurchaseOrderRetrievalEnabled";
+
+/// The member the two writes of a preference state the e-invoice delivery plane's flag on,
+/// as a refusal about it names it (`EinvoiceDeliveryEnabled`).
+pub const EINVOICE_DELIVERY_ENABLED_MEMBER: &str = "EinvoiceDeliveryEnabled";
+
+/// The member the two writes of a preference state the portal contacts on, as a refusal
+/// about it names it (`Contacts`).
+pub const CONTACTS_MEMBER: &str = "Contacts";
+
+/// `EinvoiceDeliveryPreference$EinvoiceDeliveryAttachmentTypes`, as a refusal about it
+/// names it.
+const EINVOICE_DELIVERY_ATTACHMENT_TYPES_MEMBER: &str = "EinvoiceDeliveryAttachmentTypes";
+
+/// `EinvoiceDeliveryPreference$EinvoiceDeliveryDocumentTypes`, as a refusal about it names
+/// it.
+const EINVOICE_DELIVERY_DOCUMENT_TYPES_MEMBER: &str = "EinvoiceDeliveryDocumentTypes";
+
+/// `EinvoiceDeliveryPreference$PurchaseOrderDataSources`, as a refusal about it names it.
+const PURCHASE_ORDER_DATA_SOURCES_MEMBER: &str = "PurchaseOrderDataSources";
+
+/// `EinvoiceDeliveryPreference$ConnectionTestingMethod`, as a refusal about it names it.
+const CONNECTION_TESTING_METHOD_MEMBER: &str = "ConnectionTestingMethod";
+
+/// `EinvoiceDeliveryDocumentType$AWS_REQUEST_FOR_PAYMENT` — one of
+/// [`crate::ops::types::EINVOICE_DELIVERY_DOCUMENT_TYPE_VALUES`], and the document type a
+/// [`PORTAL_CUSTOM`] preference's own members document as unsupported.
+const DOCUMENT_TYPE_REQUEST_FOR_PAYMENT: &str = "AWS_REQUEST_FOR_PAYMENT";
+
+/// `ConnectionTestingMethod$TEST_ENV_REPLAY_TEST` — one of
+/// [`crate::ops::types::CONNECTION_TESTING_METHOD_VALUES`], and the testing method a
+/// [`PORTAL_CUSTOM`] preference's own member documents as unsupported.
+const CONNECTION_TESTING_METHOD_TEST_ENV_REPLAY: &str = "TEST_ENV_REPLAY_TEST";
+
+/// The modelled 400 a write is refused with for stating a member its own documentation
+/// says a [`PORTAL_CUSTOM`] preference does not support, worded as that documentation
+/// words the requirement ("Not supported for a `CUSTOM` preference").
+fn not_supported_for_custom(member: &str) -> ValidationException {
+    ValidationException {
+        message: Some(format!(
+            "{member} is not supported for a {PORTAL_CUSTOM} preference"
+        )),
+        // `invalidInput` is one of the model's `ValidationExceptionReason` values
+        // ([`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]).
+        reason: Some("invalidInput".to_string()),
+        ..Default::default()
+    }
+}
+
+/// The same refusal for a member a [`PORTAL_CUSTOM`] preference supports while the one
+/// VALUE the write states in it is the one its documentation excludes ("A `CUSTOM`
+/// preference doesn't support `<value>`").
+fn value_not_supported_for_custom(member: &str, value: &str) -> ValidationException {
+    ValidationException {
+        message: Some(format!(
+            "{member} does not support {value} for a {PORTAL_CUSTOM} preference"
+        )),
+        // `invalidInput` is one of the model's `ValidationExceptionReason` values
+        // ([`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]).
+        reason: Some("invalidInput".to_string()),
+        ..Default::default()
+    }
+}
+
+/// Whether an e-invoice delivery configuration states a member a [`PORTAL_CUSTOM`]
+/// preference does not support: the attachment types it does not support at all, the
+/// document type it excludes wherever that type is named, and the connection test it
+/// cannot run (`smithy_query(query="shape", shape="EinvoiceDeliveryPreference")`).
+fn check_custom_einvoice_delivery_preference(
+    einvoice_delivery_preference: &EinvoiceDeliveryPreference,
+) -> Result<(), ValidationException> {
+    if einvoice_delivery_preference
+        .einvoice_delivery_attachment_types
+        .as_ref()
+        .is_some_and(|types| !types.is_empty())
+    {
+        return Err(not_supported_for_custom(
+            EINVOICE_DELIVERY_ATTACHMENT_TYPES_MEMBER,
+        ));
+    }
+    if einvoice_delivery_preference
+        .einvoice_delivery_document_types
+        .iter()
+        .any(|document_type| document_type == DOCUMENT_TYPE_REQUEST_FOR_PAYMENT)
+    {
+        return Err(value_not_supported_for_custom(
+            EINVOICE_DELIVERY_DOCUMENT_TYPES_MEMBER,
+            DOCUMENT_TYPE_REQUEST_FOR_PAYMENT,
+        ));
+    }
+    if einvoice_delivery_preference
+        .purchase_order_data_sources
+        .iter()
+        .any(|source| {
+            source.einvoice_delivery_document_type.as_deref()
+                == Some(DOCUMENT_TYPE_REQUEST_FOR_PAYMENT)
+        })
+    {
+        return Err(value_not_supported_for_custom(
+            PURCHASE_ORDER_DATA_SOURCES_MEMBER,
+            DOCUMENT_TYPE_REQUEST_FOR_PAYMENT,
+        ));
+    }
+    if einvoice_delivery_preference.connection_testing_method
+        == CONNECTION_TESTING_METHOD_TEST_ENV_REPLAY
+    {
+        return Err(value_not_supported_for_custom(
+            CONNECTION_TESTING_METHOD_MEMBER,
+            CONNECTION_TESTING_METHOD_TEST_ENV_REPLAY,
+        ));
+    }
+    Ok(())
+}
+
+/// The rule a write of a procurement portal preference applies to a preference naming
+/// [`PORTAL_CUSTOM`]: every member the model documents as unsupported for such a
+/// preference is refused with the modelled `ValidationException` (HTTP 400) when the write
+/// states it, and the one member it documents as having to be false has to be false.
+///
+/// `CUSTOM` names no portal to connect to — the preference asks for an event per matching
+/// e-invoice instead — so the members that configure a portal CONNECTION have nothing to
+/// be about: the shared secret, the instance endpoint and the test environment are each
+/// "Not supported for a `CUSTOM` preference", purchase order retrieval "Must be `false`"
+/// for one, and the delivery configuration's own members carry the same statements
+/// ([`check_custom_einvoice_delivery_preference`]). Each is a combination of two members
+/// that no modelled constraint can express — every one of them is admissible on its own —
+/// so the boundary validator passes it and it is refused here, the way
+/// [`resolve_marketplace_punch_out`] refuses the combination the model cannot express.
+///
+/// A write naming any other portal states nothing for this rule to be about. It lives
+/// beside the preference registry, for the reason [`PORTAL_COUPA`] states: both writes of
+/// a preference apply it, the create against the portal its own input names and the update
+/// against the portal the stored preference holds.
+pub fn check_custom_preference_members(
+    procurement_portal_name: &str,
+    procurement_portal_shared_secret: Option<&str>,
+    procurement_portal_instance_endpoint: Option<&str>,
+    test_env_preference: Option<&TestEnvPreferenceInput>,
+    purchase_order_retrieval_enabled: bool,
+    einvoice_delivery_preference: Option<&EinvoiceDeliveryPreference>,
+) -> Result<(), ValidationException> {
+    if procurement_portal_name != PORTAL_CUSTOM {
+        return Ok(());
+    }
+    if procurement_portal_shared_secret.is_some() {
+        return Err(not_supported_for_custom(
+            PROCUREMENT_PORTAL_SHARED_SECRET_MEMBER,
+        ));
+    }
+    if procurement_portal_instance_endpoint.is_some() {
+        return Err(not_supported_for_custom(
+            PROCUREMENT_PORTAL_INSTANCE_ENDPOINT_MEMBER,
+        ));
+    }
+    if test_env_preference.is_some() {
+        return Err(not_supported_for_custom(TEST_ENV_PREFERENCE_MEMBER));
+    }
+    if purchase_order_retrieval_enabled {
+        return Err(ValidationException {
+            message: Some(format!(
+                "{PURCHASE_ORDER_RETRIEVAL_ENABLED_MEMBER} must be false for a \
+                 {PORTAL_CUSTOM} preference"
+            )),
+            // `invalidInput` is one of the model's `ValidationExceptionReason` values
+            // ([`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]).
+            reason: Some("invalidInput".to_string()),
+            ..Default::default()
+        });
+    }
+    if let Some(einvoice_delivery_preference) = einvoice_delivery_preference {
+        check_custom_einvoice_delivery_preference(einvoice_delivery_preference)?;
+    }
+    Ok(())
+}
+
+/// The contact rule a write of a procurement portal preference applies to the contacts it
+/// LEAVES on that preference: `Contacts` is "specify exactly one contact when
+/// `EinvoiceDeliveryEnabled` or `PurchaseOrderRetrievalEnabled` is `true`, for every
+/// procurement portal except `CUSTOM`. For a `CUSTOM` preference, omit this member"
+/// (`smithy_query(query="doc", shape="CreateProcurementPortalPreferenceRequest",
+/// member="Contacts")`, which the update's own member states the same way).
+///
+/// So the list a write leaves behind has to hold exactly one contact while either plane of
+/// the preference is enabled, and a preference naming [`PORTAL_CUSTOM`] — which connects
+/// to no portal for a contact to be responsible for — holds none at all. The member's own
+/// `@length(min: 0, max: 1)` admits an empty list and an absent member either way, so the
+/// requirement is a combination of members no modelled constraint can express and is
+/// refused here as the modelled `ValidationException` (HTTP 400).
+///
+/// The contacts are the ones the write leaves on the preference rather than the ones it
+/// states: an update that omits the member keeps the list the last write stored, so what
+/// the rule is about is the resource's list after the write. It lives beside the
+/// preference registry, for the reason [`PORTAL_COUPA`] states: both writes apply it.
+pub fn check_contacts(
+    procurement_portal_name: &str,
+    contacts: Option<&[Contact]>,
+    einvoice_delivery_enabled: bool,
+    purchase_order_retrieval_enabled: bool,
+) -> Result<(), ValidationException> {
+    let stated = contacts.unwrap_or_default();
+    if procurement_portal_name == PORTAL_CUSTOM {
+        if stated.is_empty() {
+            return Ok(());
+        }
+        return Err(ValidationException {
+            message: Some(format!(
+                "{CONTACTS_MEMBER} must be omitted for a {PORTAL_CUSTOM} preference"
+            )),
+            // `invalidInput` is one of the model's `ValidationExceptionReason` values
+            // ([`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]).
+            reason: Some("invalidInput".to_string()),
+            ..Default::default()
+        });
+    }
+    if stated.len() == 1 || !(einvoice_delivery_enabled || purchase_order_retrieval_enabled) {
+        return Ok(());
+    }
+    Err(ValidationException {
+        message: Some(format!(
+            "{CONTACTS_MEMBER} must specify exactly one contact when \
+             {EINVOICE_DELIVERY_ENABLED_MEMBER} or {PURCHASE_ORDER_RETRIEVAL_ENABLED_MEMBER} is \
+             true"
+        )),
+        // `invalidInput` is one of the model's `ValidationExceptionReason` values
+        // ([`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]).
+        reason: Some("invalidInput".to_string()),
+        ..Default::default()
+    })
+}
+
 /// The identity of a procurement portal preference: its portal, buyer domain and
 /// identifier, and supplier domain and identifier.
 ///
@@ -1714,11 +1920,12 @@ pub fn procurement_portal_identifier(portal_name: &str) -> String {
 /// `PortalIdentifier` answers as the modelled `ResourceNotFoundException`
 /// ([`no_such_procurement_portal`]) rather than as an empty listing.
 ///
-/// The portals are exactly the values of `ProcurementPortalName`
-/// ([`crate::ops::types::PROCUREMENT_PORTAL_NAME_VALUES`]): a preference can name no
-/// portal outside that enum, so neither can a portal this service reports.
+/// The portals are exactly the values of `ProcurementPortalName` that NAME one
+/// ([`PROCUREMENT_PORTAL_NAMES`]): a preference can name no portal outside that enum, so
+/// neither can a portal this service reports, and the one value of it that names no portal
+/// at all ([`PORTAL_CUSTOM`]) is not one a caller can resolve an identifier to.
 pub fn procurement_portal_name_for_identifier(identifier: &str) -> Option<&'static str> {
-    PROCUREMENT_PORTAL_NAME_VALUES
+    PROCUREMENT_PORTAL_NAMES
         .iter()
         .copied()
         .find(|name| procurement_portal_identifier(name) == identifier)
@@ -1735,10 +1942,10 @@ pub fn procurement_portal_name_for_identifier(identifier: &str) -> Option<&'stat
 /// and `CreateProcurementPortalPreference`), and the operation is documented as
 /// returning "the Amazon Web Services-supported procurement portals" — a catalog of what
 /// the SERVICE supports rather than of what an account configured. The portals the
-/// service supports are exactly the values of `ProcurementPortalName`
-/// ([`crate::ops::types::PROCUREMENT_PORTAL_NAME_VALUES`]), because that enum is what a
-/// preference may name a portal by, so nothing a caller stores can add one to this
-/// catalog or take one out of it.
+/// service supports are exactly the values of `ProcurementPortalName` that name a portal
+/// ([`PROCUREMENT_PORTAL_NAMES`]), because that enum is what a preference may name a
+/// portal by, so nothing a caller stores can add one to this catalog or take one out of
+/// it.
 ///
 /// Each entry carries what the operation documents it includes — "the portal identifier,
 /// name, and default feature configurations" — and nothing else:
@@ -1768,7 +1975,7 @@ pub fn procurement_portal_name_for_identifier(identifier: &str) -> Option<&'stat
 /// keeps that read from writing anything, and it is bounded by the enum: one entry per
 /// value, whatever a caller asks for.
 pub fn procurement_portals() -> BTreeMap<String, ProcurementPortal> {
-    PROCUREMENT_PORTAL_NAME_VALUES
+    PROCUREMENT_PORTAL_NAMES
         .iter()
         .map(|portal_name| {
             let portal_identifier = procurement_portal_identifier(portal_name);

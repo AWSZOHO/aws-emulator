@@ -6,44 +6,52 @@
 //! `refused_procurement_portal_writes` already carries for this plane.
 //!
 //! RULE under test: **the `ProcurementPortalName` value set is the service's whole set of
-//! supported portals — every value of it is accepted wherever a request names a portal,
+//! supported values — every value of it is accepted wherever a request names a portal,
 //! every value outside it is refused HTTP 400 `ValidationException` whose message advertises
 //! that same set in the order the service declares it, and the catalog the service reports
-//! holds exactly one portal per value.** So the set a caller is told about, the set a write
-//! accepts and the set a read reports are one set.
+//! holds exactly one portal per value that NAMES a portal.** So the set a caller is told
+//! about, the set a write accepts and the set a read reports are one set.
 //!
 //! `portal_value_set_advertised.rs` asserts the CORRESPONDENCE between the advertised set
 //! and the accepted set without naming a value; this suite pins WHICH set that is, which a
 //! self-referential assertion cannot catch — a set narrowed on both sides at once keeps the
-//! correspondence and still refuses portals AWS onboards. The set is the one the crate's
-//! overlay model declares (`smithy-model/LOCAL-ADDITIONS.md`).
+//! correspondence and still refuses portals AWS onboards. The set is the one the model
+//! snapshot declares (`smithy_query(query="shape", shape="ProcurementPortalName")`).
 //!
 //! The rows span what the rule generalises over: for the refused half, the FORM of a value
-//! outside the set (a portal product nothing declares, a served value in another case, a
-//! served value with a suffix, and a value the model snapshot declares that this service
-//! does not serve); for the accepted half, EVERY portal of the set.
+//! outside the set (a portal product nothing declares, a served value in another case, and a
+//! served value with a suffix); for the accepted half, EVERY value of the set.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::{
+    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_VALUES,
+    PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+};
 
 use crate::refused_procurement_portal_writes::{
     arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create,
+    minimal_custom_create,
 };
 
-/// Every portal this service supports, in the order a refusal advertises them: the
-/// declaration order of the `ProcurementPortalName` enum this crate's input is declared
-/// from (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), which
-/// is what the front door lists when a request names a value outside the set.
-const SUPPORTED_PORTALS: &[&str] = &["ZIP", "SAP_BUSINESS_NETWORK", "JAGGAER", "COUPA"];
-
-/// A value the model SNAPSHOT declares for this member and the service does not serve, so
-/// it belongs on the refused side of the table: a set this service merely rendered from the
-/// snapshot would admit it, and the service's own refusal does not advertise it
-/// (`smithy-model/LOCAL-ADDITIONS.md`).
-const UNSERVED_SNAPSHOT_PORTAL: &str = "CUSTOM";
+/// Every value this service supports, in the order a refusal advertises them: the
+/// declaration order of the `ProcurementPortalName` enum the create's input is rendered
+/// from (`smithy_query(query="shape", shape="ProcurementPortalName")`), which is what the
+/// front door lists when a request names a value outside the set.
+///
+/// The ORDER is stated here because a rendered value set carries none, so a refreshed
+/// snapshot that reorders the enum fails on this constant rather than in
+/// `src/ops/types/procurement_portal_value_set.rs`; which SET it is, is pinned against
+/// [`PROCUREMENT_PORTAL_NAME_VALUES`] by the catalog test below.
+const SUPPORTED_PORTALS: &[&str] = &[
+    "SAP_BUSINESS_NETWORK",
+    "COUPA",
+    "JAGGAER",
+    "ZIP",
+    "CUSTOM",
+];
 
 /// The member a refusal of this input names, as the wire spells it: the lowerCamelCase form
 /// of the modelled member name.
@@ -80,15 +88,9 @@ async fn a_value_outside_the_set_advertises_every_supported_portal() {
     // Rows: the forms a value outside the set takes. Each is refused with the SAME
     // advertised set, so what the message states is the service's set rather than anything
     // about the value it refused.
-    for (index, rejected) in [
-        "NOT_A_REAL_PORTAL",
-        "zip",
-        "JAGGAER_TEST",
-        "ARIBA",
-        UNSERVED_SNAPSHOT_PORTAL,
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, rejected) in ["NOT_A_REAL_PORTAL", "zip", "JAGGAER_TEST", "ARIBA"]
+        .into_iter()
+        .enumerate()
     {
         let case = format!("ProcurementPortalName={rejected:?}");
         let (status, body) = call(
@@ -122,19 +124,25 @@ async fn a_value_outside_the_set_advertises_every_supported_portal() {
 async fn every_supported_portal_is_accepted_and_read_back() {
     let (router, _engine) = emulator_with_engine();
 
-    // Rows: every portal the set holds, each created under its own identities so the row
-    // turns on the portal alone, and each read back through the implemented reader.
+    // Rows: every value the set holds, each created under its own identities so the row
+    // turns on the value alone, and each read back through the implemented reader. The one
+    // value that names NO portal states the members its own documentation states
+    // differently, which is what `minimal_custom_create` carries.
     for (index, portal) in SUPPORTED_PORTALS.iter().enumerate() {
-        let (status, created) = call(
-            &router,
-            "CreateProcurementPortalPreference",
-            &minimal_create(
+        let request = if *portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
+            minimal_custom_create(
+                &format!("supported-{index}-buyer"),
+                &format!("supported-{index}-supplier"),
+            )
+        } else {
+            minimal_create(
                 portal,
                 &format!("supported-{index}-buyer"),
                 &format!("supported-{index}-supplier"),
-            ),
-        )
-        .await;
+            )
+        };
+        let (status, created) =
+            call(&router, "CreateProcurementPortalPreference", &request).await;
         assert_eq!(
             status, 200,
             "case {portal}: expected a supported portal to be accepted, got {status} {created}"
@@ -170,8 +178,11 @@ async fn the_reported_catalog_holds_one_portal_per_supported_value() {
                 .to_string()
         })
         .collect();
+    // The catalog holds one entry per supported value that NAMES a portal: the value that
+    // names none is not a portal for the catalog to report.
     let supported: BTreeSet<String> = SUPPORTED_PORTALS
         .iter()
+        .filter(|portal| **portal != PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL)
         .map(|portal| (*portal).to_string())
         .collect();
     assert_eq!(
@@ -180,19 +191,31 @@ async fn the_reported_catalog_holds_one_portal_per_supported_value() {
     );
     assert_eq!(
         entries.len(),
-        SUPPORTED_PORTALS.len(),
+        supported.len(),
         "expected no portal reported twice, got {listed}"
     );
 
-    // The value-set constant every other suite of this crate reads its rows from holds that
-    // same set, so no layer of this service serves a portal the refusal does not advertise
+    // The value-set constants every other suite of this crate reads its rows from hold that
+    // same set, so no layer of this service serves a value the refusal does not advertise
     // or refuses one it does.
     let declared: BTreeSet<String> = PROCUREMENT_PORTAL_NAME_VALUES
         .iter()
         .map(|portal| (*portal).to_string())
         .collect();
+    let stated: BTreeSet<String> = SUPPORTED_PORTALS
+        .iter()
+        .map(|portal| (*portal).to_string())
+        .collect();
     assert_eq!(
-        declared, supported,
+        declared, stated,
         "expected the declared value set to be the supported one, got {declared:?}"
+    );
+    let portals: BTreeSet<String> = PROCUREMENT_PORTAL_NAMES
+        .iter()
+        .map(|portal| (*portal).to_string())
+        .collect();
+    assert_eq!(
+        portals, supported,
+        "expected the crate's portal list to be the catalog's, got {portals:?}"
     );
 }

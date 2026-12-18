@@ -21,15 +21,19 @@
 //! configuration write of a preference: a plane this write enables reports a status, and a
 //! plane it disables reports none.
 //!
-//! Three requirements no modelled constraint can express are refused with the modelled
+//! The requirements no modelled constraint can express are refused with the modelled
 //! `ValidationException`, by the rules every write of a preference reaches:
-//! `MarketplacePunchOutPreference` is required while `MarketplacePunchOutEnabled` is true
-//! — for EVERY portal, the scope this operation's own member states
-//! ([`crate::state::PunchOutConfigRequirement::EveryPortal`]) — the approval redirect
+//! `MarketplacePunchOutPreference` is required while `MarketplacePunchOutEnabled` is true,
+//! for the one portal both writes' own member states that for
+//! ([`crate::state::resolve_marketplace_punch_out`]); the approval redirect
 //! URL this write leaves on the preference has to name the host of the instance endpoint
-//! it leaves on it ([`crate::state::check_marketplace_punch_out_redirect_host`]), and an
+//! it leaves on it ([`crate::state::check_marketplace_punch_out_redirect_host`]); an
 //! endpoint member this write states that its own input documents as a secure URL has to
-//! be a valid HTTPS URL ([`crate::state::check_secure_endpoint_url`]).
+//! be a valid HTTPS URL ([`crate::state::check_secure_endpoint_url`]); the contacts it
+//! leaves on the preference have to be what the portal and the enabled planes require
+//! ([`crate::state::check_contacts`]); and a preference naming the one value of the portal
+//! enum that names NO portal may state none of the members its own documentation excludes
+//! for it ([`crate::state::check_custom_preference_members`]).
 //!
 //! `@idempotent`: a replay — the same `ClientToken` against the same preference — answers
 //! with the ARN the first call returned and performs the write ONCE, through the ledger
@@ -89,32 +93,36 @@
 //!   A unique, case-sensitive identifier that you provide to ensure idempotency of the
 //!   request.
 //! * `Contacts` (Contacts, len 0..1) — Updated list of contact information for
-//!   portal administrators and technical contacts.
+//!   portal administrators and technical contacts. Specify exactly one contact when
+//!   EinvoiceDeliveryEnabled or PurchaseOrderRetrievalEnabled is true, for every procurement
+//!   portal except CUSTOM. For a CUSTOM preference, omit this member.
 //! * `EinvoiceDeliveryEnabled` (Boolean) **required** — Updated flag indicating whether
 //!   e-invoice delivery is enabled for this procurement portal preference.
 //! * `EinvoiceDeliveryPreference` (EinvoiceDeliveryPreference) — Updated e-invoice delivery
 //!   configuration including document types, attachment types, and customization settings for
 //!   the portal.
-//! * `MarketplacePunchOutEnabled` (Boolean) — Whether Marketplace PunchOut is enabled for
-//!   this connection. Defaults to false if not provided.
-//! * `MarketplacePunchOutPreference` (MarketplacePunchOutPreference) — Configuration for
-//!   Marketplace PunchOut. Required when MarketplacePunchOutEnabled is true.
+//! * `MarketplacePunchOutEnabled` (Boolean) — Specifies whether Amazon Web Services
+//!   Marketplace PunchOut is enabled for this connection. The default value is false.
+//! * `MarketplacePunchOutPreference` (MarketplacePunchOutPreference) — The configuration for
+//!   Amazon Web Services Marketplace PunchOut. This member is required for Coupa when
+//!   MarketplacePunchOutEnabled is true.
 //! * `ProcurementPortalInstanceEndpoint` (BasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The updated endpoint URL where e-invoices will be delivered to the procurement
-//!   portal. Must be a valid HTTPS URL.
+//!   portal. Must be a valid HTTPS URL. Not supported for a CUSTOM preference.
 //! * `ProcurementPortalPreferenceArn` (ProcurementPortalPreferenceArnString, len 1..256,
 //!   pattern ^arn:aws:invoicing::[0-9]{12}:procurement-portal-preference/[-a-zA-Z0-9]+$)
 //!   **required** — The Amazon Resource Name (ARN) of the procurement portal preference to
 //!   update.
 //! * `ProcurementPortalSharedSecret` (SensitiveBasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The updated shared secret or authentication credential for the procurement
-//!   portal. This value must be encrypted at rest.
+//!   portal. This value must be encrypted at rest. Not supported for a CUSTOM preference.
 //! * `PurchaseOrderRetrievalEnabled` (Boolean) **required** — Updated flag indicating whether
-//!   purchase order retrieval is enabled for this procurement portal preference.
+//!   purchase order retrieval is enabled for this procurement portal preference. Must be false
+//!   for a CUSTOM preference.
 //! * `Selector` (ProcurementPortalPreferenceSelector) — Specifies criteria for selecting
 //!   which invoices should be processed using a particular procurement portal preference.
 //! * `TestEnvPreference` (TestEnvPreferenceInput) — Updated configuration settings for the
-//!   test environment of the procurement portal.
+//!   test environment of the procurement portal. Not supported for a CUSTOM preference.
 //!
 //! ## Output
 //!
@@ -337,19 +345,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })?;
 
+            // The members a preference naming the portal enum's one NON-portal value may
+            // not state, each refused as the modelled 400 before anything is written, by
+            // the one rule `crate::state::check_custom_preference_members` holds for every
+            // write of a preference. The portal is the STORED preference's: no update
+            // changes it.
+            crate::state::check_custom_preference_members(
+                &stored.preference.procurement_portal_name,
+                input.procurement_portal_shared_secret.as_deref(),
+                input.procurement_portal_instance_endpoint.as_deref(),
+                input.test_env_preference.as_ref(),
+                input.purchase_order_retrieval_enabled,
+                input.einvoice_delivery_preference.as_ref(),
+            )
+            .map_err(PutProcurementPortalPreferenceErrorModeled::ValidationException)?;
+
+            // The contacts this update LEAVES on the preference — the list it states, or
+            // the one the last write stored when it states none — have to be the ones the
+            // portal and the planes this update enables require, the one rule
+            // `crate::state::check_contacts` holds for every write of a preference.
+            crate::state::check_contacts(
+                &stored.preference.procurement_portal_name,
+                input
+                    .contacts
+                    .as_deref()
+                    .or(stored.preference.contacts.as_deref()),
+                input.einvoice_delivery_enabled,
+                input.purchase_order_retrieval_enabled,
+            )
+            .map_err(PutProcurementPortalPreferenceErrorModeled::ValidationException)?;
+
             // The same Marketplace PunchOut rule the create applies — the member's
             // default, the combination it refuses and the configuration that belongs with
             // an enabled flag, all held by
             // `crate::state::resolve_marketplace_punch_out` — read against the portal the
             // STORED preference routes to: this operation's input does not carry
             // `ProcurementPortalName`, because a preference's portal is not something an
-            // update can change. The scope the requirement reaches is this operation's
-            // own: `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`
-            // states it with no portal qualification ("Required when
-            // MarketplacePunchOutEnabled is true"), so every portal's update has to state
-            // the configuration to leave the feature enabled.
+            // update can change. The scope the requirement reaches is the one both writes'
+            // own member states:
+            // `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` is
+            // "required for Coupa when MarketplacePunchOutEnabled is true", so an update
+            // of any other portal may leave the feature enabled without one.
             let marketplace_punch_out = crate::state::resolve_marketplace_punch_out(
-                crate::state::PunchOutConfigRequirement::EveryPortal,
                 &stored.preference.procurement_portal_name,
                 input.marketplace_punch_out_enabled,
                 input.marketplace_punch_out_preference,

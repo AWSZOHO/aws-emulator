@@ -7,14 +7,12 @@
 //! client sees.
 //!
 //! RULE 1 — a write that leaves Marketplace PunchOut enabled has to state the Marketplace
-//! PunchOut configuration, as far as its OWN input member states that requirement:
-//! `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` is "required when
-//! MarketplacePunchOutEnabled is true" with no portal qualification, so every portal's
-//! update needs it, and a configuration an earlier write stored is no substitute;
-//! `CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` is "required
-//! for Coupa when MarketplacePunchOutEnabled is true", so the create needs it for that one
-//! portal (`smithy_query(query="doc", shape="<Request>",
-//! member="MarketplacePunchOutPreference")`).
+//! PunchOut configuration, as far as its OWN input member states that requirement: both
+//! `CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` and
+//! `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` are "required for
+//! Coupa when MarketplacePunchOutEnabled is true" (`smithy_query(query="doc",
+//! shape="<Request>", member="MarketplacePunchOutPreference")`), so each write needs it for
+//! that one portal — and a configuration an earlier write stored is no substitute.
 //!
 //! RULE 2 — `MarketplacePunchOutPreference$ApprovalRequestRedirectUrl`: "when provided
 //! together with the procurement portal instance endpoint, its host must match the host of
@@ -39,7 +37,7 @@ use crate::refused_procurement_portal_writes::{
     arn_of, call, emulator_with_engine, error_code, minimal_create, ok, PORTAL_NAMES,
 };
 
-/// The one portal the CREATE's own member states its configuration requirement for.
+/// The one portal both writes' own member states the configuration requirement for.
 const PORTAL_THE_CREATE_REQUIRES_CONFIG_FOR: &str = "COUPA";
 
 /// The two members the refusal of rule 1 is about.
@@ -104,15 +102,10 @@ struct RequirementRow {
 }
 
 impl RequirementRow {
-    /// Whether the UPDATE refuses this row: enabled without a stated configuration, for
-    /// any portal.
-    fn put_refused(&self) -> bool {
-        self.enabled == Some(true) && !self.states_config
-    }
-
-    /// Whether the CREATE refuses this row: enabled without a stated configuration, for
-    /// the one portal its own member names.
-    fn create_refused(&self) -> bool {
+    /// Whether a write refuses this row: enabled without a stated configuration, for the
+    /// one portal both writes' own member names. The same condition for the update and the
+    /// create, because both members state the same scope.
+    fn refused(&self) -> bool {
         self.enabled == Some(true)
             && !self.states_config
             && self.portal == PORTAL_THE_CREATE_REQUIRES_CONFIG_FOR
@@ -148,13 +141,16 @@ fn requirement_rows() -> Vec<RequirementRow> {
 /// endpoint for rule 2 to be about.
 const REQUIREMENT_REDIRECT_URL: &str = "https://portal.example.com/approve";
 
-/// RULE 1, over the whole portal catalog: the update refuses an enabled Marketplace
-/// PunchOut whose configuration it does not state, whatever the portal and whatever the
-/// preference already holds, while the create refuses it for the one portal its own member
-/// names — and no accepted write leaves a preference reporting the flag enabled with no
-/// configuration behind it, the combination
-/// `ProcurementPortalPreference$MarketplacePunchOutPreference` documents as present
-/// whenever the flag is true.
+/// RULE 1, over the whole portal catalog: both writes refuse an enabled Marketplace
+/// PunchOut whose configuration they do not state, for the one portal their own member
+/// names and whatever the preference already holds, and accept it for every other portal
+/// — and the configuration a reader reports is the one the accepted write STATED, never
+/// one an earlier write left behind, because
+/// `ProcurementPortalPreference$MarketplacePunchOutPreference` is "present when
+/// `MarketplacePunchOutEnabled` is `true`" and it is the write that enables the feature
+/// which carries it. Where the requirement does not reach — a portal the member names no
+/// requirement for — a write may enable the feature while stating no configuration, and
+/// then there is none to report.
 #[tokio::test]
 async fn an_enabled_punch_out_needs_the_configuration_its_own_member_requires() {
     for (index, row) in requirement_rows().iter().enumerate() {
@@ -188,7 +184,7 @@ async fn an_enabled_punch_out_needs_the_configuration_its_own_member_requires() 
         let (put_status, put_body) =
             call(&router, "PutProcurementPortalPreference", &update).await;
 
-        if row.put_refused() {
+        if row.refused() {
             assert_eq!(
                 put_status, 400,
                 "case {case}: the update expected HTTP 400, got {put_status} {put_body}"
@@ -224,14 +220,14 @@ async fn an_enabled_punch_out_needs_the_configuration_its_own_member_requires() 
             );
             assert_eq!(
                 after.get(PUNCH_OUT_CONFIG_MEMBER).is_some(),
-                enabled == Some(true),
-                "case {case}: a configuration is reported exactly while the flag is true, \
-                 got {after}"
+                enabled == Some(true) && row.states_config,
+                "case {case}: a configuration is reported exactly while the flag is true and \
+                 the write stated one, got {after}"
             );
         }
 
         // The same row through the CREATE, which states its portal on its own input and
-        // applies the narrower scope its own member states.
+        // applies the same scope its own member states.
         let mut created = minimal_create(
             row.portal,
             &format!("create-buyer-{index}"),
@@ -245,13 +241,13 @@ async fn an_enabled_punch_out_needs_the_configuration_its_own_member_requires() 
         }
         let (create_status, create_body) =
             call(&router, "CreateProcurementPortalPreference", &created).await;
-        let expected_create_status = if row.create_refused() { 400 } else { 200 };
+        let expected_create_status = if row.refused() { 400 } else { 200 };
         assert_eq!(
             create_status, expected_create_status,
             "case {case}: the create expected HTTP {expected_create_status}, got \
              {create_status} {create_body}"
         );
-        if row.create_refused() {
+        if row.refused() {
             let text = message(&create_body);
             assert!(
                 text.contains(row.portal),

@@ -22,8 +22,9 @@
 //!    declares. A resource that is not an ARN at all is reported in neither.
 //! 3. Every entry of a refusal's `fieldList` names its own shape in the `__type`
 //!    discriminator, the way the envelope names its own.
-//! 4. The portal catalog is exactly the value set `ProcurementPortalName` declares: one
-//!    portal per modelled value, each accepted by a create, and nothing else served.
+//! 4. The portal catalog is exactly the value set `ProcurementPortalName` declares, minus
+//!    the one value of it that names no portal: one portal per modelled portal value, every
+//!    modelled value accepted by a create, and nothing else served.
 //!
 //! The rows are read from the model's own value set
 //! (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES`),
@@ -35,7 +36,10 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::{
+    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_VALUES,
+    PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+};
 
 /// The member the procurement-portal plane reports a failure's text in.
 const PORTAL_PLANE_DETAIL_MEMBER: &str = "Message";
@@ -123,13 +127,28 @@ fn member(body: &Value, name: &str) -> Option<String> {
 }
 
 /// The one contact a preference write carries (`Contacts` is modelled
-/// `@length(min: 1, max: 1)`).
+/// `@length(min: 0, max: 1)`, and "specify exactly one contact" while a plane is enabled).
 fn contacts(label: &str) -> Value {
     json!([{"Name": "Portal Administrator", "Email": format!("{label}@example.com")}])
 }
 
 /// A `CreateProcurementPortalPreference` request for one portal and identity.
+///
+/// The one value of `ProcurementPortalName` that names NO portal documents two of those
+/// members differently — purchase order retrieval "Must be `false`" for it and `Contacts`
+/// is omitted — so a request naming it states what its own documentation states.
 fn create_preference_request(portal: &str, label: &str) -> Value {
+    if portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
+        return json!({
+            "ProcurementPortalName": portal,
+            "BuyerDomain": "NetworkID",
+            "BuyerIdentifier": format!("{label}-buyer"),
+            "SupplierDomain": "NetworkID",
+            "SupplierIdentifier": format!("{label}-supplier"),
+            "EinvoiceDeliveryEnabled": true,
+            "PurchaseOrderRetrievalEnabled": false,
+        });
+    }
     json!({
         "ProcurementPortalName": portal,
         "BuyerDomain": "NetworkID",
@@ -537,9 +556,9 @@ async fn a_refusal_of_the_request_names_every_detail_entry_by_its_shape() {
     }
 }
 
-/// RULE 4: the portals this service serves are exactly the value set the model declares —
-/// every modelled value is accepted by a create and reported by the catalog, and the
-/// catalog reports nothing else.
+/// RULE 4: the values this service serves are exactly the value set the model declares —
+/// every modelled value is accepted by a create, the catalog reports every one of them that
+/// NAMES a portal, and the catalog reports nothing else.
 #[tokio::test]
 async fn the_portal_catalog_is_the_modelled_value_set() {
     let router = emulator();
@@ -552,7 +571,7 @@ async fn the_portal_catalog_is_the_modelled_value_set() {
         .iter()
         .map(|portal| member(portal, "PortalName").unwrap_or_default())
         .collect();
-    let modelled: BTreeSet<String> = PROCUREMENT_PORTAL_NAME_VALUES
+    let modelled: BTreeSet<String> = PROCUREMENT_PORTAL_NAMES
         .iter()
         .map(|name| (*name).to_string())
         .collect();
@@ -561,8 +580,8 @@ async fn the_portal_catalog_is_the_modelled_value_set() {
         "expected the catalog to report exactly the modelled portal names, got {listed}"
     );
 
-    // Every modelled value is a portal a preference can be created against, and the
-    // created preference reports the portal it was created for.
+    // Every modelled value is one a preference can be created against, and the
+    // created preference reports the value it was created for.
     for (index, portal) in PROCUREMENT_PORTAL_NAME_VALUES.iter().enumerate() {
         let label = format!("catalog-{index}");
         let created = ok(

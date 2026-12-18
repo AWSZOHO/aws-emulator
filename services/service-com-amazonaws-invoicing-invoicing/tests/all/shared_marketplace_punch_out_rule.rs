@@ -14,19 +14,18 @@
 //! modelled `ValidationException`, and every other combination is accepted with the enable
 //! flag the request states or the default it omits.
 //!
-//! How far that requirement reaches is the one part of the rule the two writes state
-//! differently, each on its own input member: the CREATE states it for one portal
-//! (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "Required
-//! for Coupa when MarketplacePunchOutEnabled is true") and the UPDATE states it with no
-//! portal qualification at all
-//! (`PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "Required when
-//! MarketplacePunchOutEnabled is true").
+//! How far that requirement reaches is what the writes' own input members state it FOR:
+//! both state it for one portal
+//! (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference` and
+//! `PutProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "This member is
+//! required for Coupa when MarketplacePunchOutEnabled is true"), so a write of any other
+//! portal may enable the feature without stating a configuration for it.
 //!
 //! `CreateProcurementPortalPreference` and `PutProcurementPortalPreference` are the two
 //! writes that set a preference's Marketplace PunchOut configuration, so this table drives
 //! EVERY row through both: the status, the error code and the worded text for a refusal,
 //! and the flag a reader reports for an acceptance. The rows span the whole portal catalog
-//! (not only the portal the create's requirement is stated for), the enable flag stated
+//! (not only the portal the requirement is stated for), the enable flag stated
 //! true, stated false and omitted, and the configuration present and absent.
 
 use std::sync::Arc;
@@ -34,19 +33,20 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES;
 
 /// The key every refusal of the procurement-portal-preference plane carries its
 /// explanatory text under.
 const PORTAL_PLANE_KEY: &str = "Message";
 
-/// Every portal a preference can name, taken from the model's own value set
-/// (`smithy_query(query="shape", shape="ProcurementPortalName")`).
-const PORTALS: &[&str] = PROCUREMENT_PORTAL_NAME_VALUES;
+/// Every procurement PORTAL a preference can route to, taken from the crate's own
+/// partition of the model's value set
+/// (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES`).
+const PORTALS: &[&str] = PROCUREMENT_PORTAL_NAMES;
 
-/// The one portal the CREATE's own member states its configuration requirement for
-/// (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "Required
-/// for Coupa when MarketplacePunchOutEnabled is true").
+/// The one portal both writes' own member states the configuration requirement for
+/// (`MarketplacePunchOutPreference`: "This member is required for Coupa when
+/// MarketplacePunchOutEnabled is true").
 const PORTAL_REQUIRING_PUNCH_OUT_CONFIG: &str = "COUPA";
 
 /// A router carrying only this service, over one shared engine — the same assembly the
@@ -223,19 +223,13 @@ fn rows() -> Vec<Row> {
 }
 
 impl Row {
-    /// Whether the CREATE refuses this combination: Marketplace PunchOut enabled, without
-    /// the configuration, for the one portal the create's own member names.
-    fn create_refused(&self) -> bool {
+    /// Whether a write refuses this combination: Marketplace PunchOut enabled, without the
+    /// configuration, for the one portal both writes' own member names. The same condition
+    /// for the create and the update, because both members state the same scope.
+    fn refused(&self) -> bool {
         self.enabled == Some(true)
             && self.portal == PORTAL_REQUIRING_PUNCH_OUT_CONFIG
             && !self.config
-    }
-
-    /// Whether the UPDATE refuses this combination: Marketplace PunchOut enabled without
-    /// the configuration, for every portal — its own member qualifies the requirement by
-    /// no portal.
-    fn put_refused(&self) -> bool {
-        self.enabled == Some(true) && !self.config
     }
 
     /// The flag a reader must report once this combination is accepted: what the request
@@ -245,18 +239,18 @@ impl Row {
     }
 }
 
-/// The create and the configuration update answer one Marketplace PunchOut rule, each
-/// within the scope its own input member states it for: the same default, the same
-/// refusal and the same stored flag, and the requirement reaching every portal on the
-/// update and the one portal the create names.
+/// The create and the configuration update answer one Marketplace PunchOut rule, within
+/// the one scope both their input members state it for: the same default, the same
+/// refusal and the same stored flag, for the one portal the requirement names and for
+/// every portal it does not.
 #[tokio::test]
 async fn the_punch_out_rule_answers_the_same_from_the_create_and_the_update() {
     let router = emulator();
 
     for (index, row) in rows().iter().enumerate() {
         let case = &row.case;
-        let expected_create_status = if row.create_refused() { 400 } else { 200 };
-        let expected_put_status = if row.put_refused() { 400 } else { 200 };
+        let expected_create_status = if row.refused() { 400 } else { 200 };
+        let expected_put_status = expected_create_status;
 
         // The CREATE path states the portal on its own input. One identity per row, so a
         // conflict never stands in for the rule's answer.
@@ -303,7 +297,7 @@ async fn the_punch_out_rule_answers_the_same_from_the_create_and_the_update() {
             "case {case}: the update expected HTTP {expected_put_status}, got {put_answer:?}"
         );
 
-        if row.create_refused() {
+        if row.refused() {
             assert_eq!(
                 create_answer.error_code, "ValidationException",
                 "case {case}: expected a ValidationException, got {create_answer:?}"
@@ -316,7 +310,7 @@ async fn the_punch_out_rule_answers_the_same_from_the_create_and_the_update() {
             );
         }
 
-        if row.put_refused() {
+        if row.refused() {
             assert_eq!(
                 put_answer.error_code, "ValidationException",
                 "case {case}: expected a ValidationException, got {put_answer:?}"
@@ -341,8 +335,8 @@ async fn the_punch_out_rule_answers_the_same_from_the_create_and_the_update() {
         // documented default for one that omits it.
         let expected_flag = row.stored_flag();
         let accepted = [
-            ("the create", row.create_refused(), &create_body),
-            ("the update", row.put_refused(), &put_body),
+            ("the create", row.refused(), &create_body),
+            ("the update", row.refused(), &put_body),
         ];
         for (path, refused, body) in accepted {
             if refused {

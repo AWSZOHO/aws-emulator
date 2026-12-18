@@ -29,11 +29,9 @@ use crate::refused_procurement_portal_writes::{
     arn_of, call, emulator_with_engine, error_code, minimal_create, ok, PORTAL_NAMES,
 };
 
-/// The one portal the CREATE's own member states its configuration requirement for
-/// (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`: "Required
-/// for Coupa when MarketplacePunchOutEnabled is true"). The UPDATE's member states it with
-/// no portal qualification ("Required when MarketplacePunchOutEnabled is true"), so every
-/// portal's update needs it.
+/// The one portal both writes' own member states the configuration requirement for
+/// (`MarketplacePunchOutPreference`: "This member is required for Coupa when
+/// MarketplacePunchOutEnabled is true").
 const PORTAL_REQUIRING_PUNCH_OUT_CONFIG: &str = "COUPA";
 
 /// The `ApprovalRequestRedirectUrl` (`MarketplacePunchOutPreference`'s one member, a
@@ -126,19 +124,19 @@ struct Row {
 }
 
 impl Row {
-    /// Whether the CREATE refuses this combination: Marketplace PunchOut enabled, without
-    /// the configuration, for the one portal the create's member names.
+    /// Whether a write refuses this combination: Marketplace PunchOut enabled, without the
+    /// configuration, for the one portal both writes' member names.
     fn create_refused(&self) -> bool {
         self.enabled == Some(true)
             && self.portal == PORTAL_REQUIRING_PUNCH_OUT_CONFIG
             && !self.states_config
     }
 
-    /// Whether the UPDATE refuses this combination: Marketplace PunchOut enabled without
-    /// the configuration, whatever the portal — the update's member qualifies the
-    /// requirement by no portal.
+    /// The UPDATE refuses exactly what the create does: its own member states the same
+    /// scope ("This member is required for Coupa when MarketplacePunchOutEnabled is
+    /// true").
     fn put_refused(&self) -> bool {
-        self.enabled == Some(true) && !self.states_config
+        self.create_refused()
     }
 
     /// The flag a reader reports once the write is accepted: what the request states, or
@@ -310,28 +308,33 @@ async fn the_punch_out_configuration_is_stored_only_while_the_feature_is_enabled
         );
 
         // A configuration the update took off is GONE, not hidden behind the flag: a later
-        // update that enables the feature again has to state a configuration of its own,
-        // and one that does not is refused rather than reviving the configuration the
+        // update that enables the feature again reports no configuration unless it states
+        // one of its own — and for the one portal whose member requires a configuration to
+        // enable the feature, such an update is refused rather than reviving the one the
         // disabling update removed.
         if !row.stored_flag() && row.pre_stored_config {
             let reenabled = with_punch_out(put_request(&baseline), Some(true), None);
             let (reenabled_status, reenabled_body) =
                 call(&router, "PutProcurementPortalPreference", &reenabled).await;
+            let requires_config = row.portal == PORTAL_REQUIRING_PUNCH_OUT_CONFIG;
+            let expected_status = if requires_config { 400 } else { 200 };
             assert_eq!(
-                reenabled_status, 400,
-                "case {case}: re-enabling without stating a configuration expected HTTP 400, \
-                 got {reenabled_status} {reenabled_body}"
+                reenabled_status, expected_status,
+                "case {case}: re-enabling without stating a configuration expected HTTP \
+                 {expected_status}, got {reenabled_status} {reenabled_body}"
             );
             let after = reported(&router, &baseline).await;
+            // Refused: nothing was written, so the preference still reports what the
+            // disabling update left. Accepted: the feature is enabled again and the
+            // configuration that update removed is not back.
             let expected_after = ReportedPunchOut {
-                enabled: Some(false),
+                enabled: Some(!requires_config),
                 redirect_url: None,
             };
             assert_eq!(
                 after, expected_after,
-                "case {case}: the disabling update removed the configuration and the refused \
-                 one wrote nothing, so the preference must report {expected_after:?}, got \
-                 {after:?}"
+                "case {case}: the disabling update removed the configuration, so the \
+                 preference must report {expected_after:?}, got {after:?}"
             );
         }
     }

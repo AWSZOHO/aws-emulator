@@ -9,10 +9,11 @@
 //! RULE under test: **the `ProcurementPortalName` value set this service SERVES governs
 //! every surface that names a portal at once — a create admits exactly its values and
 //! refuses every other with HTTP 400 `ValidationException` advertising that same set, the
-//! portal catalog reports exactly one portal per value, and a `PortalIdentifier` resolves
-//! for exactly those portals and is `ResourceNotFoundException` for any other.** So a value
-//! the service does not serve is served by NO surface of it, and a value it does serve is
-//! served by all of them.
+//! portal catalog reports exactly one portal per value that NAMES a portal, and a
+//! `PortalIdentifier` resolves for exactly those portals and is `ResourceNotFoundException`
+//! for any other.** So a value the service does not serve is served by NO surface of it, a
+//! portal it serves is served by all of them, and the one value of the set that names no
+//! portal at all is admitted by a write while no portal surface reports it.
 //!
 //! What this adds to the two suites beside it: `portal_value_set_advertised.rs` drives the
 //! correspondence between the advertised set and the accepted set without naming a value,
@@ -22,16 +23,20 @@
 //! through `ListProcurementPortals` and then walks one of them depends on.
 //!
 //! The rows span what the rule generalises over: every served portal on the accepted side,
-//! and on the refused side the FORM of a value outside the set — one the model SNAPSHOT
-//! declares and this service does not serve, a portal product nothing declares, and a served
-//! value with a suffix.
+//! and on the refused side the FORM of a value outside the set — a portal product nothing
+//! declares, and a served value with a suffix — beside the one value the set declares that
+//! names no portal, which belongs to neither side.
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::{
+    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_VALUES,
+    PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+};
 
 use crate::refused_procurement_portal_writes::{
-    arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create, ok,
+    arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create,
+    minimal_custom_create, ok,
 };
 
 /// The code a request refused for a value outside a modelled set carries
@@ -49,16 +54,14 @@ const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// lowerCamelCase form of the modelled member name.
 const WIRE_MEMBER: &str = "procurementPortalName";
 
-/// Values outside the set this service serves, by the FORM each one takes. The first is the
-/// value the model SNAPSHOT declares for this member and the service does not serve
-/// (`smithy-model/LOCAL-ADDITIONS.md`), which is the one case a set rendered from the
-/// snapshot alone would get wrong; the rest are forms no model declares at all.
+/// Values outside the set this service serves, by the FORM each one takes: forms no model
+/// declares at all.
 ///
 /// Each row's derived `PortalIdentifier` names no served portal, which a row differing from
 /// a served value only in CASE could not: the identifier of a portal is its name folded to
 /// lower case, so the refused-case row belongs where only the create is asserted
 /// (`aws_supported_procurement_portals.rs`).
-const UNSERVED_PORTALS: &[&str] = &["CUSTOM", "ARIBA", "ZIP_SANDBOX"];
+const UNSERVED_PORTALS: &[&str] = &["ARIBA", "ZIP_SANDBOX"];
 
 /// The envelope a create naming one value outside the served set is refused with, with the
 /// served values left for the caller to read out of the brackets: the AWS constraint
@@ -151,7 +154,7 @@ async fn every_served_portal_is_admitted_catalogued_and_resolvable() {
     // Rows: every portal of the served set. Each one is created under identities of its own,
     // so what the row turns on is the portal; then read back, found in the catalog, and
     // walked through the identifier the catalog reports for it.
-    for (index, portal) in PROCUREMENT_PORTAL_NAME_VALUES.iter().enumerate() {
+    for (index, portal) in PROCUREMENT_PORTAL_NAMES.iter().enumerate() {
         let (status, created) = call(
             &router,
             "CreateProcurementPortalPreference",
@@ -202,8 +205,65 @@ async fn every_served_portal_is_admitted_catalogued_and_resolvable() {
 
     assert_eq!(
         listed.len(),
-        PROCUREMENT_PORTAL_NAME_VALUES.len(),
+        PROCUREMENT_PORTAL_NAMES.len(),
         "expected one catalog entry per served portal and no more, got {listed:?}"
+    );
+}
+
+/// The one value of the set that names NO procurement portal: a write ADMITS it, because
+/// the enum declares it, and no portal surface reports it — the catalog holds no entry for
+/// it and the identifier it would derive resolves to nothing. So the partition between a
+/// value a preference may name and a portal the service connects to holds on every surface
+/// at once.
+#[tokio::test]
+async fn the_value_that_names_no_portal_is_admitted_and_catalogued_nowhere() {
+    let (router, _engine) = emulator_with_engine();
+    let case = PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL;
+
+    let (status, created) = call(
+        &router,
+        "CreateProcurementPortalPreference",
+        &minimal_custom_create("no-portal-buyer", "no-portal-supplier"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: expected a declared value to be admitted by a write, got {status} \
+         {created}"
+    );
+    let preference = get_preference(&router, &arn_of(&created)).await;
+    assert_eq!(
+        preference
+            .get("ProcurementPortalName")
+            .and_then(Value::as_str),
+        Some(case),
+        "case {case}: expected the preference to report the value it was created for, got \
+         {preference}"
+    );
+
+    let listed = catalog(&router).await;
+    let identifier = portal_identifier(case);
+    assert!(
+        !listed.iter().any(|(reported, _)| reported == &identifier),
+        "case {case}: expected no catalog entry for a value that names no portal, got \
+         {listed:?}"
+    );
+
+    let (status, body) = call(
+        &router,
+        "ListProcurementPortalSuppliers",
+        &json!({"PortalIdentifier": identifier, "MaxResults": 100}),
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "case {case}: expected HTTP 404 for the identifier of a value that names no portal, \
+         got {status} {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        RESOURCE_NOT_FOUND_EXCEPTION,
+        "case {case}: expected {RESOURCE_NOT_FOUND_EXCEPTION}, got {body}"
     );
 }
 

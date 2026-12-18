@@ -34,18 +34,18 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES;
+use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES;
 
-/// The portal whose create states a Marketplace PunchOut configuration requirement of its
-/// own (`CreateProcurementPortalPreferenceRequest$MarketplacePunchOutPreference`:
-/// "Required for Coupa when MarketplacePunchOutEnabled is true"), which one row provokes.
+/// The portal whose writes state a Marketplace PunchOut configuration requirement of their
+/// own (`MarketplacePunchOutPreference`: "This member is required for Coupa when
+/// MarketplacePunchOutEnabled is true"), which one row provokes.
 const PORTAL_REQUIRING_PUNCH_OUT_CONFIG: &str = "COUPA";
 
 /// A portal a create needs no further configuration for, so a row's write turns on what
-/// the row is about: the first value `ProcurementPortalName` admits other than the portal
-/// above (`smithy_query(query="shape", shape="ProcurementPortalName")`).
+/// the row is about: the first PORTAL `ProcurementPortalName` names other than the portal
+/// above (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES`).
 fn plain_portal() -> &'static str {
-    PROCUREMENT_PORTAL_NAME_VALUES
+    PROCUREMENT_PORTAL_NAMES
         .iter()
         .copied()
         .find(|portal| *portal != PORTAL_REQUIRING_PUNCH_OUT_CONFIG)
