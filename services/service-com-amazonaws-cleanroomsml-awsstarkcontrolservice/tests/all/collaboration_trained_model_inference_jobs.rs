@@ -1472,8 +1472,9 @@ fn job_arn_in(partition: &str, region: &str, account: &str, membership: &str, id
 /// The rows differ along what the rule generalises over: the shape of the job id the ARN
 /// carries (a UUID, the dots and slashes and underscores its pattern admits, a single
 /// character, the shortest and a long id), the ARN's partition, region and account, the
-/// membership (and so the collaboration) the lookup is scoped to, the operation that
-/// resolved the job, and which kind the call cannot resolve.
+/// membership (and so the collaboration) the lookup is scoped to, the region of the endpoint
+/// the call reached, the operation that resolved the job, and which kind the call cannot
+/// resolve.
 #[tokio::test]
 async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_words_it() {
     let (router, engine) = emulator_with_memberships();
@@ -1483,6 +1484,10 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
     // names is the one of the membership the request addressed rather than a constant.
     let (other_collaboration, other_membership) =
         collaboration_with_membership(&router, REGION, "cancel-wording-other").await;
+    // A membership another region's endpoint holds, so the wording is pinned at a second
+    // endpoint too rather than at this suite's one.
+    let (collaboration_elsewhere, membership_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "cancel-wording-elsewhere").await;
     // One real job exists under the membership, so every miss below is a miss on a store
     // that holds records rather than on an empty one.
     let seeded = seed(
@@ -1490,11 +1495,13 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
         inference_job(&collaboration, &membership, REGION, "wording-0"),
     );
 
-    // (case, the membership the request addresses, the collaboration it belongs to, the ARN
-    //  the request carries for a job this endpoint holds none for)
-    let unresolvable_jobs: Vec<(&str, &String, &String, String)> = vec![
+    // (case, the endpoint the call reaches, the membership the request addresses, the
+    //  collaboration it belongs to, the ARN the request carries for a job this endpoint holds
+    //  none for)
+    let unresolvable_jobs: Vec<(&str, &str, &String, &String, String)> = vec![
         (
             "a job id that is a UUID",
+            REGION,
             &membership,
             &collaboration,
             trained_model_inference_job_arn(
@@ -1505,24 +1512,28 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
         ),
         (
             "a job id carrying the dots, slashes and underscores its pattern admits",
+            REGION,
             &membership,
             &collaboration,
             trained_model_inference_job_arn(&membership, "team.ml/jobs/nightly_run.v2", REGION),
         ),
         (
             "a one-character job id",
+            REGION,
             &membership,
             &collaboration,
             trained_model_inference_job_arn(&membership, "j", REGION),
         ),
         (
             "a long job id",
+            REGION,
             &membership,
             &collaboration,
             trained_model_inference_job_arn(&membership, &"z".repeat(200), REGION),
         ),
         (
             "an ARN of another partition",
+            REGION,
             &membership,
             &collaboration,
             job_arn_in(
@@ -1535,6 +1546,7 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
         ),
         (
             "an ARN naming another region and another account",
+            REGION,
             &membership,
             &collaboration,
             job_arn_in(
@@ -1547,13 +1559,25 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
         ),
         (
             "a membership of another collaboration",
+            REGION,
             &other_membership,
             &other_collaboration,
             trained_model_inference_job_arn(&other_membership, "never-started", REGION),
         ),
+        (
+            "another region's endpoint, under a membership that region holds",
+            OTHER_REGION,
+            &membership_elsewhere,
+            &collaboration_elsewhere,
+            trained_model_inference_job_arn(
+                &membership_elsewhere,
+                "never-started",
+                OTHER_REGION,
+            ),
+        ),
     ];
 
-    for (case, path_membership, scope, arn) in &unresolvable_jobs {
+    for (case, region, path_membership, scope, arn) in &unresolvable_jobs {
         // The sentence belongs to the (kind, call) pair: the READ words the miss as the scope
         // the lookup was made in not reaching the job, the CANCEL words it as the job not
         // being there at all, naming no scope.
@@ -1561,12 +1585,12 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
             (
                 "GetTrainedModelInferenceJob",
                 format!("Trained Model Inference Job: {arn} not found in collaboration {scope}."),
-                get_job(&router, REGION, path_membership, arn).await,
+                get_job(&router, region, path_membership, arn).await,
             ),
             (
                 "CancelTrainedModelInferenceJob",
                 format!("Trained Model Inference Job: {arn} does not exist."),
-                cancel(&router, REGION, path_membership, arn).await,
+                cancel(&router, region, path_membership, arn).await,
             ),
         ];
         for (operation, expected, answer) in &answers {

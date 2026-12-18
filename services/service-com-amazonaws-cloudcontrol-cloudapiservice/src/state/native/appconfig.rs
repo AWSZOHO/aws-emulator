@@ -278,7 +278,7 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         properties: &Value,
         at: SystemTime,
     ) -> Result<Value, NativeRefusal> {
-        let _ = (region, at);
+        let _ = at;
         let [application_id, profile_id] = segments(identifier).ok_or(NativeRefusal::NotFound)?;
         let desired = DesiredProfile::read(&profile_id, properties)?;
         // The ARN of the key the model named, resolved where the identifier is written, as
@@ -325,7 +325,7 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         properties: &Value,
         at: SystemTime,
     ) -> Result<Value, NativeRefusal> {
-        let _ = (region, at);
+        let _ = at;
         let [application_id, profile_id] = segments(identifier).ok_or(NativeRefusal::NotFound)?;
         let desired = DesiredProfile::read(&profile_id, properties)?;
         // The ARN follows the identifier the patch writes, so the two cannot disagree about
