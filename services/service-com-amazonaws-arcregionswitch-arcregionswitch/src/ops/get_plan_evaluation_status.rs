@@ -112,13 +112,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-arcregionswitch-arcregi
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `GetPlanEvaluationStatusError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.arcregionswitch#GetPlanEvaluationStatus")]
+// here — hence the `GetPlanEvaluationStatusError` alias below. One shape this
+// operation does not declare but the SERVICE models (and other operations declare) is
+// widened in through `extra_errors`: `InternalServerException`, for an unreachable
+// shared store — a failure of the service, not of the request.
+#[smithy_macros::operation_error(
+    "com.amazonaws.arcregionswitch#GetPlanEvaluationStatus",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetPlanEvaluationStatusErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 
@@ -184,11 +189,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(GetPlanEvaluationStatusErrorModeled::AccessDeniedException)?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            // This operation models no server fault, so a store that is not there is a
-            // refusal rather than a fabricated evaluation.
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "the Region switch plan store is unavailable",
-            ));
+            // A store that is not there is a failure of the SERVICE, not of the request:
+            // the same condition every other operation of this service reports as the
+            // modelled server fault, so a client reads one class (and one retry rule) for
+            // it whichever operation it called.
+            return Err(
+                GetPlanEvaluationStatusErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the Region switch plan store is unavailable".to_string(),
+                    },
+                )
+                .into(),
+            );
         };
 
         // The token is a position in the plan's warning list; the only ones this service
