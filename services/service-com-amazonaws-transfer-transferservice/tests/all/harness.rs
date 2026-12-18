@@ -151,6 +151,10 @@ pub(crate) enum Peer {
     /// in-process callback: the identity provider an `API_GATEWAY` server's
     /// `IdentityProviderDetails.Url` names is a deployed stage of one of them.
     ApiGateway,
+    /// Amazon EC2, which owns the VPC endpoint a server hosted in the caller's own VPC is
+    /// reached through: `CreateServer` / `UpdateServer` / `DeleteServer` create and delete
+    /// it there over the in-process callback.
+    Ec2,
 }
 
 /// One HTTP answer, decoded.
@@ -252,6 +256,14 @@ impl Emulator {
         Self::mounting(&[Peer::ApiGateway])
     }
 
+    /// One emulator that also mounts Amazon EC2, the service that OWNS the VPC endpoint a
+    /// server hosted in the caller's own VPC is reached through: a suite about that
+    /// endpoint creates the VPC and the subnet through EC2's own API and reads the
+    /// endpoint back from it, because that is where the transfer handlers put it.
+    pub(crate) fn with_ec2() -> Self {
+        Self::mounting(&[Peer::Ec2])
+    }
+
     /// One emulator mounting the connector data plane's peers AND Lambda: the connector
     /// delivery reads its secret and moves its bytes through the first two, and the
     /// workflow a delivered file starts invokes its `CUSTOM` step's function through the
@@ -306,6 +318,13 @@ impl Emulator {
                         service_com_amazonaws_apigateway_backplanecontrolservice::EmulatedService::new(
                             Arc::clone(&engine),
                         ),
+                    );
+                }
+                Peer::Ec2 => {
+                    router.register_service(
+                        service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(
+                            &engine,
+                        )),
                     );
                 }
             }

@@ -168,7 +168,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with the modelled `AccessDeniedException` (HTTP 403) and nothing is
         // removed. The gate reads the account's own IAM store — see
         // `crate::state::authorization`.
-        let resource = st::server_arn(&st::request_region(ctx.parts()), &input.server_id);
+        let region = st::request_region(ctx.parts());
+        let resource = st::server_arn(&region, &input.server_id);
         if let Some(message) = st::authorization::explicit_deny(
             &*self.engine,
             ctx.parts(),
@@ -189,44 +190,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let mut guard = state.lock();
+        // The whole store write is one SCOPE, so the guard is released at its end and the
+        // step below — the only await of this handler — cannot hold the store's lock across
+        // it. It answers what that step needs: the server this delete removed.
+        let removed = {
+            let mut guard = state.lock();
 
-        if guard.servers.remove(&input.server_id).is_none() {
-            return Err(st::not_found(
-                DeleteServerErrorModeled::ResourceNotFoundException(st::unknown_server(
-                    &input.server_id,
-                )),
-            ));
+            let Some(removed) = guard.servers.remove(&input.server_id) else {
+                return Err(st::not_found(
+                    DeleteServerErrorModeled::ResourceNotFoundException(st::unknown_server(
+                        &input.server_id,
+                    )),
+                ));
+            };
+
+            // The users (and with them their stored SSH keys) belong to the server, so they
+            // go with it — leaving them would make `DescribeUser` answer for a server that
+            // no longer exists.
+            guard
+                .users
+                .retain(|(server_id, _), _| server_id != &input.server_id);
+
+            // The server's accesses belong to it on the same terms, so `DescribeAccess`
+            // cannot answer for a deleted server either.
+            guard
+                .accesses
+                .retain(|(server_id, _), _| server_id != &input.server_id);
+
+            // The server's host keys go the same way, for the same reason: a host key is
+            // addressed by `(ServerId, HostKeyId)`, so one left behind would make
+            // `DescribeHostKey` answer for a server that no longer exists.
+            guard
+                .host_keys
+                .retain(|(server_id, _), _| server_id != &input.server_id);
+
+            // The server's AS2 agreements are addressed by `(ServerId, AgreementId)` too, so
+            // they go with the server on the same rule: an agreement left behind would keep
+            // answering `DescribeAgreement` with an ACTIVE agreement whose own `ServerId`
+            // names a server that no longer exists, and a client reconciling its teardown
+            // would never see it gone.
+            guard
+                .agreements
+                .retain(|(server_id, _), _| server_id != &input.server_id);
+
+            removed
+        };
+
+        // The VPC endpoint the service placed for a server hosted in the caller's VPC
+        // carried that one server's traffic, so it does not outlive it: it is deleted in
+        // the service that OWNS it, releasing the addresses its interfaces held back to
+        // the subnets they came out of. The server's own record is gone either way, so an
+        // endpoint Amazon EC2 did not delete is traced there rather than failing this
+        // delete. See `crate::state::managed_vpc_endpoint`.
+        if let Some(vpc_endpoint_id) = removed.managed_vpc_endpoint_id.as_deref() {
+            st::managed_vpc_endpoint::remove(ctx, &region, vpc_endpoint_id).await;
         }
-
-        // The users (and with them their stored SSH keys) belong to the server, so they
-        // go with it — leaving them would make `DescribeUser` answer for a server that
-        // no longer exists.
-        guard
-            .users
-            .retain(|(server_id, _), _| server_id != &input.server_id);
-
-        // The server's accesses belong to it on the same terms, so `DescribeAccess`
-        // cannot answer for a deleted server either.
-        guard
-            .accesses
-            .retain(|(server_id, _), _| server_id != &input.server_id);
-
-        // The server's host keys go the same way, for the same reason: a host key is
-        // addressed by `(ServerId, HostKeyId)`, so one left behind would make
-        // `DescribeHostKey` answer for a server that no longer exists.
-        guard
-            .host_keys
-            .retain(|(server_id, _), _| server_id != &input.server_id);
-
-        // The server's AS2 agreements are addressed by `(ServerId, AgreementId)` too, so
-        // they go with the server on the same rule: an agreement left behind would keep
-        // answering `DescribeAgreement` with an ACTIVE agreement whose own `ServerId`
-        // names a server that no longer exists, and a client reconciling its teardown
-        // would never see it gone.
-        guard
-            .agreements
-            .retain(|(server_id, _), _| server_id != &input.server_id);
 
         Ok(DeleteServerOutput)
     }

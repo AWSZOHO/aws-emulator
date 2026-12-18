@@ -8,7 +8,11 @@
 //! documented filters and paged by `MaxResults`/`NextToken`. One `ServiceDetail` per ENDPOINT
 //! SERVICE, which is a (service name, endpoint type) pair: a name reachable both through a
 //! gateway and through an interface endpoint carries one row for each, with that type's own
-//! id, DNS names and address types. This is the ONLY file to touch for this operation.
+//! id, DNS names and address types. A `ServiceNames` entry naming a CELL of a service
+//! (`<service name>.c-<digits>`) names the service that cell serves, resolved through the one
+//! resolution of a caller-supplied service name
+//! ([`crate::state::resolved_endpoint_service_name`]) that the create of an endpoint to it
+//! applies too. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -317,20 +321,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The service names" (`ServiceNames`): a name that none of the Regions asked about
         // offers is an error rather than an absent row, which is what lets a client tell a
-        // service that does not exist from one it simply cannot create an endpoint to. The
-        // available names are held as an ordered SET, so the check costs O(log C) per name
-        // rather than a walk of every candidate.
+        // service that does not exist from one it simply cannot create an endpoint to. A name
+        // of the CELL form names the service that cell serves, so it is resolved to that
+        // service first — through the ONE resolution of a caller-supplied service name
+        // ([`state::resolved_endpoint_service_name`]), the same one the create of an endpoint
+        // to it applies, so the two cannot disagree about which names exist. The available
+        // names are held as an ordered SET, so the check costs O(log C) per name rather than a
+        // walk of every candidate.
+        let resolved_names: Vec<&str> = requested_names
+            .iter()
+            .map(|name| state::resolved_endpoint_service_name(name))
+            .collect();
         let available: BTreeSet<&str> = candidates
             .iter()
             .map(|service| service.service_name.as_str())
             .collect();
-        if let Some(unknown) = requested_names
+        if let Some(position) = resolved_names
             .iter()
-            .find(|name| !available.contains(name.as_str()))
+            .position(|name| !available.contains(name))
         {
-            return Err(state::invalid_service_name(unknown));
+            // The refusal names the value the REQUEST carried, not what it resolved to.
+            return Err(state::invalid_service_name(&requested_names[position]));
         }
-        let named: BTreeSet<&str> = requested_names.iter().map(String::as_str).collect();
+        let named: BTreeSet<&str> = resolved_names.into_iter().collect();
 
         // The default is to describe every service of the Regions asked about: `ServiceNames`
         // narrows that to the names given, and every filter must then hold ("If you specify

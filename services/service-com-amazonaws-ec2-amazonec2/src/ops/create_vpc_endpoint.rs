@@ -24,7 +24,12 @@
 //! the service — the one `ServiceRegion` names, or the Region the name itself carries: the
 //! services Amazon Web Services publishes in that Region and the account's own configurations
 //! hosted there, so a name neither offers is refused with `InvalidServiceName` instead of
-//! yielding an endpoint to a service that does not exist.
+//! yielding an endpoint to a service that does not exist. A name of the CELL form
+//! (`<service name>.c-<digits>`, which is what an endpoint an Amazon Web Services service
+//! creates in the account's VPC on its behalf connects to) names the service that cell serves
+//! and resolves to it, through the one resolution of a caller-supplied service name
+//! ([`crate::state::resolved_endpoint_service_name`]) that `DescribeVpcEndpointServices`
+//! applies to a `ServiceNames` entry.
 //! The resolved service also decides
 //! which endpoint TYPES it can be reached through, narrowed to the ones that reach a service of
 //! ITS Region from THIS one ([`crate::state::endpoint_types_available`]): a service hosted in

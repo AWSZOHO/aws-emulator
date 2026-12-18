@@ -434,11 +434,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateServerErrorModeled::InvalidRequestException(refusal).into());
         }
 
-        // The whole store write is one SCOPE, so the guard is released at its end and
-        // the provisioning step below — the only await of this handler — cannot hold the
-        // store's lock across it. It answers what that step needs: the server this
-        // update applied to, and whether it left a logging role configured.
-        let (server_id, configures_logging_role) = {
+        // The whole store write is one SCOPE, so the guard is released at its end and the
+        // provisioning steps below — the only awaits of this handler — cannot hold the
+        // store's lock across them. It answers what those steps need: the server this
+        // update applied to, whether it left a logging role configured, the VPC endpoint
+        // the server no longer needs, the settings an endpoint has to be placed in, and the
+        // endpoint whose own settings this update changed.
+        let (
+            server_id,
+            configures_logging_role,
+            given_up_vpc_endpoint,
+            endpoint_to_place,
+            endpoint_to_reconcile,
+        ) = {
             let mut guard = state.lock();
 
             // The key becomes one of the server's host keys
@@ -566,8 +574,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stored.protocol_details =
                     st::merge_protocol_details(&stored.protocol_details, protocol_details);
             }
+            let mut reconfigures_endpoint = false;
             if let Some(endpoint_details) = input.endpoint_details {
                 stored.endpoint_details = Some(endpoint_details);
+                reconfigures_endpoint = true;
             }
             if let Some(endpoint_type) = input.endpoint_type {
                 stored.endpoint_type = endpoint_type;
@@ -627,12 +637,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stored.host_key_public = key.public_key.clone();
             }
 
+            // The one invariant about the endpoint the SERVICE places, kept by every write
+            // of a server: a server hosted in the caller's VPC has an endpoint there, reports
+            // its id, and that endpoint carries the placement and the security groups the
+            // server is configured with; a server hosted anywhere else has none. So an update
+            // that leaves the server hosted in the VPC with no endpoint placed yet asks for
+            // one, one that re-configures the endpoint settings of a server that already has
+            // an endpoint asks for that endpoint to be brought in line, and one that takes the
+            // server out of the VPC gives up the endpoint it was reached through — rather than
+            // reporting an id for an endpoint that no longer serves it. Each is carried out in
+            // Amazon EC2 below, outside this lock.
+            let mut given_up_vpc_endpoint: Option<String> = None;
+            let mut endpoint_to_place: Option<EndpointDetails> = None;
+            let mut endpoint_to_reconcile: Option<(String, EndpointDetails)> = None;
+            if st::managed_vpc_endpoint::hosted_in_caller_vpc(&stored.endpoint_type) {
+                match stored.managed_vpc_endpoint_id.clone() {
+                    None => endpoint_to_place = stored.endpoint_details.clone(),
+                    Some(vpc_endpoint_id) if reconfigures_endpoint => {
+                        endpoint_to_reconcile = stored
+                            .endpoint_details
+                            .clone()
+                            .map(|configured| (vpc_endpoint_id, configured));
+                    }
+                    Some(_) => {}
+                }
+            } else {
+                given_up_vpc_endpoint = stored.managed_vpc_endpoint_id.take();
+            }
+
             let server_id = stored.server_id.clone();
             if let Some(key) = rotation.as_ref() {
                 guard.materialise_host_key(&region, &server_id, key);
             }
-            (server_id, configures_logging_role)
+            (
+                server_id,
+                configures_logging_role,
+                given_up_vpc_endpoint,
+                endpoint_to_place,
+                endpoint_to_reconcile,
+            )
         };
+
+        // The VPC endpoint the updated server is reached through, brought in line with the
+        // configuration the update left: one the server no longer needs is deleted in the
+        // service that owns it, the settings of one it keeps are applied to that endpoint
+        // there, and one a now VPC-hosted server needs is created there and its id — EC2's
+        // own, never one minted here — recorded on the server, so `DescribeServer` reports an
+        // id `ec2:DescribeVpcEndpoints` resolves. A server deleted while the endpoint was
+        // being created has nothing to record it on, so that endpoint is given up at once
+        // rather than left behind. See `crate::state::managed_vpc_endpoint`.
+        if let Some(vpc_endpoint_id) = given_up_vpc_endpoint {
+            st::managed_vpc_endpoint::remove(ctx, &region, &vpc_endpoint_id).await;
+        }
+        if let Some((vpc_endpoint_id, configured)) = endpoint_to_reconcile {
+            st::managed_vpc_endpoint::reconcile(ctx, &region, &vpc_endpoint_id, &configured).await;
+        }
+        if let Some(configured) = endpoint_to_place {
+            if let Some(vpc_endpoint_id) =
+                st::managed_vpc_endpoint::create(ctx, &region, &configured).await
+            {
+                let recorded = match state.lock().servers.get_mut(&server_id) {
+                    Some(stored) => {
+                        stored.managed_vpc_endpoint_id = Some(vpc_endpoint_id.clone());
+                        true
+                    }
+                    None => false,
+                };
+                if !recorded {
+                    st::managed_vpc_endpoint::remove(ctx, &region, &vpc_endpoint_id).await;
+                }
+            }
+        }
 
         // An update that CONFIGURES a logging role leaves the server publishing to the
         // service-managed log group named after it, so that group is created in

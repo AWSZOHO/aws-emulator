@@ -81,6 +81,11 @@ aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-toki
 # feature is enabled: the transport is the emulator's own) — see
 # `src/state/vended_log_group.rs`.
 aws-sdk-cloudwatchlogs = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Creates and deletes the VPC endpoint a server hosted in the caller's own VPC is reached
+# through, in the service that owns VPC endpoints, over the in-process callback into this
+# same emulator (no network client feature is enabled: the transport is the emulator's
+# own) — see `src/state/managed_vpc_endpoint.rs`.
+aws-sdk-ec2 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -130,6 +135,11 @@ aws-sdk-apigateway = { version = "1", default-features = false }
 # Writes the .zip deployment package those suites create their function from — the form
 # `FunctionCode$ZipFile` carries. TEST-ONLY.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Amazon EC2, mounted beside this one by the suite that asserts the VPC endpoint a
+# VPC-hosted server is reached through: the VPC and subnet the server is placed in are
+# created through EC2's own API, and the endpoint this service placed is read back from
+# it. TEST-ONLY.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

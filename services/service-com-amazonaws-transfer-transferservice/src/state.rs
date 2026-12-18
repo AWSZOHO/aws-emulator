@@ -65,6 +65,7 @@ pub mod cloudwatch_logs;
 pub mod connector_delivery;
 pub mod home_directory_mappings;
 pub mod identity_provider;
+pub mod managed_vpc_endpoint;
 pub mod vended_log_group;
 pub mod connector_egress_addresses;
 pub mod connector_egress_type;
@@ -1319,7 +1320,8 @@ impl Profile {
 }
 
 /// The endpoint settings a DESCRIPTION of a server reports, from the ones the server is
-/// configured with.
+/// configured with and the endpoint the service placed for it
+/// ([`Server::managed_vpc_endpoint_id`]).
 ///
 /// `EndpointDetails.SecurityGroupIds` is settable on the create and the update of a server
 /// and is kept on the stored server, but a description of one never reports it: "while
@@ -1329,16 +1331,29 @@ impl Profile {
 /// outside of the Transfer Family service. To retrieve current security group information,
 /// use the EC2 `DescribeVpcEndpoints` API with the `VpcEndpointId` returned in the
 /// response." So the member is DROPPED here — absent rather than reported empty, since an
-/// empty list would claim the endpoint has no security groups — and every other member is
-/// reported as the server holds it.
+/// empty list would claim the endpoint has no security groups.
+///
+/// `VpcEndpointId` is the other half of that sentence: for a server hosted in the caller's
+/// VPC the id reported is the endpoint the SERVICE placed there
+/// ([`managed_vpc_endpoint`]), which is the id the EC2 call that sentence names resolves;
+/// a server whose `EndpointType` is `VPC_ENDPOINT` names the endpoint itself and that
+/// configured id is reported as the server holds it. Every other member is reported as
+/// configured.
 ///
 /// This is the ONE place that rule is applied, so a server's endpoint settings read the
 /// same whichever description reports them.
-pub fn reported_endpoint_details(configured: EndpointDetails) -> EndpointDetails {
-    EndpointDetails {
+pub fn reported_endpoint_details(
+    configured: Option<EndpointDetails>,
+    managed_vpc_endpoint_id: Option<&str>,
+) -> Option<EndpointDetails> {
+    let configured = configured?;
+    Some(EndpointDetails {
         security_group_ids: None,
+        vpc_endpoint_id: managed_vpc_endpoint_id
+            .map(str::to_string)
+            .or(configured.vpc_endpoint_id),
         ..configured
-    }
+    })
 }
 
 /// One stored Transfer Family server, keyed by `ServerId`.
@@ -1351,6 +1366,19 @@ pub struct Server {
     pub identity_provider_details: Option<IdentityProviderDetails>,
     pub endpoint_type: String,
     pub endpoint_details: Option<EndpointDetails>,
+    /// The `VpcEndpointId` of the VPC endpoint the SERVICE placed in the caller's VPC for
+    /// this server, or `None` for a server it placed none for.
+    ///
+    /// A server hosted in the caller's VPC (`EndpointType` `VPC`) is reached through an
+    /// interface VPC endpoint the service creates on the caller's behalf, which is Amazon
+    /// EC2's resource rather than this service's: this holds the id EC2 answered the
+    /// create with ([`managed_vpc_endpoint::create`]), never one minted here, so the id a
+    /// description reports is one `ec2:DescribeVpcEndpoints` resolves. Kept BESIDE
+    /// [`Self::endpoint_details`] because it is not a value a caller configures — a
+    /// request may set `EndpointDetails.VpcEndpointId` only when `EndpointType` is
+    /// `VPC_ENDPOINT` — so an update that replaces the configured endpoint settings
+    /// cannot drop the endpoint the service is holding for the server.
+    pub managed_vpc_endpoint_id: Option<String>,
     pub protocols: Vec<String>,
     /// The protocol settings, with every member the model documents a default for
     /// already resolved at create time — so a reader reports what the server is

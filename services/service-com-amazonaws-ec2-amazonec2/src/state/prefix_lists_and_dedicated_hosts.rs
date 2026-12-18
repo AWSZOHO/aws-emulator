@@ -3933,6 +3933,38 @@ pub fn vpc_endpoint_service_limit_exceeded<E>() -> Scaffolded<E> {
     )
 }
 
+/// The label that separates a CELL of an endpoint service from the service it serves, inside
+/// the service component of a name: `com.amazonaws.<region>.<service>.c-<digits>`.
+const ENDPOINT_SERVICE_CELL_LABEL: &str = ".c-";
+
+/// The endpoint service `service_name` names a CELL of, or `None` for a name that names a
+/// service rather than one of its cells.
+///
+/// A Region's endpoint service is served by CELLS, and the endpoint an Amazon Web Services
+/// service creates in the account's VPC on its behalf connects to the cell that serves THAT
+/// resource — named by the service's own name followed by this label and the cell's number
+/// (`com.amazonaws.us-west-2.transfer.server.c-1234`, the form a recorded
+/// `DescribeVpcEndpoints` reports for the endpoint of a VPC-hosted AWS Transfer Family server).
+/// A cell is not a service of its own — it IS that service, in one of the partitions serving it
+/// — so every reading of a caller-supplied name goes through
+/// [`resolved_endpoint_service_name`], which is what keeps the one catalogue one.
+pub fn endpoint_service_of_cell(service_name: &str) -> Option<&str> {
+    let (service, cell) = service_name.rsplit_once(ENDPOINT_SERVICE_CELL_LABEL)?;
+    (!cell.is_empty() && cell.chars().all(|digit| digit.is_ascii_digit())).then_some(service)
+}
+
+/// The endpoint service a caller-supplied `service_name` NAMES: itself, or — for a name of the
+/// cell form ([`endpoint_service_of_cell`]) — the service that cell serves.
+///
+/// The ONE place a caller-supplied endpoint service name is resolved, so every operation that
+/// reads one agrees about which service it names: the create of an endpoint to it
+/// ([`endpoint_service_name_is_offered`]), the endpoint types it is reachable through
+/// ([`endpoint_service_types`]) and the `ServiceNames` of `DescribeVpcEndpointServices` all
+/// resolve a cell to the same service, so none of them can hold a name the others refuse.
+pub fn resolved_endpoint_service_name(service_name: &str) -> &str {
+    endpoint_service_of_cell(service_name).unwrap_or(service_name)
+}
+
 /// Whether an endpoint service called `service_name` is one a caller of this account can
 /// create a VPC endpoint TO, resolved in `region` — the Region that HOSTS the service
 /// (`VpcEndpoint$ServiceRegion`), which is the Region the name itself carries unless the
@@ -3947,6 +3979,11 @@ pub fn vpc_endpoint_service_limit_exceeded<E>() -> Scaffolded<E> {
 /// ([`ComAmazonawsEc2Amazonec2State::vpc_endpoint_services`], read through
 /// [`account_endpoint_service_record`] so one reading of "a service a caller can reach" serves
 /// both).
+///
+/// A name of the CELL form ([`endpoint_service_of_cell`]) names the service that cell serves, so
+/// it is resolved to that service first ([`resolved_endpoint_service_name`]) — the same
+/// resolution `DescribeVpcEndpointServices` applies to a `ServiceNames` entry, so the two still
+/// cannot disagree about which names exist.
 ///
 /// An endpoint service is a resource OF the Region that publishes it, so a name is resolved in
 /// the Region said to host it and nowhere else: a name carrying a DIFFERENT Region than the one
@@ -3991,9 +4028,12 @@ pub fn endpoint_service_name_is_offered(
     {
         return prefixed_id_is_well_formed(VPC_ENDPOINT_SERVICE_ID_PREFIX, &parsed.service);
     }
+    // A CELL of a published service is reachable exactly when the service it serves is, so the
+    // name is resolved against the service it names ([`resolved_endpoint_service_name`]).
+    let published = resolved_endpoint_service_name(service_name);
     endpoint_services_in_region(region)
         .iter()
-        .any(|service| service.service_name == service_name)
+        .any(|service| service.service_name == published)
 }
 
 /// The endpoint TYPES the endpoint service called `service_name` is reachable through — the
@@ -4028,7 +4068,9 @@ pub fn endpoint_service_types(
     }
     let types: Vec<String> = endpoint_services_in_region(&parsed.region)
         .into_iter()
-        .filter(|service| service.service_name == service_name)
+        // A CELL is reached through the endpoint types its own service is reached through: it
+        // IS that service, in one of the partitions serving it.
+        .filter(|service| service.service_name == resolved_endpoint_service_name(service_name))
         .flat_map(|service| service.service_types)
         .collect();
     (!types.is_empty()).then_some(types)
