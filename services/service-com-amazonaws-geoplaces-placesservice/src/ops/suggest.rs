@@ -325,17 +325,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         state.order_by_relevance(&mut candidates);
 
-        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
-        // The query is tokenized ONCE for the whole response, not once per item,
-        // and the language a suggestion's text is rendered in is resolved against
-        // it: "a list of BCP 47 compliant language codes for the results to be
-        // rendered in. If there is no data for the result in the requested
-        // language, data will be returned in the default language for the entry."
-        // The sections a suggestion marks are the sections of ITS OWN text that
-        // these same tokens accounted for.
-        let query_tokens = crate::state::normalize_tokens(query_text);
-        let language =
-            crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
         let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
 
         // "An optional limit for the number of results returned in a single call.
@@ -376,6 +365,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state.query_vocabulary(&candidates),
             )
         });
+
+        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
+        // The query is tokenized ONCE for the whole response, not once per item,
+        // and the language a suggestion's text is rendered in is resolved against
+        // it: "a list of BCP 47 compliant language codes for the results to be
+        // rendered in. If there is no data for the result in the requested
+        // language, data will be returned in the default language for the entry."
+        // The sections a suggestion marks are the sections of ITS OWN text that
+        // these same tokens accounted for. Splitting the caller's text into those
+        // tokens is itself driven by its LENGTH, so it runs after the guard is
+        // released, as the sibling handlers do it.
+        let query_tokens = crate::state::normalize_tokens(query_text);
+        let language =
+            crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
 
         // The places the query names come first — Suggest is asked for "places or
         // point of interests candidates" — and the query terms that generalise them

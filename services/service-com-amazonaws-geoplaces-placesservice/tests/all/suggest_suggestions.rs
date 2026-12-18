@@ -43,7 +43,7 @@ const SEARCH_TEXT: &str = "/v2/search-text";
 const PLACE: &str = "/v2/place";
 
 /// `SuggestResultItemType` values, from the model's enum of the same name.
-const ITEM_PLACE: &str = "Place";
+pub(crate) const ITEM_PLACE: &str = "Place";
 /// See [`ITEM_PLACE`].
 const ITEM_QUERY: &str = "Query";
 
@@ -75,7 +75,7 @@ fn member(value: &Value, name: &str) -> Value {
 }
 
 /// The suggestions of one `SuggestResultItemType`, in the order reported.
-fn of_kind(body: &Value, kind: &str) -> Vec<Value> {
+pub(crate) fn of_kind(body: &Value, kind: &str) -> Vec<Value> {
     items(body)
         .into_iter()
         .filter(|item| text(item, "SuggestResultItemType") == kind)
@@ -99,7 +99,7 @@ fn sorted_place_titles(body: &Value) -> Vec<String> {
 }
 
 /// `(QueryType, Title)` of each query suggestion, in the order reported.
-fn query_terms(body: &Value) -> Vec<(String, String)> {
+pub(crate) fn query_terms(body: &Value) -> Vec<(String, String)> {
     of_kind(body, ITEM_QUERY)
         .iter()
         .map(|item| {

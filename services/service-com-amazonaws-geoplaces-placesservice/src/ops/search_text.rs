@@ -505,6 +505,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page_size,
         );
 
+        let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
+
+        // Composing the items is the part of this handler driven by the LENGTH of
+        // the caller's query — splitting its text into the tokens the result
+        // language is resolved against — so it runs OUTSIDE the catalog lock: the
+        // page's records (at most `MAX_RESULTS_CEILING` of them) are copied out and
+        // the guard released, the one way this crate states that rule
+        // ([`crate::state::copied_out`]).
+        let records = crate::state::copied_out(state, |state| {
+            crate::state::page_records(state, &page.items)
+        });
+
         let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
         // The query is tokenized ONCE for the whole response, and the language a
         // result's text is rendered in is resolved against it: "a list of BCP 47
@@ -520,11 +532,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .or_else(|| retained.and_then(|context| context.language.as_deref()));
         let language = crate::state::ResultLanguage::matched(requested_language, &query_tokens);
 
-        let result_items = page
-            .items
+        let result_items = records
             .iter()
-            .map(|candidate| {
-                let place = &state.places[candidate.index];
+            .map(|(place, candidate)| {
                 SearchTextResultItem {
                     // The handle identifies the result as it was SERVED: a place a
                     // requested political view reattributes is reported under that
@@ -561,7 +571,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         Ok(SearchTextOutput {
-            pricing_bucket: state.pricing_bucket(Self::NAME, input.intended_use.as_deref()),
+            pricing_bucket,
             result_items: Some(result_items),
             next_token: page.next_token,
         })
