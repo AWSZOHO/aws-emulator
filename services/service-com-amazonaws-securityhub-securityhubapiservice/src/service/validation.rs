@@ -32,7 +32,10 @@
 //! * a value outside the providers a CSPM connector supports: an unsupported PROVIDER TYPE,
 //!   listing the providers that are supported, each spelled as this model spells a cloud
 //!   provider's name (`CloudProviderName`) rather than as the enum's own wire value, so the
-//!   sentence lists what the model publishes and not a set written here.
+//!   sentence lists what the model publishes and not a set written here;
+//! * a member the operation's input declares `@required` that the request left out: the
+//!   parameter alone, because there is no value to state — and only on the surface that
+//!   states a sentence for it at all ([`Absent`]).
 //!
 //! One thing about the first sentence is a fact about the serving operation rather than
 //! about the request: the CONNECTOR plane states the requirement without quoting the value
@@ -41,14 +44,21 @@
 //! is quoted by one operation and withheld by the next. So each operation carries the form
 //! it states ([`Submitted`]) and the sentences themselves stay here, stated once.
 //!
-//! A second fact is the operation's too: the EXPORT-JOB plane states no sentence of this
+//! A second fact is the operation's too: which words an ABSENT required member is stated in.
+//! The surface whose model declares `InvalidInputException` names the parameter the request
+//! left out ("Missing required parameter: '…'."), where the surface whose model declares
+//! `ValidationException` reports the same omission as one clause of the framework's counted
+//! constraint envelope, as it reports every class but a value outside a `@range`
+//! ([`Absent`]).
+//!
+//! A third fact is the operation's too: the EXPORT-JOB plane states no sentence of this
 //! layer's at all. Its refusals are recorded in the framework's own counted constraint
 //! envelope whatever class the request broke — a page size past its ceiling included — so
 //! every refusal of that plane is left WHOLE to the framework
 //! ([`STATING_THE_CONSTRAINT_ENVELOPE`], [`Stated`]).
 //!
 //! Every other constraint class keeps the framework's own wording: nothing records this
-//! service's words for an absent required member, a value outside a `@length` bound, a
+//! service's words for a value outside a `@length` bound, a
 //! value outside a `@pattern` or one outside any other enumerated type's value set, so a
 //! refusal carrying one is declined WHOLE rather than reported half in this service's voice
 //! and half in the framework's. What a declined refusal is then stated with is the
@@ -125,6 +135,19 @@ enum Submitted {
     Withheld,
 }
 
+/// Which words an operation states a member its input declares `@required` and the request
+/// left out in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Absent {
+    /// The sentence naming the parameter the request left out
+    /// (`Missing required parameter: 'Target'.`).
+    NamedAsAParameter,
+    /// One clause of the framework's counted constraint envelope, which is where the
+    /// Smithy-validated surface records the omission (`Value null at '…' failed to satisfy
+    /// constraint: Member must not be null`).
+    TheConstraintEnvelope,
+}
+
 /// Which words an operation's refusal of a value outside a modelled constraint is stated
 /// in: this service's own sentence, or the framework's counted constraint envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +170,8 @@ pub struct Refusal {
     named: Option<Named>,
     /// The form the operation's sentence states the refused value in.
     submitted: Submitted,
+    /// Which words the operation states an absent required member in.
+    absent: Absent,
     /// Which words the operation's refusal is stated in.
     stated: Stated,
 }
@@ -273,6 +298,16 @@ pub fn refusal_of(operation: &str) -> Refusal {
     } else {
         Submitted::Quoted
     };
+    // Which words an absent required member is stated in follows the SAME split as the
+    // client-input error above, and is read from it rather than from a second list: the
+    // surface that declares `InvalidInputException` states a sentence about the one
+    // parameter the request left out, and the Smithy-validated surface that declares
+    // `ValidationException` records the omission in the framework's counted constraint
+    // envelope, as it records every class but a value outside a `@range`.
+    let absent = match named {
+        Some(Named::InvalidInputException) => Absent::NamedAsAParameter,
+        Some(Named::ValidationException) | None => Absent::TheConstraintEnvelope,
+    };
     let stated = if STATING_THE_CONSTRAINT_ENVELOPE.contains(&operation) {
         Stated::TheConstraintEnvelope
     } else {
@@ -281,6 +316,7 @@ pub fn refusal_of(operation: &str) -> Refusal {
     Refusal {
         named,
         submitted,
+        absent,
         stated,
     }
 }
@@ -427,7 +463,7 @@ fn answered(
         return None;
     }
     let named = refusal.named?;
-    let message = stated(refused, refusal.submitted)?;
+    let message = stated(refused, refusal)?;
     // A shape the codec could not write at all leaves the request to the layers behind this
     // one, which refuse it in the framework's own envelope: a 400 that dropped the
     // diagnosis would be worse than one worded by another layer. Nothing reaches here but
@@ -470,10 +506,10 @@ fn answered(
 /// layer has no sentence for — the whole refusal, because a caller must not read one
 /// finding in this service's words and the next in the framework's. The sentence is about
 /// ONE value, so the first finding is the one stated, as the walk found it.
-fn stated(refused: &[(Violation, SubmittedEcho)], submitted: Submitted) -> Option<String> {
+fn stated(refused: &[(Violation, SubmittedEcho)], refusal: Refusal) -> Option<String> {
     let stated: Option<Vec<String>> = refused
         .iter()
-        .map(|(violation, echo)| clause(violation, echo, submitted))
+        .map(|(violation, echo)| clause(violation, echo, refusal))
         .collect();
     stated?.into_iter().next()
 }
@@ -482,8 +518,10 @@ fn stated(refused: &[(Violation, SubmittedEcho)], submitted: Submitted) -> Optio
 /// about.
 ///
 /// One sentence per class, so the wording of a finding cannot differ with which member
-/// raised it; `submitted` decides only whether the half that names the value names it.
-fn clause(violation: &Violation, echo: &SubmittedEcho, submitted: Submitted) -> Option<String> {
+/// raised it; the operation's own facts ([`Refusal`]) decide only whether the half that
+/// names the value names it, and whether an omitted parameter is named here at all.
+fn clause(violation: &Violation, echo: &SubmittedEcho, refusal: Refusal) -> Option<String> {
+    let submitted = refusal.submitted;
     match &violation.kind {
         ViolationKind::MaxValue(maximum) => Some(format!(
             "Invalid parameter '{}'. {} is greater than maximum value: {maximum}.",
@@ -495,16 +533,26 @@ fn clause(violation: &Violation, echo: &SubmittedEcho, submitted: Submitted) -> 
             parameter(&violation.path),
             stated_value(violation, echo, submitted)?
         )),
+        // A member the input declares `@required` that the request left out: the sentence
+        // names the parameter and nothing else, because the request carried no value for it
+        // to state. Only the surface that states such a sentence at all states it; the other
+        // leaves the omission to the framework's counted envelope.
+        ViolationKind::MissingRequiredMember if refusal.absent == Absent::NamedAsAParameter => {
+            Some(format!(
+                "Missing required parameter: '{}'.",
+                parameter(&violation.path)
+            ))
+        }
         // A value outside the providers a CSPM connector supports: the refusal is about the
         // PROVIDER TYPE rather than about a member's value set, so it names neither the
         // member nor the value — only the providers that are supported.
         ViolationKind::EnumValue(values) if is_the_cspm_provider_set(values) => {
             Some(unsupported_cspm_provider())
         }
-        // Nothing records this service's words for an absent member, a value outside a
-        // `@length` bound, one outside a `@pattern` or one outside any other enumerated
-        // type's value set, so such a refusal keeps the framework's wording rather than
-        // being given a sentence this API has not been observed to state.
+        // Nothing records this service's words for a value outside a `@length` bound, one
+        // outside a `@pattern` or one outside any other enumerated type's value set, so such
+        // a refusal keeps the framework's wording rather than being given a sentence this
+        // API has not been observed to state.
         _ => None,
     }
 }
@@ -630,6 +678,50 @@ mod tests {
         )
     }
 
+    /// One violation of a member the request left out, as the collecting walk hands this
+    /// layer one: there is no value, so the echo renders none.
+    fn absent(path: &str) -> (Violation, SubmittedEcho) {
+        (
+            Violation {
+                path: path.to_string(),
+                kind: ViolationKind::MissingRequiredMember,
+                value: None,
+                sensitive: false,
+            },
+            SubmittedEcho::Absent,
+        )
+    }
+
+    /// The refusal of an operation that states a sentence of this layer's: the form
+    /// `submitted` names the refused value in, on the surface that names a parameter the
+    /// request left out.
+    fn refusing(submitted: Submitted) -> Refusal {
+        Refusal {
+            named: Some(Named::InvalidInputException),
+            submitted,
+            absent: Absent::NamedAsAParameter,
+            stated: Stated::ItsOwnSentence,
+        }
+    }
+
+    /// The same refusal on the surface that records an omitted parameter in the framework's
+    /// counted constraint envelope instead of naming it in a sentence.
+    fn recording_an_omission_in_the_envelope(submitted: Submitted) -> Refusal {
+        Refusal {
+            named: Some(Named::ValidationException),
+            absent: Absent::TheConstraintEnvelope,
+            ..refusing(submitted)
+        }
+    }
+
+    /// One row of the absent-member table: the case, the violations one request broke, and
+    /// the message the refusal states.
+    type AbsentRow = (
+        &'static str,
+        Vec<(Violation, SubmittedEcho)>,
+        &'static str,
+    );
+
     /// One row of the range table: the case, the violations one request broke, the form the
     /// addressed operation states its value in, and the message the refusal states.
     type Row = (
@@ -734,7 +826,7 @@ mod tests {
         ];
 
         for (case, refused, submitted, message) in rows {
-            let actual = stated(&refused, submitted);
+            let actual = stated(&refused, refusing(submitted));
             assert_eq!(
                 actual.as_deref(),
                 Some(message),
@@ -798,7 +890,7 @@ mod tests {
                 ViolationKind::EnumValue(cspm_providers.clone()),
                 sent,
             )];
-            let actual = stated(&refused, submitted);
+            let actual = stated(&refused, refusing(submitted));
             assert_eq!(
                 actual.as_deref(),
                 Some(expected),
@@ -835,10 +927,6 @@ mod tests {
                 )],
             ),
             (
-                "an absent required member",
-                vec![violation("standardsArn", ViolationKind::MissingRequiredMember, "")],
-            ),
-            (
                 "a value outside another enumerated type's value set",
                 vec![violation(
                     "providers",
@@ -857,15 +945,85 @@ mod tests {
                     violation("nextToken", ViolationKind::MaxLength(512), "x"),
                 ],
             ),
+            (
+                "an absent required member beside a class this layer does not word",
+                vec![
+                    absent("target"),
+                    violation("nextToken", ViolationKind::MaxLength(512), "x"),
+                ],
+            ),
         ];
 
         for (case, refused) in rows {
             for submitted in [Submitted::Quoted, Submitted::Withheld] {
-                let actual = stated(&refused, submitted);
+                let actual = stated(&refused, refusing(submitted));
                 assert!(
                     actual.is_none(),
                     "case {case:?} ({submitted:?}): expected this layer to decline the \
                      refusal, got {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a member the operation's input declares `@required` that the request left out
+    /// is refused with the sentence naming that parameter — the parameter alone, whatever
+    /// form the addressed operation states a refused value in — where the operation states
+    /// such a sentence, and left to the framework's counted envelope where it does not.
+    ///
+    /// The rows differ along what the rule generalises over: which member was omitted, the
+    /// depth it sits at, whether it is an element of a submitted collection, how many
+    /// members one request left out, and both forms a sentence states a value in. The
+    /// closing rows are the other surface, which records the same omission in the
+    /// framework's envelope.
+    #[test]
+    fn an_absent_required_member_is_refused_naming_the_parameter() {
+        // (case, the violations one request broke, the message the refusal states)
+        let rows: Vec<AbsentRow> = vec![
+            (
+                "a top-level member the request left out",
+                vec![absent("target")],
+                "Missing required parameter: 'Target'.",
+            ),
+            (
+                "another top-level member, of another operation",
+                vec![absent("standardsArn")],
+                "Missing required parameter: 'StandardsArn'.",
+            ),
+            (
+                "a member nested inside a submitted structure",
+                vec![absent("destination.s3.bucketArn")],
+                "Missing required parameter: 'Destination.S3.BucketArn'.",
+            ),
+            (
+                "a member of an element of a submitted list",
+                vec![absent("standardsSubscriptionRequests.1.member.standardsArn")],
+                "Missing required parameter: 'StandardsSubscriptionRequests[0].StandardsArn'.",
+            ),
+            (
+                "two members left out at once: the first is the one stated",
+                vec![absent("target"), absent("configurationPolicyIdentifier")],
+                "Missing required parameter: 'Target'.",
+            ),
+        ];
+
+        for (case, refused, message) in rows {
+            for submitted in [Submitted::Quoted, Submitted::Withheld] {
+                let actual = stated(&refused, refusing(submitted));
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(message),
+                    "case {case:?} ({submitted:?}): expected {message:?}, got {actual:?}"
+                );
+            }
+            // The surface that records an omission in the framework's counted envelope
+            // states nothing of its own about the same refusal.
+            for submitted in [Submitted::Quoted, Submitted::Withheld] {
+                let actual = stated(&refused, recording_an_omission_in_the_envelope(submitted));
+                assert!(
+                    actual.is_none(),
+                    "case {case:?} ({submitted:?}): expected the framework's own envelope, \
+                     got {actual:?}"
                 );
             }
         }
@@ -895,7 +1053,7 @@ mod tests {
                 Some("Invalid parameter 'MaxResults'. Value is greater than maximum value: 100."),
             ),
         ] {
-            let actual = stated(&refused, submitted);
+            let actual = stated(&refused, refusing(submitted));
             assert_eq!(
                 actual.as_deref(),
                 message,
@@ -923,7 +1081,7 @@ mod tests {
                 },
                 SubmittedEcho::Rendered(submitted_value.to_string()),
             )];
-            let actual = stated(&refused, submitted);
+            let actual = stated(&refused, refusing(submitted));
             assert_eq!(
                 actual.as_deref(),
                 Some("Invalid parameter 'MaxResults'. Value is greater than maximum value: 100."),

@@ -34,21 +34,25 @@ const REGION: &str = "us-east-1";
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// One emulator with the Security Hub service mounted, driven over HTTP.
-struct Harness {
+///
+/// Shared with the sibling suite that holds the other half of the boundary refusals
+/// (`tests/all/missing_required_parameter_refusals.rs`), so the two cannot drive the wire
+/// through two different copies of the same request signing.
+pub(crate) struct Harness {
     router: MultiServiceRouter,
 }
 
 /// One response, as a client sees it: the status, the `x-amzn-errortype` header and the
 /// parsed body.
-struct Answer {
-    status: u16,
-    error_type: String,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) error_type: String,
+    pub(crate) body: Value,
 }
 
 impl Answer {
     /// A body member as a string, or the empty string when it is absent.
-    fn member(&self, name: &str) -> String {
+    pub(crate) fn member(&self, name: &str) -> String {
         self.body[name].as_str().unwrap_or_default().to_string()
     }
 }
@@ -58,7 +62,7 @@ impl Harness {
     /// answer is that operation's own whatever it carries: a value outside a modelled
     /// constraint is refused for THAT ahead of the authorization decision in front of the V2
     /// surface, and enabling the service settles that decision too.
-    async fn subscribed() -> Self {
+    pub(crate) async fn subscribed() -> Self {
         let harness = Self::new();
         let answer = harness.call("POST", "/hubv2", Some(json!({}))).await;
         assert_eq!(
@@ -69,7 +73,7 @@ impl Harness {
         harness
     }
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -79,7 +83,7 @@ impl Harness {
         Self { router }
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
+    pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
         let serialized = body.map(|b| serde_json::to_vec(&b).expect("serializable request body"));
         let request = http::Request::builder()
             .method(method)
@@ -316,7 +320,12 @@ const ADDRESSED: &[Addressed] = &[
 /// Assert one refusal names `exception` through all three channels and carries `message`
 /// and a request id of its own, and answer that id so a caller can check two refusals do
 /// not share one.
-fn assert_refused(case: &str, answer: &Answer, exception: &str, message: &str) -> String {
+pub(crate) fn assert_refused(
+    case: &str,
+    answer: &Answer,
+    exception: &str,
+    message: &str,
+) -> String {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected 400, got {} with {}",
