@@ -630,7 +630,7 @@ async fn every_operation_is_refused_until_macie_is_enabled() {
         );
         assert_eq!(
             error_message(&reply),
-            "Macie is not enabled.",
+            "Macie is not enabled",
             "case {call:?}: expected the refusal Macie words for an account with no session"
         );
     }

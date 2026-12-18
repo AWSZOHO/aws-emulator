@@ -1147,7 +1147,7 @@ const CLIENT_ERROR_CODE: &str = "ClientError";
 /// How the service refuses a call made in a region where Macie is not enabled.
 /// Fixed text, spelled out here rather than read from the crate so this
 /// expectation can fail.
-const MACIE_NOT_ENABLED_MESSAGE: &str = "Macie is not enabled.";
+const MACIE_NOT_ENABLED_MESSAGE: &str = "Macie is not enabled";
 
 /// How a paginated read refuses a `nextToken` it did not issue. Fixed text,
 /// spelled out here for the same reason.

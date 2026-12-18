@@ -987,7 +987,7 @@ async fn a_job_is_scoped_to_its_region_and_needs_a_session_there() {
     );
     assert_eq!(
         error_message(&reply),
-        "Macie is not enabled.",
+        "Macie is not enabled",
         "a create without a session must state why, got {reply:?}"
     );
 

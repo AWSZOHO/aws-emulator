@@ -207,7 +207,7 @@ pub const DEFAULT_PUBLISH_POLICY_FINDINGS: bool = true;
 /// How a reporting operation states that this account has no Macie session in
 /// the region the request addressed. Macie has to be enabled before any of its
 /// resources can be read or written.
-pub const MACIE_NOT_ENABLED_MESSAGE: &str = "Macie is not enabled.";
+pub const MACIE_NOT_ENABLED_MESSAGE: &str = "Macie is not enabled";
 
 /// The widest `name` a custom data identifier may carry: its member doc states
 /// "The name can contain as many as 128 characters."

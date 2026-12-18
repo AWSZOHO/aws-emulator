@@ -25,7 +25,7 @@ const REGION: &str = "us-west-2";
 /// How the service refuses a call made before anything enabled Macie in the
 /// region it addresses. Written out here rather than read from the crate, so
 /// this expectation can fail.
-const NOT_ENABLED_MESSAGE: &str = "Macie is not enabled.";
+const NOT_ENABLED_MESSAGE: &str = "Macie is not enabled";
 
 /// The modelled error a malformed request earns (`@httpError(400)`).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
