@@ -2993,29 +2993,20 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value the service was LEFT WITH by whatever last named one.
+/// named, else the value the service already HAS.
 ///
-/// The member's own doc states the update case in two sentences: "For update service requests,
-/// when no value is specified for AvailabilityZoneRebalancing, Amazon ECS defaults to the
-/// existing service's AvailabilityZoneRebalancing value. If the service never had an
-/// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." Both sentences
-/// are read here, which is why `stored_was_set` is passed: a service whose
-/// `availabilityZoneRebalancing` no request ever named
-/// ([`ServiceRecord::availability_zone_rebalancing_set`]) is the one the closing sentence is
-/// about, so an update that names no value settles it on [`AZ_REBALANCING_DISABLED`] whatever
-/// the create REPORTED — a create's default is what the service reads back with, not a value
-/// the service HAD set. An update that names a value sets it, and one made on a service that
-/// has a value set leaves that value exactly as it was.
-pub fn az_rebalancing_after_update(
-    requested: Option<&str>,
-    stored: &str,
-    stored_was_set: bool,
-) -> String {
-    match requested {
-        Some(requested) => requested.to_string(),
-        None if stored_was_set => stored.to_string(),
-        None => AZ_REBALANCING_DISABLED.to_string(),
-    }
+/// The member's own doc: "For update service requests, when no value is specified for
+/// AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
+/// AvailabilityZoneRebalancing value. If the service never had an AvailabilityZoneRebalancing
+/// value set, Amazon ECS treats this as DISABLED." Every service this API creates HAS the
+/// value its create resolved ([`created_az_rebalancing`]) — the create's own default is part
+/// of the created service, not a gap in it — so the first sentence is the one every update
+/// here is decided by, and the closing sentence describes a service older than the member,
+/// which no create of this API leaves behind. An update that names a value sets it; one that
+/// names none leaves the service's value exactly as it was, so the member never falls back to
+/// [`AZ_REBALANCING_DISABLED`] for a service a create reported as enabled.
+pub fn az_rebalancing_after_update(requested: Option<&str>, stored: &str) -> String {
+    requested.unwrap_or(stored).to_string()
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request

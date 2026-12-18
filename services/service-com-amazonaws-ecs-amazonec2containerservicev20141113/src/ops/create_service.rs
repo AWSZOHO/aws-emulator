@@ -1423,11 +1423,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             enable_execute_command: input.enable_execute_command,
             // The value this create leaves the service reporting, as stored.
             availability_zone_rebalancing,
-            // What the REQUEST named, which is what makes the value the service's own: a
-            // create that named none leaves the service reporting the create's default
-            // without having SET one, and the next update that names none is the one the
-            // member's closing sentence settles on `DISABLED`.
-            availability_zone_rebalancing_set: input.availability_zone_rebalancing.is_some(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

@@ -50,7 +50,9 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:latest";
 /// publishes it.
 const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
-/// The agent API floor EVERY revision requires of a container instance, reported first.
+/// The Docker remote-API version an instance serving fault-injection requests publishes,
+/// which a revision that turns the feature on needs beside [`FAULT_INJECTION`] and ahead of
+/// it.
 const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
 /// The API floor a task attached to the EC2 network stack needs.
@@ -214,8 +216,9 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
         for (column, suffix, member, expect_capability) in columns {
             let case = &format!("{} with enableFaultInjection {column}", row.case);
             let family = format!("faultinj{index}{suffix}");
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            let mut expected: Vec<&str> = Vec::new();
             if expect_capability {
+                expected.push(DOCKER_1_21);
                 expected.push(FAULT_INJECTION);
             }
             expected.extend(row.required.iter().copied());
@@ -290,9 +293,7 @@ async fn a_mode_that_does_not_serve_fault_injection_refuses_to_enable_it() {
                  revision, got {definition}"
             );
             let actual = required_attributes(&definition, case);
-            let expected: Vec<&str> = ::std::iter::once(DOCKER_1_21)
-                .chain(row.required.iter().copied())
-                .collect();
+            let expected: Vec<&str> = row.required.to_vec();
             assert_eq!(
                 actual, expected,
                 "case {case:?}: {source} expected requiresAttributes {expected:?}, got \

@@ -329,10 +329,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
-    /// The agent API floor EVERY revision requires of a container instance, whatever features
-    /// it declares: reported FIRST, ahead of what any one feature needs, so each row below
-    /// tables only the capabilities its own features contribute.
-    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -345,8 +341,9 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         execution_role: bool,
         /// What each container of the revision declares beyond name/image/memory.
         containers: Vec<Value>,
-        /// The attribute names the row's own features contribute, in order, BESIDE the floor
-        /// every revision requires; empty means the features contribute none.
+        /// The attribute names the row's features contribute, in order — the WHOLE list a
+        /// revision requires; empty means the features contribute none, and the member is
+        /// then absent.
         expected: Vec<&'static str>,
     }
 
@@ -428,7 +425,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                     "options": { "awslogs-group": "/ecs/rendering" },
                 },
             })],
-            expected: vec![DOCKER_1_18, DRIVER_AWSLOGS, DOCKER_1_19, EXECUTION_ROLE_AWSLOGS],
+            expected: vec![DRIVER_AWSLOGS, EXECUTION_ROLE_AWSLOGS, DOCKER_1_19, DOCKER_1_18],
         },
         Row {
             case: "awslogs log driver with no execution role",
@@ -440,7 +437,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                     "options": { "awslogs-group": "/ecs/rendering" },
                 },
             })],
-            expected: vec![DOCKER_1_18, DRIVER_AWSLOGS, DOCKER_1_19],
+            expected: vec![DRIVER_AWSLOGS, DOCKER_1_19, DOCKER_1_18],
         },
         Row {
             case: "a driver other than awslogs does not need the execution role",
@@ -450,8 +447,8 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 "logConfiguration": { "logDriver": "splunk" },
             })],
             expected: vec![
-                DOCKER_1_18,
                 "com.amazonaws.ecs.capability.logging-driver.splunk",
+                DOCKER_1_18,
             ],
         },
         Row {
@@ -465,8 +462,8 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 },
             })],
             expected: vec![
-                DOCKER_1_18,
                 "com.amazonaws.ecs.capability.logging-driver.fluentd",
+                DOCKER_1_18,
                 "ecs.capability.secrets.asm.bootstrap.log-driver",
             ],
         },
@@ -513,10 +510,10 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 json!({ "logConfiguration": { "logDriver": "awsfirelens" } }),
             ],
             expected: vec![
-                DOCKER_1_18,
                 DRIVER_AWSLOGS,
-                DOCKER_1_19,
                 EXECUTION_ROLE_AWSLOGS,
+                DOCKER_1_19,
+                DOCKER_1_18,
                 "ecs.capability.firelens.fluentbit",
                 DRIVER_AWSFIRELENS,
                 TASK_ENI,
@@ -557,8 +554,8 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 json!({ "firelensConfiguration": { "type": "fluentbit" } }),
             ],
             expected: vec![
-                DOCKER_1_18,
                 DRIVER_AWSFIRELENS,
+                DOCKER_1_18,
                 DRIVER_AWSLOGS,
                 EXECUTION_ROLE_AWSLOGS,
                 "ecs.capability.firelens.fluentbit",
@@ -618,11 +615,9 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         for (source, definition) in
             register_and_describe(&router, &format!("attributes-{index}"), request, case).await
         {
-            // Every revision requires the floor, whatever its features contribute, so it is
-            // the first entry of every row's list.
-            let expected: Vec<&str> = ::std::iter::once(DOCKER_1_21)
-                .chain(row.expected.iter().copied())
-                .collect();
+            // The capabilities a row's features need are the WHOLE list: nothing is required
+            // of a revision for its own sake.
+            let expected: Vec<&str> = row.expected.clone();
             let actual: Vec<String> = list(&definition, "requiresAttributes", case)
                 .iter()
                 .map(|attribute| {

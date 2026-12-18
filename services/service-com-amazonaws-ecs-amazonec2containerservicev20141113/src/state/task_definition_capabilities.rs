@@ -5,10 +5,11 @@
 //! container instance attributes required by your task").
 //!
 //! Every feature a revision declares that only a container instance publishing a
-//! capability can serve contributes that capability's attribute, and the list is reported
-//! in the order Amazon ECS derives it: the agent API floor EVERY revision is placed under
-//! ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) first, then the capabilities each CONTAINER's own
-//! features need, container by container and feature by feature, then the ones the revision
+//! capability can serve contributes that capability's attribute, and NOTHING else does:
+//! there is no attribute required of a revision for its own sake, so a revision declaring
+//! no such feature requires none. The list is reported
+//! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
+//! first, container by container and feature by feature, then the ones the revision
 //! as a whole needs — the task role's, fault injection, the execution role's image pull, the
 //! task-networking pair and the Docker remote-API version the startup-ordering feature is
 //! served by last. A
@@ -41,14 +42,12 @@ pub const ATTRIBUTE_EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-ro
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_19: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.19";
 
-/// The Docker remote-API version Amazon ECS requires of a container instance for EVERY
-/// revision, whatever features that revision declares.
-///
-/// Recorded behaviour: a registration whose containers declare nothing an instance has to
-/// publish a capability for reads back requiring exactly this one attribute, and every other
-/// recorded revision carries it FIRST, ahead of the attributes its own features need. It is
-/// the floor the agent that runs a task of this API date has to speak, so it is required of
-/// the instance for the revision's own sake rather than for a member the revision declares.
+/// The Docker remote-API version a container instance needs to serve a task's containers
+/// fault-injection requests, as the agent publishes its API versions
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`): a revision that turns the
+/// feature on ([`ATTRIBUTE_FAULT_INJECTION`]) needs an instance speaking it, and recorded
+/// revisions pair the two — this version ahead of the capability itself — whichever network
+/// mode the revision runs the feature under.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
@@ -171,15 +170,21 @@ pub(super) fn container_required_attributes(
         require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_22.to_string());
     }
     if let Some(logging) = container.log_configuration.as_ref() {
-        // Configuring a log driver at all needs the Docker remote-API version that
-        // carries a log configuration, and passing the driver its own `options` the
-        // version that carries those ([`ATTRIBUTE_DOCKER_REMOTE_API_1_19`]) — so a
-        // container that names a driver and nothing else needs only the first.
-        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
+        // The DRIVER the container names is the first capability its log configuration
+        // needs; the credentials that driver ships logs under come next where the revision
+        // names an execution role; passing the driver its own `options` needs the Docker
+        // remote-API version that carries those ([`ATTRIBUTE_DOCKER_REMOTE_API_1_19`]), so a
+        // container that names a driver and nothing else needs no such version; and
+        // configuring a log driver at all needs the version that carries a log
+        // configuration, which the container's own features derive last
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]).
         require(
             out,
             format!("{ATTRIBUTE_LOGGING_DRIVER_PREFIX}{}", logging.log_driver),
         );
+        if has_execution_role && logging.log_driver == LOG_DRIVER_AWSLOGS {
+            require(out, ATTRIBUTE_EXECUTION_ROLE_AWSLOGS.to_string());
+        }
         if logging
             .options
             .as_ref()
@@ -187,9 +192,7 @@ pub(super) fn container_required_attributes(
         {
             require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_19.to_string());
         }
-        if has_execution_role && logging.log_driver == LOG_DRIVER_AWSLOGS {
-            require(out, ATTRIBUTE_EXECUTION_ROLE_AWSLOGS.to_string());
-        }
+        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
         for secret in logging.secret_options.iter().flatten() {
             require(
                 out,
@@ -260,14 +263,14 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_CONTAINER_ORDERING`] and the Docker remote-API version that feature is
     /// served by ([`ATTRIBUTE_DOCKER_REMOTE_API_1_29`]); a revision whose containers accept
     /// fault-injection requests (`enableFaultInjection`) needs
-    /// [`ATTRIBUTE_FAULT_INJECTION`]; such an image TOGETHER with an
+    /// [`ATTRIBUTE_FAULT_INJECTION`] and the runtime API version that feature is served
+    /// through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]); such an image TOGETHER with an
     /// `executionRoleArn` needs [`ATTRIBUTE_EXECUTION_ROLE_ECR_PULL`], the pull made as
     /// that role; and a task on the EC2 network stack (`awsvpc` or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// Beside what its features need, EVERY revision requires the agent API floor Amazon ECS
-    /// places a task under ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), which is why the list is
-    /// never empty. Each name is FIXED text
+    /// A revision that declares NO such feature requires no attribute at all, since nothing
+    /// here is required of a revision for its own sake. Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
     /// is what an instance registers them as, so
@@ -279,11 +282,6 @@ impl TaskDefinitionRecord {
     /// remote-API entry per API VERSION a feature of it needs.
     pub fn requires_attributes(&self) -> Option<Vec<Attribute>> {
         let mut names = Vec::new();
-        // The API floor Amazon ECS places a task of EVERY revision under comes first, ahead
-        // of what any one feature needs: it is required of the instance for the revision's own
-        // sake rather than for a member the revision declares
-        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]).
-        require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         let has_execution_role = self.execution_role_arn.is_some();
         for container in &self.container_definitions {
             container_required_attributes(container, has_execution_role, &mut names);
@@ -295,9 +293,12 @@ impl TaskDefinitionRecord {
             require(&mut names, ATTRIBUTE_TASK_IAM_ROLE.to_string());
         }
         // A revision whose containers may be sent fault-injection requests needs the agent
-        // capability that serves them ([`ATTRIBUTE_FAULT_INJECTION`]). A revision that leaves
+        // capability that serves them ([`ATTRIBUTE_FAULT_INJECTION`]) and the container
+        // runtime's API at the version that feature is served through
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), in that order. A revision that leaves
         // the feature off needs nothing of the kind ("The default value is `false`").
         if self.enable_fault_injection == Some(true) {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
             require(&mut names, ATTRIBUTE_FAULT_INJECTION.to_string());
         }
         // The pull of such an image is made AS the execution role where the revision names

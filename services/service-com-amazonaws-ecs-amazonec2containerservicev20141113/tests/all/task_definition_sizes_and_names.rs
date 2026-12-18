@@ -52,9 +52,6 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
-/// The agent API floor EVERY revision requires of a container instance, whatever features it
-/// declares: reported FIRST, so each row below tables only what its own features contribute.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
 
@@ -319,7 +316,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     "logConfiguration": { "logDriver": "splunk" },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_18, DRIVER_SPLUNK],
+            expected: vec![DOCKER_1_22, DRIVER_SPLUNK, DOCKER_1_18],
         },
         Row {
             case: "a mount on a revision whose task has its own network interface",
@@ -344,11 +341,9 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
         });
         let family = format!("mountcap{index}");
         for (source, definition) in register_and_read(&router, &family, request, case).await {
-            // Every revision requires the agent API floor, whatever its features contribute,
-            // so it is the first entry of every row's list.
-            let expected: Vec<&str> = ::std::iter::once(DOCKER_1_21)
-                .chain(row.expected.iter().copied())
-                .collect();
+            // The capabilities a row's features need are the WHOLE list: nothing is
+            // required of a revision for its own sake.
+            let expected: Vec<&str> = row.expected.clone();
             let actual = required_attributes(&definition, case);
             assert_eq!(
                 actual, expected,
