@@ -1067,13 +1067,15 @@ async fn a_linked_span_reports_every_candidate_the_ontology_can_rank_for_it() {
             2,
         ),
         (
+            // A family the data ranks two codes for: the completion reports the code of
+            // the same block that names the mention below them.
             "InferICD10CM",
-            "Assessment: chronic kidney disease.",
+            "Reports back pain.",
             Level::Entity,
-            "chronic kidney disease",
+            "back pain",
             "ICD10CMConcepts",
-            "N18.9",
-            &["E11.22"],
+            "M54.9",
+            &["M54.51"],
             3,
         ),
         (

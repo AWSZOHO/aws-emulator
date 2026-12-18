@@ -2239,3 +2239,142 @@ async fn an_icd10cm_list_request_outside_a_modelled_bound_is_refused() {
         }
     }
 }
+
+/// The most candidates one mention's `ICD10CMConcepts` list reports.
+const CANDIDATE_LIMIT: usize = 5;
+
+/// One block-coverage row: the text, the mention as written, the code prefixes the
+/// condition's OWN block in the ICD-10-CM tabular list is written with, and published codes
+/// of that block the ranked list has to reach.
+///
+/// Sources: the ICD-10-CM tabular list published by the Centers for Disease Control and
+/// Prevention — the hypertensive-disease block I10 to I16, the chronic-kidney-disease block
+/// N18, the type 2 diabetes mellitus category E11, the asthma category J45 and the
+/// heart-failure category I50 — and the modelled `ICD10CMConcept$Code` ("the ICD-10-CM code
+/// that identifies the concept") with `$Description` ("the long description of the
+/// ICD-10-CM code"), read with
+/// `smithy_query(query="shape",shape="ICD10CMConcept")`.
+type BlockRow = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// A mention is linked to the codes of its OWN published ICD-10-CM block, and its ranked
+/// list is cut at the candidates a response reports rather than by how few codes of that
+/// block the pass carries.
+///
+/// The rows span five condition families from four chapters — two whose block is graded by
+/// stage or by the organ involvement stated beside the condition, and three whose codes
+/// grade the condition itself — so a family whose data holds only the first codes of its
+/// block, and is therefore filled out with ANOTHER condition's codes to reach the reported
+/// length, fails here on the block assertion rather than on one document.
+#[tokio::test]
+async fn a_condition_is_linked_to_the_codes_of_its_own_block() {
+    let router = router();
+    let rows: &[BlockRow] = &[
+        (
+            "Known hypertension.",
+            "hypertension",
+            // I10 carries no dotted extension; the rest of the block does.
+            &["I10", "I11.", "I12.", "I13.", "I15.", "I16."],
+            // The combination codes the block holds for hypertension stated with heart
+            // and kidney involvement.
+            &["I13.0", "I12.0"],
+        ),
+        (
+            "Assessment: chronic kidney disease.",
+            "chronic kidney disease",
+            &["N18."],
+            // The stages the block grades the disease by.
+            &["N18.1", "N18.2"],
+        ),
+        (
+            "Patient has type 2 diabetes mellitus.",
+            "diabetes mellitus",
+            &["E11"],
+            &["E11.22", "E11.65"],
+        ),
+        (
+            "Asthma noted.",
+            "Asthma",
+            &["J45."],
+            &["J45.20", "J45.50"],
+        ),
+        (
+            "Assessment: congestive heart failure.",
+            "congestive heart failure",
+            &["I50."],
+            &["I50.22", "I50.31"],
+        ),
+    ];
+
+    for (text, mention, block, reached) in rows {
+        let case = format!("{text:?} {mention:?}");
+        let answer = infer(&router, text).await;
+        let found = entities(&answer);
+        let entity = found
+            .iter()
+            .find(|entity| entity["Text"].as_str() == Some(*mention))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the mention {mention:?}, got {answer}")
+            });
+        let concepts = entity["ICD10CMConcepts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let codes: Vec<String> = concepts
+            .iter()
+            .map(|concept| concept["Code"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            codes.len(),
+            CANDIDATE_LIMIT,
+            "case {case:?}: the block holds more codes than a list reports, so the list is \
+             cut at {CANDIDATE_LIMIT} by the response, got {codes:?}"
+        );
+        let unique: BTreeSet<&String> = codes.iter().collect();
+        assert_eq!(
+            unique.len(),
+            codes.len(),
+            "case {case:?}: every candidate is reported once, got {codes:?}"
+        );
+        for code in &codes {
+            assert!(
+                is_icd10cm_code(code),
+                "case {case:?}: {code:?} is not written as an ICD-10-CM code, got {codes:?}"
+            );
+            assert!(
+                block.iter().any(|prefix| code.starts_with(prefix)),
+                "case {case:?}: a candidate names a concept of the mention's own block \
+                 {block:?}, got {code:?} in {codes:?}"
+            );
+        }
+        for code in *reached {
+            assert!(
+                codes.iter().any(|reported| reported == code),
+                "case {case:?}: the block holds {code:?} for this mention, so the ranked list \
+                 reaches it, got {codes:?}"
+            );
+        }
+        // The list is a ranking a client pages: every candidate carries its long
+        // description and a likelihood below the one in front of it.
+        let mut previous = f64::INFINITY;
+        for concept in &concepts {
+            let described = concept["Description"].as_str().unwrap_or_default();
+            assert!(
+                !described.is_empty(),
+                "case {case:?}: a candidate carries the long description of its code, got \
+                 {concept}"
+            );
+            let score = concept["Score"].as_f64().unwrap_or_default();
+            assert!(
+                score > 0.0 && score < previous,
+                "case {case:?}: candidate likelihoods descend, got {score} after {previous} \
+                 in {concept}"
+            );
+            previous = score;
+        }
+    }
+}

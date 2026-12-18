@@ -642,6 +642,15 @@ struct Condition {
 // modelled `ICD10CMConcept` reports. Each list is ordered most-likely-first: the code
 // for the unspecified form of the condition, then the nearby codes a coder picks between
 // for the same mention. Lists are shared by the synonyms that name the same concept.
+//
+// A list carries the WHOLE block the tabular list codes its condition in, not the first
+// few codes of it. The ranked candidates answer "the concepts that the entity could refer
+// to", and the codes of a condition's own block are exactly the ones a coder picks between
+// for a mention of it: the combination codes for the organ involvement a record states
+// beside the condition, and the stages the block grades it by. Where a list carried only
+// part of its block, the candidates below the ones it held were filled out of ANOTHER
+// condition's block by the search in [`completed_candidates`] — so the ranked list a
+// client walks to refine a mention could not reach the codes of the mention's own family.
 
 const CONCEPTS_DIABETES_UNSPECIFIED: &[Concept] = &[
     Concept {
@@ -731,6 +740,10 @@ const CONCEPTS_KETOACIDOSIS: &[Concept] = &[
     },
 ];
 
+// The hypertensive-disease block (I10 to I16): essential hypertension, then the
+// combination codes the block holds for the heart and kidney involvement a record states
+// beside the hypertension, then the forms that state the absence of that involvement, then
+// secondary hypertension and hypertensive crisis.
 const CONCEPTS_HYPERTENSION: &[Concept] = &[
     Concept {
         code: "I10",
@@ -746,12 +759,63 @@ const CONCEPTS_HYPERTENSION: &[Concept] = &[
                       kidney disease, or unspecified chronic kidney disease",
     },
     Concept {
+        code: "I13.0",
+        description: "Hypertensive heart and chronic kidney disease with heart failure and stage \
+                      1 through stage 4 chronic kidney disease, or unspecified chronic kidney \
+                      disease",
+    },
+    Concept {
+        code: "I12.0",
+        description: "Hypertensive chronic kidney disease with stage 5 chronic kidney disease or \
+                      end stage renal disease",
+    },
+    Concept {
         code: "I11.9",
         description: "Hypertensive heart disease without heart failure",
     },
     Concept {
+        code: "I13.10",
+        description: "Hypertensive heart and chronic kidney disease without heart failure, with \
+                      stage 1 through stage 4 chronic kidney disease, or unspecified chronic \
+                      kidney disease",
+    },
+    Concept {
+        code: "I13.11",
+        description: "Hypertensive heart and chronic kidney disease without heart failure, with \
+                      stage 5 chronic kidney disease, or end stage renal disease",
+    },
+    Concept {
+        code: "I13.2",
+        description: "Hypertensive heart and chronic kidney disease with heart failure and with \
+                      stage 5 chronic kidney disease, or end stage renal disease",
+    },
+    Concept {
+        code: "I15.0",
+        description: "Renovascular hypertension",
+    },
+    Concept {
+        code: "I15.1",
+        description: "Hypertension secondary to other renal disorders",
+    },
+    Concept {
+        code: "I15.2",
+        description: "Hypertension secondary to endocrine disorders",
+    },
+    Concept {
+        code: "I15.8",
+        description: "Other secondary hypertension",
+    },
+    Concept {
         code: "I15.9",
         description: "Secondary hypertension, unspecified",
+    },
+    Concept {
+        code: "I16.0",
+        description: "Hypertensive urgency",
+    },
+    Concept {
+        code: "I16.1",
+        description: "Hypertensive emergency",
     },
     Concept {
         code: "I16.9",
@@ -1179,14 +1243,44 @@ const CONCEPTS_REFLUX: &[Concept] = &[Concept {
     description: "Gastro-esophageal reflux disease without esophagitis",
 }];
 
+// The chronic-kidney-disease block (N18): the unspecified form, then the stages the block
+// grades the disease by, in the order the tabular list sets them out.
 const CONCEPTS_CHRONIC_KIDNEY_DISEASE: &[Concept] = &[
     Concept {
         code: "N18.9",
         description: "Chronic kidney disease, unspecified",
     },
     Concept {
+        code: "N18.1",
+        description: "Chronic kidney disease, stage 1",
+    },
+    Concept {
+        code: "N18.2",
+        description: "Chronic kidney disease, stage 2 (mild)",
+    },
+    Concept {
         code: "N18.30",
         description: "Chronic kidney disease, stage 3 unspecified",
+    },
+    Concept {
+        code: "N18.31",
+        description: "Chronic kidney disease, stage 3a",
+    },
+    Concept {
+        code: "N18.32",
+        description: "Chronic kidney disease, stage 3b",
+    },
+    Concept {
+        code: "N18.4",
+        description: "Chronic kidney disease, stage 4 (severe)",
+    },
+    Concept {
+        code: "N18.5",
+        description: "Chronic kidney disease, stage 5",
+    },
+    Concept {
+        code: "N18.6",
+        description: "End stage renal disease",
     },
 ];
 

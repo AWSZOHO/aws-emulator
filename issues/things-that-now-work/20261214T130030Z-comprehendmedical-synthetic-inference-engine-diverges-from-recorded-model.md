@@ -131,3 +131,49 @@ Smithy citations used: DetectPHI (Text @length 1..20000 required; Entities requi
 5. Cause 3: replay fixture `comprehendmedical-infer-rxnorm-medications` step `task#1` (InferRxNorm on the recorded medication note). The 'metformin' entity comes back with Id 1 instead of 13 and with ingredient-only RxNormConcepts instead of the recorded dose-form concepts; $.ModelVersion differs.
 6. Cause 4: replay fixture `comprehendmedical-infer-snomedct-concepts` step `task#1` (InferSNOMEDCT on the recorded note). Concept codes/descriptions differ at ranks 2 and 3, rank 4 is absent, two attributes come back with no SNOMEDCTConcepts at all, entities 3..5 differ or are absent, and $.SNOMEDCTDetails.VersionDate and $.ModelVersion differ.
 7. After a fix, re-replay all four fixtures (the representative plus the three in trace_ids) — every cause has its own fixture and none is covered by another.
+
+## Resolution
+
+What the rule behind this report asks for is served; what it asks for beyond a rule is
+recorded here as declined, so a later reader does not read this file as "the four fixtures
+match".
+
+Fixed — a condition's ranked candidate list is the codes of that condition's OWN published
+ICD-10-CM block. Two blocks were carried only in part
+(`src/ops/infer_icd10_cm.rs`): the hypertensive-disease block held neither of the
+combination codes for hypertension stated together with heart and kidney involvement, and
+the chronic-kidney-disease block held two of its nine codes — so the candidates below the
+ones the data held were filled out of ANOTHER condition's block by the ontology search, and
+a mention of chronic kidney disease was ranked to diabetes and hypertension codes. Both
+blocks now carry every published code of their own family, and every list reports the five
+candidates a response bounds it at from the mention's own block. Pinned by
+`tests/all/icd10_cm_inference.rs`'s
+`a_condition_is_linked_to_the_codes_of_its_own_block`, a table over five condition families
+from four chapters.
+
+Declined, with the reason each cannot be derived:
+
+* Every `Score` and `RelationshipScore` of the four operations (causes 1-4) — the per-span
+  floats of a trained model. Each confidence is read off the evidence that placed the span,
+  how fully its written form is spelled out, the tokens between an attribute and its
+  mention, and how well a candidate's own description names the form; no modelled or
+  documented rule fixes any of these floats.
+* The MEMBERSHIP and the ORDER of a candidate list past the concepts this crate's data
+  links, and the length of a list below the five a recording carries (causes 3-4) — the
+  content of the NLM RxNorm and SNOMED CT US Edition releases. Writing the recorded product
+  or qualifier concepts of the one ingredient and the one qualifier a recording names would
+  be a table entry fitted to that recorded input.
+* The entities a recording carries for a note these clinical vocabularies do not name
+  (causes 2 and 4) — the recall of AWS's trained entity model. The replay withholds the
+  recorded values, so which written form of the recorded note is missing cannot be read off
+  anything but that recording.
+* `$.ModelVersion` of `InferRxNorm` and `$.SNOMEDCTDetails.VersionDate` (causes 3-4) —
+  AWS's internal model release and ontology revision strings, which the replay withholds and
+  no model doc determines. The modelled form is reported (`n.n.n`, a date, `Edition` "US",
+  `Language` "en"), and the constant the other three passes report MATCHES the recording
+  there.
+* The `Id` numbering of `InferRxNorm` (cause 3) — `Entity$Id`/`Attribute$Id` is modelled as
+  "a monotonically increasing id unique within this response rather than a global unique
+  identifier", which 1..n over the spans the response reports satisfies. The report offers
+  AWS's wider numbering as a hypothesis about a detection pass this response does not carry.
+
