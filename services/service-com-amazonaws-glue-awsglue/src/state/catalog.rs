@@ -692,6 +692,60 @@ pub(super) fn reported_federated_catalog(stored: &FederatedCatalog) -> Federated
     }
 }
 
+/// Whether the federation a catalog write STATES is the one the stored catalog already holds.
+///
+/// Where a catalog's databases live is the federation's own definition and not the Data
+/// Catalog's: an update restates it, it never changes it. So a write agrees with the catalog
+/// it addresses when it names the same source through the same connection
+/// (`FederatedCatalog$Identifier`, "a unique identifier for the federated catalog", beside
+/// `FederatedCatalog$ConnectionName`, "the name of the connection to an external data
+/// source"), and when a catalog holding no federation is written by an input stating none.
+/// Every other combination — a write that states nothing of a federated catalog's source, one
+/// that names another source for it, one that federates a catalog whose databases the Data
+/// Catalog itself holds — states a federation that is not this catalog's, which the write
+/// refuses ([`messages::UPDATE_FEDERATED_CATALOG_NOT_ALLOWED`]). Recorded behaviour on both
+/// sides: an update restating a federated catalog's own source is served and written, while an
+/// update of such a catalog stating nothing of that source — a `CatalogInput` carrying a
+/// description alone — is refused with that sentence.
+///
+/// `FederatedCatalog$ConnectionType` is a property of the connection rather than a choice the
+/// client makes ([`reported_federated_catalog`]), and `FederatedCatalog$SyncConfiguration`
+/// configures how that source is synchronised, so neither is part of WHICH source the write
+/// states.
+pub fn states_the_catalogs_own_federation(
+    stated: Option<&FederatedCatalog>,
+    stored: Option<&FederatedCatalog>,
+) -> bool {
+    match (stated, stored) {
+        (None, None) => true,
+        (Some(stated), Some(stored)) => {
+            stated.identifier == stored.identifier
+                && stated.connection_name == stored.connection_name
+        }
+        _ => false,
+    }
+}
+
+/// Whether a catalog write that STATES the federation leaves the Lake Formation
+/// default-permission setting of the catalog's databases unstated, and so a request the
+/// update refuses ([`messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED`]).
+///
+/// Recorded behaviour, in both directions: an update whose `CatalogInput` names the federation
+/// and states no list for the setting is refused with that setting's own sentence, while the
+/// same update stating the empty list is served and written. So an update whose `CatalogInput`
+/// names the federation states the Lake Formation governance of that catalog's databases with
+/// it: the setting (`CatalogInput$CreateDatabaseDefaultPermissions`) has to carry one of the
+/// two values it admits ([`create_database_default_permissions_outside_the_setting`] measures a
+/// stated list) rather than be left out. A write stating none of the federation states nothing
+/// of that governance either, and is served with the setting left as it is — as the CREATE of a
+/// federated catalog that states no list is served.
+pub fn database_default_permissions_unstated_beside_a_federation(
+    stated_federation: Option<&FederatedCatalog>,
+    stated_permissions: Option<&[PrincipalPermissions]>,
+) -> bool {
+    stated_federation.is_some() && stated_permissions.is_none()
+}
+
 /// Whether the Lake Formation default permissions a catalog write states for its DATABASES
 /// are outside the values that setting admits, and so a request the write refuses
 /// ([`messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED`]).
@@ -706,11 +760,12 @@ pub(super) fn reported_federated_catalog(stored: &FederatedCatalog) -> Federated
 /// Formation grants it", written as the empty list — and a grant to any other principal, of
 /// any other permission, or beside another grant states neither.
 ///
-/// A write that states no list at all states nothing about the setting, which is not a value
-/// outside it — Glue applies the default the account's own Data Catalog carries. That holds
-/// for the UPDATE as much as for the create: the member is optional on the wire, as the model
-/// marks it, and the model documents no requirement to state it, so a write carrying nothing
-/// for it is a write the setting has no verdict on.
+/// A write that states no list at all states no value OUTSIDE the setting — the member is
+/// optional on the wire, as the model marks it, so Glue applies the default the account's own
+/// Data Catalog carries. This predicate therefore measures a STATED list only; whether a write
+/// has to state one at all is the separate question
+/// [`database_default_permissions_unstated_beside_a_federation`] answers, and it answers it
+/// only for an update that states the federation.
 pub fn create_database_default_permissions_outside_the_setting(
     stated: Option<&[PrincipalPermissions]>,
 ) -> bool {

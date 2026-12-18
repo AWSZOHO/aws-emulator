@@ -1553,13 +1553,15 @@ pub fn custom_catalog_not_supported(catalog_id: &str) -> String {
 /// same reason: the id addresses no catalog a write of this surface describes.
 pub const ROOT_CATALOG_NOT_UPDATABLE: &str = ROOT_CATALOG_NOT_DELETABLE;
 
-/// An `UpdateCatalog` whose `CatalogInput` STATES the federation
-/// (`CatalogInput$FederatedCatalog`): where a catalog's databases live is the federation's own
-/// definition, so the Data Catalog writes it for no catalog. The properties the Data Catalog
-/// IS the record of are written for such a catalog like any other, so an input that states
-/// none of the federation is served
-/// ([`super::create_database_default_permissions_outside_the_setting`] is the one verdict that
-/// precedes this, being a verdict on a value the input itself carries).
+/// An `UpdateCatalog` whose `CatalogInput` does not state the federation the addressed catalog
+/// already holds (`CatalogInput$FederatedCatalog`): where a catalog's databases live is the
+/// federation's own definition, so an update restates it and never changes it — a write that
+/// states nothing of a federated catalog's source, one that points it at another source, and
+/// one that federates a catalog whose databases the Data Catalog itself holds are all refused
+/// ([`super::states_the_catalogs_own_federation`]). A write that DOES restate it writes the
+/// properties the Data Catalog is the record of like any other, once it states the Lake
+/// Formation default-permission setting of that catalog's databases
+/// ([`super::database_default_permissions_unstated_beside_a_federation`]).
 ///
 /// Recorded constant: the whole sentence is fixed text — it names neither the catalog
 /// addressed, nor the source it points at, nor any member of the stated input — and it carries
