@@ -1478,12 +1478,14 @@ mod tests {
     /// Every origin type the service admits names a service, and the signing name it names is
     /// the origin type itself — "the type of origin that this origin access control is for",
     /// published as that origin's own signing name. Read over the whole admitted catalogue
-    /// ([`crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES`], the set the request
+    /// ([`crate::service::types_local::origin_access_control_wire::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES`],
+    /// the set the request
     /// boundary enforces), so a type the service admits can never be one this module cannot
     /// place — and over the map itself, so it names no type the boundary would refuse.
     #[test]
     fn every_admitted_origin_type_names_the_service_it_is_the_signing_name_of() {
-        let admitted = crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES;
+        let admitted =
+            crate::service::types_local::origin_access_control_wire::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES;
         for origin_type in admitted {
             assert_eq!(
                 signing_name(origin_type),

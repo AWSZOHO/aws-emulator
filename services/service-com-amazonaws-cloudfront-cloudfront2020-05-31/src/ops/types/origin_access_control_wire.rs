@@ -21,10 +21,17 @@
 //! answer reports can never be two different sets.
 //!
 //! Each structure/union is declared exactly once across this service's `types/` modules, and
-//! `types/mod.rs` re-exports them all.
+//! the generated `shared_types.rs` re-exports them, so `use super::types::*` in a handler
+//! resolves them exactly as it resolves a rendered shape.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
+//! rewrites it listing only the modules the generator rendered, which drops a hand-written
+//! module's `mod` line; the declaration therefore lives in the module the generator does not
+//! write, and the file stays here beside the shapes it is rendered with.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json");
 
@@ -66,12 +73,16 @@ pub struct OriginAccessControlSummary {
 /// generated enum value list takes — the catalogue a configured origin type is admitted from
 /// and reported out of.
 ///
-/// Written out here because the shape is declared in the overlay rather than in the snapshot,
-/// whose own catalogue
-/// ([`ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES`](super::shared_types::ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES))
-/// is short of the origin type the service admits beyond it;
-/// `tests/all/origin_access_control_origin_type_set.rs` checks this list against the overlay
-/// file itself.
+/// Written out here because the shape is declared in the overlay rather than in the snapshot:
+/// the PUBLISHED snapshot declares four values and not the API Gateway origin type this
+/// service admits beside them, which is the whole reason the overlay stands (see
+/// `smithy-model/LOCAL-ADDITIONS.md`). The rendered catalogue beside the shared shapes
+/// ([`ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES`](crate::ops::types::shared_types::ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES))
+/// is not that declaration: the scaffold renders it with this crate's overlay models applied,
+/// so it already lists five values while the snapshot in `smithy-model/` lists four. What the
+/// overlay is retired against is therefore the SNAPSHOT's own declaration, which
+/// `tests/all/origin_access_control_origin_type_set.rs` reads straight out of the model file;
+/// that suite also checks this list against the overlay file itself.
 pub const ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES: &[&str] = &[
     "execute-api",
     "lambda",

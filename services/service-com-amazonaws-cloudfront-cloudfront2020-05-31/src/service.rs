@@ -120,6 +120,11 @@ pub mod envelope;
 /// logging.
 pub mod management_events;
 pub mod origin_access;
+/// The DECLARATION of this service's hand-written type modules, which cannot live in the
+/// `@generated` `src/ops/types/mod.rs` a model update rewrites. See
+/// `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
 /// The WAFv2 web ACL a distribution's configuration puts in front of it, and what the edge
 /// answers a viewer request that web ACL does not let through.
 pub mod web_acl;

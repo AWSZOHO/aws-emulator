@@ -25,8 +25,14 @@
 //! generated, model-derived one, the projection reports exactly the headers the
 //! configuration set (an unset member is still `None` in state), and reading a policy back
 //! deserializes exactly as before.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
+//! rewrites it listing only the modules the generator rendered, which drops a hand-written
+//! module's `mod` line; the declaration therefore lives in the module the generator does not
+//! write, and the file stays here beside the shape it projects.
 
-use super::*;
+use crate::ops::types::*;
 
 use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer};
 use ::aws_smithy_schema_server::DeserializableStruct;

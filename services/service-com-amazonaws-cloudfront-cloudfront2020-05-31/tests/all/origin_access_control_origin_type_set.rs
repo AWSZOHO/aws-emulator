@@ -42,7 +42,7 @@
 use serde_json::{Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_cloudfront_cloudfront2020_05_31::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES;
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::service::types_local::origin_access_control_wire::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES;
 
 use crate::distribution_lifecycle::{call, emulator, Answer, API_VERSION};
 use crate::origin_access_control_lifecycle::{create_control, get_control, list_controls};

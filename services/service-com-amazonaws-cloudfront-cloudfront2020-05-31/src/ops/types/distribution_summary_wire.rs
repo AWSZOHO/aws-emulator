@@ -30,10 +30,17 @@
 //! `GetDistribution` can never disagree.
 //!
 //! Each structure/union is declared exactly once across this service's `types/` modules, and
-//! `types/mod.rs` re-exports them all.
+//! the generated `shared_types.rs` re-exports this one, so `use super::types::*` in a handler
+//! resolves it exactly as it resolves a rendered shape.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
+//! rewrites it listing only the modules the generator rendered, which drops a hand-written
+//! module's `mod` line; the declaration therefore lives in the module the generator does not
+//! write, and the file stays here beside the shapes it is rendered with.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json");
 

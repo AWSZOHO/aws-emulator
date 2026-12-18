@@ -17,7 +17,6 @@
 pub mod associate_alias_types;
 pub mod associate_distribution_tenant_web_acl_types;
 pub mod associate_distribution_web_acl_types;
-pub mod continuous_deployment_policy_config_wire;
 pub mod copy_distribution_types;
 pub mod create_anycast_ip_list_types;
 pub mod create_cache_policy_types;
@@ -69,7 +68,6 @@ pub mod delete_streaming_distribution_types;
 pub mod delete_trust_store_types;
 pub mod delete_vpc_origin_types;
 pub mod describe_connection_function_types;
-pub mod distribution_summary_wire;
 pub mod describe_function_types;
 pub mod describe_key_value_store_types;
 pub mod disassociate_distribution_tenant_web_acl_types;
@@ -154,9 +152,7 @@ pub mod list_trust_stores_types;
 pub mod list_vpc_origins_types;
 pub mod publish_connection_function_types;
 pub mod publish_function_types;
-pub mod origin_access_control_wire;
 pub mod put_resource_policy_types;
-pub mod security_headers_wire;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod test_connection_function_types;
@@ -193,8 +189,6 @@ pub use associate_alias_types::*;
 pub use associate_distribution_tenant_web_acl_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_distribution_web_acl_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use continuous_deployment_policy_config_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use copy_distribution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -305,8 +299,6 @@ pub use describe_key_value_store_types::*;
 pub use disassociate_distribution_tenant_web_acl_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_distribution_web_acl_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use distribution_summary_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_anycast_ip_list_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -468,11 +460,7 @@ pub use publish_connection_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use publish_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use origin_access_control_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_resource_policy_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use security_headers_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

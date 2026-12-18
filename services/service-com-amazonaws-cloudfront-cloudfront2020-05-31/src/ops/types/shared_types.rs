@@ -9,6 +9,11 @@
 
 use super::*;
 
+// The hand-written projection this module's `ResponseHeadersPolicyConfig` holds, and the
+// shapes this module re-exports in place of a rendered declaration, live in modules the
+// generator does not declare (`crate::service::types_local`).
+pub use crate::service::types_local::security_headers_wire::SecurityHeadersConfigProjection;
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#AccessDenied")]
@@ -1062,7 +1067,7 @@ pub struct CloudFrontOriginAccessIdentity {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#FunctionConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct FunctionConfig {
     pub comment: String,
     pub runtime: String,
@@ -1070,14 +1075,14 @@ pub struct FunctionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#KeyValueStoreAssociations")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct KeyValueStoreAssociations {
     pub quantity: i32,
     pub items: Option<Vec<KeyValueStoreAssociation>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#KeyValueStoreAssociation")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct KeyValueStoreAssociation {
     pub key_value_store_arn: String,
 }
@@ -1125,10 +1130,13 @@ pub struct ConnectionGroup {
     pub viewer_fallback: Option<ViewerFallback>,
 }
 
-// `ContinuousDeploymentPolicyConfig` is declared in
-// `continuous_deployment_policy_config_wire`: CloudFront carries the policy's traffic
-// configuration in elements the snapshot declares nowhere on that shape, so it is declared
-// from this crate's overlay model (see `smithy-model/LOCAL-ADDITIONS.md`).
+// `ContinuousDeploymentPolicyConfig` is NOT rendered here: CloudFront serializes a policy's
+// traffic configuration in three elements the snapshot declares nowhere on this shape, so the
+// type is generated from this crate's overlay model in
+// `crate::service::types_local::continuous_deployment_policy_config_wire` (see
+// `smithy-model/LOCAL-ADDITIONS.md`). Re-exported so `use super::types::*` resolves it
+// exactly as it resolves a rendered shape.
+pub use crate::service::types_local::continuous_deployment_policy_config_wire::ContinuousDeploymentPolicyConfig;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#StagingDistributionDnsNames")]
 #[derive(Debug, Clone, Default)]
@@ -1277,6 +1285,8 @@ pub struct DistributionTenant {
 pub struct DomainResult {
     pub domain: String,
     pub status: Option<String>,
+    pub status_reason_code: Option<String>,
+    pub status_reason: Option<String>,
     pub serve_on: Option<String>,
 }
 
@@ -1549,9 +1559,16 @@ pub struct RealtimeMetricsSubscriptionConfig {
     pub realtime_metrics_subscription_status: String,
 }
 
-// `OriginAccessControlConfig` is declared in `origin_access_control_wire`, from this crate's
-// overlay model: its `OriginAccessControlOriginType` targets the one enum whose published
-// value set is not the set the service admits (see `smithy-model/LOCAL-ADDITIONS.md`).
+// `OriginAccessControlConfig` is NOT rendered here: the service admits one origin type beyond
+// the value set the PUBLISHED SNAPSHOT declares (four values; the rendered catalogue below is
+// not that declaration — the scaffold renders it with this crate's overlay models applied, so
+// it lists five), which is why the type is generated from this crate's overlay model in
+// `crate::service::types_local::origin_access_control_wire`, beside the summary carrying the
+// same member (see `smithy-model/LOCAL-ADDITIONS.md`). Re-exported so
+// `use super::types::*` resolves it exactly as it resolves a rendered shape.
+pub use crate::service::types_local::origin_access_control_wire::{
+    OriginAccessControlConfig, OriginAccessControlSummary,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#OriginAccessControl")]
 #[derive(Debug, Clone, Default)]
@@ -1676,6 +1693,10 @@ pub struct ResponseHeadersPolicyConfig {
     pub comment: Option<String>,
     pub name: String,
     pub cors_config: Option<ResponseHeadersPolicyCorsConfig>,
+    // The member holds the PROJECTION of the modelled security headers configuration, not the
+    // rendered shape: CloudFront serializes every member of that configuration, an unset
+    // header as the empty element, which the generated serializer cannot express. See
+    // `crate::service::types_local::security_headers_wire`.
     pub security_headers_config: Option<SecurityHeadersConfigProjection>,
     pub server_timing_headers_config: Option<ResponseHeadersPolicyServerTimingHeadersConfig>,
     pub custom_headers_config: Option<ResponseHeadersPolicyCustomHeadersConfig>,
@@ -2033,10 +2054,12 @@ pub struct DistributionList {
     pub items: Option<Vec<DistributionSummary>>,
 }
 
-// `DistributionSummary` is declared in `super::distribution_summary_wire` instead of here:
-// AWS serializes two elements on it that this snapshot does not declare, so the shape is
-// generated from the overlay model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`
-// states what and why). It is still the ONE declaration of that shape in this crate.
+// `DistributionSummary` is NOT rendered here: every summary AWS serializes carries two
+// elements the snapshot declares nowhere on this shape, so the type is generated from this
+// crate's overlay model in `crate::service::types_local::distribution_summary_wire` (see
+// `smithy-model/LOCAL-ADDITIONS.md`). Re-exported so `use super::types::*` resolves it
+// exactly as it resolves a rendered shape.
+pub use crate::service::types_local::distribution_summary_wire::DistributionSummary;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#DistributionIdList")]
 #[derive(Debug, Clone, Default)]
@@ -2211,7 +2234,7 @@ pub const ON_DOMAIN_TAKEOVER_VALUES: &[&str] = &["allow", "reject"];
 
 
 /// The values `OriginAccessControlOriginTypes` accepts on the wire.
-pub const ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES: &[&str] = &["lambda", "mediapackagev2", "mediastore", "s3"];
+pub const ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES: &[&str] = &["execute-api", "lambda", "mediapackagev2", "mediastore", "s3"];
 
 
 /// The values `OriginAccessControlSigningBehaviors` accepts on the wire.
@@ -2280,6 +2303,10 @@ pub const SERVE_ON_VALUES: &[&str] = &["any", "anycast-ip-list-only"];
 
 /// The values `SslProtocol` accepts on the wire.
 pub const SSL_PROTOCOL_VALUES: &[&str] = &["SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2"];
+
+
+/// The values `StatusReasonCode` accepts on the wire.
+pub const STATUS_REASON_CODE_VALUES: &[&str] = &["domain-control-not-established", "http-only-expired-distribution-certificate", "http-only-expired-tenant-certificate", "http-only-no-covering-certificate", "https-distribution-certificate", "https-tenant-certificate", "not-evaluated"];
 
 
 /// The values `TrustStoreStatus` accepts on the wire.

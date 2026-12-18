@@ -64,6 +64,15 @@ refused stating the whole set. If the snapshot is ever refreshed with the API
 Gateway origin type, that suite fails — and the local declaration should then
 give way to the modelled shape.
 
+- **What the rendered value catalogue is NOT**: the generated
+  `ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES_VALUES` in `src/ops/types/shared_types.rs`
+  is rendered with this crate's overlay models applied, so it already lists the
+  API Gateway origin type while the snapshot in `smithy-model/` does not declare
+  it anywhere. That constant is therefore no evidence about the published model:
+  what retires this overlay is the SNAPSHOT's own
+  `OriginAccessControlOriginTypes` declaration, which the suite above reads
+  straight out of the model file (and asserts does not carry the value).
+
 ## `DistributionSummary$Logging` and `DistributionSummary$AdminEnabled`
 
 - **What AWS does**: every `DistributionSummary` in the `DistributionList` a
@@ -164,3 +173,35 @@ added; and the wire, where a configuration submitted in either spelling is read
 back in both through the create, both reads, a listing and an update. If the
 snapshot is ever refreshed with those elements, that suite fails — and the local
 declaration should then give way to the modelled shape.
+
+## Where the hand-written modules are DECLARED
+
+Each module above keeps its file in `src/ops/types/`, beside the shapes it is
+rendered with — a file at a generated path without the `@generated` marker is
+hand-written, and an update neither overwrites nor deletes one. What cannot live
+in `src/ops/types/mod.rs` is their `mod` line: that file carries `@generated`, so
+a model update rewrites it listing exactly the modules the generator rendered and
+drops a hand-written module's declaration from it. The `mod` lines live in
+`src/ops/types_local/mod.rs` instead — a module the generator does not write,
+declared from `src/service.rs`, one of the files this crate's scaffold emits once
+and never regenerates — and are reached as `crate::service::types_local`. The
+same arrangement is used by
+`services/service-com-amazonaws-connect-amazonconnectservice` and
+`services/service-com-amazonaws-opensearch-amazonopensearchservice`. The
+projection that decides how a response headers policy's security headers reach
+the wire (`src/ops/types/security_headers_wire.rs`) is declared there too, for the
+same reason.
+
+## After a model refresh
+
+A refresh rewrites `src/ops/types/shared_types.rs`, into which the generator
+renders the snapshot's own `ContinuousDeploymentPolicyConfig`,
+`OriginAccessControlConfig` and `DistributionSummary` — the shapes the overlays
+declare — and the snapshot's `ResponseHeadersPolicyConfig`, whose security-headers
+member holds the projection rather than the rendered shape. Drop each rendered
+declaration and leave the re-export of the local one in its place, keep the
+projection as that member's type, and restate in the overlay models whatever
+members the refreshed snapshot added, which is what the overlay suites above ask
+for. `tests/all/hand_written_shape_declarations.rs` is what fails while a rendered
+declaration is still in force: it pins that the type every generated module
+resolves for each of those shapes IS the hand-written declaration.

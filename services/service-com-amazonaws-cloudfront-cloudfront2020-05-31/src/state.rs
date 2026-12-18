@@ -2403,7 +2403,8 @@ impl StoredDistributionTenant {
     }
 
     /// The `DomainResult` list every projection of this tenant reports: the domains it
-    /// holds, in the order they were associated, each with the status it is SERVED under.
+    /// holds, in the order they were associated, each with the status it is SERVED under and
+    /// the reason it stands at that status.
     ///
     /// `DomainResult$Status` is "whether the domain is active or inactive", which is a
     /// property of the domain's own reachability rather than of the tenant, so `is_active`
@@ -2411,27 +2412,38 @@ impl StoredDistributionTenant {
     /// ([`ComAmazonawsCloudfrontCloudfront20200531State::domain_is_active`]): it is decided
     /// against the store, since whether a viewer reaches the tenant at a domain depends on
     /// DNS records and on the connection group the tenant is routed through, neither of
-    /// which this record holds.
+    /// which this record holds. `$StatusReasonCode` is "the reason for the domain's status"
+    /// and `$StatusReason` explains it, both decided from the certificates that serve the
+    /// domain, which is why they too are answered against the store
+    /// ([`ComAmazonawsCloudfrontCloudfront20200531State::domain_status_reason_code`]).
     ///
     /// ONE mapping, so the full document and a listing's summary cannot drift apart about a
     /// tenant's domains.
-    fn to_domain_results(&self, is_active: impl Fn(&str) -> bool) -> Vec<DomainResult> {
+    fn to_domain_results(
+        &self,
+        is_active: impl Fn(&str) -> bool,
+        status_reason_code: impl Fn(&str, bool) -> &'static str,
+    ) -> Vec<DomainResult> {
         self.domains
             .iter()
-            .map(|held| DomainResult {
-                domain: held.domain.clone(),
-                status: Some(
-                    if is_active(&held.domain) {
-                        DOMAIN_STATUS_ACTIVE
-                    } else {
-                        DOMAIN_STATUS_INACTIVE
-                    }
-                    .to_string(),
-                ),
-                // Read back from the association rather than re-derived: the member is
-                // "which requests for this domain CloudFront routes to the distribution
-                // tenant", which is what the call that bound the domain stated.
-                serve_on: Some(held.serve_on.clone()),
+            .map(|held| {
+                let active = is_active(&held.domain);
+                let reason_code = status_reason_code(&held.domain, active);
+                DomainResult {
+                    domain: held.domain.clone(),
+                    status: Some(
+                        if active { DOMAIN_STATUS_ACTIVE } else { DOMAIN_STATUS_INACTIVE }
+                            .to_string(),
+                    ),
+                    status_reason_code: Some(reason_code.to_string()),
+                    // The sentence the reported code carries, from the model's own statement
+                    // of what that code means ([`domain_status_reason`]).
+                    status_reason: domain_status_reason(reason_code).map(str::to_string),
+                    // Read back from the association rather than re-derived: the member is
+                    // "which requests for this domain CloudFront routes to the distribution
+                    // tenant", which is what the call that bound the domain stated.
+                    serve_on: Some(held.serve_on.clone()),
+                }
             })
             .collect()
     }
@@ -4715,4 +4727,11 @@ pub use policy_names::*;
 /// reachable as `crate::state::<name>`.
 mod continuous_deployment_policy_versions;
 pub use continuous_deployment_policy_versions::*;
+
+/// The REASON a distribution tenant's domain stands at the status it is reported under: the
+/// certificate that serves the domain, or the control over it that was never established. A
+/// SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+mod domain_status;
+pub use domain_status::*;
 

@@ -792,15 +792,42 @@ pub fn invalid_function_association_message(function_arn: &str) -> String {
 /// function's
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::apply_connection_function_update`]) — so
 /// the two cannot come to disagree about what versions a stage. The comparison is over the
-/// WHOLE of both members, so a change in any member of the configuration (the comment, the
-/// runtime, a key value store association) is a change that gets its own version.
+/// WHOLE of both members ([`same_function_config`]), so a change in any member of the
+/// configuration (the comment, the runtime, a key value store association) is a change that
+/// gets its own version.
 pub fn function_stage_already_holds(
     stored_config: &FunctionConfig,
     stored_code: &[u8],
     config: &FunctionConfig,
     code: &[u8],
 ) -> bool {
-    stored_config == config && stored_code == code
+    same_function_config(stored_config, config) && stored_code == code
+}
+
+/// Whether two function configurations state the same function, which is what decides
+/// whether a write to a function stage stores anything new
+/// ([`function_stage_already_holds`]).
+///
+/// Compared MEMBER BY MEMBER over the whole configuration, down to the key value stores it
+/// associates ([`associated_key_value_store_arns`], the one walk of those): `FunctionConfig`
+/// reaches few enough shapes to spell the comparison out, the same way
+/// [`super::same_policy_config`] does a policy's, and the generated shapes carry no
+/// `PartialEq` to compare them by. The association WRAPPER takes part as well, so a
+/// configuration that associates no stores is not the one that states an empty list of them.
+pub fn same_function_config(left: &FunctionConfig, right: &FunctionConfig) -> bool {
+    left.comment == right.comment
+        && left.runtime == right.runtime
+        && associated_store_quantity(left) == associated_store_quantity(right)
+        && associated_key_value_store_arns(left).eq(associated_key_value_store_arns(right))
+}
+
+/// The `Quantity` the configuration's key value store association list states, or `None` when
+/// it states no list at all.
+fn associated_store_quantity(config: &FunctionConfig) -> Option<i32> {
+    config
+        .key_value_store_associations
+        .as_ref()
+        .map(|associations| associations.quantity)
 }
 
 /// The message a configuration associating more key value stores than one function may

@@ -550,13 +550,43 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             && self.domain_points_at_routing_endpoint(domain, routing_endpoint)
     }
 
+    /// The reason code a domain of `tenant` is reported under, from the status it stands at
+    /// and the certificates that serve it ([`domain_status_reason_code`] states the rule).
+    ///
+    /// The certificate halves are the records this service already reads for a domain: the
+    /// tenant's own ([`StoredDistributionTenant::certificate_covers_domain`]) and the custom
+    /// certificate the multi-tenant distribution the tenant sits under names
+    /// ([`names_custom_certificate`]). A tenant whose distribution this store no longer holds
+    /// has no distribution certificate to be served over.
+    pub fn domain_status_reason_code(
+        &self,
+        tenant: &StoredDistributionTenant,
+        domain: &str,
+        active: bool,
+    ) -> &'static str {
+        let distribution_names_certificate = self
+            .distribution(&tenant.distribution_id)
+            .is_some_and(|distribution| {
+                names_custom_certificate(distribution.config.viewer_certificate.as_ref())
+            });
+        domain_status_reason_code(
+            active,
+            tenant.certificate_covers_domain(domain),
+            distribution_names_certificate,
+        )
+    }
+
     /// The `DomainResult` list every projection of `tenant` reports, each domain under the
-    /// status it is served at ([`Self::domain_is_active`]).
+    /// status it is served at ([`Self::domain_is_active`]) and the reason it stands at that
+    /// status ([`Self::domain_status_reason_code`]).
     pub fn distribution_tenant_domains(
         &self,
         tenant: &StoredDistributionTenant,
     ) -> Vec<DomainResult> {
-        tenant.to_domain_results(|domain| self.domain_is_active(tenant, domain))
+        tenant.to_domain_results(
+            |domain| self.domain_is_active(tenant, domain),
+            |domain, active| self.domain_status_reason_code(tenant, domain, active),
+        )
     }
 
     /// The `DistributionTenant` document every operation that answers with one whole tenant
