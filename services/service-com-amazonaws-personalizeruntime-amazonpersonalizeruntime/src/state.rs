@@ -270,6 +270,11 @@ impl RequiredInput {
     /// resource that uses the ITEM input, or neither, personalizes for no user at all: a
     /// `userId` such a request carries anyway is not used, by a filter clause over an
     /// interaction dataset any more than by a score.
+    ///
+    /// It is the sibling of [`RequiredInput::missing_input`] — "whose interactions do we
+    /// read?" beside "was the input supplied?" — and, like it, is stated once for every
+    /// inference operation to ask: no handler re-derives which personalization input the
+    /// resource it resolved uses.
     pub fn personalizing_user(self, user_id: &str) -> &str {
         self.personalization(user_id, "")
     }

@@ -274,7 +274,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             campaign.fitted_at,
         );
         let catalog = ingested.actions(&campaign.actions);
-        let recorded = ingested.action_interactions_of(user_id);
+        //    A clause over an interaction dataset reads the interactions recorded by the
+        //    user this request personalizes FOR, which is the request's `userId` only when
+        //    the resolved campaign's recipe type USES that input — the same registry
+        //    predicate the sibling operations read their interaction rows through
+        //    ([`crate::state::RequiredInput::personalizing_user`]), asked of the campaign
+        //    this handler resolved, one statement after its sibling question. The handler
+        //    therefore does not re-state which personalization input its recipe type uses:
+        //    a recipe type that stopped personalizing for a user would stop reading a
+        //    user's rows here without this line changing.
+        let recorded =
+            ingested.action_interactions_of(campaign.required_input().personalizing_user(user_id));
         let request_filter = guard
             .bind_filter(
                 registry::present(input.filter_arn.as_deref()),

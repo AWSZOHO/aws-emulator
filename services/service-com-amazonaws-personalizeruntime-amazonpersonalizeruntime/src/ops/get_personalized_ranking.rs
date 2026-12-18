@@ -316,8 +316,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let catalog = ingested.items(&campaign.items);
         //    A clause over the Interactions dataset reads the rows of the user this
-        //    request personalizes FOR: the `userId` step 1 read.
-        let recorded = ingested.interactions_of(user_id);
+        //    request personalizes FOR: the `userId` step 1 read, asked of the one registry
+        //    predicate that answers which user an inference call reads the interactions of
+        //    ([`crate::state::RequiredInput::personalizing_user`]) — the sibling of the
+        //    `missing_input` question step 1 asked of the same required input, so this
+        //    handler states nowhere of its own which personalization input the recipe type
+        //    it serves uses.
+        let recorded = ingested.interactions_of(
+            RecipeType::PersonalizedRanking
+                .required_input()
+                .personalizing_user(user_id),
+        );
         let metadata_columns = registry::metadata_columns_in_catalog(
             requested_metadata,
             campaign.metadata_enabled,
