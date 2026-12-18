@@ -211,6 +211,16 @@ pub const STEP_SKIPPED: &str = "skipped";
 pub const FINISHED_STEP_STATUSES: &[&str] =
     &[STEP_COMPLETED, STEP_FAILED, STEP_CANCELED, STEP_SKIPPED];
 
+/// The `StepStatus` values an operator call can no longer move a step out of: it did what
+/// it was there for ([`STEP_COMPLETED`]), it was already taken out of the way
+/// ([`STEP_SKIPPED`]), or the execution it belonged to was stopped around it
+/// ([`STEP_CANCELED`]).
+///
+/// [`STEP_FAILED`] is deliberately NOT one of them: a step that reached a negative outcome
+/// of its own is the step an execution stops ON ([`PAUSED_BY_FAILED_STEP`]), and taking it
+/// out of the way is how an operator gets the switch past it.
+pub const SETTLED_STEP_STATUSES: &[&str] = &[STEP_COMPLETED, STEP_SKIPPED, STEP_CANCELED];
+
 /// The `ExecutionEventType` recorded when an execution is created.
 pub const EVENT_EXECUTION_PENDING: &str = "executionPending";
 
@@ -1339,11 +1349,46 @@ impl StoredExecution {
             .position(|step| step.status.as_deref() == Some(STEP_NOT_STARTED))
     }
 
-    /// The position of the step called `name`, whatever state it is in.
+    /// The position of the step a call that names `name` is about.
+    ///
+    /// A step name stands for a POSITION, not for one step: `Step$name` is a plain string,
+    /// `Steps` is a plain list with no uniqueness over it, and an execution's step list is
+    /// the concatenation of the steps of every workflow its action selects, so one name can
+    /// name several positions of one execution. A call that addresses a step by name is
+    /// about the occurrence the execution can still act on, in this order:
+    ///
+    /// * the step the execution is STANDING on — waiting for a decision on it, or
+    ///   performing it — when that step carries the name;
+    /// * otherwise the earliest occurrence the execution is not done with: the step a
+    ///   negative outcome stopped it on, or one the clock has not reached;
+    /// * otherwise, every occurrence being settled ([`SETTLED_STEP_STATUSES`]), the last of
+    ///   them — the one the execution most recently stood on, which is the outcome a caller
+    ///   asking about a name it can no longer act on is told about.
+    ///
+    /// `None` when the execution runs no step of that name at all.
     pub fn step_named(&self, name: &str) -> Option<usize> {
-        self.step_states
-            .iter()
-            .position(|step| step.name.as_deref() == Some(name))
+        let occurrences = || {
+            self.step_states
+                .iter()
+                .enumerate()
+                .filter(move |(_, step)| step.name.as_deref() == Some(name))
+        };
+        let standing = self
+            .step_awaiting_approval()
+            .or_else(|| self.step_being_performed());
+        occurrences()
+            .map(|(index, _)| index)
+            .find(|index| standing == Some(*index))
+            .or_else(|| {
+                occurrences()
+                    .find(|(_, step)| {
+                        step.status
+                            .as_deref()
+                            .is_none_or(|status| !SETTLED_STEP_STATUSES.contains(&status))
+                    })
+                    .map(|(index, _)| index)
+            })
+            .or_else(|| occurrences().next_back().map(|(index, _)| index))
     }
 
     /// The recovery time this execution has measured, as `actualRecoveryTime` reports it:
@@ -2417,7 +2462,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if status == STEP_NOT_STARTED {
                     return StepUpdateOutcome::StepNotStarted;
                 }
-                if [STEP_COMPLETED, STEP_SKIPPED, STEP_CANCELED].contains(&status.as_str()) {
+                if SETTLED_STEP_STATUSES.contains(&status.as_str()) {
                     return StepUpdateOutcome::StepEnded { status };
                 }
                 let name = self.mark_step(key, index, STEP_SKIPPED, at, true);
