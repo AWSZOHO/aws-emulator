@@ -19,6 +19,7 @@ pub mod fleet_events;
 pub mod instance_limits;
 pub mod managed_locations;
 pub mod matchmaking;
+pub mod selector_refusal;
 pub mod session_search;
 pub mod upload_session;
 
@@ -26,6 +27,7 @@ pub use fleet_events::*;
 pub use instance_limits::*;
 pub use managed_locations::*;
 pub use matchmaking::*;
+pub use selector_refusal::*;
 
 use crate::ops::types::{
     Alias, AnywhereConfiguration, Build, CertificateConfiguration, Compute, DesiredPlayerSession,

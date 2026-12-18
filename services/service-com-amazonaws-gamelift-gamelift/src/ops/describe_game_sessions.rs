@@ -158,17 +158,6 @@ impl From<DescribeGameSessionsErrorModeled> for DescribeGameSessionsError {
     }
 }
 
-/// What the service answers a request that does not name exactly ONE of the three
-/// selectors this operation documents — "provide a fleet or alias ID", or "to retrieve a
-/// specific game session, provide the game session ID" — the message of the modelled
-/// `InvalidRequestException`.
-///
-/// Fixed text: the sentence the service opens this refusal with, naming the three
-/// alternatives the request had to choose between by their modelled member names. Nothing
-/// in it comes from the request.
-const ONE_SELECTOR_MESSAGE: &str =
-    "Request must contain one and only one of FleetId, AliasId, GameSessionId";
-
 /// The `DescribeGameSessions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -227,14 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an alias for one), or a single game session id. A request naming none of them,
         // or more than one, is the modelled `InvalidRequestException` ("one or more
         // parameter values in the request are invalid"), worded as the service words that
-        // refusal: the fixed sentence naming the three alternatives.
+        // refusal: the one fixed sentence naming the three alternatives (see
+        // `crate::state::selector_refusal`).
         let selectors = usize::from(input.fleet_id.is_some())
             + usize::from(input.alias_id.is_some())
             + usize::from(input.game_session_id.is_some());
         if selectors != 1 {
             return Err(DescribeGameSessionsErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(ONE_SELECTOR_MESSAGE.to_string()),
+                    message: Some(crate::state::one_selector_message(
+                        &crate::state::GAME_SESSION_SELECTORS,
+                    )),
                 },
             )
             .into());

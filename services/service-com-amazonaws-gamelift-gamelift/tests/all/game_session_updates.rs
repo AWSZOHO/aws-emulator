@@ -200,8 +200,8 @@ async fn describing_game_sessions_takes_exactly_one_selector() {
         .expect("CreateAlias must report an AliasId")
         .to_string();
 
-    const ONE_SELECTOR: &str = "Request must contain one and only one of FleetId, AliasId, \
-                                GameSessionId";
+    const ONE_SELECTOR: &str = "Request must contain one and only one of GameSessionId, AliasId, \
+                                & FleetId.";
 
     let cases: Vec<(&str, Value)> = vec![
         ("no selector at all", json!({})),

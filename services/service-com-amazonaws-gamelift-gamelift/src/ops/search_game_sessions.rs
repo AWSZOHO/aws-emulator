@@ -257,19 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|refusal| invalid(refusal.message().to_string()))?;
 
         // "Each request must reference either a fleet ID or alias ID, but not both", and
-        // "a search request can search only one fleet".
+        // "a search request can search only one fleet" — refused in the one wording the
+        // service words such a refusal in (see `crate::state::selector_refusal`).
         let fleet_reference = match (&input.fleet_id, &input.alias_id) {
-            (Some(_), Some(_)) => {
-                return Err(invalid(
-                    "Specify either FleetId or AliasId to name the fleet to search, not both."
-                        .to_string(),
-                ))
-            }
-            (None, None) => {
-                return Err(invalid(
-                    "Either FleetId or AliasId is required to name the fleet to search."
-                        .to_string(),
-                ))
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(invalid(crate::state::one_selector_message(
+                    &crate::state::FLEET_SELECTORS,
+                )))
             }
             (Some(fleet_reference), None) => fleet_reference.clone(),
             (None, Some(alias_reference)) => alias_reference.clone(),

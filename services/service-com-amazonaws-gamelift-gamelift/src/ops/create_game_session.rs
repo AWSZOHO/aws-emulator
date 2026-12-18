@@ -300,18 +300,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.tick(now);
 
         // "To create a game session on an instance in a fleet's home Region, provide a
-        // fleet or alias ID": exactly one of the two names the target.
+        // fleet or alias ID": exactly one of the two names the target, and a request that
+        // names neither or both is refused in the one wording the service words such a
+        // refusal in (see `crate::state::selector_refusal`).
         let fleet_reference = match (&input.fleet_id, &input.alias_id) {
-            (Some(_), Some(_)) => {
-                return Err(invalid(
-                    "Specify either FleetId or AliasId to name the target fleet, not both."
-                        .to_string(),
-                ))
-            }
-            (None, None) => {
-                return Err(invalid(
-                    "Either FleetId or AliasId is required to name the target fleet.".to_string(),
-                ))
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(invalid(crate::state::one_selector_message(
+                    &crate::state::FLEET_SELECTORS,
+                )))
             }
             // "In most situations, you can use an alias ID in place of a fleet ID": an
             // alias names the fleet its routing strategy points at, so the request is
