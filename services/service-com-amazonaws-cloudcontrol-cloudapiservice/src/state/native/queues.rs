@@ -111,12 +111,7 @@ impl QueueProvider {
     /// identifier it lists and the `QueueUrl` property of the model it reports cannot name
     /// three different addresses for one queue.
     fn url(&self, region: &str, name: &str) -> String {
-        match &self.announced {
-            Some(authority) => {
-                sqs::queue_url_at(authority, ::engine::emulator_account_id(), name)
-            }
-            None => sqs::queue_url(region, name),
-        }
+        reported_url(self.announced.as_deref(), region, name)
     }
 
     /// How a refusal states what the type's primary identifier has to be, for a create
@@ -456,6 +451,22 @@ fn attribute_property(property: &str) -> Option<&'static sqs::AttributeSpec> {
         return None;
     }
     sqs::settable_attribute(property)
+}
+
+/// The url a reader of the Amazon SQS store reports for the queue called `name` in `region`:
+/// the queue's `/<accountId>/<QueueName>` path on the endpoint that service announces to this
+/// caller (`announced`), and that service's published form for a reader with no request behind
+/// it.
+///
+/// The ONE place a queue url is composed for this API, shared by every type whose identifier
+/// IS a queue url — this type's own ([`QueueProvider::url`]) and the queue POLICY types, whose
+/// resource is the `Policy` attribute of the queue that url names
+/// ([`super::queue_policies`]) — so no two of them can name different addresses for one queue.
+pub(super) fn reported_url(announced: Option<&str>, region: &str, name: &str) -> String {
+    match announced {
+        Some(authority) => sqs::queue_url_at(authority, ::engine::emulator_account_id(), name),
+        None => sqs::queue_url(region, name),
+    }
 }
 
 /// The resource model one queue renders as — the schema's properties the owning record

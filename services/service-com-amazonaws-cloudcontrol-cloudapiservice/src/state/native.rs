@@ -45,6 +45,11 @@ mod log_streams;
 mod key_pairs;
 mod managed_policies;
 mod parameters;
+/// The ACCESS POLICY of a queue, which is a resource type of its own
+/// (`AWS::SQS::QueuePolicy`, `AWS::SQS::QueueInlinePolicy`): the `Policy` attribute of the
+/// queue it is on, in the Amazon SQS service's store.
+mod queue_policies;
+pub use queue_policies::{QUEUE_INLINE_POLICY_TYPE_NAME, QUEUE_POLICY_TYPE_NAME};
 mod queues;
 /// `AWS::ApiGateway::RestApi`, whose resources live in the Amazon API Gateway service's
 /// store and whose identifier that service mints.
@@ -247,6 +252,14 @@ pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
     (
         state_machines::TYPE_NAME,
         state_machines::DECLARED_PROPERTIES,
+    ),
+    (
+        queue_policies::QUEUE_POLICY_TYPE_NAME,
+        queue_policies::QUEUE_POLICY_DECLARED_PROPERTIES,
+    ),
+    (
+        queue_policies::QUEUE_INLINE_POLICY_TYPE_NAME,
+        queue_policies::QUEUE_INLINE_POLICY_DECLARED_PROPERTIES,
     ),
 ];
 
@@ -563,6 +576,15 @@ impl NativeResources {
             providers.push(Box::new(provider));
         }
         if let Some(provider) = queues::QueueProvider::for_engine(engine, &announced) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = queue_policies::QueuePolicyProvider::over_queues(engine, &announced)
+        {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) =
+            queue_policies::QueuePolicyProvider::of_one_queue(engine, &announced)
+        {
             providers.push(Box::new(provider));
         }
         if let Some(provider) = topics::TopicProvider::for_engine(engine) {

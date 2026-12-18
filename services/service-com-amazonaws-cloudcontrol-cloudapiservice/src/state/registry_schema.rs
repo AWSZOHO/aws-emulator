@@ -64,6 +64,13 @@ use ::service_com_amazonaws_sfn_awsstepfunctions::ops::types::STATE_MACHINE_TYPE
 use ::service_com_amazonaws_ssm_amazonssm::ops::types::PARAMETER_TIER_VALUES;
 use ::service_com_amazonaws_ssm_amazonssm::state as ssm;
 
+// The two types that ARE a queue's access policy, named through the PROVIDER that stands behind
+// both, so the row this stage judges and the handler that reads a model of the type cannot name
+// different types.
+use super::native::{
+    QUEUE_INLINE_POLICY_TYPE_NAME as QUEUE_INLINE_POLICY, QUEUE_POLICY_TYPE_NAME as QUEUE_POLICY,
+};
+
 /// The JSON type a property's schema declares under its `type` keyword, named as the model
 /// validator's own diagnostic names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -565,6 +572,34 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
                 Constraint::MaxLength(SCHEDULE_GROUP_NAME_LENGTH.1),
                 Constraint::Pattern(SCHEDULE_GROUP_NAME_PATTERN),
             ],
+        }],
+    },
+    // The two types that ARE the access policy of an Amazon SQS queue: each is the document
+    // and the queue (or queues) it is installed on, and nothing else. Both schemas declare the
+    // document and the queue property `required` — a model carrying neither describes no policy
+    // on any queue — and declare the queue property as the url it carries: a list of them for
+    // the type that names several, one string for the type that names one. `PolicyDocument` is
+    // declared as an object OR the JSON text of one, which is two types rather than the one
+    // this stage's `type` keyword judges, so its value is left to the type's own handler.
+    TypeSchema {
+        type_name: QUEUE_POLICY,
+        required: &["PolicyDocument", "Queues"],
+        // The type's PROVIDER states the declared set ([`super::native`]).
+        declared_properties: &[],
+        properties: &[PropertySchema {
+            property: "Queues",
+            declared: DeclaredType::Collection,
+            constraints: &[],
+        }],
+    },
+    TypeSchema {
+        type_name: QUEUE_INLINE_POLICY,
+        required: &["PolicyDocument", "Queue"],
+        declared_properties: &[],
+        properties: &[PropertySchema {
+            property: "Queue",
+            declared: DeclaredType::Text,
+            constraints: &[],
         }],
     },
     // `AWS::SecurityAgent::AgentSpace`: an agent space is the name it is created under, which

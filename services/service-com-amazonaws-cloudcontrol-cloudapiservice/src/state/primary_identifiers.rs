@@ -55,8 +55,17 @@ pub const COMPOUND_IDENTIFIER_DELIMITER: char = '|';
 /// cannot name different properties. A type a PROVIDER stands behind states the same property
 /// itself ([`super::native::NativeResourceProvider::identifier_property`]), and nothing may
 /// make the two disagree: one type identified two ways is one resource under two handles.
-const PRIMARY_IDENTIFIER_PROPERTIES: &[(&str, &str)] =
-    &[("AWS::SecurityAgent::AgentSpace", "AgentSpaceId")];
+const PRIMARY_IDENTIFIER_PROPERTIES: &[(&str, &str)] = &[
+    ("AWS::SecurityAgent::AgentSpace", "AgentSpaceId"),
+    // An `AWS::SQS::QueueInlinePolicy` is the access policy OF ONE QUEUE, so what identifies it
+    // is that queue: its schema points `primaryIdentifier` at `/properties/Queue`, the url of
+    // the queue whose policy it is, and the type carries no name or id of its own at all. The
+    // convention's answer — a property named after the type's own resource segment — names no
+    // property the type has. Its plural sibling `AWS::SQS::QueuePolicy` is NOT here: that
+    // schema points `primaryIdentifier` at a read-only `Id` no desired state carries, which is
+    // the provider's to assign ([`super::native::NativeResourceProvider::assigned_identifier`]).
+    ("AWS::SQS::QueueInlinePolicy", "Queue"),
+];
 
 /// The prefix the OWNING service writes at the front of an identifier it MINTS, for the types
 /// whose minted identifier carries one.

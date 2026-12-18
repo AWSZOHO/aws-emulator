@@ -61,13 +61,27 @@ pub fn bound_policy_principals<Eng: Send + Sync + 'static>(
     engine: &Eng,
     document: Option<&str>,
 ) -> BTreeMap<String, String> {
-    let Some(document) = document else {
-        return BTreeMap::new();
-    };
     let Some(iam) = iam_store::service_state(engine) else {
         return BTreeMap::new();
     };
     let held = iam.lock();
+    bound_policy_principals_for(Some(&held), document)
+}
+
+/// The same binding for a caller that already holds the account's identity records rather than
+/// a handle to the engine they live in — another component of this emulator writing a queue's
+/// `Policy` through this store.
+///
+/// `account` is those records; `None` binds nothing, which is the position a reader that cannot
+/// reach them takes and leaves the document reading back exactly as it was written.
+#[must_use]
+pub fn bound_policy_principals_for(
+    account: Option<&IamAccount>,
+    document: Option<&str>,
+) -> BTreeMap<String, String> {
+    let (Some(document), Some(held)) = (document, account) else {
+        return BTreeMap::new();
+    };
     let bound = RefCell::new(BTreeMap::new());
     // The one walk of a document's principal values this tree has, asked to rewrite nothing:
     // every value it offers is a value of the element, wherever the document carries it, which

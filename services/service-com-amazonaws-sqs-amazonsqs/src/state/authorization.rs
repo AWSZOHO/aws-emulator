@@ -1115,6 +1115,22 @@ pub fn policy_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     document: &str,
 ) -> Option<PolicyRefusal> {
+    let held = iam_store::service_state(engine);
+    let held = held.as_ref().map(::engine::ServiceState::lock);
+    policy_refusal_for(held.as_deref(), document)
+}
+
+/// The same verdict for a caller that already holds the account's identity records rather
+/// than a handle to the engine they live in — another component of this emulator writing a
+/// queue's `Policy` through this store.
+///
+/// `account` is those records; `None` leaves the one question they answer — whether each `AWS`
+/// principal the document names exists — unasked, which is the same position
+/// [`names_a_principal`] takes for a reader that cannot reach them.
+pub fn policy_refusal_for(
+    account: Option<&iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State>,
+    document: &str,
+) -> Option<PolicyRefusal> {
     let parsed: ::serde_json::Value = ::serde_json::from_str(document).ok()?;
     // A policy document is a JSON OBJECT — `{"Version": …, "Statement": …}`; a value that
     // is some other JSON is not a document at all, so there is nothing for this service to
@@ -1137,7 +1153,7 @@ pub fn policy_refusal<Eng: Send + Sync + 'static>(
     }
     let acceptable = statements(&parsed)
         .into_iter()
-        .all(|statement| statement_is_acceptable(engine, statement));
+        .all(|statement| statement_is_acceptable(account, statement));
     // The refusal names the attribute whose value was not accepted, which is the one
     // wording this service refuses every unacceptable attribute value with.
     (!acceptable).then(|| PolicyRefusal::Document(super::invalid_attribute_value(super::POLICY)))
@@ -1170,8 +1186,8 @@ fn unacceptable_action(statement: &::serde_json::Value) -> Option<String> {
 }
 
 /// Whether ONE statement is one this service can act on. See [`policy_refusal`].
-fn statement_is_acceptable<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+fn statement_is_acceptable(
+    account: Option<&iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State>,
     statement: &::serde_json::Value,
 ) -> bool {
     if !statement.is_object() {
@@ -1194,7 +1210,7 @@ fn statement_is_acceptable<Eng: Send + Sync + 'static>(
     ["Principal", "NotPrincipal"]
         .into_iter()
         .flat_map(|element| principals(statement.get(element)))
-        .all(|named| names_a_principal(engine, &named))
+        .all(|named| names_a_principal(account, &named))
 }
 
 /// The statements of a policy document, which "can be a single statement or an array of
@@ -1281,27 +1297,29 @@ fn names_an_action(named: &str) -> bool {
 /// this account that the IAM store does not hold names a principal that does not exist.
 /// Everything else — the wildcard, another account, an account's root user — is accepted:
 /// a resource policy may name a principal this emulator holds no record of.
-fn names_a_principal<Eng: Send + Sync + 'static>(engine: &Eng, named: &str) -> bool {
+fn names_a_principal(
+    account: Option<&iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State>,
+    named: &str,
+) -> bool {
     if named == "*" || is_account_id(named) {
         return true;
     }
     if !named.starts_with("arn:") {
         return false;
     }
-    let account = ::engine::emulator_account_id();
-    if named == account_root_arn(account) {
+    let account_id = ::engine::emulator_account_id();
+    if named == account_root_arn(account_id) {
         return true;
     }
     // An identity of THIS account: the store is the authority, so the identity has to be
     // one it holds.
     if let Some(entity) = iam_store::parse_entity_arn(named) {
-        if entity.account != account {
+        if entity.account != account_id {
             return true;
         }
-        let Some(store) = iam_store::service_state(engine) else {
+        let Some(store) = account else {
             return true;
         };
-        let store = store.lock();
         let key = iam_store::name_key(&entity.name);
         return match entity.kind {
             iam_store::EntityKind::Role => store.roles.contains_key(&key),
@@ -1311,11 +1329,10 @@ fn names_a_principal<Eng: Send + Sync + 'static>(engine: &Eng, named: &str) -> b
     }
     // An assumed-role session of this account names the role it is a session of.
     if let Some(role) = assumed_role_of(named) {
-        let Some(store) = iam_store::service_state(engine) else {
+        let Some(store) = account else {
             return true;
         };
-        let store = store.lock();
-        if role.0 == account {
+        if role.0 == account_id {
             return store.roles.contains_key(&iam_store::name_key(role.1));
         }
     }
