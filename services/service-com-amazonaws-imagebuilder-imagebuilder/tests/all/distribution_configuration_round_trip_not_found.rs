@@ -26,9 +26,9 @@
 //! pattern admits (`DistributionConfigurationArn` is
 //! `^arn:aws[^:]*:imagebuilder:[^:]+:(?:[0-9]{12}|aws):distribution-configuration/[a-z0-9-_]+$`,
 //! `smithy_query(query="shape",shape="DistributionConfigurationArn")`), how many target Regions
-//! the configuration held while it lived (none, one, two), whether it carried tags and a
-//! description, whether an UPDATE ran between the create and the delete, and which route of the
-//! family asks for the dead ARN afterwards.
+//! the configuration held while it lived (none, one, two, three, four), whether it carried tags
+//! and a description, whether an UPDATE ran between the create and the delete and whether it grew
+//! or narrowed the target set, and which route of the family asks for the dead ARN afterwards.
 
 use std::sync::Arc;
 
@@ -40,6 +40,13 @@ const REGION: &str = "us-west-2";
 
 /// A second Region, so an update can add a target Region the create did not carry.
 const OTHER_REGION: &str = "eu-west-1";
+
+/// A third and a fourth target Region, so a configuration can distribute to more Regions than
+/// two and an update can replace the whole set. Each is a Region of this tree's one Region
+/// catalog (`emulator_telemetry::policy::KNOWN_REGIONS`, which `crate::state::distribution_target`
+/// reads an entry's target against), so each is a target this service distributes through.
+const THIRD_REGION: &str = "ap-southeast-3";
+const FOURTH_REGION: &str = "eu-central-1";
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every minted ARN carries.
 const ACCOUNT: &str = "000000000000";
@@ -150,6 +157,11 @@ fn entry(region: &str, name: &str) -> Value {
         "region": region,
         "amiDistributionConfiguration": { "name": format!("{name}-{{{{ imagebuilder:buildDate }}}}") },
     })
+}
+
+/// One `distributions` list naming each of `targets`, in the order given.
+fn entries(targets: &[&str], name: &str) -> Value {
+    Value::Array(targets.iter().map(|region| entry(region, name)).collect())
 }
 
 /// `GET /GetDistributionConfiguration` for `arn`.
@@ -602,6 +614,225 @@ async fn each_routes_own_read_reports_a_deleted_resource_in_that_routes_sentence
             Some(kind) => kind_sentence(kind, "<arn>"),
             None => arn_sentence("<arn>"),
         };
+        assert_eq!(
+            skeleton, template,
+            "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
+            row.case
+        );
+    }
+}
+
+/// The target Regions the stored configuration under `arn` reports, in the order its own read
+/// carries them.
+async fn stored_targets(router: &MultiServiceRouter, case: &str, arn: &str) -> Vec<String> {
+    let (status, read) = call_in(router, REGION, "GET", &read_uri(arn), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 reading it back, got {status} with {read}"
+    );
+    read.get("distributionConfiguration")
+        .and_then(|configuration| configuration.get("distributions"))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: expected distributions in {read}"))
+        .iter()
+        .map(|target| text(case, target, "region"))
+        .collect()
+}
+
+/// The configuration ARNs one unfiltered `ListDistributionConfigurations` page carries.
+async fn listed_arns(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let (status, page) = call_in(
+        router,
+        REGION,
+        "POST",
+        "/ListDistributionConfigurations",
+        Some(&json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from the listing, got {status} with {page}"
+    );
+    page.get("distributionConfigurationSummaryList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a summary list in {page}"))
+        .iter()
+        .map(|summary| text(case, summary, "arn"))
+        .collect()
+}
+
+/// One configuration that distributes to several Regions and is then torn down: the targets its
+/// create names, and the targets an update replaces them with before the delete.
+struct Teardown {
+    /// What this row is, named in every assertion it makes.
+    case: &'static str,
+    /// The configuration name the create carries, which the minted ARN is derived from.
+    name: &'static str,
+    /// The target Regions the create's `distributions` list names, in order.
+    created: &'static [&'static str],
+    /// The target Regions an update replaces them with, where the row runs one.
+    replaced: Option<&'static [&'static str]>,
+}
+
+/// RULE: the sentence a read of a distribution configuration ARN this Region resolves to nothing
+/// carries is a fact of the ROUTE, not of what the configuration held — so a configuration torn
+/// down after distributing to SEVERAL target Regions is reported by its own read exactly as a
+/// single-target one is: as the required resource it is, naming the kind its ARN identifies and
+/// then the ARN the request carried.
+///
+/// The rows span how many target Regions the configuration distributed to while it lived (two,
+/// three, four), which Regions those were, and whether an update grew or narrowed that set
+/// before the teardown delete — and each row proves the delete really cleared the store, by the
+/// listing no longer carrying the ARN, rather than by the read alone refusing.
+#[tokio::test]
+async fn a_multi_region_configuration_torn_down_is_reported_as_the_required_resource_it_is() {
+    let rows: &[Teardown] = &[
+        Teardown {
+            case: "two target Regions, deleted as created",
+            name: "teardown-two-regions",
+            created: &[REGION, OTHER_REGION],
+            replaced: None,
+        },
+        Teardown {
+            case: "three target Regions, deleted as created",
+            name: "teardown_3_regions",
+            created: &[REGION, OTHER_REGION, THIRD_REGION],
+            replaced: None,
+        },
+        Teardown {
+            case: "one target Region grown to four before the delete",
+            name: "teardown-grown-to-four",
+            created: &[REGION],
+            replaced: Some(&[REGION, OTHER_REGION, THIRD_REGION, FOURTH_REGION]),
+        },
+        Teardown {
+            case: "three target Regions narrowed to one elsewhere before the delete",
+            name: "t4n",
+            created: &[REGION, THIRD_REGION, FOURTH_REGION],
+            replaced: Some(&[OTHER_REGION]),
+        },
+    ];
+
+    for row in rows {
+        let router = emulator();
+
+        let create = json!({
+            "name": row.name,
+            "clientToken": format!("create-{}", row.name),
+            "distributions": entries(row.created, row.name),
+        });
+        let (status, created) = call_in(
+            &router,
+            REGION,
+            "PUT",
+            "/CreateDistributionConfiguration",
+            Some(&create),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200 from the create, got {status} with {created}",
+            row.case
+        );
+        let arn = text(row.case, &created, "distributionConfigurationArn");
+
+        // While it lives, its read reports every target the create named, in that order.
+        let targets = stored_targets(&router, row.case, &arn).await;
+        assert_eq!(
+            targets, row.created,
+            "case {:?}: expected the created targets {:?}, got {targets:?}",
+            row.case, row.created
+        );
+
+        if let Some(replaced) = row.replaced {
+            let body = update_body(
+                &arn,
+                &format!("update-{}", row.name),
+                entries(replaced, row.name),
+            );
+            let (status, updated) = call_in(
+                &router,
+                REGION,
+                "PUT",
+                "/UpdateDistributionConfiguration",
+                Some(&body),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: expected the update to be accepted, got {status} with {updated}",
+                row.case
+            );
+            let targets = stored_targets(&router, row.case, &arn).await;
+            assert_eq!(
+                targets, replaced,
+                "case {:?}: expected the replacement targets {replaced:?}, got {targets:?}",
+                row.case
+            );
+        }
+
+        // The listing carries it while it is stored, so the teardown below is observed to
+        // remove it rather than only to change what the read answers.
+        let listed = listed_arns(&router, row.case).await;
+        assert!(
+            listed.contains(&arn),
+            "case {:?}: expected the stored configuration {arn:?} among {listed:?}",
+            row.case
+        );
+
+        let (status, deleted) = call_in(
+            &router,
+            REGION,
+            "DELETE",
+            &format!("/DeleteDistributionConfiguration?distributionConfigurationArn={arn}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200 from the teardown delete, got {status} with {deleted}",
+            row.case
+        );
+        let listed = listed_arns(&router, row.case).await;
+        assert!(
+            !listed.contains(&arn),
+            "case {:?}: expected the teardown delete to have cleared {arn:?}, got {listed:?}",
+            row.case
+        );
+
+        // The read of the ARN the teardown deleted: the required-resource sentence, naming the
+        // kind the ARN identifies and quoting the ARN the request carried.
+        let expected = kind_sentence("DistributionConfiguration", &arn);
+        let message = assert_reports_missing(
+            &router,
+            &format!("{}: the read after the teardown delete", row.case),
+            "GET",
+            &read_uri(&arn),
+            None,
+            &expected,
+        )
+        .await;
+
+        // A read writes nothing, so asking again answers the same sentence.
+        let again = assert_reports_missing(
+            &router,
+            &format!("{}: the read repeated", row.case),
+            "GET",
+            &read_uri(&arn),
+            None,
+            &expected,
+        )
+        .await;
+        assert_eq!(
+            again, message,
+            "case {:?}: expected the repeated read to carry {message:?}, got {again:?}",
+            row.case
+        );
+
+        // However many Regions the configuration distributed to, the sentence differs in the
+        // ARN alone: strip the ARN out and what is left is one and the same fixed text.
+        let skeleton = message.replace(arn.as_str(), "<arn>");
+        let template = kind_sentence("DistributionConfiguration", "<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
