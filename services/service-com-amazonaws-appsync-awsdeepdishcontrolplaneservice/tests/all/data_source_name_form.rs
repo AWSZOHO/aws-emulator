@@ -4,23 +4,28 @@
 //!
 //! The rule asserted here: a `name` outside the form `ResourceName` declares — its
 //! `@length` 1..65536 or its `@pattern` `^[_A-Za-z][_0-9A-Za-z]*$`
-//! (`smithy_query(query="shape", shape="ResourceName")`) — is refused by EVERY operation
-//! that writes a data source under that name (`CreateDataSource`, `UpdateDataSource`)
-//! with the operation's own modelled client error, AppSync's `BadRequestException` at
-//! HTTP 400, carrying ONE sentence that names the RESOURCE whose name was refused and
-//! neither the expression nor the submitted value. `ValidationException` is no
-//! operation's modelled error on this service
+//! (`smithy_query(query="shape", shape="ResourceName")`) — is refused by the operation that
+//! NAMES the data source it writes (`CreateDataSource`) with the operation's own modelled
+//! client error, AppSync's `BadRequestException` at HTTP 400, carrying ONE sentence that
+//! names the RESOURCE whose name was refused and neither the expression nor the submitted
+//! value. `ValidationException` is no operation's modelled error on this service
 //! (`smithy_query(query="operation", operation="CreateDataSource")` —
 //! `BadRequestException` 400, `ConcurrentModificationException` 409,
 //! `InternalFailureException` 500, `NotFoundException` 404, `UnauthorizedException` 401),
 //! so a client dispatching on the modelled error type never matches that code, and the
 //! constraint report's echo of the submitted name has nowhere to leak.
 //!
-//! The rows differ along what the rule generalises over: the OPERATION, and WHICH character
-//! outside the expression the name carries and WHERE it sits — including the EMPTY name,
-//! which supplies none at all. The other half of the rule — a name INSIDE the declared form
-//! is served and round-trips through `GetDataSource` — is asserted over each character class
-//! the expression admits and the published length bounds.
+//! `UpdateDataSource` is NOT one of those operations: its `name` is an `@httpLabel` that
+//! only ADDRESSES the data source — the update cannot set it — so the value is a lookup key
+//! and the absent data source is the answer, which `crate::addressed_identifier_lookups`
+//! asserts beside the other labels resolved that way. What the update still states itself is
+//! an EMPTY `name`, a member that supplies no name at all.
+//!
+//! The rows differ along what the rule generalises over: WHICH character outside the
+//! expression the name carries and WHERE it sits — including the EMPTY name, which supplies
+//! none at all. The other half of the rule — a name INSIDE the declared form is served and
+//! round-trips through `GetDataSource` — is asserted over each character class the
+//! expression admits and the published length bounds.
 //!
 //! A name past the length any resource of this service could be named by is NOT one of these
 //! rows: such a value spells no resource for the layer in FRONT of the service to decide
@@ -123,8 +128,8 @@ fn fits_a_request_line(name: &str) -> bool {
 }
 
 /// RULE: a malformed data-source name is the service's own `BadRequestException` with one
-/// sentence naming the resource, on both operations that write one, and the refused call
-/// writes nothing.
+/// sentence naming the resource, on the operation that NAMES the data source it writes, and
+/// the refused call writes nothing.
 #[tokio::test]
 async fn a_malformed_data_source_name_names_the_resource_under_the_services_own_code() {
     let router = router();
@@ -140,46 +145,37 @@ async fn a_malformed_data_source_name_names_the_resource_under_the_services_own_
     let stored = get_data_source(&router, &api_id, seeded).await;
 
     for (case, name) in malformed_names() {
-        // A name no request line can carry — an empty one, or one past the shape's
-        // length bound — can only be submitted by the operation that carries the name in
-        // its BODY; every other row goes through both.
-        let operations: Vec<(&str, String)> = if fits_a_request_line(&name) {
-            vec![
-                ("CreateDataSource", create_path(&api_id)),
-                ("UpdateDataSource", data_source_path(&api_id, &name)),
-            ]
-        } else {
-            vec![("CreateDataSource", create_path(&api_id))]
-        };
+        let case = format!("CreateDataSource with {case}");
+        let answer = call(
+            &router,
+            "POST",
+            &create_path(&api_id),
+            Some(body(&name)),
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_type.as_str()),
+            (BAD_REQUEST_STATUS, BAD_REQUEST),
+            "case {case:?}: expected {BAD_REQUEST_STATUS} {BAD_REQUEST}, got {answer:?}"
+        );
+        assert_ne!(
+            answer.error_type, VALIDATION_EXCEPTION,
+            "case {case:?}: expected a code this operation models, got {answer:?}"
+        );
+        assert_eq!(
+            answer.message, INVALID_DATA_SOURCE_NAME,
+            "case {case:?}: expected the service's sentence, got {answer:?}"
+        );
+        assert!(
+            !answer.message.contains("validation error") && !answer.message.contains("constraint"),
+            "case {case:?}: expected no constraint report, got {answer:?}"
+        );
+        assert!(
+            name.is_empty() || !answer.message.contains(name.as_str()),
+            "case {case:?}: expected nothing of the submitted name quoted, got {answer:?}"
+        );
 
-        for (operation, path) in operations {
-            let case = format!("{operation} with {case}");
-            let answer = call(&router, "POST", &path, Some(body(&name))).await;
-            assert_eq!(
-                (answer.status, answer.error_type.as_str()),
-                (BAD_REQUEST_STATUS, BAD_REQUEST),
-                "case {case:?}: expected {BAD_REQUEST_STATUS} {BAD_REQUEST}, got {answer:?}"
-            );
-            assert_ne!(
-                answer.error_type, VALIDATION_EXCEPTION,
-                "case {case:?}: expected a code this operation models, got {answer:?}"
-            );
-            assert_eq!(
-                answer.message, INVALID_DATA_SOURCE_NAME,
-                "case {case:?}: expected the service's sentence, got {answer:?}"
-            );
-            assert!(
-                !answer.message.contains("validation error")
-                    && !answer.message.contains("constraint"),
-                "case {case:?}: expected no constraint report, got {answer:?}"
-            );
-            assert!(
-                name.is_empty() || !answer.message.contains(name.as_str()),
-                "case {case:?}: expected nothing of the submitted name quoted, got {answer:?}"
-            );
-        }
-
-        // Neither refusal touched the stored data source.
+        // The refusal touched nothing the API holds.
         let after = get_data_source(&router, &api_id, seeded).await;
         assert_eq!(
             after.body["dataSource"], stored.body["dataSource"],

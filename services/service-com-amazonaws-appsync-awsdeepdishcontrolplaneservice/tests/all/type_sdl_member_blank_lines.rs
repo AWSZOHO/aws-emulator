@@ -10,8 +10,9 @@
 //! separated by one further blank line, so two blank lines stand between them whatever each
 //! of them names; an ENUM VALUE is a name alone, so consecutive values stand one blank line
 //! apart; and an INPUT FIELD of an input object type carries none at all, so consecutive
-//! input fields stand on consecutive lines. What a FIELD names decides only what CLOSES its
-//! body (the other suite's rule), never what separates it from the next member.
+//! input fields stand on consecutive lines. What a FIELD names decides nothing at all: not
+//! what separates it from the next member, and not what CLOSES its body (the other suite's
+//! rule, which reads the KIND).
 //!
 //! The table spans what the rule generalises over: both kinds of member that name a type
 //! and the kind that is a name alone, every form of type reference on either side of a
@@ -90,7 +91,7 @@ fn rows() -> Vec<Row> {
             name: "Timestamped",
             stated: "interface Timestamped { createdAt: AWSDateTime id: ID! last: Int }",
             rendered: "interface Timestamped\n\n{\ncreatedAt: AWSDateTime\n\n\nid: ID!\n\n\n\
-                       last: Int\n\n}\n",
+                       last: Int\n\n\n}\n",
         },
         Row {
             label: "an input object type's three input fields, which stand on consecutive \

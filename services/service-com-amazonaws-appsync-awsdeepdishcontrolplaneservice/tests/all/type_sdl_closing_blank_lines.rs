@@ -5,20 +5,21 @@
 //! The rule asserted here is stated over a CLASS of definitions rather than over the one
 //! request that exposed the defect: in the SDL a READ of a type answers with, where the
 //! closing brace stands is read off the member FORM the body holds and, for a body of
-//! FIELDS, off the type its last field names — the brace follows the blank line a field of
-//! an object or interface type is written with, and one FURTHER blank line when the type
-//! that field names is non-null, while a member that is a name alone (an enum value) is
-//! followed by the brace directly on its own line, and an input object's body closes ON its
-//! last input field's line, the brace following that field's text with nothing between
-//! them. The lines between two consecutive members are unaffected by any of it.
+//! FIELDS, off the KIND whose body it is — the brace follows the blank line a field of an
+//! object type is written with, WHATEVER that field names, and one FURTHER blank line for
+//! an interface, while a member that is a name alone (an enum value) is followed by the
+//! brace directly on its own line, and an input object's body closes ON its last input
+//! field's line, the brace following that field's text with nothing between them. The lines
+//! between two consecutive members are unaffected by any of it.
 //!
 //! The table spans what the rule generalises over: the kinds whose bodies hold members
 //! that name a type and the kind whose body holds names alone, bodies of one, two and
 //! three members, the non-null member first, in the middle and LAST in its body, and every
 //! form a type reference is written in — a name, a non-null name, a list, a list of
-//! non-nulls and a non-null list. The documents are asserted byte for byte, since the
-//! bytes are what a client diffs or hashes, and every type is read through `GetType` and
-//! through `ListTypes`, which answer one document for one type.
+//! non-nulls and a non-null list — none of which moves the brace. The documents are
+//! asserted byte for byte, since the bytes are what a client diffs or hashes, and every
+//! type is read through `GetType` and through `ListTypes`, which answer one document for
+//! one type.
 //!
 //! Every assertion goes through the router the production emulator mounts.
 
@@ -49,9 +50,10 @@ struct Row {
 /// Source: the member forms GraphQL's SDL grammar gives a type body — a field definition
 /// and an input value definition, which name a type, and an enum value definition, which
 /// is a name alone — and GraphQL's type-reference grammar, which writes a reference as a
-/// name, wraps one in a list (`[T]`) and makes one non-null (`T!`). The non-null reference
-/// is the one the rule reads, so the rows place it first, in the middle and last in a
-/// body.
+/// name, wraps one in a list (`[T]`) and makes one non-null (`T!`). The rows place the
+/// non-null reference first, in the middle and last in a body, since the close does not
+/// read it; what the close does read is the KIND, so an interface stands beside the object
+/// types.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -64,7 +66,14 @@ fn rows() -> Vec<Row> {
             label: "an object type whose only field names a non-null type",
             name: "Keyed",
             stated: "type Keyed {\n  id: ID!\n}\n",
-            rendered: "type Keyed\n\n{\nid: ID!\n\n\n}\n",
+            rendered: "type Keyed\n\n{\nid: ID!\n\n}\n",
+        },
+        Row {
+            label: "an interface whose two fields both name nullable types",
+            name: "Timed",
+            stated: "interface Timed { createdAt: AWSDateTime updatedAt: AWSDateTime }",
+            rendered: "interface Timed\n\n{\ncreatedAt: AWSDateTime\n\n\nupdatedAt: AWSDateTime\
+                       \n\n\n}\n",
         },
         Row {
             label: "an object type whose only field names a nullable type",
@@ -82,13 +91,13 @@ fn rows() -> Vec<Row> {
             label: "a nullable field first, a non-null one closing the body",
             name: "Reversed",
             stated: "type Reversed { title: String id: ID! }",
-            rendered: "type Reversed\n\n{\ntitle: String\n\n\nid: ID!\n\n\n}\n",
+            rendered: "type Reversed\n\n{\ntitle: String\n\n\nid: ID!\n\n}\n",
         },
         Row {
             label: "a non-null field in the MIDDLE of three, a non-null one closing",
             name: "Fields",
             stated: "type Fields { alpha: ID! beta: String gamma: Int! }",
-            rendered: "type Fields\n\n{\nalpha: ID!\n\n\nbeta: String\n\n\ngamma: Int!\n\n\n}\n",
+            rendered: "type Fields\n\n{\nalpha: ID!\n\n\nbeta: String\n\n\ngamma: Int!\n\n}\n",
         },
         Row {
             label: "fields naming every form a type reference is written in, a non-null \
@@ -106,7 +115,7 @@ fn rows() -> Vec<Row> {
                        required: String!\n\n\n\
                        list: [String]\n\n\n\
                        listOfRequired: [String!]\n\n\n\
-                       requiredList: [String]!\n\n\n\
+                       requiredList: [String]!\n\n\
                        }\n",
         },
         Row {
@@ -189,71 +198,78 @@ async fn the_brace_that_closes_a_body_follows_what_its_last_member_names() {
     }
 }
 
-/// The forms one GraphQL type REFERENCE is written in, and the blank lines a body of
-/// FIELDS whose LAST field names one closes after.
+/// The forms one GraphQL type REFERENCE is written in, none of which moves the brace that
+/// closes a body of FIELDS.
 ///
 /// Source: GraphQL's type-reference grammar — a name, a name wrapped in a list (`[T]`) and
-/// a non-null one (`T!`) — over which only the reference that is itself non-null carries
-/// the further blank line.
-const REFERENCE_FORMS: &[(&str, &str, usize)] = &[
-    ("a nullable name", "String", 1),
-    ("a non-null name", "String!", 2),
-    ("a list", "[String]", 1),
-    ("a list of non-nulls", "[String!]", 1),
-    ("a non-null list", "[String]!", 2),
+/// a non-null one (`T!`), and the combinations of the two wrappers.
+const REFERENCE_FORMS: &[(&str, &str)] = &[
+    ("a nullable name", "String"),
+    ("a non-null name", "String!"),
+    ("a list", "[String]"),
+    ("a list of non-nulls", "[String!]"),
+    ("a non-null list", "[String]!"),
 ];
 
+/// The kinds whose body holds FIELDS, with the blank lines each one's body closes after:
+/// an object type's brace follows the blank line its last field is written with, an
+/// interface's stands one line further down.
+const FIELD_KINDS: &[(&str, &str, usize)] = &[("an object type", "type", 1), ("an interface", "interface", 2)];
+
 /// Whichever reference a body's last member names, and however many members stand before
-/// it, the brace closes after the blank lines that reference carries — while the members
-/// before it stay one blank line apart from the line that follows them.
+/// it, the brace closes after the blank lines that KIND's body closes after — while the
+/// members before it stay one blank line apart from the line that follows them.
 #[tokio::test]
-async fn how_many_members_stand_before_the_last_one_does_not_change_the_close() {
+async fn what_the_last_member_names_does_not_change_the_close() {
     let router = router();
     let api_id = create_api(&router, "type-sdl-closing-body-sizes").await;
 
-    // The members written BEFORE the one under test, each naming a nullable type so only
-    // the last member can carry the further blank line.
+    // The members written BEFORE the one under test, each naming a nullable type, so no
+    // row differs in anything but the reference the LAST member names.
     let padding = ["before0: Int", "before1: Int"];
 
-    for (index, (form, reference, blanks)) in REFERENCE_FORMS.iter().enumerate() {
-        for held in 0..=padding.len() {
-            let case = format!("{form} closing a body of {} members", held + 1);
-            let name = format!("Closing{index}_{held}");
-            let mut members: Vec<String> = padding
-                .iter()
-                .take(held)
-                .map(|member| (*member).to_string())
-                .collect();
-            members.push(format!("under: {reference}"));
-            let stated = format!("type {name} {{ {} }}", members.join(" "));
-            let created = create_type(&router, &api_id, &stated, state::SDL_FORMAT).await;
-            assert_eq!(
-                created.status, 200,
-                "case {case}: expected CreateType 200, got {created:?}"
-            );
-
-            let read = get_type(&router, &api_id, &name, state::SDL_FORMAT).await;
-            assert_eq!(
-                read.status, 200,
-                "case {case}: expected GetType 200, got {read:?}"
-            );
-            let definition = definition_of(&read.body["type"]).to_string();
-
-            // The close: the last member's line, the blank lines its reference carries,
-            // then the brace and the terminating newline.
-            let close = format!("under: {reference}\n{}}}\n", "\n".repeat(*blanks));
-            assert!(
-                definition.ends_with(&close),
-                "case {case}: expected the body to close with {close:?}, got {definition:?}"
-            );
-            // And a member another member follows is one blank line apart from it, as it
-            // is in a body of any size.
-            for member in padding.iter().take(held) {
-                let separated = format!("{member}\n\n\n");
-                assert!(
-                    definition.contains(&separated),
-                    "case {case}: expected {separated:?} written in {definition:?}"
+    for (kind_label, keyword, blanks) in FIELD_KINDS {
+        for (index, (form, reference)) in REFERENCE_FORMS.iter().enumerate() {
+            for held in 0..=padding.len() {
+                let case =
+                    format!("{form} closing {kind_label}'s body of {} members", held + 1);
+                let name = format!("Closing{keyword}{index}_{held}");
+                let mut members: Vec<String> = padding
+                    .iter()
+                    .take(held)
+                    .map(|member| (*member).to_string())
+                    .collect();
+                members.push(format!("under: {reference}"));
+                let stated = format!("{keyword} {name} {{ {} }}", members.join(" "));
+                let created = create_type(&router, &api_id, &stated, state::SDL_FORMAT).await;
+                assert_eq!(
+                    created.status, 200,
+                    "case {case}: expected CreateType 200, got {created:?}"
                 );
+
+                let read = get_type(&router, &api_id, &name, state::SDL_FORMAT).await;
+                assert_eq!(
+                    read.status, 200,
+                    "case {case}: expected GetType 200, got {read:?}"
+                );
+                let definition = definition_of(&read.body["type"]).to_string();
+
+                // The close: the last member's line, the blank lines the kind's body
+                // closes after, then the brace and the terminating newline.
+                let close = format!("under: {reference}\n{}}}\n", "\n".repeat(*blanks));
+                assert!(
+                    definition.ends_with(&close),
+                    "case {case}: expected the body to close with {close:?}, got {definition:?}"
+                );
+                // And a member another member follows is one blank line apart from it, as
+                // it is in a body of any size.
+                for member in padding.iter().take(held) {
+                    let separated = format!("{member}\n\n\n");
+                    assert!(
+                        definition.contains(&separated),
+                        "case {case}: expected {separated:?} written in {definition:?}"
+                    );
+                }
             }
         }
     }

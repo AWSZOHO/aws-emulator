@@ -13,9 +13,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 
 // `skip_validation = ["nextToken"]`: see the note on `ListApiKeysInput` — a pagination
 // token is opaque, so the token READER diagnoses it in the handler.
+// `format` carries it for the reason `GetTypeInput`'s does, and on the same terms as
+// `ListTypesInput`'s: a `TypeDefinitionFormat` bound to the QUERY STRING is not held to its
+// value set by the recorded service — the listing is SERVED and the submitted value echoed
+// in each reported `Type$format`.
+// `maxResults` carries it too, and for this operation ALONE: the recorded service serves a
+// page size past `MaxResults`'s declared `@range` 0..25 (`smithy_query(query="shape",
+// shape="MaxResults")`) rather than refusing it — the association's source API's types are
+// answered, which for a size past the collection is all of them — so this listing screens
+// none of its query members and `crate::state::paginate` bounds the page instead. Every
+// OTHER listing of this service keeps the screening: the corpus records `ListGraphqlApis`,
+// `ListDataSources`, `ListApis`, `ListChannelNamespaces` and `ListSourceApiAssociations`
+// refusing a page size past that ceiling.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#ListTypesByAssociationRequest",
-    skip_validation = ["nextToken"]
+    skip_validation = ["nextToken", "format", "maxResults"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListTypesByAssociationInput {

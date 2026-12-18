@@ -14,11 +14,12 @@
 //! What stands between two consecutive members, and where the brace closing the body
 //! stands, are read off the member FORM the kind's body holds: a FIELD of an object or
 //! interface type is written with a blank line of its own and consecutive fields stand one
-//! further blank line apart, with the brace on a line of its own — one blank line further
-//! down when the last field names a NON-NULL type; an ENUM VALUE is a name alone, so
-//! consecutive values stand one blank line apart and the brace follows the last of them
-//! directly on its own line; and an INPUT FIELD carries no blank line at all, so an input
-//! object's fields stand on consecutive lines and the brace CLOSES the last one's line.
+//! further blank line apart, with the brace on a line of its own directly after the last
+//! field's blank line — one blank line further down for an INTERFACE; an ENUM VALUE is a
+//! name alone, so consecutive values stand one blank line apart and the brace follows the
+//! last of them directly on its own line; and an INPUT FIELD carries no blank line at all,
+//! so an input object's fields stand on consecutive lines and the brace CLOSES the last
+//! one's line.
 //!
 //! A union states its members in a list rather than in a body, and the list is written over
 //! the same lines: the declaration, a blank line, the ` = ` that opens the list on a line of

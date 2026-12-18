@@ -220,6 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&crate::state::TypeRecord> = source.types.values().collect();
         ordered.sort_by_key(|record| record.seq);
 
+        // The page the request asked for: this listing screens NEITHER of its query
+        // members (`skip_validation` on `ListTypesByAssociationInput`), so a `maxResults`
+        // past `MaxResults`'s declared range is not refused — the page is cut to the types
+        // the association's source API holds, which is all of them for a size past the
+        // collection.
         let Some(page) = crate::state::paginate(
             &ordered,
             |record| record.parsed.name.as_str(),
@@ -237,7 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each type is reported through the one projection every type report uses, in the
         // format the request asked for, resolved against the definitions the source API
-        // holds, and named under the Merged API this listing is reached through.
+        // holds, and named under the Merged API this listing is reached through. The
+        // `format` is a value to REPORT IN rather than one to screen, exactly as it is on
+        // `ListTypes` and `GetType` (`skip_validation` on `ListTypesByAssociationInput`), so
+        // a value outside `TypeDefinitionFormat`'s set still gets the page, with every
+        // definition in this service's SDL and the submitted value echoed back.
         Ok(ListTypesByAssociationOutput {
             types: Some(
                 page.items

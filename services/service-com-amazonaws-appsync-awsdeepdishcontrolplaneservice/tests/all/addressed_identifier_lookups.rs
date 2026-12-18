@@ -14,7 +14,8 @@
 //!    is answered with the operation's modelled `NotFoundException` (404) carrying that
 //!    lookup's own sentence — never a 400 constraint report under a `ValidationException`
 //!    the appsync model binds to no operation. The rows span the character class broken and
-//!    where it sits, and every read/delete operation addressed by such a label;
+//!    where it sits, and every operation addressed by such a label — the reads, the deletes
+//!    and the update whose label it only addresses by;
 //! 2. WHICH absence a resolver lookup reports follows the API's own type system: the type is
 //!    the outer lookup of `/v1/apis/{apiId}/types/{typeName}/resolvers/{fieldName}`, so a
 //!    type the API's installed schema does not declare is reported as the missing TYPE
@@ -42,7 +43,7 @@
 //! `call`, `create_api`, the label encoder, the schema-creation poll and the tag-route
 //! calls) is the sibling suites' own, reused rather than copied.
 
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_key_version_and_tagging_refusals::tagging_calls;
@@ -185,7 +186,7 @@ fn assert_not_found(case: &str, answer: &Answer, expected: &str) {
 }
 
 /// RULE 1: a label that only ADDRESSES a resource is resolved rather than refused for its
-/// characters, on every read and delete addressed by one.
+/// characters, on every read, delete and update addressed by one.
 #[tokio::test]
 async fn a_lookup_label_outside_the_identifier_form_reports_the_resource_absent() {
     let router = router();
@@ -194,64 +195,84 @@ async fn a_lookup_label_outside_the_identifier_form_reports_the_resource_absent(
 
     for (class, value) in malformed_identifiers() {
         let label = encode_label(value);
-        // (operation, method, path, the sentence that lookup states)
+        // (operation, method, path, the request body, the sentence that lookup states)
         //
         // This API holds no type system, so the resolver rows report the resolver's own
         // absence whatever the type they name; WHICH absence a type system makes reportable
         // is rule 2's own table.
-        let rows: Vec<(&str, &str, String, String)> = vec![
+        //
+        // `UpdateDataSource` stands beside the reads: its `{name}` label only ADDRESSES the
+        // data source — the update cannot set the name, which the stored record keeps — so
+        // it is resolved like any other lookup key. Its body carries no `name` member, so
+        // the label is the only value the lookup can read.
+        let rows: Vec<(&str, &str, String, Option<Value>, String)> = vec![
             (
                 "DeleteDataSource",
                 "DELETE",
                 format!("/v1/apis/{api_id}/datasources/{label}"),
+                None,
                 format!("Data source {value} not found"),
             ),
             (
                 "GetDataSource",
                 "GET",
                 format!("/v1/apis/{api_id}/datasources/{label}"),
+                None,
+                format!("Data source {value} not found"),
+            ),
+            (
+                "UpdateDataSource",
+                "POST",
+                format!("/v1/apis/{api_id}/datasources/{label}"),
+                Some(json!({"type": "NONE"})),
                 format!("Data source {value} not found"),
             ),
             (
                 "DeleteResolver addressed by its type",
                 "DELETE",
                 format!("/v1/apis/{api_id}/types/{label}/resolvers/{DECLARED_FIELD}"),
+                None,
                 NO_RESOLVER.to_string(),
             ),
             (
                 "DeleteResolver addressed by its field",
                 "DELETE",
                 format!("/v1/apis/{api_id}/types/{DECLARED_TYPE}/resolvers/{label}"),
+                None,
                 NO_RESOLVER.to_string(),
             ),
             (
                 "GetResolver addressed by its type",
                 "GET",
                 format!("/v1/apis/{api_id}/types/{label}/resolvers/{DECLARED_FIELD}"),
+                None,
                 NO_RESOLVER.to_string(),
             ),
             (
                 "GetResolver addressed by its field",
                 "GET",
                 format!("/v1/apis/{api_id}/types/{DECLARED_TYPE}/resolvers/{label}"),
+                None,
                 NO_RESOLVER.to_string(),
             ),
             (
                 "DeleteType",
                 "DELETE",
                 format!("/v1/apis/{api_id}/types/{label}"),
+                None,
                 TYPE_NOT_FOUND.to_string(),
             ),
             (
                 "GetType",
                 "GET",
                 format!("/v1/apis/{api_id}/types/{label}?format=SDL"),
+                None,
                 TYPE_NOT_FOUND.to_string(),
             ),
         ];
 
-        for (operation, method, path, expected) in rows {
-            let answer = call(&router, method, &path, None).await;
+        for (operation, method, path, body, expected) in rows {
+            let answer = call(&router, method, &path, body).await;
             assert_not_found(&format!("{operation} with {class}"), &answer, &expected);
             assert!(
                 !answer.message.contains("^[_A-Za-z]"),

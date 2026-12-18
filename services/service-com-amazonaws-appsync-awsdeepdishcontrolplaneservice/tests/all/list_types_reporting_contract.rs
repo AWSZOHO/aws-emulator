@@ -8,13 +8,14 @@
 //! request that filed the issue, and each one is a dimension the crate's other type-listing
 //! suites do not cover:
 //!
-//! 1. the page size a type listing accepts is the one `MaxResults` publishes: a value
+//! 1. the page size `ListTypes` accepts is the one `MaxResults` publishes: a value
 //!    outside that range is refused with the operation's own client error — AppSync's
 //!    `BadRequestException` at HTTP 400 — carrying the sentence the service states that
 //!    member's range in, and every value inside it, each published bound included, is
-//!    served. Asserted on BOTH operations that carry the member for a type listing
-//!    (`ListTypes` and `ListTypesByAssociation`), which is where the rule holds and where
-//!    `range_refusal_wording`'s table of page-size carriers stops;
+//!    served. This is where `range_refusal_wording`'s table of page-size carriers stops;
+//!    the OTHER operation that pages a type listing, `ListTypesByAssociation`, screens no
+//!    query member of its own and is asserted in
+//!    `crate::list_types_by_association_page_size`;
 //! 2. a listing reports the types the API HOLDS, so it never reports a type a schema
 //!    creation the clock still owes has not installed: a listing that does report one is
 //!    answering an API whose creation the clock has performed, and an empty listing carries
@@ -25,15 +26,14 @@
 //!    `CreateType` put there (which is what `type_listing` pins over the whole page-size and
 //!    format matrix).
 //!
-//! The rows differ along what the rules generalise over: the operation carrying the page
-//! size, which bound the value crosses and how far past it, how many types a document
-//! declares (one, a few, and more than a page holds), the page size the listing is cut at
-//! and the format the types are named in.
+//! The rows differ along what the rules generalise over: which bound the page size crosses
+//! and how far past it, how many types a document declares (one, a few, and more than a page
+//! holds), the page size the listing is cut at and the format the types are named in.
 //!
 //! The harness is the crate's shared one — the router, the API and type calls, the schema
-//! calls with their poll-until wait, the listing walker and the association helper, and the
-//! published bounds and refusal wording — reused rather than copied, so every assertion
-//! goes through the router the production emulator mounts.
+//! calls with their poll-until wait and the listing walker, and the published bounds and
+//! refusal wording — reused rather than copied, so every assertion goes through the router
+//! the production emulator mounts.
 
 use serde_json::Value;
 use service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state;
@@ -45,8 +45,7 @@ use super::range_refusal_wording::{
     page_size_sentence, BAD_REQUEST, BAD_REQUEST_STATUS, MAX_RESULTS_MAX, MAX_RESULTS_MIN,
 };
 use super::schema_creation::{await_creation, creation_status, start_creation};
-use super::source_api_association::create_pair;
-use super::type_listing::{associate, listed, list_types, walk};
+use super::type_listing::{listed, list_types, walk};
 
 /// One document under test: how it names itself in an assertion, the SDL it carries and
 /// the types it declares.
@@ -107,27 +106,17 @@ async fn list_at(router: &MultiServiceRouter, base: &str, max_results: i64) -> A
     .await
 }
 
-/// RULE 1: the page size a type listing accepts is the one the model publishes, and a value
+/// RULE 1: the page size `ListTypes` accepts is the one the model publishes, and a value
 /// outside it takes the service's sentence for that member.
 #[tokio::test]
 async fn a_type_listings_page_size_is_the_published_range() {
     let router = router();
     let api_id = create_api(&router, "list-types-page-size").await;
-    let (source, merged) = create_pair(&router, "list-types-page-size-pair").await;
-    let association_id = associate(&router, &source.id, &merged.id).await;
     let expected = page_size_sentence();
 
-    // Both operations that cut a type listing into pages, as the path that would page it.
-    let carriers = [
-        ("ListTypes", format!("/v1/apis/{api_id}/types")),
-        (
-            "ListTypesByAssociation",
-            format!(
-                "/v1/mergedApis/{}/sourceApiAssociations/{association_id}/types",
-                merged.id
-            ),
-        ),
-    ];
+    // The operation that cuts an API's own type listing into pages, as the path that would
+    // page it.
+    let carriers = [("ListTypes", format!("/v1/apis/{api_id}/types"))];
 
     for (operation, base) in &carriers {
         // One below the minimum, one past the maximum, and values far past either bound.

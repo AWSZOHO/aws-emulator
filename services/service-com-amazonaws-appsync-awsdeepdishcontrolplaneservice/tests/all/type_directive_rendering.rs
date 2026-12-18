@@ -67,7 +67,7 @@ fn directive_rows() -> Vec<Row> {
             label: "an object type carrying two directives of its own",
             name: "Todo",
             stated: "type Todo @aws_api_key @aws_iam { id: ID! }",
-            sdl: "type Todo @aws_api_key @aws_iam\n\n{\nid: ID!\n\n\n}\n",
+            sdl: "type Todo @aws_api_key @aws_iam\n\n{\nid: ID!\n\n}\n",
             json: "{\"name\":\"Todo\",\"kind\":\"OBJECT\",\"fields\":[\
                    {\"name\":\"id\",\"type\":{\"kind\":\"NON_NULL\",\"ofType\":{\"name\":\"ID\"}},\
                    \"args\":[],\"directives\":[],\"isDeprecated\":false}],\
@@ -90,7 +90,7 @@ fn directive_rows() -> Vec<Row> {
             label: "an interface type carrying a directive",
             name: "Timestamped",
             stated: "interface Timestamped @aws_iam { createdAt: AWSDateTime }",
-            sdl: "interface Timestamped @aws_iam\n\n{\ncreatedAt: AWSDateTime\n\n}\n",
+            sdl: "interface Timestamped @aws_iam\n\n{\ncreatedAt: AWSDateTime\n\n\n}\n",
             json: "{\"name\":\"Timestamped\",\"kind\":\"INTERFACE\",\"fields\":[\
                    {\"name\":\"createdAt\",\"type\":{\"name\":\"AWSDateTime\"},\"args\":[],\
                    \"directives\":[],\"isDeprecated\":false}],\

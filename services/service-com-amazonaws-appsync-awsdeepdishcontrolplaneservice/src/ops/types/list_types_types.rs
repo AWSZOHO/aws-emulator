@@ -13,9 +13,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 
 // `skip_validation = ["nextToken"]`: see the note on `ListApiKeysInput` — a pagination
 // token is opaque, so the token READER diagnoses it in the handler.
+// `format` carries it for the reason `GetTypeInput`'s does: a `TypeDefinitionFormat` bound
+// to the QUERY STRING is not held to its value set by the recorded service — the listing is
+// SERVED, each type's definition rendered as the value SELECTS (the introspection JSON for
+// `JSON`, the type's SDL otherwise) and the submitted value echoed in each `Type$format`.
+// The member stays `@required`, and the value set is still enforced where the service does
+// enforce it: `GetIntrospectionSchema`'s `format`, and the `format` that says how to READ a
+// caller-supplied definition on `CreateType`/`UpdateType`.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#ListTypesRequest",
-    skip_validation = ["nextToken"]
+    skip_validation = ["nextToken", "format"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListTypesInput {

@@ -19,8 +19,8 @@
 //!
 //! * a FIELD of an object or interface type is written with a blank line of its own, two
 //!   consecutive fields are a further blank line apart, and the brace stands on its own
-//!   line — one blank line further down when the last field names a NON-NULL type
-//!   ([`closing_blank_lines`]);
+//!   line directly after that blank line — one line further down for an INTERFACE, whose
+//!   body closes after a blank line of its own ([`closing_blank_lines`]);
 //! * an ENUM VALUE is a name alone: it carries no blank line of its own, two consecutive
 //!   values are one blank line apart, and the brace stands on its own line directly after
 //!   the last value;
@@ -132,9 +132,9 @@ impl TypeDefinition {
                 lines.extend(member);
             }
             match layout {
-                // What closes a spaced body is read off its LAST member.
+                // What closes a spaced body is read off the KIND whose body it is.
                 BodyLayout::Spaced => {
-                    lines.extend(closing_blank_lines(self.last_member_type()));
+                    lines.extend(closing_blank_lines(self.kind));
                     lines.push(BLOCK_CLOSE.to_string());
                 }
                 // A tight body is closed ON the last member's line, so the brace follows
@@ -183,23 +183,6 @@ impl TypeDefinition {
         }
     }
 
-    /// The type the LAST member of a SPACED body names, or `None` for a body whose last
-    /// member names none — an enum value, which is a name alone — and for a kind with no
-    /// body at all.
-    ///
-    /// Read off the same members [`Self::member_lines`] writes, so what closes a body
-    /// ([`closing_blank_lines`]) is read off the member the brace actually follows. A body
-    /// written [`BodyLayout::Tight`] closes on its last member's line whatever that member
-    /// names, so it asks nothing of this.
-    fn last_member_type(&self) -> Option<&TypeRef> {
-        match self.kind {
-            OBJECT_KIND | INTERFACE_KIND => self
-                .fields
-                .last()
-                .and_then(|field| field.value_type.as_ref()),
-            _ => None,
-        }
-    }
 }
 
 /// The SDL keyword that declares a type of `kind`, as GraphQL's SDL grammar spells each
@@ -219,15 +202,15 @@ pub(crate) fn keyword(kind: &str) -> &'static str {
     }
 }
 
-/// The blank lines between the LAST member of a SPACED body and the closing brace, over
-/// the `value_type` that member names (`None` for a member that names none).
+/// The blank lines between the LAST member of a SPACED body and the closing brace, over the
+/// `kind` whose body it is.
 ///
-/// RECORDED behaviour: the brace follows the blank line a FIELD is written with, and one
-/// FURTHER blank line when the type that field names is non-null — so what closes a spaced
-/// body is read off its last member rather than fixed for every body.
-fn closing_blank_lines(value_type: Option<&TypeRef>) -> Vec<String> {
-    let non_null = matches!(value_type, Some(TypeRef::NonNull(_)));
-    vec![String::new(); usize::from(non_null)]
+/// RECORDED behaviour: the brace follows the blank line a FIELD is written with, whatever
+/// that field names — an object type whose only field names a non-null type closes directly
+/// after it — and an INTERFACE's body closes one blank line further down. So what closes a
+/// spaced body is read off the kind rather than off the last member's type.
+fn closing_blank_lines(kind: &str) -> Vec<String> {
+    vec![String::new(); usize::from(kind == INTERFACE_KIND)]
 }
 
 /// One field of an object or interface type: its description, then its name, the

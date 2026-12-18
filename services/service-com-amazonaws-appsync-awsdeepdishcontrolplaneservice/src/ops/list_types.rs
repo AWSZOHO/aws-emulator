@@ -210,7 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every type is reported in the format the request asked for, rendered from the
         // definitions this API holds, so a type read on its own and the same type read in
-        // a listing carry the same body.
+        // a listing carry the same body. The `format` is a value to REPORT IN rather than
+        // one to screen — it says which representation to render and is echoed back in each
+        // element (`skip_validation` on `ListTypesInput`), exactly as `GetType` reports a
+        // single type — so a value outside `TypeDefinitionFormat`'s set still gets the
+        // page, with every definition in this service's SDL.
         Ok(ListTypesOutput {
             types: Some(
                 page.items

@@ -190,19 +190,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A `name` outside the form `ResourceName` declares is refused here rather than
-        // at the boundary (`skip_validation` on `UpdateDataSourceInput`), for the reason
-        // the create's own refusal states: the service answers it with ONE sentence
-        // naming the resource whose name it is, under the operation's own modelled
-        // `BadRequestException` — and an EMPTY name as the member NOT SPECIFIED, the same
-        // way the create states it (`crate::state::required_name_refusal`).
-        if let Some(message) = crate::state::required_name_refusal(
-            crate::state::DATA_SOURCE_NAME_SUBJECT,
-            crate::state::DATA_SOURCE_RESOURCE,
-            &input.name,
-        ) {
+        // The `name` label only ADDRESSES the data source this update writes: the update
+        // cannot set it — the stored record keeps its own name and ARN below — so it is a
+        // LOOKUP KEY, resolved rather than screened, exactly as `GetDataSource` and
+        // `DeleteDataSource` resolve the same label (see `crate::state::resource_name`,
+        // "An identifier that only ADDRESSES a resource"): a value outside the form
+        // `ResourceName` declares names no stored data source, and the absence the lookup
+        // below reports is the answer. What is still read here is an EMPTY value, which
+        // supplies no name at all: the service states such a member as NOT SPECIFIED
+        // (`crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE`, the sentence the create states
+        // it in) rather than as a resource that happens to be missing.
+        if input.name.is_empty() {
             return Err(UpdateDataSourceErrorModeled::BadRequestException(BadRequestException {
-                message: Some(message),
+                message: Some(crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE.to_string()),
                 ..Default::default()
             })
             .into());

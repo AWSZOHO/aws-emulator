@@ -11,9 +11,11 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-// `skip_validation = ["name"]`: the same member of the same shape as `CreateDataSource`
-// carries, refused the same way — by the handler's own sentence naming the resource
-// (`crate::state::resource_name_refusal`) rather than by the boundary's constraint walk.
+// `skip_validation = ["name"]`: the label only ADDRESSES the data source this update
+// writes — the update cannot set it — so `ResourceName`'s form is not read in front of the
+// lookup: the handler resolves the value and reports the absent data source (see
+// `crate::state::resource_name`, "An identifier that only ADDRESSES a resource"). An EMPTY
+// value is the handler's own sentence for a member that supplies no name at all.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#UpdateDataSourceRequest",
     skip_validation = ["name"]
