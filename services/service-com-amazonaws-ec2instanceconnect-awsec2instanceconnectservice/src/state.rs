@@ -490,11 +490,17 @@ impl Instance {
     /// answered for the instance can establish — the same rule
     /// [`Instance::serial_console_unsupported_type`] above and the lifecycle state in
     /// [`ec2`] are held to.
+    ///
+    /// A zone NAME identifies the zone whatever its ASCII case, so two spellings that differ
+    /// only in case name ONE zone and neither contradicts the other: the comparison is the
+    /// same reading of a zone name that decides whether the value names a zone at all
+    /// ([`unrecognized_zone_message`], which is case-insensitive on both the Region part and
+    /// the zone letter), so the two readings of one value cannot disagree.
     #[must_use]
     pub fn launched_outside(&self, named: &str) -> Option<&str> {
         self.availability_zone
             .as_deref()
-            .filter(|launched_in| *launched_in != named)
+            .filter(|launched_in| !launched_in.eq_ignore_ascii_case(named))
     }
 
     /// Why a key push at this instance is refused for its lifecycle state, together with the
@@ -951,6 +957,78 @@ mod tests {
                 refused_against, expected,
                 "case {case:?}: expected the refusal to state {expected:?}, got \
                  {refused_against:?}"
+            );
+        }
+    }
+
+    /// A zone name identifies its zone whatever its ASCII case, so a value that names the
+    /// instance's own zone in another case refuses nothing — the same reading
+    /// [`unrecognized_zone_message`] applies when it decides whether the value names a zone
+    /// at all, and a value that names a DIFFERENT zone is still refused however it is spelt.
+    #[test]
+    fn a_named_zone_is_read_the_same_whatever_its_case() {
+        // Rows differ along where the case differs — the Region part, the zone letter, both,
+        // and on either side of the comparison (the caller's spelling and the reported one) —
+        // over the forms the modelled `AvailabilityZone` pattern admits (^(\w+-){2,3}\d+\w+$),
+        // and each spelling is paired with a zone that is NOT the instance's, which case
+        // cannot excuse.
+        let rows: Vec<ZoneRow> = vec![
+            ("the own zone, upper-cased throughout", Some("us-east-1a"), "US-EAST-1A", None),
+            ("the own zone, upper-cased Region part", Some("us-east-1a"), "US-EAST-1a", None),
+            ("the own zone, upper-cased letter", Some("us-east-1a"), "us-east-1A", None),
+            ("the own zone, mixed case", Some("eu-west-1b"), "Eu-West-1B", None),
+            (
+                "the own zone of a Region whose list skips a letter, upper-cased",
+                Some("ap-northeast-1d"),
+                "AP-NORTHEAST-1D",
+                None,
+            ),
+            (
+                "the own zone of another partition, upper-cased",
+                Some("us-gov-west-1a"),
+                "US-GOV-WEST-1A",
+                None,
+            ),
+            (
+                "a zone reported upper-cased, named lower-cased",
+                Some("US-EAST-1A"),
+                "us-east-1a",
+                None,
+            ),
+            (
+                "another letter of the same Region, upper-cased",
+                Some("us-east-1a"),
+                "US-EAST-1B",
+                Some("us-east-1a"),
+            ),
+            (
+                "another Region's zone, upper-cased",
+                Some("us-east-1a"),
+                "EU-WEST-1A",
+                Some("us-east-1a"),
+            ),
+            (
+                "a zone reported upper-cased, another letter named",
+                Some("US-EAST-1A"),
+                "us-east-1b",
+                Some("US-EAST-1A"),
+            ),
+        ];
+
+        for (case, reported, named, expected) in rows {
+            let instance = running(reported);
+            let refused_against = instance.launched_outside(named);
+            assert_eq!(
+                refused_against, expected,
+                "case {case:?}: expected the refusal to state {expected:?}, got \
+                 {refused_against:?}"
+            );
+            // The two readings of one value agree: a value this refusal lets through is one
+            // the name check let through too, and the other way round.
+            assert!(
+                ::service_common::aws_availability_zones::is_availability_zone(named),
+                "case {case:?}: expected {named:?} to name a zone, which is what makes this \
+                 value reach the comparison at all"
             );
         }
     }

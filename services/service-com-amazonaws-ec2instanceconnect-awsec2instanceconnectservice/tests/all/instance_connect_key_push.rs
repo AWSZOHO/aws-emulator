@@ -445,6 +445,94 @@ async fn an_availability_zone_is_accepted_only_when_it_is_the_instances_own() {
 }
 
 #[tokio::test]
+async fn an_availability_zone_names_the_instances_own_zone_whatever_its_case() {
+    // (zone the instance was launched in, zone the request names, does it succeed). A zone
+    // name identifies its zone whatever its ASCII case, so a request naming the instance's own
+    // zone in another case is served and one naming a DIFFERENT zone is refused however it is
+    // spelt. Rows differ along where the case differs — the Region part, the zone letter,
+    // both, and on either side of the comparison — over the forms the modelled
+    // `AvailabilityZone` pattern admits (^(\w+-){2,3}\d+\w+$,
+    // `smithy_query(query="operation",operation="SendSSHPublicKey")`), whose `\w` covers
+    // `A-Z`, so every value here reaches the handler.
+    let rows = [
+        ("us-east-1a", "US-EAST-1A", true),
+        ("us-east-1a", "US-EAST-1a", true),
+        ("us-east-1a", "us-east-1A", true),
+        ("eu-west-1b", "Eu-West-1B", true),
+        ("ap-northeast-1d", "AP-NORTHEAST-1D", true),
+        ("us-gov-west-1a", "US-GOV-WEST-1A", true),
+        // The instance's own zone reported in upper case, named in lower case: the same one
+        // zone read from the other side.
+        ("US-EAST-1A", "us-east-1a", true),
+        // Case cannot make another zone the instance's own.
+        ("us-east-1a", "US-EAST-1B", false),
+        ("us-east-1a", "EU-WEST-1A", false),
+        ("US-EAST-1A", "us-east-1b", false),
+    ];
+
+    for (instance_zone, requested_zone, should_succeed) in rows {
+        let case = format!("instance in {instance_zone}, request names {requested_zone:?}");
+        let emulator = Emulator::new();
+        let instance_id = "i-0123456789abcdef";
+        emulator.register(running_instance(instance_id, instance_zone));
+
+        let key = ssh_key("zone-case");
+        let body = json!({
+            "InstanceId": instance_id,
+            "InstanceOSUser": "ec2-user",
+            "SSHPublicKey": key,
+            "AvailabilityZone": requested_zone,
+        });
+        let (status, response) = emulator.call(SEND_SSH, &body).await;
+        let message = response
+            .get("Message")
+            .or_else(|| response.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+
+        if should_succeed {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} ({response})"
+            );
+            let stored = {
+                let state = emulator.state();
+                let guard = state.lock();
+                guard
+                    .active_ssh_key(instance_id, "ec2-user", Instant::now())
+                    .map(|pushed| pushed.public_key.clone())
+            };
+            assert_eq!(
+                stored.as_deref(),
+                Some(key.as_str()),
+                "case {case:?}: expected the key stored against the instance, got {stored:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} ({response})"
+            );
+            assert_eq!(
+                error_code(&response),
+                "InvalidArgsException",
+                "case {case:?}: expected InvalidArgsException, got {response}"
+            );
+            assert!(
+                message.contains(requested_zone) && message.contains(instance_zone),
+                "case {case:?}: the refusal echoes the zone the caller named and states which \
+                 zone the instance was launched in, got {message:?}"
+            );
+            assert_eq!(
+                emulator.stored_key_count(),
+                0,
+                "case {case:?}: a refused push must store nothing"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_push_to_an_unregistered_instance_is_not_found() {
     // Ids that satisfy the modelled `InstanceId` pattern and length but name no instance.
     let unregistered = [

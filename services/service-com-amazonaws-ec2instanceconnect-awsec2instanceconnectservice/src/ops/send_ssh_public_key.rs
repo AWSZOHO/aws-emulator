@@ -390,7 +390,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken only against a zone that was reported: for an instance whose zone nobody
         // reported nothing contradicts the caller's zone, the same way an unestablished
         // lifecycle state and a half-reported tag set establish nothing
-        // (`crate::state::Instance::launched_outside`).
+        // (`crate::state::Instance::launched_outside`). A zone name identifies its zone
+        // whatever its ASCII case, so this comparison reads the caller's value exactly as the
+        // check above read it: a spelling that differs from the reported one only in case
+        // names the instance's own zone and is served.
         if let Some(zone) = input.availability_zone.as_deref() {
             if let Some(launched_in) = instance.launched_outside(zone) {
                 return Err(SendSSHPublicKeyErrorModeled::InvalidArgsException(
