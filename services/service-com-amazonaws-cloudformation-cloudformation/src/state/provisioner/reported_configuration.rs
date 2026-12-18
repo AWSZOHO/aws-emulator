@@ -900,9 +900,6 @@ impl Provisioner {
             // Read back out of the batch read of fleets, by the same handle the delete
             // addresses the fleet by.
             Self::CodeBuildFleet => describe_codebuild_fleet(ctx, region, resource).await,
-            Self::SesConfigurationSet => {
-                describe_ses_configuration_set(ctx, region, physical_resource_id).await
-            }
             // Read back by the same text the delete addresses the identity by.
             Self::SesEmailIdentity => {
                 describe_ses_email_identity(ctx, region, physical_resource_id).await

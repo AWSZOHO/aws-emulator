@@ -34,6 +34,15 @@ Why: a client that publishes DKIM records by resolving the minted selectors - th
 Fix: the DKIM selector DNS plane - the per-token record set the identity's DkimAttributes advertise must be resolvable, and an unknown selector must be answered NXDOMAIN promptly rather than left unanswered.
 Traces: sesv2.dkim-selectors-chain-to-one-txt-per-minted-token-and-a-never-minted-token-is-nxdomain.
 
+## Resolution
+Cause 1 is FIXED: `AWS::SES::ConfigurationSet` is now provisioned by `CreateConfigurationSet` of
+the Amazon SES API v2 — the create whose members ARE that type's properties — so every option group
+a template declares (`SendingOptions` among them) reaches the created set and the stack completes.
+Cause 2 is BLOCKED on a core capability this repository does not have (no DNS wire is served, so no
+resolver outside this process can ask anything) and is re-filed, with its replay key, as
+`20261217T170000Z-sesv2-the-dkim-selector-dns-leg-is-unreachable-no-dns-wire-is-served.md` so it is
+not recorded as working.
+
 ## Evidence
 Replay of simparity-behavioral-aws-v1 against the emulator built from this checkout.
 

@@ -350,16 +350,14 @@
 //!   are read off the create's answer ([`APIGATEWAY_DOMAIN_NAME_ATTRIBUTES`]), because only
 //!   API Gateway assigns them.
 //!
-//! * `AWS::SES::ConfigurationSet`'s one property that reaches a call of this service is
-//!   `TrackingOptions`: a configuration set's own create takes nothing but the name
-//!   CloudFormation decides, and the custom open-and-click domain declared beside it is the
-//!   `CreateConfigurationSetTrackingOptions` a client makes next on the set just created
-//!   ([`create_ses_configuration_set`]). Every other published property of the type reaches
-//!   no Amazon SES operation this emulator implements YET, so a declaration carrying one
-//!   is REFUSED rather than reported as a set created without it, and a tracking domain
-//!   Amazon SES refuses leaves no half-configured set behind. Its identity is
-//!   CloudFormation's own — "Ref returns the configuration set name" — so the delete and
-//!   the drift read address the set by the resource's physical id.
+//! * `AWS::SES::ConfigurationSet`'s properties ARE the members of `CreateConfigurationSet` of
+//!   the Amazon SES API v2, spelled identically on both sides: each option group the
+//!   declaration states (`TrackingOptions`, `DeliveryOptions`, `ReputationOptions`,
+//!   `SendingOptions`, `SuppressionOptions`, `VdmOptions`) travels onto that create as the
+//!   document it states, beside the name CloudFormation decides and the tags
+//!   ([`ses_v2_resources`]). Its identity is CloudFormation's own — "Ref returns the
+//!   configuration set name" — so the delete and the drift read address the set by the
+//!   resource's physical id.
 //!
 //! * `AWS::SES::ReceiptRuleSet`'s one property IS the name CloudFormation decides, since
 //!   `CreateReceiptRuleSet` takes nothing else ([`create_ses_receipt_rule_set`]), and
@@ -1617,7 +1615,6 @@ pub(super) enum Provisioner {
     /// ([`codeartifact_package_groups`]). CodeArtifact MINTS the ARN the type publishes, so it
     /// is read off that create's own answer and is the identity a `Ref` resolves to.
     CodeArtifactPackageGroup,
-    SesConfigurationSet,
     /// `AWS::SES::EmailIdentity`: an email identity of Amazon SES — the domain or the address
     /// an account sends from — which `CreateEmailIdentity` creates under the text the
     /// template states and `DeleteEmailIdentity` removes, with the attributes the declaration
@@ -1873,8 +1870,9 @@ pub(super) enum Provisioner {
     /// names which of the five the declaration is, so the one set of arms serves them all
     /// ([`ses_mail_manager`]).
     MailManagerResource(ses_mail_manager::Resource),
-    /// The six resources of the Amazon SES API v2 control plane a template declares: the event
-    /// destination `CreateConfigurationSetEventDestination` adds to a configuration set, the
+    /// The seven resources of the Amazon SES API v2 control plane a template declares: the
+    /// configuration set `CreateConfigurationSet` makes, the event destination
+    /// `CreateConfigurationSetEventDestination` adds to one, the
     /// contact list `CreateContactList` makes, the dedicated IP pool `CreateDedicatedIpPool`
     /// makes, the multi-region endpoint `CreateMultiRegionEndpoint` makes, the tenant
     /// `CreateTenant` makes and the account's VDM configuration `PutAccountVdmAttributes`
@@ -1883,7 +1881,7 @@ pub(super) enum Provisioner {
     /// Everything about their identities is the DECLARATION's: each is addressed by the name
     /// it was created under (an event destination by its own name beside the set that holds
     /// it), and the VDM configuration is the account's singleton. Each value names which of
-    /// the six the declaration is, so the one set of arms serves them all
+    /// the seven the declaration is, so the one set of arms serves them all
     /// ([`ses_v2_resources`]).
     SesV2Resource(ses_v2_resources::Resource),
     /// The five `AWS::IVS::*` real-time resources the Amazon IVS real-time (stages) control

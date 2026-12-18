@@ -1174,15 +1174,6 @@ impl Provisioner {
             Self::CodeBuildFleet => {
                 create_codebuild_fleet(ctx, region, resource, propagated).await
             }
-            // `AWS::SES::ConfigurationSet` publishes `Name`, `DeliveryOptions`,
-            // `ReputationOptions`, `SendingOptions`, `SuppressionOptions`, `TrackingOptions`,
-            // `VdmOptions` and `Tags`. The classic create takes no tag member at all, so the
-            // tags CloudFormation gives the set travel on the v2 API's own `TagResource` — the
-            // one tagging surface the SES family has — beside the ones its declaration asks
-            // for.
-            Self::SesConfigurationSet => {
-                create_ses_configuration_set(ctx, region, resource, propagated).await
-            }
             // `AWS::SES::EmailIdentity` publishes `EmailIdentity`,
             // `ConfigurationSetAttributes`, `DkimAttributes`, `DkimSigningAttributes`,
             // `FeedbackAttributes`, `MailFromAttributes` and `Tags`, the `[{Key, Value}]` list
@@ -2227,12 +2218,6 @@ impl Provisioner {
                 // alike, in the one check its own crate's tag merge makes — so a bus carries
                 // the stack's own tags without the three.
                 | Self::EventsEventBus
-                // Amazon SES refuses a tag key in the reserved namespace on `TagResource`,
-                // which is how a configuration set's tags are written (its classic create
-                // takes none), in the one check its own crate's tag restrictions make ("The
-                // `aws:` prefix is reserved for use by Amazon Web Services") — so a set
-                // carries the stack's own tags without the three.
-                | Self::SesConfigurationSet
                 // Amazon Redshift refuses a tag key in the reserved namespace on
                 // `CreateSnapshotCopyGrant`'s own `Tags` member and on `CreateTags` alike, in
                 // the one check its own crate's tag validation makes — so a grant carries the

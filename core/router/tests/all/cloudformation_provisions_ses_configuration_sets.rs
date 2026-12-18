@@ -16,17 +16,17 @@
 //! The rows differ along what the rule generalises over: whether the template NAMES the set
 //! or leaves the name to CloudFormation, whether the name arrives through a template
 //! parameter and an intrinsic rather than as a literal, how many sets one stack declares,
-//! and whether the declaration carries the one further property of the type that reaches a
-//! call of the owning service (a custom open-and-click tracking domain, which is a second
-//! call on the set just created). Every expected value is computed from what the row
+//! and which of the option groups the type publishes the declaration carries (the open-and-click
+//! tracking domain, the sending switch, the reputation switch, the suppression preferences and
+//! the VDM preferences). Every expected value is computed from what the row
 //! declares, never read back out of the answer being checked.
 //!
-//! The deletion half, the refusal half and the not-mapped half are rows of the same rule:
+//! The deletion half, the refusal half and the configuration half are rows of the same rule:
 //! deleting the stack deletes the sets it created, a set Amazon SES REFUSES to create leaves
 //! the stack `ROLLBACK_COMPLETE` naming the resource rather than publishing a name nothing
-//! answers to, and a declared property this emulator sends to no call of the owning service
-//! fails the resource rather than reporting a set configured differently from its
-//! declaration. Drift detection is the same rule read the other way: it asks Amazon SES what
+//! answers to, and every option group a declaration states reaches the create of the API that
+//! owns the type, so the created set is configured exactly as its declaration asked. Drift
+//! detection is the same rule read the other way: it asks Amazon SES what
 //! the set IS now, so a set changed out of band is `MODIFIED` and an untouched one `IN_SYNC`.
 //!
 //! The awsQuery form encoder and the XML element readers are the test crate's own
@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{elements, form_encode, opt_element};
@@ -67,14 +68,22 @@ const VERIFIED_DOMAIN: &str = "example.com";
 const PAST_THE_IDENTITY_SPAN: Duration =
     IDENTITY_VERIFICATION_SPAN.saturating_add(Duration::from_millis(250));
 
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
+/// The emulator with the services this suite exercises, mounted on ONE engine exactly as
+/// `core/router/src/lib.rs` mounts them. The Amazon SES API v2 is the surface that owns
+/// `AWS::SES::ConfigurationSet` — its `CreateConfigurationSet` takes every option group the
+/// type publishes — and the classic surface is here because a client reads and changes the same
+/// account's sets through it.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
         service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService::new(Arc::clone(
             &engine,
         )),
     );
@@ -140,6 +149,39 @@ async fn ses(
     members: &[(&str, &str)],
 ) -> (u16, String) {
     query(router, "ses", "2010-12-01", action, members).await
+}
+
+/// Call one Amazon SES API v2 operation over its restJson1 wire, as `(status, body)`.
+async fn sesv2(router: &MultiServiceRouter, method: &str, path: &str) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", format!("email.{REGION}.amazonaws.com"))
+        .header("content-type", "application/json")
+        .header("authorization", authorization("ses"))
+        .body(Bytes::new())
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let answered: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    (status, answered)
+}
+
+/// `GetConfigurationSet` of the API that owns the type, which must be answered: the whole
+/// configuration the set carries, as the service that holds it reports it.
+async fn get_configuration_set(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+    let (status, body) = sesv2(
+        router,
+        "GET",
+        &format!("/v2/email/configuration-sets/{name}"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from GetConfigurationSet for {name:?}, got {status} \
+         with {body}"
+    );
+    body
 }
 
 /// One Amazon SES call that must be answered.
@@ -561,52 +603,215 @@ async fn a_configuration_set_ses_refuses_to_create_fails_the_stack() {
     );
 }
 
-/// A declared property this emulator sends to NO call of the owning service fails the
-/// resource rather than reporting a set configured differently from its declaration — and
-/// leaves nothing behind, since the stack records no physical id it could later delete.
+/// One option-group row: the `Properties` document a template declares for a single set, and
+/// what the owning service's own read must then report about the set it created.
+struct OptionRow {
+    case: &'static str,
+    /// The name the row declares for its set, which is also the stack's.
+    name: &'static str,
+    /// The `Properties` document of the one declared resource.
+    properties: &'static str,
+    /// Whether the row declares a custom open-and-click domain, which Amazon SES only accepts
+    /// under a verified domain identity.
+    declares_a_tracking_domain: bool,
+    /// What `GetConfigurationSet` must report, as `(JSON Pointer, the value's JSON text)`
+    /// pairs computed from what the row declares.
+    reported: &'static [(&'static str, &'static str)],
+}
+
+/// The rows span the option groups `AWS::SES::ConfigurationSet` publishes — each of them a
+/// member of `CreateConfigurationSet` of the same name — at both values of each switch, at a
+/// list-valued and a number-valued member, and all of them at once.
+const OPTION_ROWS: &[OptionRow] = &[
+    OptionRow {
+        case: "the sending switch declared off",
+        name: "option-sending-off",
+        properties: r#"{"Name":"option-sending-off","SendingOptions":{"SendingEnabled":false}}"#,
+        declares_a_tracking_domain: false,
+        reported: &[("/SendingOptions/SendingEnabled", "false")],
+    },
+    OptionRow {
+        case: "the sending switch declared on",
+        name: "option-sending-on",
+        properties: r#"{"Name":"option-sending-on","SendingOptions":{"SendingEnabled":true}}"#,
+        declares_a_tracking_domain: false,
+        reported: &[("/SendingOptions/SendingEnabled", "true")],
+    },
+    OptionRow {
+        case: "the reputation-metrics switch declared on",
+        name: "option-reputation-on",
+        properties: r#"{"Name":"option-reputation-on",
+             "ReputationOptions":{"ReputationMetricsEnabled":true}}"#,
+        declares_a_tracking_domain: false,
+        reported: &[("/ReputationOptions/ReputationMetricsEnabled", "true")],
+    },
+    OptionRow {
+        // `SuppressionListReason`'s own value set (BOUNCE, COMPLAINT), stated as the list the
+        // member takes.
+        case: "suppression preferences naming both reasons",
+        name: "option-suppression",
+        properties: r#"{"Name":"option-suppression",
+             "SuppressionOptions":{"SuppressedReasons":["BOUNCE","COMPLAINT"]}}"#,
+        declares_a_tracking_domain: false,
+        reported: &[(
+            "/SuppressionOptions/SuppressedReasons",
+            r#"["BOUNCE","COMPLAINT"]"#,
+        )],
+    },
+    OptionRow {
+        // `TlsPolicy`'s `REQUIRE` beside `MaxDeliverySeconds` at the lowest value its range
+        // admits ("must be greater than or equal to 300 seconds").
+        case: "a delivery TLS policy and a maximum delivery time",
+        name: "option-delivery",
+        properties: r#"{"Name":"option-delivery",
+             "DeliveryOptions":{"TlsPolicy":"REQUIRE","MaxDeliverySeconds":300}}"#,
+        declares_a_tracking_domain: false,
+        reported: &[
+            ("/DeliveryOptions/TlsPolicy", r#""REQUIRE""#),
+            ("/DeliveryOptions/MaxDeliverySeconds", "300"),
+        ],
+    },
+    OptionRow {
+        // `FeatureStatus`'s two values, one on each half of the VDM configuration.
+        case: "the VDM dashboard and guardian preferences",
+        name: "option-vdm",
+        properties: r#"{"Name":"option-vdm",
+             "VdmOptions":{"DashboardOptions":{"EngagementMetrics":"ENABLED"},
+               "GuardianOptions":{"OptimizedSharedDelivery":"DISABLED"}}}"#,
+        declares_a_tracking_domain: false,
+        reported: &[
+            ("/VdmOptions/DashboardOptions/EngagementMetrics", r#""ENABLED""#),
+            (
+                "/VdmOptions/GuardianOptions/OptimizedSharedDelivery",
+                r#""DISABLED""#,
+            ),
+        ],
+    },
+    OptionRow {
+        case: "every option group at once, beside a custom open-and-click domain",
+        name: "option-every-group",
+        properties: r#"{"Name":"option-every-group",
+             "TrackingOptions":{"CustomRedirectDomain":"click.example.com",
+               "HttpsPolicy":"REQUIRE"},
+             "DeliveryOptions":{"TlsPolicy":"OPTIONAL"},
+             "ReputationOptions":{"ReputationMetricsEnabled":false},
+             "SendingOptions":{"SendingEnabled":false},
+             "SuppressionOptions":{"SuppressedReasons":["COMPLAINT"]},
+             "VdmOptions":{"DashboardOptions":{"EngagementMetrics":"DISABLED"}}}"#,
+        declares_a_tracking_domain: true,
+        reported: &[
+            (
+                "/TrackingOptions/CustomRedirectDomain",
+                r#""click.example.com""#,
+            ),
+            ("/TrackingOptions/HttpsPolicy", r#""REQUIRE""#),
+            ("/DeliveryOptions/TlsPolicy", r#""OPTIONAL""#),
+            ("/ReputationOptions/ReputationMetricsEnabled", "false"),
+            ("/SendingOptions/SendingEnabled", "false"),
+            ("/SuppressionOptions/SuppressedReasons", r#"["COMPLAINT"]"#),
+            (
+                "/VdmOptions/DashboardOptions/EngagementMetrics",
+                r#""DISABLED""#,
+            ),
+        ],
+    },
+];
+
+/// Every option group a declaration states reaches the create of the API that OWNS the type,
+/// so the stack completes and the set the owning service holds is configured exactly as the
+/// template asked — rather than the resource failing over a property the stack sends nowhere.
 #[tokio::test]
-async fn a_property_no_ses_call_takes_fails_the_stack_and_leaves_no_set() {
+async fn every_declared_option_group_reaches_the_created_set() {
+    for row in OPTION_ROWS {
+        let case = row.case;
+        let router = build_router();
+        if row.declares_a_tracking_domain {
+            verify_domain(&router, case).await;
+        }
+        let template = format!(
+            r#"{{"Resources":{{"Set":{{"Type":"AWS::SES::ConfigurationSet",
+                 "Properties":{}}}}},
+               "Outputs":{{"SetName":{{"Value":{{"Ref":"Set"}}}}}}}}"#,
+            row.properties
+        );
+
+        let body = create_and_settle(&router, case, row.name, &template, &[]).await;
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the stack to complete with the options it declared, got \
+             {body}"
+        );
+        let name = outputs_of(&body)
+            .get("SetName")
+            .unwrap_or_else(|| panic!("case {case:?}: no SetName output in {body}"))
+            .clone();
+        assert_eq!(
+            name, row.name,
+            "case {case:?}: expected the declared name {:?}, got {name:?}",
+            row.name
+        );
+
+        let reported = get_configuration_set(&router, case, &name).await;
+        assert_eq!(
+            reported.get("ConfigurationSetName").and_then(Value::as_str),
+            Some(name.as_str()),
+            "case {case:?}: expected the set to be reported as {name:?}, got {reported}"
+        );
+        for (pointer, expected) in row.reported {
+            let wanted: Value = serde_json::from_str(expected).expect("a JSON value");
+            let found = reported.pointer(pointer).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                found, wanted,
+                "case {case:?}: expected {pointer} to be {wanted}, got {found} in {reported}"
+            );
+        }
+    }
+}
+
+/// The set a stack created with its declared options is the one a client then changes through
+/// the API that owns the type: a write of one option group reaches the set the stack
+/// published, and leaves the groups the write does not name as the declaration set them.
+#[tokio::test]
+async fn an_out_of_band_write_lands_on_the_set_the_stack_configured() {
     let router = build_router();
-    let case = "a sending-options property, which no operation of this emulator takes";
-    let stack_name = "unmapped-set-stack";
+    let case = "the sending switch written back on through the owning API";
+    let stack_name = "written-set-stack";
     let template = r#"{"Resources":{"Paused":{"Type":"AWS::SES::ConfigurationSet",
-           "Properties":{"Name":"unmapped-stack-set",
-             "SendingOptions":{"SendingEnabled":false}}}}}"#;
+           "Properties":{"Name":"written-stack-set",
+             "SendingOptions":{"SendingEnabled":false},
+             "ReputationOptions":{"ReputationMetricsEnabled":true}}}}}"#;
 
     let body = create_and_settle(&router, case, stack_name, template, &[]).await;
     assert_eq!(
         opt_element(&body, "StackStatus").as_deref(),
-        Some("ROLLBACK_COMPLETE"),
-        "case {case:?}: expected the stack to report the property it could not apply rather \
-         than a set created without it, got {body}"
-    );
-    // A rollback that was carried out reports no stack-level reason: the summary of which
-    // resource failed is on the events of the create that failed, and WHICH property could
-    // not be applied is that resource's own diagnosis, on its event.
-    let reason = opt_element(&body, "StackStatusReason").unwrap_or_default();
-    assert!(
-        reason.is_empty(),
-        "case {case:?}: expected no reason on the rolled-back stack, got {reason:?}"
-    );
-    let (_, events) =
-        cloudformation(&router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
-    assert!(
-        elements(&events, "ResourceStatusReason")
-            .iter()
-            .any(|reported| reported.contains("SendingOptions")),
-        "case {case:?}: expected the failing resource's event to name the property, got \
-         {events}"
+        Some("CREATE_COMPLETE"),
+        "case {case:?}: expected the stack to complete, got {body}"
     );
 
-    let (status, answer) = describe_configuration_set(&router, "unmapped-stack-set").await;
+    // The classic surface's own write of the switch, which is how a client changes it.
+    ses_ok(
+        &router,
+        case,
+        "UpdateConfigurationSetSendingEnabled",
+        &[
+            ("ConfigurationSetName", "written-stack-set"),
+            ("Enabled", "true"),
+        ],
+    )
+    .await;
+
+    let reported = get_configuration_set(&router, case, "written-stack-set").await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected no set to have been created, got {status} with {answer}"
+        reported.pointer("/SendingOptions/SendingEnabled"),
+        Some(&Value::Bool(true)),
+        "case {case:?}: expected the written switch to be readable, got {reported}"
     );
     assert_eq!(
-        error_code(&answer),
-        "ConfigurationSetDoesNotExist",
-        "case {case:?}: expected ConfigurationSetDoesNotExist, got {answer}"
+        reported.pointer("/ReputationOptions/ReputationMetricsEnabled"),
+        Some(&Value::Bool(true)),
+        "case {case:?}: expected the group the write did not name to stand as declared, got \
+         {reported}"
     );
 }
 

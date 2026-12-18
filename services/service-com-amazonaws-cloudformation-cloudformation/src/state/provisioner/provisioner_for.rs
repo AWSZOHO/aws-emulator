@@ -312,7 +312,6 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         codeartifact_package_groups::CODEARTIFACT_PACKAGE_GROUP => {
             Some(Provisioner::CodeArtifactPackageGroup)
         }
-        SES_CONFIGURATION_SET => Some(Provisioner::SesConfigurationSet),
         SES_EMAIL_IDENTITY => Some(Provisioner::SesEmailIdentity),
         SES_RECEIPT_RULE_SET => Some(Provisioner::SesReceiptRuleSet),
         SES_RECEIPT_RULE => Some(Provisioner::SesReceiptRule),
@@ -592,7 +591,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                 mail_manager_provisioner_for(resource_type)
                     .map(Provisioner::MailManagerResource)
             })
-            // The six Amazon SES API v2 types are catalogued beside their own arms the same
+            // The seven Amazon SES API v2 types are catalogued beside their own arms the same
             // way ([`ses_v2_resources`]).
             .or_else(|| {
                 ses_v2_provisioner_for(resource_type).map(Provisioner::SesV2Resource)

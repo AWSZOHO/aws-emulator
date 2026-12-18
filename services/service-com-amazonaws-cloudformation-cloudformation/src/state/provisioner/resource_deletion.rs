@@ -955,9 +955,6 @@ impl Provisioner {
             // A fleet is addressed by the ARN CodeBuild keyed it by, which this resource's
             // own record carries as its physical id.
             Self::CodeBuildFleet => delete_codebuild_fleet(ctx, region, resource).await,
-            Self::SesConfigurationSet => {
-                delete_ses_configuration_set(ctx, region, physical_resource_id).await
-            }
             // An identity is addressed by its own TEXT, which is this resource's physical id.
             Self::SesEmailIdentity => {
                 delete_ses_email_identity(ctx, region, physical_resource_id).await

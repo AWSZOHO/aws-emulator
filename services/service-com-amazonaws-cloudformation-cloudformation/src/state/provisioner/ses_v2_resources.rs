@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The per-type provisioning arms of the Amazon SES API v2 control plane: the six resources
-//! an `AWS::SES::ConfigurationSetEventDestination`, `AWS::SES::ContactList`,
-//! `AWS::SES::DedicatedIpPool`, `AWS::SES::MultiRegionEndpoint`, `AWS::SES::Tenant` and
-//! `AWS::SES::VdmAttributes` declare. One file of [`super`]'s per-type arms and of its
-//! catalogue, dispatched to by its `Provisioner::SesV2Resource` variant, which carries which
-//! of the six the declaration is ([`Resource`]).
+//! The per-type provisioning arms of the Amazon SES API v2 control plane: the seven resources
+//! an `AWS::SES::ConfigurationSet`, `AWS::SES::ConfigurationSetEventDestination`,
+//! `AWS::SES::ContactList`, `AWS::SES::DedicatedIpPool`, `AWS::SES::MultiRegionEndpoint`,
+//! `AWS::SES::Tenant` and `AWS::SES::VdmAttributes` declare. One file of [`super`]'s per-type
+//! arms and of its catalogue, dispatched to by its `Provisioner::SesV2Resource` variant, which
+//! carries which of the seven the declaration is ([`Resource`]).
 //!
 //! Each of them is created by that API's own `Create…`/`Put…` call and removed by its own
 //! `Delete…`, over the in-process transport a `restJson1` service is reached on
@@ -17,9 +17,10 @@
 //! onto the request is REFUSED rather than dropped, so a stack never reports a resource
 //! configured with less than its declaration asked for.
 //!
-//! None of the six identities is a value the owning service mints: a contact list, a dedicated
-//! IP pool, a multi-region endpoint and a tenant are each addressed by the NAME the declaration
-//! states, an event destination by its own name beside the configuration set that holds it, and
+//! None of the seven identities is a value the owning service mints: a configuration set, a
+//! contact list, a dedicated IP pool, a multi-region endpoint and a tenant are each addressed by
+//! the NAME the declaration states, an event destination by its own name beside the
+//! configuration set that holds it, and
 //! the VDM configuration is the account's SINGLETON — `PutAccountVdmAttributes` takes no
 //! identifier at all. So the physical id the naming rules compute is the identity in force, and
 //! the only values read back off the owning service are the ones it really decides: the
@@ -40,10 +41,12 @@ use super::*;
 // carrying a copy.
 use super::event_buses::declared_members;
 
-/// Which of the six resources a declaration is, carried by the one `Provisioner` variant these
-/// arms are reached through so the six share one set of arms.
+/// Which of the seven resources a declaration is, carried by the one `Provisioner` variant
+/// these arms are reached through so the seven share one set of arms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Resource {
+    /// `AWS::SES::ConfigurationSet`.
+    ConfigurationSet,
     /// `AWS::SES::ConfigurationSetEventDestination`.
     EventDestination,
     /// `AWS::SES::ContactList`.
@@ -118,6 +121,9 @@ const FEATURE_ENABLED: &str = "ENABLED";
 const FEATURE_DISABLED: &str = "DISABLED";
 
 /// The operations these arms call, as the v2 model names them.
+const CREATE_CONFIGURATION_SET: &str = "CreateConfigurationSet";
+const GET_CONFIGURATION_SET: &str = "GetConfigurationSet";
+const DELETE_CONFIGURATION_SET: &str = "DeleteConfigurationSet";
 const CREATE_CONFIGURATION_SET_EVENT_DESTINATION: &str = "CreateConfigurationSetEventDestination";
 const GET_CONFIGURATION_SET_EVENT_DESTINATIONS: &str = "GetConfigurationSetEventDestinations";
 const DELETE_CONFIGURATION_SET_EVENT_DESTINATION: &str = "DeleteConfigurationSetEventDestination";
@@ -179,10 +185,27 @@ pub(in crate::state) const VDM_ATTRIBUTES_RESOURCE_ID_ATTRIBUTE: &str =
 /// one.
 const ENDPOINT_DELETING: &str = "DELETING";
 
-/// Which of the six a resource type is, or `None` for a type that is none of them — which is
+/// The properties of `AWS::SES::ConfigurationSet` that each state one group of the set's
+/// options, every one of them the member of `CreateConfigurationSet` of the SAME name
+/// (`smithy_query(query="operation", operation="CreateConfigurationSet")`: `TrackingOptions`,
+/// `DeliveryOptions`, `ReputationOptions`, `SendingOptions`, `SuppressionOptions` and
+/// `VdmOptions` beside the set's name) — so each travels onto that create as the document the
+/// declaration states, and a set a stack creates is configured with everything its declaration
+/// asked for.
+const CONFIGURATION_SET_OPTION_PROPERTIES: &[&str] = &[
+    "DeliveryOptions",
+    "ReputationOptions",
+    "SendingOptions",
+    "SuppressionOptions",
+    "TrackingOptions",
+    "VdmOptions",
+];
+
+/// Which of the seven a resource type is, or `None` for a type that is none of them — which is
 /// what leaves every other type to the answer [`super::provisioner_for`] already gave it.
 pub(super) fn ses_v2_provisioner_for(resource_type: &str) -> Option<Resource> {
     match resource_type {
+        SES_CONFIGURATION_SET => Some(Resource::ConfigurationSet),
         SES_CONFIGURATION_SET_EVENT_DESTINATION => Some(Resource::EventDestination),
         SES_CONTACT_LIST => Some(Resource::ContactList),
         SES_DEDICATED_IP_POOL => Some(Resource::DedicatedIpPool),
@@ -197,27 +220,36 @@ pub(super) fn ses_v2_provisioner_for(resource_type: &str) -> Option<Resource> {
 /// one outside the set is REFUSED rather than reported as created without it
 /// ([`refuse_unmapped_properties`]). A property IS the member of the same name on the create,
 /// so this is also the mapping.
-fn mapped_properties(resource_kind: Resource) -> &'static [&'static str] {
+///
+/// A configuration set's option groups are named ONCE, by the catalogue the create itself reads
+/// ([`CONFIGURATION_SET_OPTION_PROPERTIES`]), with the two properties that arm handles itself
+/// around them: the name CloudFormation decides and the tags. A group added to that catalogue is
+/// therefore mapped and sent together, rather than admitted by one list and dropped by the other.
+fn mapped_properties(resource_kind: Resource) -> Vec<&'static str> {
     match resource_kind {
-        Resource::EventDestination => &[
+        Resource::ConfigurationSet => ::std::iter::once(NAME_MEMBER)
+            .chain(CONFIGURATION_SET_OPTION_PROPERTIES.iter().copied())
+            .chain(::std::iter::once(TAGS_MEMBER))
+            .collect(),
+        Resource::EventDestination => vec![
             CONFIGURATION_SET_NAME_PROPERTY,
             EVENT_DESTINATION_NAME_PROPERTY,
             EVENT_DESTINATION_PROPERTY,
         ],
-        Resource::ContactList => &[
+        Resource::ContactList => vec![
             CONTACT_LIST_NAME_MEMBER,
             "Description",
             "Topics",
             TAGS_MEMBER,
         ],
-        Resource::DedicatedIpPool => &[POOL_NAME_PROPERTY, "ScalingMode", TAGS_MEMBER],
-        Resource::MultiRegionEndpoint => &[ENDPOINT_NAME_PROPERTY, "Details", TAGS_MEMBER],
-        Resource::Tenant => &[TENANT_NAME_MEMBER, TAGS_MEMBER],
-        Resource::VdmAttributes => &["DashboardAttributes", "GuardianAttributes"],
+        Resource::DedicatedIpPool => vec![POOL_NAME_PROPERTY, "ScalingMode", TAGS_MEMBER],
+        Resource::MultiRegionEndpoint => vec![ENDPOINT_NAME_PROPERTY, "Details", TAGS_MEMBER],
+        Resource::Tenant => vec![TENANT_NAME_MEMBER, TAGS_MEMBER],
+        Resource::VdmAttributes => vec!["DashboardAttributes", "GuardianAttributes"],
     }
 }
 
-/// Create the Amazon SES v2 resource a declaration of one of the six types asks for, so a
+/// Create the Amazon SES v2 resource a declaration of one of the seven types asks for, so a
 /// client that read the stack's outputs finds it in that service's own `Get…` and
 /// `ListTagsForResource`.
 ///
@@ -232,8 +264,33 @@ pub(super) async fn create_ses_v2_resource(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
-    refuse_unmapped_properties(resource, mapped_properties(resource_kind))?;
+    refuse_unmapped_properties(resource, &mapped_properties(resource_kind))?;
     match resource_kind {
+        // Every option group the declaration states is a member of this create of the same
+        // name, so the whole configuration the template asked for is applied by the one call
+        // that creates the set — a set a stack creates is then read back by that service's own
+        // `GetConfigurationSet` with the options it declared.
+        Resource::ConfigurationSet => {
+            let mut request =
+                declared_members(&resource.properties, CONFIGURATION_SET_OPTION_PROPERTIES);
+            request.insert(
+                CONFIGURATION_SET_NAME_PROPERTY.to_string(),
+                Value::String(resource.physical_resource_id.clone()),
+            );
+            push_tags(&mut request, resource, propagated);
+            call_sesv2(
+                ctx,
+                region,
+                CREATE_CONFIGURATION_SET,
+                "POST",
+                SESV2_CONFIGURATION_SETS_URI,
+                Some(&Value::Object(request)),
+            )
+            .await?;
+            // "Ref returns the configuration set name", which is the physical id the set was
+            // created under, and the type publishes no `Fn::GetAtt` attribute.
+            Ok(Created::default())
+        }
         Resource::EventDestination => create_event_destination(ctx, region, resource).await,
         Resource::ContactList => {
             let mut request = declared_members(&resource.properties, &["Description", "Topics"]);
@@ -405,6 +462,17 @@ pub(super) async fn delete_ses_v2_resource(
 ) -> Result<(), Refusal> {
     let name = resource.physical_resource_id.clone();
     let answered = match resource_kind {
+        Resource::ConfigurationSet => {
+            call_sesv2(
+                ctx,
+                region,
+                DELETE_CONFIGURATION_SET,
+                "DELETE",
+                &named_uri(SESV2_CONFIGURATION_SETS_URI, &name),
+                None,
+            )
+            .await
+        }
         Resource::EventDestination => {
             let configuration_set = required_property(resource, CONFIGURATION_SET_NAME_PROPERTY)?;
             call_sesv2(
@@ -499,6 +567,26 @@ pub(super) async fn describe_ses_v2_resource(
 ) -> Result<Option<Value>, Refusal> {
     let name = resource.physical_resource_id.clone();
     match resource_kind {
+        // Each option group the type publishes is reported by the set's own read under the
+        // SAME name, so the configuration a declaration is compared against is that service's
+        // own report of the set; the set's name is reported as the `Name` the type states it
+        // under.
+        Resource::ConfigurationSet => Ok(read_configuration_set(ctx, region, &name)
+            .await?
+            .map(|set| {
+                reported_as_properties(
+                    &set,
+                    &[
+                        (NAME_MEMBER, CONFIGURATION_SET_NAME_PROPERTY),
+                        ("DeliveryOptions", "DeliveryOptions"),
+                        ("ReputationOptions", "ReputationOptions"),
+                        ("SendingOptions", "SendingOptions"),
+                        ("SuppressionOptions", "SuppressionOptions"),
+                        ("TrackingOptions", "TrackingOptions"),
+                        ("VdmOptions", "VdmOptions"),
+                    ],
+                )
+            })),
         Resource::EventDestination => {
             let configuration_set = required_property(resource, CONFIGURATION_SET_NAME_PROPERTY)?;
             let Some(answered) =
@@ -672,6 +760,22 @@ async fn read_event_destinations(
         region,
         GET_CONFIGURATION_SET_EVENT_DESTINATIONS,
         &event_destinations_uri(configuration_set),
+    )
+    .await
+}
+
+/// That service's own report of one configuration set, or `None` where the account holds none
+/// under the name.
+async fn read_configuration_set(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<Option<Value>, Refusal> {
+    read(
+        ctx,
+        region,
+        GET_CONFIGURATION_SET,
+        &named_uri(SESV2_CONFIGURATION_SETS_URI, name),
     )
     .await
 }
