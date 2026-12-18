@@ -23,6 +23,13 @@
 //! document, the bound it was held to and the length it had ([`length_failure_reason`]) — and
 //! nothing of the value itself, so a property whose value is a credential needs no redaction
 //! here.
+//!
+//! A bound a schema states CONDITIONALLY — one the owning API publishes as depending on another
+//! value of the same declaration — is the bound the declaration's own values select
+//! ([`RELAXED_MINIMUMS`]), so a declaration that selects the relaxed one is admitted exactly as
+//! one inside the default bound is.
+
+use ::serde_json::Value;
 
 use super::{PropertyFailure, StoredResource};
 
@@ -269,7 +276,104 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: Some(37),
         max_length: Some(1024),
     },
+    // AWS IoT Core Device Advisor publishes the length bounds of the root group an
+    // `AWS::IoTCoreDeviceAdvisor::SuiteDefinition` declares on the member it is passed to —
+    // `CreateSuiteDefinition`'s `suiteDefinitionConfiguration.rootGroup`, "gets the test suite
+    // root group", whose own documentation states the bounds in force: "For a qualification
+    // suite, the minimum length is 0, and the maximum is 2048. For a non-qualification suite,
+    // the minimum length is 1, and the maximum is 2048."
+    // (`smithy_query(query="shape", shape="SuiteDefinitionConfiguration")` of the
+    // `com-amazonaws-iotdeviceadvisor-iotsenateservice` model) — which this type's schema states
+    // as that member's `minLength`/`maxLength`. The row carries the minimum a suite is held to
+    // by default, and the qualification flag beside it is what relaxes it
+    // ([`RELAXED_MINIMUMS`]), so a suite that must name its tests cannot be declared without
+    // them.
+    BoundedProperty {
+        resource_type: crate::state::template::IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
+        property: &[
+            IOT_CORE_DEVICE_ADVISOR_SUITE_CONFIGURATION,
+            IOT_CORE_DEVICE_ADVISOR_ROOT_GROUP,
+        ],
+        min_length: Some(1),
+        max_length: Some(2048),
+    },
 ];
+
+/// The property an `AWS::IoTCoreDeviceAdvisor::SuiteDefinition` states its suite's whole
+/// configuration in, and the two members of it the rows above are about: the document naming
+/// the tests the suite runs, and the flag that says the suite is the qualification one.
+const IOT_CORE_DEVICE_ADVISOR_SUITE_CONFIGURATION: &str = "SuiteDefinitionConfiguration";
+const IOT_CORE_DEVICE_ADVISOR_ROOT_GROUP: &str = "RootGroup";
+const IOT_CORE_DEVICE_ADVISOR_INTENDED_FOR_QUALIFICATION: &str = "IntendedForQualification";
+
+/// One property whose published `minLength` another property of the same declaration RELAXES.
+///
+/// A schema states a property's bounds CONDITIONALLY where the owning API publishes them
+/// conditionally: the bound a value is held to is then the one the declaration's own values
+/// select, and a declaration that selects the relaxed bound is admitted by the stage exactly as
+/// one inside the default bound is. The `maxLength` is not conditional on anything this stage
+/// knows, so only the minimum has a second value here.
+#[derive(Debug, Clone, Copy)]
+pub struct RelaxedMinimum {
+    /// The resource type the property belongs to, as a template declares it.
+    pub resource_type: &'static str,
+    /// The bounded property whose minimum is conditional, as its own row names it
+    /// ([`BoundedProperty::property`]).
+    pub property: &'static [&'static str],
+    /// The chain down to the FLAG that relaxes it, read exactly as the judged value is — so a
+    /// flag inside a structure is found where the declaration states it.
+    pub relaxed_by: &'static [&'static str],
+    /// The `minLength` in force while that flag is declared true, where the schema states one.
+    pub min_length: Option<usize>,
+}
+
+/// The conditional minimums this stage knows.
+///
+/// Source for each row: the documentation of the member the property is passed to, which is
+/// where the owning API publishes the condition.
+pub const RELAXED_MINIMUMS: &[RelaxedMinimum] = &[
+    // An `AWS::IoTCoreDeviceAdvisor::SuiteDefinition`'s `RootGroup` is the document naming the
+    // tests the suite runs, and `rootGroup`'s own documentation states when it may name none:
+    // "if `intendedForQualification` is set to true, `rootGroup` can be an empty string. If
+    // `intendedForQualification` is false, `rootGroup` cannot be an empty string. If
+    // `rootGroup` is empty, and `intendedForQualification` is set to true, all the
+    // qualification tests are included, and the configuration is default." — so the
+    // qualification suite is the one whose minimum is 0, the service supplying the tests it
+    // runs.
+    RelaxedMinimum {
+        resource_type: crate::state::template::IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
+        property: &[
+            IOT_CORE_DEVICE_ADVISOR_SUITE_CONFIGURATION,
+            IOT_CORE_DEVICE_ADVISOR_ROOT_GROUP,
+        ],
+        relaxed_by: &[
+            IOT_CORE_DEVICE_ADVISOR_SUITE_CONFIGURATION,
+            IOT_CORE_DEVICE_ADVISOR_INTENDED_FOR_QUALIFICATION,
+        ],
+        min_length: Some(0),
+    },
+];
+
+/// The `minLength` `resource`'s declaration holds `row`'s property to: the row's own, or the
+/// relaxed one where the declaration states the flag that relaxes it ([`RELAXED_MINIMUMS`]).
+///
+/// The flag is read through the crate's ONE reading of a template boolean
+/// ([`crate::state::template::flag`]), so a declaration that spells it as the text a JSON
+/// template writes one as selects the same bound the boolean does — and reading it either way
+/// can only relax the bound, which is the direction this stage errs in for everything it cannot
+/// decide.
+fn minimum_in_force(row: &BoundedProperty, properties: &Value) -> Option<usize> {
+    RELAXED_MINIMUMS
+        .iter()
+        .find(|relaxed| {
+            relaxed.resource_type == row.resource_type
+                && relaxed.property == row.property
+                && super::judged_at(properties, relaxed.relaxed_by)
+                    .into_iter()
+                    .any(|(_, declared)| crate::state::template::flag(declared))
+        })
+        .map_or(row.min_length, |relaxed| relaxed.min_length)
+}
 
 /// Every failure a resource's values earn against the length bounds its type's schema states
 /// ([`BOUNDED_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue
@@ -284,11 +388,15 @@ pub(super) fn values_outside_their_lengths(resource: &StoredResource) -> Vec<Pro
         .iter()
         .filter(|row| row.resource_type == resource.resource_type)
         .filter_map(|row| {
+            // The minimum in force for THIS declaration, which another of its properties may
+            // relax ([`RELAXED_MINIMUMS`]); the maximum is the row's own.
+            let minimum = minimum_in_force(row, &resource.properties);
             let (at, bound, length) =
                 super::patterned_properties::judged_values(&resource.properties, row.property)
                     .into_iter()
                     .find_map(|(at, declared)| {
-                        exceeded_bound(row, declared).map(|(bound, length)| (at, bound, length))
+                        exceeded_bound(minimum, row.max_length, declared)
+                            .map(|(bound, length)| (at, bound, length))
                     })?;
             let at: Vec<&str> = at.iter().map(String::as_str).collect();
             Some(PropertyFailure {
@@ -307,14 +415,18 @@ pub(super) fn values_outside_their_lengths(resource: &StoredResource) -> Vec<Pro
 /// bounds a string in. The MINIMUM is judged first: a value can only be outside one of the two,
 /// and reporting the lower bound first is what makes a value stated as nothing report the bound
 /// it has to reach rather than the one it is nowhere near.
-fn exceeded_bound(row: &BoundedProperty, declared: &str) -> Option<(Bound, usize)> {
+fn exceeded_bound(
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    declared: &str,
+) -> Option<(Bound, usize)> {
     let length = declared.chars().count();
-    if let Some(minimum) = row.min_length {
+    if let Some(minimum) = min_length {
         if length < minimum {
             return Some((Bound::Minimum(minimum), length));
         }
     }
-    if let Some(maximum) = row.max_length {
+    if let Some(maximum) = max_length {
         if length > maximum {
             return Some((Bound::Maximum(maximum), length));
         }
@@ -485,6 +597,95 @@ mod tests {
                     "case {property} {value:?}: expected a value that is no text to be admitted, \
                      got {failed:?}"
                 );
+            }
+        }
+    }
+
+    /// RULE: a property whose schema states its minimum CONDITIONALLY is held to the bound the
+    /// declaration's own values select — the relaxed one where the declaration states the flag
+    /// that relaxes it, the row's own where it states it false or states nothing — over every
+    /// row of the conditional catalogue and every spelling of the flag.
+    #[test]
+    fn a_conditional_minimum_is_the_one_the_declaration_selects() {
+        for relaxed in RELAXED_MINIMUMS {
+            let row = BOUNDED_PROPERTIES
+                .iter()
+                .find(|row| {
+                    row.resource_type == relaxed.resource_type && row.property == relaxed.property
+                })
+                .unwrap_or_else(|| {
+                    panic!("a conditional minimum names a bounded property: {relaxed:?}")
+                });
+            let default_minimum = row
+                .min_length
+                .expect("a conditional minimum relaxes a minimum the row states");
+            let relaxed_minimum = relaxed.min_length.unwrap_or_default();
+            assert!(
+                relaxed_minimum < default_minimum,
+                "a conditional minimum is the LOWER one: {relaxed:?}"
+            );
+            // The shortest value the default bound refuses, which is what the flag decides
+            // about: everything from the relaxed bound up to one short of the default one.
+            let judged = "a".repeat(relaxed_minimum);
+
+            // (case, the value the flag is declared with, whether the stage refuses the value)
+            let cases: [(&str, Option<Value>, bool); 6] = [
+                ("the flag is not declared at all", None, true),
+                ("the flag is declared false", Some(json!(false)), true),
+                ("the flag is declared as the text of false", Some(json!("false")), true),
+                ("the flag is declared true", Some(json!(true)), false),
+                ("the flag is declared as the text of true", Some(json!("true")), false),
+                (
+                    "the flag is declared as the text of true, capitalised",
+                    Some(json!("True")),
+                    false,
+                ),
+            ];
+            for (case, flag, refused) in cases {
+                let mut properties = document_at(row.property, json!(judged));
+                if let Some(flag) = flag {
+                    merge(&mut properties, document_at(relaxed.relaxed_by, flag));
+                }
+                let resource = declared("R", row.resource_type, properties.clone());
+                let failed = values_outside_their_lengths(&resource);
+                assert_eq!(
+                    !failed.is_empty(),
+                    refused,
+                    "case {case:?} on {:?}: expected the value of {} character(s) to be \
+                     {}, got {failed:?} for {properties}",
+                    relaxed.property,
+                    judged.chars().count(),
+                    if refused { "refused" } else { "admitted" }
+                );
+                if refused {
+                    let reason = length_failure_reason(
+                        row.property,
+                        Bound::Minimum(default_minimum),
+                        judged.chars().count(),
+                    );
+                    assert_eq!(
+                        failed.first().map(|failure| failure.reason.clone()),
+                        Some(reason.clone()),
+                        "case {case:?} on {:?}: expected {reason:?}, got {failed:?}",
+                        relaxed.property
+                    );
+                }
+            }
+        }
+    }
+
+    /// Fold `addition`'s members into `document`, so one property document can carry both the
+    /// judged value and the flag that relaxes its bound wherever each of them sits.
+    fn merge(document: &mut Value, addition: Value) {
+        let (Some(into), Value::Object(addition)) = (document.as_object_mut(), addition) else {
+            return;
+        };
+        for (member, value) in addition {
+            match into.get_mut(&member) {
+                Some(existing) => merge(existing, value),
+                None => {
+                    into.insert(member, value);
+                }
             }
         }
     }

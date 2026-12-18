@@ -22,8 +22,12 @@ pub mod endpoint_addressing;
 // WHAT a suite run executes, for how long, and with which per-case result, lives in
 // `state/suite_execution.rs`.
 pub mod suite_execution;
+// The FORM a suite definition's root-group document is stored and read back in lives in
+// `state/root_group.rs`.
+pub mod root_group;
 
 pub use endpoint_addressing::{announced_endpoint, NO_ENDPOINT_MESSAGE};
+pub use root_group::{normalized_root_group, TEST_BLOCK_MEMBERS};
 pub use suite_execution::{PlannedCase, PlannedGroup, SuiteExecution};
 
 /// The region an ARN falls back to when the request carries no SigV4 scope.
@@ -190,10 +194,12 @@ pub const DEFAULT_PROTOCOL: &str = "MqttV3_1_1";
 /// Its internal structure is EMULATOR-CHOSEN: what the service contract fixes is that a
 /// qualification suite stores a non-empty root group and reads it back unchanged, not the
 /// document's shape, so a later change that gains a real test-group catalog can replace this
-/// value without breaking anything a caller may rely on.
+/// value without breaking anything a caller may rely on. Its one `test` block is written in
+/// the form every STORED block carries ([`root_group::TEST_BLOCK_MEMBERS`]), so this value is
+/// already the one a read answers.
 pub const DEFAULT_QUALIFICATION_ROOT_GROUP: &str = concat!(
     r#"{"configuration":{},"tests":[{"name":"Device Advisor qualification tests","#,
-    r#""configuration":{},"test":{"id":"qualification"}}]}"#
+    r#""configuration":{},"test":{"id":"qualification","testCase":null,"version":null}}]}"#
 );
 
 /// One of this service's two taggable resources, as a `resourceArn` names it.
@@ -1302,6 +1308,10 @@ pub fn root_group_violation(configuration: &SuiteDefinitionConfiguration) -> Opt
 /// (`intendedForQualification` decides whether a run has a qualification report and whether
 /// an empty `rootGroup` is legal, and both read `Some(true)` only), so resolving it changes
 /// no decision, only what a read reports.
+///
+/// `rootGroup` is resolved the same way, one level INSIDE the member: the service keeps the
+/// document rather than the caller's text, so every `test` block of it is stored carrying its
+/// whole member set ([`root_group::normalized_root_group`]).
 pub fn resolved_configuration(
     mut configuration: SuiteDefinitionConfiguration,
 ) -> SuiteDefinitionConfiguration {
@@ -1317,6 +1327,7 @@ pub fn resolved_configuration(
     if configuration.root_group.is_empty() {
         configuration.root_group = DEFAULT_QUALIFICATION_ROOT_GROUP.to_string();
     }
+    configuration.root_group = normalized_root_group(&configuration.root_group);
     configuration
 }
 

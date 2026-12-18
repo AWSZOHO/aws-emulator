@@ -12,6 +12,11 @@
 //! (`Ref`) resolves in that service, every value the type publishes is the one that service
 //! reported, and a value that service refuses fails the RESOURCE rather than the submission.
 //!
+//! A value outside the LENGTH BOUNDS this type's schema states is the other direction, and is
+//! decided one stage earlier: the pre-deployment validation refuses the stack operation before
+//! anything is provisioned, the stack carrying the stage's summary and `DescribeEvents` the one
+//! validation result ([`a_root_group_outside_its_bounds_is_refused_before_provisioning`]).
+//!
 //! The rows differ along what the rule generalises over: how many devices the configuration
 //! names (none, one by certificate, two by thing and certificate), whether the suite is
 //! intended for qualification (and so whether an empty root group is legal), whether the
@@ -36,7 +41,8 @@ use service_com_amazonaws_cloudformation_cloudformation::state::template::{
 
 use crate::harness::{
     call, create_stack, failed_resource_reason, member, quoted_and_class, router,
-    settled_stack_status, stack_event_reasons, REGION, SETTLE_DEADLINE, SETTLE_POLL_INTERVAL,
+    settled_stack_status, stack_event_reasons, stack_own_events, xml_blocks, xml_text, REGION,
+    SETTLE_DEADLINE, SETTLE_POLL_INTERVAL,
 };
 use crate::stack_lifecycle::{describe_stack, output_value};
 
@@ -790,22 +796,15 @@ struct Refused {
 }
 
 /// The rows differ along WHICH rule of `SuiteDefinitionConfiguration` the declaration breaks —
-/// the prose rule on `rootGroup` ("If `intendedForQualification` is false, `rootGroup` cannot
-/// be an empty string"), the ARN form `devicePermissionRoleArn` requires, and the requirement
-/// that a `DeviceUnderTest` name a device at all ("A thing ARN, certificate ARN or device role
-/// ARN is required") — so the refusal is the owning service's whatever the fault is.
+/// the ARN form `devicePermissionRoleArn` requires and the requirement that a `DeviceUnderTest`
+/// name a device at all ("A thing ARN, certificate ARN or device role ARN is required") — so
+/// the refusal is the owning service's whatever the fault is.
+///
+/// A root group outside the LENGTH bounds this type's schema states is not one of them: that is
+/// decided before anything is provisioned, so it fails the stack operation rather than the
+/// resource ([`a_root_group_outside_its_bounds_is_refused_before_provisioning`]).
 fn refused_configurations() -> Vec<Refused> {
     vec![
-        Refused {
-            case: "an empty root group on a non-qualification suite",
-            stack_name: "device-advisor-empty-root-group",
-            configuration: json!({
-                "SuiteDefinitionName": "Refused",
-                "DevicePermissionRoleArn": DEVICE_PERMISSION_ROLE_ARN,
-                "RootGroup": ""
-            }),
-            names: "rootGroup",
-        },
         Refused {
             case: "a device permission role that is no IAM ARN",
             stack_name: "device-advisor-bad-role",
@@ -928,4 +927,272 @@ fn the_catalogue_publishes_the_type_and_what_it_returns() {
         ],
         "expected the three return values the type's own section publishes"
     );
+}
+
+/// The validation CloudFormation names for the check that holds a declaration's properties to
+/// what its type's schema states. Source: `state::property_validation::PROPERTY_VALIDATION`.
+const PROPERTY_VALIDATION: &str = "PROPERTY_VALIDATION";
+
+/// The `EventType` a validation result is reported under, and the two values one that FAILED
+/// carries, from the model's own enums (`EventType`, `ValidationStatus`, and the failure-mode
+/// enum `[FAIL, WARN]`).
+const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
+const VALIDATION_FAILED: &str = "FAILED";
+const HANDLED_BY_FAILING: &str = "FAIL";
+
+/// What a STACK reports for a failure of a pre-deployment validation: the count of errors the
+/// stage found and where to read their detail. The sentence AWS words it in; the crate's own
+/// spelling of it is `state::early_validation::validation_failure_summary`.
+fn validation_summary(errors: usize) -> String {
+    format!(
+        "Validation failed with {errors} error(s). Call DescribeEvents to retrieve the full \
+         list of issues with resource and property details, resolve each error, then retry \
+         the operation."
+    )
+}
+
+/// How the stage words one error of this class: the JSON pointer of the judged value inside the
+/// property document, the bound it was held to and the length it had. Source:
+/// `state::property_validation::bounded_properties::length_failure_reason`.
+fn length_failure(bound: &str, expected: usize, actual: usize) -> String {
+    format!(
+        "#/{CONFIGURATION_PROPERTY}/{ROOT_GROUP_PROPERTY}: expected {bound}: {expected}, \
+         actual: {actual}"
+    )
+}
+
+/// The property the suite's configuration is declared in, and the member of it a root group is
+/// declared as — the chain the error above is reported at.
+const CONFIGURATION_PROPERTY: &str = "SuiteDefinitionConfiguration";
+const ROOT_GROUP_PROPERTY: &str = "RootGroup";
+
+/// One validation result as a client reads it off `DescribeEvents`.
+type ValidationRow = (String, String, String, String, String, String, String);
+
+/// The validation RESULTS `DescribeEvents` reports for `stack`: one tuple per event whose
+/// `EventType` is `VALIDATION_ERROR`, paged over the whole operation log.
+async fn validation_results(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+) -> Vec<ValidationRow> {
+    let mut found = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let mut members = vec![member("StackName", stack)];
+        if let Some(token) = &next {
+            members.push(member("NextToken", token));
+        }
+        let (code, body) = call(router, "DescribeEvents", &members).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the operation's events must be readable, got {code} {body}"
+        );
+        found.extend(
+            xml_blocks(&body, "member")
+                .iter()
+                .filter(|event| xml_text(event, "EventType").as_deref() == Some(VALIDATION_ERROR))
+                .map(|event| {
+                    (
+                        xml_text(event, "LogicalResourceId").unwrap_or_default(),
+                        xml_text(event, "EventType").unwrap_or_default(),
+                        xml_text(event, "ValidationName").unwrap_or_default(),
+                        xml_text(event, "ValidationStatus").unwrap_or_default(),
+                        xml_text(event, "ValidationFailureMode").unwrap_or_default(),
+                        xml_text(event, "ValidationStatusReason").unwrap_or_default(),
+                        xml_text(event, "ValidationPath").unwrap_or_default(),
+                    )
+                }),
+        );
+        next = xml_text(&body, "NextToken");
+        if next.is_none() {
+            return found;
+        }
+    }
+}
+
+/// One row of the length rule: the root group a declaration states, whether the suite is
+/// intended for qualification, and the one error the stage owes — `None` for a declaration it
+/// admits.
+struct Bounded {
+    case: &'static str,
+    stack_name: &'static str,
+    root_group: String,
+    intended_for_qualification: Option<bool>,
+    /// `(the bound named, its value, the length the value had)`.
+    refused: Option<(&'static str, usize, usize)>,
+}
+
+/// The rows differ along which BOUND the declared root group is outside (the minimum, the
+/// maximum, neither), by how much, and along the value of the flag that decides which minimum
+/// is in force (absent, false, true) — the published bounds being "For a qualification suite,
+/// the minimum length is 0, and the maximum is 2048. For a non-qualification suite, the minimum
+/// length is 1, and the maximum is 2048" (`SuiteDefinitionConfiguration$rootGroup`), so each is
+/// exercised at the bound and one past it.
+fn bounded_root_groups() -> Vec<Bounded> {
+    vec![
+        Bounded {
+            case: "an empty root group, the flag absent",
+            stack_name: "device-advisor-empty-root-group",
+            root_group: String::new(),
+            intended_for_qualification: None,
+            refused: Some(("minLength", 1, 0)),
+        },
+        Bounded {
+            case: "an empty root group, explicitly not for qualification",
+            stack_name: "device-advisor-empty-not-qualification",
+            root_group: String::new(),
+            intended_for_qualification: Some(false),
+            refused: Some(("minLength", 1, 0)),
+        },
+        Bounded {
+            case: "an empty root group on a qualification suite",
+            stack_name: "device-advisor-empty-qualification",
+            root_group: String::new(),
+            intended_for_qualification: Some(true),
+            refused: None,
+        },
+        Bounded {
+            case: "a root group at the lower bound",
+            stack_name: "device-advisor-shortest-root-group",
+            root_group: "g".to_string(),
+            intended_for_qualification: Some(false),
+            refused: None,
+        },
+        Bounded {
+            case: "a root group at the upper bound",
+            stack_name: "device-advisor-longest-root-group",
+            root_group: "g".repeat(2048),
+            intended_for_qualification: None,
+            refused: None,
+        },
+        Bounded {
+            case: "a root group one character past the upper bound",
+            stack_name: "device-advisor-overlong-root-group",
+            root_group: "g".repeat(2049),
+            intended_for_qualification: Some(true),
+            refused: Some(("maxLength", 2048, 2049)),
+        },
+    ]
+}
+
+/// THE RULE for a value outside the LENGTH bounds its type's schema states: CloudFormation
+/// refuses the stack operation BEFORE anything is provisioned — the stack's own `CREATE_FAILED`
+/// carries the stage's summary over its errors, each error's detail is the `VALIDATION_ERROR`
+/// operation event recorded for the resource it failed on, and nothing is asked of the service
+/// that owns the type. A declaration inside the bounds in force is deployed, the bound for an
+/// empty root group being the one the qualification flag selects.
+#[tokio::test]
+async fn a_root_group_outside_its_bounds_is_refused_before_provisioning() {
+    for row in bounded_root_groups() {
+        let router = router();
+        let case = row.case;
+        let mut configuration = json!({
+            "SuiteDefinitionName": "Bounded",
+            "DevicePermissionRoleArn": DEVICE_PERMISSION_ROLE_ARN,
+            ROOT_GROUP_PROPERTY: row.root_group,
+        });
+        if let Some(flag) = row.intended_for_qualification {
+            configuration["IntendedForQualification"] = json!(flag);
+        }
+        let template = json!({
+            "Resources": {
+                "Suite": {
+                    "Type": IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
+                    "Properties": {CONFIGURATION_PROPERTY: configuration}
+                }
+            }
+        })
+        .to_string();
+
+        submitted(&router, case, row.stack_name, &template).await;
+        let reached = settled_stack_status(case, &router, REGION, row.stack_name).await;
+        let results = validation_results(&router, case, row.stack_name).await;
+        let listed = listed_suite_definition_ids(&router).await;
+
+        let Some((bound, expected, actual)) = row.refused else {
+            assert_eq!(
+                reached, "CREATE_COMPLETE",
+                "case {case:?}: expected a root group inside the bounds in force to deploy, got \
+                 {reached} with reasons {:?}",
+                stack_event_reasons(&router, REGION, row.stack_name).await
+            );
+            assert!(
+                results.is_empty(),
+                "case {case:?}: expected no validation error at all, got {results:?}"
+            );
+            assert_eq!(
+                listed.len(),
+                1,
+                "case {case:?}: expected the suite to exist at Device Advisor, got {listed:?}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            reached, "ROLLBACK_COMPLETE",
+            "case {case:?}: expected the refused create to roll back, got {reached} with \
+             reasons {:?}",
+            stack_event_reasons(&router, REGION, row.stack_name).await
+        );
+
+        // The STACK reports the stage's summary over its errors — one error here — and not one
+        // error's own wording.
+        let failed: Vec<String> = stack_own_events(&router, case, row.stack_name)
+            .await
+            .into_iter()
+            .filter(|event| event.resource_status == "CREATE_FAILED")
+            .map(|event| event.reason)
+            .collect();
+        assert_eq!(
+            failed,
+            vec![validation_summary(1)],
+            "case {case:?}: expected the stack's CREATE_FAILED to carry the stage's summary, \
+             got {failed:?}"
+        );
+
+        // ...and the DETAIL is the one validation result recorded for the resource that failed,
+        // at the element of the template the value sits in.
+        assert_eq!(
+            results,
+            vec![(
+                "Suite".to_string(),
+                VALIDATION_ERROR.to_string(),
+                PROPERTY_VALIDATION.to_string(),
+                VALIDATION_FAILED.to_string(),
+                HANDLED_BY_FAILING.to_string(),
+                length_failure(bound, expected, actual),
+                format!(
+                    "/Resources/Suite/Properties/{CONFIGURATION_PROPERTY}/{ROOT_GROUP_PROPERTY}"
+                ),
+            )],
+            "case {case:?}: expected the one validation result the bound owes"
+        );
+
+        // Nothing was asked of the owning service: the account holds no suite, and the resource
+        // the template declared reports no event of its own.
+        assert!(
+            listed.is_empty(),
+            "case {case:?}: expected the refused create to leave no suite, got {listed:?}"
+        );
+        let (code, events) = call(
+            &router,
+            "DescribeStackEvents",
+            &[member("StackName", row.stack_name)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the stack's events must be readable, got {code} {events}"
+        );
+        let declared_events = xml_blocks(&events, "member")
+            .iter()
+            .filter(|event| xml_text(event, "LogicalResourceId").as_deref() == Some("Suite"))
+            .count();
+        assert_eq!(
+            declared_events, 0,
+            "case {case:?}: expected no event about the resource nothing was done to, got \
+             {events}"
+        );
+    }
 }

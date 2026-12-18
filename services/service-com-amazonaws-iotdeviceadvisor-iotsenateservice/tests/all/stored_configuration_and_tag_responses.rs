@@ -775,6 +775,153 @@ async fn one_client_token_covers_the_forms_that_resolve_alike() {
     }
 }
 
+/// The root group a row declares: `levels` levels of nested groups around one case whose
+/// `test` block names `block`.
+fn document(levels: usize, block: Value) -> String {
+    let mut node = json!({"name": "case", "configuration": {}, "test": block});
+    for _ in 0..levels {
+        node = json!({"name": "group", "configuration": {}, "tests": [node]});
+    }
+    json!({"configuration": {}, "tests": [node]}).to_string()
+}
+
+/// The `test` block of the one case the documents above declare, at the depth `levels` of
+/// nesting put it.
+fn served_block(served: &Value, levels: usize) -> Value {
+    let mut at = "/tests/0".to_string();
+    for _ in 0..levels {
+        at.push_str("/tests/0");
+    }
+    at.push_str("/test");
+    let document: Value = serde_json::from_str(
+        served["rootGroup"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a stored rootGroup is a string, got {served}")),
+    )
+    .unwrap_or_else(|_| panic!("the stored rootGroup is still a document, got {served}"));
+    document
+        .pointer(&at)
+        .cloned()
+        .unwrap_or_else(|| panic!("expected a test block at {at}, got {document}"))
+}
+
+/// A suite definition is stored as the DOCUMENT its root group spells rather than as the
+/// caller's text, so every `test` block of it is served carrying its whole member set — the
+/// test's `id`, the `testCase` it runs and its `version` — with an explicit null for a member
+/// the caller did not name.
+///
+/// The rows differ along WHICH members the block names, how deeply the document nests it, and
+/// which write path stored it (the create and the in-place update both resolve the same way).
+#[tokio::test]
+async fn a_stored_root_group_serves_every_test_block_in_full() {
+    let emulator = Emulator::new();
+    // (case, the members the block names, how deeply it is nested, the block a read serves)
+    let rows: Vec<(&str, Value, usize, Value)> = vec![
+        (
+            "the test and its version, nested one group deep",
+            json!({"id": "MQTT_Connect", "version": "0.0.0"}),
+            1,
+            json!({"id": "MQTT_Connect", "testCase": null, "version": "0.0.0"}),
+        ),
+        (
+            "the test alone",
+            json!({"id": "MQTT_Publish"}),
+            1,
+            json!({"id": "MQTT_Publish", "testCase": null, "version": null}),
+        ),
+        (
+            "every member named by the caller",
+            json!({"id": "MQTT_Subscribe", "testCase": "tc-7", "version": "1.2.3"}),
+            1,
+            json!({"id": "MQTT_Subscribe", "testCase": "tc-7", "version": "1.2.3"}),
+        ),
+        (
+            "a case directly under the root",
+            json!({"id": "MQTT_Connect", "version": "2.0.0"}),
+            0,
+            json!({"id": "MQTT_Connect", "testCase": null, "version": "2.0.0"}),
+        ),
+        (
+            "a case three groups deep",
+            json!({"id": "ShadowUpdate"}),
+            3,
+            json!({"id": "ShadowUpdate", "testCase": null, "version": null}),
+        ),
+    ];
+
+    for (case, block, levels, expected) in rows {
+        let configuration = json!({
+            "suiteDefinitionName": "stored-root-group",
+            "rootGroup": document(levels, block.clone()),
+            "devicePermissionRoleArn": ROLE_ARN,
+        });
+        let created = emulator.create_definition(&configuration, REGION).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateSuiteDefinition, got {} {}",
+            created.status, created.body
+        );
+        let id = created.string("suiteDefinitionId");
+
+        let read = get_definition(&emulator, &id, None).await;
+        let served = read.member("suiteDefinitionConfiguration");
+        let block_read = served_block(served, levels);
+        assert_eq!(
+            block_read, expected,
+            "case {case:?}: expected the test block {expected}, got {block_read} in {}",
+            read.body
+        );
+        // Every member of the block is SERIALIZED, so a client that reads the member rather
+        // than looking the key up finds it.
+        for member in iotdeviceadvisor::state::TEST_BLOCK_MEMBERS {
+            assert!(
+                block_read.get(*member).is_some(),
+                "case {case:?}: expected the served block to carry {member:?}, got {block_read}"
+            );
+        }
+
+        // The same document on the update path, and stable across reads.
+        let updated = update_definition(&emulator, &id, &configuration).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateSuiteDefinition, got {} {}",
+            updated.status, updated.body
+        );
+        let after = get_definition(&emulator, &id, None).await;
+        assert_eq!(
+            served_block(after.member("suiteDefinitionConfiguration"), levels),
+            expected,
+            "case {case:?}: expected the update to store the same document, got {}",
+            after.body
+        );
+
+        // ...and what a read serves is accepted back unchanged: storing it again serves the
+        // same document, so the round trip terminates.
+        let again = update_definition(
+            &emulator,
+            &id,
+            &json!({
+                "suiteDefinitionName": "stored-root-group",
+                "rootGroup": served["rootGroup"],
+                "devicePermissionRoleArn": ROLE_ARN,
+            }),
+        )
+        .await;
+        assert_eq!(
+            again.status, 200,
+            "case {case:?}: expected the served root group to be accepted back, got {} {}",
+            again.status, again.body
+        );
+        let resubmitted = get_definition(&emulator, &id, None).await;
+        assert_eq!(
+            resubmitted.member("suiteDefinitionConfiguration")["rootGroup"],
+            served["rootGroup"],
+            "case {case:?}: expected the served root group to be stored unchanged, got {}",
+            resubmitted.body
+        );
+    }
+}
+
 /// The no-content status is a SUCCESS status: a refused tag mutation keeps the refusal's own
 /// status and error code, for each way a `resourceArn` is refused.
 #[tokio::test]

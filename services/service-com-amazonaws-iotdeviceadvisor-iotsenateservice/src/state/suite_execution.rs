@@ -68,7 +68,10 @@ pub const MAX_EXECUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// test case, exactly as one the document does not hold contributes none. Far past the two
 /// levels a Device Advisor root group is written in, and far inside what `RootGroup`'s
 /// `len 0..2048` could spell.
-const MAX_GROUP_DEPTH: usize = 16;
+///
+/// Shared with the walk that stores the same document ([`super::root_group`]), so the two
+/// cannot disagree about how far into one a group is still part of it.
+pub(super) const MAX_GROUP_DEPTH: usize = 16;
 
 /// The status a scheduled test case carries before its window opens — `Status$PENDING`,
 /// "Test has not started running but is scheduled"
