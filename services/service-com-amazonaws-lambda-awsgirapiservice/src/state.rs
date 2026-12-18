@@ -243,6 +243,16 @@ pub use capacity_provider_configuration::{
     capacity_provider_default_log_group, DEFAULT_CAPACITY_PROVIDER_SCALING_MODE,
 };
 
+/// What a function PLACED on a capacity provider's managed instances reports about that
+/// placement — its always-in-force members, its configuration digest and the SnapStart setting
+/// it does not carry — lives in [`managed_instances`], re-exported here for the same reason.
+pub mod managed_instances;
+pub use managed_instances::{
+    config_sha256, reported_capacity_provider_config, reports_snap_start,
+    runs_on_managed_instances, DEFAULT_EXECUTION_ENVIRONMENT_MEMORY_GIB_PER_VCPU,
+    DEFAULT_PER_EXECUTION_ENVIRONMENT_MAX_CONCURRENCY,
+};
+
 /// What an event source mapping does with NO client action at all — the pollers that read
 /// the mapped source and hand each batch to the function — lives beside the record, one
 /// module per KIND of source, because what a source hands over and how a reader keeps its

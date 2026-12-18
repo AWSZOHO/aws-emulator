@@ -1300,25 +1300,31 @@ impl FunctionRecord {
             // version" — so every read reports `SnapStart`, and a function the caller set
             // no `ApplyOn` for carries the documented default (`None`: nothing is
             // snapshotted), exactly as AWS reports it.
-            snap_start: {
-                let apply_on = config
-                    .snap_start_apply_on
-                    .clone()
-                    .unwrap_or_else(|| SNAP_START_APPLY_ON_NONE.to_string());
-                Some(SnapStartResponse {
-                    optimization_status: Some(
-                        if version != VERSION_LATEST
-                            && apply_on == SNAP_START_APPLY_ON_PUBLISHED_VERSIONS
-                        {
-                            SNAP_START_OPTIMIZATION_STATUS_ON
-                        } else {
-                            SNAP_START_OPTIMIZATION_STATUS_OFF
-                        }
-                        .to_string(),
-                    ),
-                    apply_on: Some(apply_on),
-                })
-            },
+            //
+            // A function whose execution environments run on a capacity provider's MANAGED
+            // INSTANCES carries no such setting at all: the snapshot is of an environment
+            // Lambda itself initializes, so there is none to report for one
+            // ([`crate::state::reports_snap_start`]).
+            snap_start: crate::state::reports_snap_start(config.capacity_provider_config.as_ref())
+                .then(|| {
+                    let apply_on = config
+                        .snap_start_apply_on
+                        .clone()
+                        .unwrap_or_else(|| SNAP_START_APPLY_ON_NONE.to_string());
+                    SnapStartResponse {
+                        optimization_status: Some(
+                            if version != VERSION_LATEST
+                                && apply_on == SNAP_START_APPLY_ON_PUBLISHED_VERSIONS
+                            {
+                                SNAP_START_OPTIMIZATION_STATUS_ON
+                            } else {
+                                SNAP_START_OPTIMIZATION_STATUS_OFF
+                            }
+                            .to_string(),
+                        ),
+                        apply_on: Some(apply_on),
+                    }
+                }),
             // AWS reports a function's CloudWatch Logs configuration on every read, so a
             // function the caller gave none for reports the documented defaults rather
             // than no member: "The default log format is plain text", and "By default,
@@ -1351,7 +1357,17 @@ impl FunctionRecord {
                     error: None,
                 }
             }),
-            capacity_provider_config: config.capacity_provider_config.clone(),
+            // The placement a function runs under, with every optional member of it at the
+            // value in effect: both are settings of compute that is always running the
+            // function, so a read reports them whether or not the request that configured the
+            // placement stated them ([`crate::state::reported_capacity_provider_config`]).
+            capacity_provider_config: crate::state::reported_capacity_provider_config(
+                config.capacity_provider_config.as_ref(),
+            ),
+            // "The SHA256 hash of the function configuration": the digest a client compares
+            // across reads to detect that what the capacity provider's compute is running has
+            // drifted from what it deployed ([`crate::state::config_sha256`]).
+            config_sha256: crate::state::config_sha256(config),
             durable_config: config.durable_config.clone(),
             // The customer-managed runtime and the accelerator the execution environment
             // was asked for, as the write that applied this configuration stored them. A

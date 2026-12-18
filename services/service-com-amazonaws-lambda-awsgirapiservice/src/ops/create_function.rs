@@ -1080,13 +1080,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .snap_start
                 .as_ref()
                 .and_then(|snap_start| snap_start.apply_on.clone()),
-            // The records a durable function writes are STRUCTURED, so one whose create
-            // states no logging configuration starts on the JSON log format and every
+            // The records a durable function writes are STRUCTURED, and so are those of a
+            // function placed on a capacity provider's managed instances, so one of either
+            // kind whose create names no log format starts on the JSON log format and every
             // other function starts on none at all — which reads back as the documented
             // plain-text default (see [`crate::state::created_logging_config`]).
             logging_config: crate::state::created_logging_config(
                 input.logging_config.as_ref(),
                 input.durable_config.as_ref(),
+                input.capacity_provider_config.as_ref(),
             ),
             capacity_provider_config: input.capacity_provider_config.clone(),
             // A durable-execution configuration the request names carries the documented

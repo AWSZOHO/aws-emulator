@@ -1065,6 +1065,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(capacity_provider_config) = input.capacity_provider_config {
             config.capacity_provider_config = Some(capacity_provider_config);
+            // A function this call PLACES on a capacity provider's managed instances writes
+            // structured records from here on, exactly as one created there does, so the log
+            // format in force follows the placement this request states (see
+            // [`crate::state::created_logging_config`]). The durable default is not
+            // re-derived here: a default stands in for a member nobody ever stated, and this
+            // request did not change what the function is durable about.
+            config.logging_config = crate::state::created_logging_config(
+                config.logging_config.as_ref(),
+                None,
+                config.capacity_provider_config.as_ref(),
+            );
         }
         if input.durable_config.is_some() {
             // A durable-execution configuration is a configuration rather than a single
