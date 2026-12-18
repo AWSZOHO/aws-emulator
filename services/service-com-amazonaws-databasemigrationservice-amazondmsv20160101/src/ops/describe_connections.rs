@@ -3,9 +3,10 @@
 //! @op DescribeConnections
 //! IMPLEMENTED: reports the connections persisted in [`crate::state`] — the pairings
 //! `TestConnection` created — narrowed by the documented `Filters` and paged with an opaque
-//! `Marker`. Filters that narrow the answer to nothing are served as an empty list, as the
-//! recorded service serves them. The notes below are the scaffold's, kept for the next
-//! reader.
+//! `Marker`. A `Filters` entry that names no resource of the account is the absent-resource
+//! refusal the operation models, as the recorded service answers it; one that names a
+//! resource with no connection is served with an empty list. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -154,8 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let filters = input.filters.unwrap_or_default();
         crate::state::check_filter_names(&filters, crate::state::CONNECTION_FILTERS)?;
-        let size = crate::state::page_size(input.max_records)
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let size = crate::state::page_size(input.max_records)?;
 
         let mut store = state.lock();
         // A read reports what the clock has already made due — the status a running test
@@ -164,18 +164,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a change fell between them.
         store.settle(::std::time::SystemTime::now());
 
+        // Each filter selects by the ARN of a RESOURCE — an endpoint or a replication
+        // instance — so a filter whose values name no such resource of the account at all is
+        // that resource not being found, which is the one error this report models. A filter
+        // that does name a resource the account holds is a narrowing: the report then says
+        // which of its connections match, which may be none, because "this endpoint exists
+        // and has not been tested" is an answer and not a missing resource.
+        if let Some(filter) = filters.iter().find(|filter| selects_nothing(&store, filter)) {
+            return Err(not_found(no_filter_match_message(&filter.name).to_string()));
+        }
+
         let matching: Vec<&crate::state::ConnectionRecord> = store
             .ordered_connections()
             .into_iter()
             .filter(|record| matches_filters(record, &filters))
             .collect();
 
-        // A filtered report that narrows to nothing is answered with an EMPTY list rather
-        // than the absent-resource refusal several other reports of this service answer
-        // there: the recorded service serves a report narrowed to an endpoint it holds no
-        // connection for, which is exactly how a client asks whether an endpoint has been
-        // tested at all. The filters are read against the connections the account holds;
-        // whether the resource a filter names exists is not this report's verdict to give.
         let (page, marker) =
             crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
                 record.key.as_str()
@@ -202,6 +206,47 @@ fn not_found(message: String) -> DescribeConnectionsError {
         message: Some(message),
     })
     .into()
+}
+
+/// What DMS says when a `Filters` entry names no resource of the account, which is the
+/// resource that report is narrowed by rather than the connection it would have reported.
+///
+/// WHOLLY fixed text, including the trailing period: nothing of the request or of the
+/// account appears in it — not the filter name, not its values and not a count — so a caller
+/// matching this refusal matches a literal string. The resource it names is the one the
+/// filter selects by, which the `Filters` member doc publishes as "endpoint-arn |
+/// replication-instance-arn".
+fn no_filter_match_message(name: &str) -> &'static str {
+    match name {
+        "replication-instance-arn" => "No Replication Instances found using provided filter.",
+        // "endpoint-arn", and every other name `crate::state::check_filter_names` has
+        // already refused.
+        _ => "No Endpoints found using provided filter.",
+    }
+}
+
+/// Whether `filter` names no resource of the account at all, so the report is being
+/// narrowed by something that is not there.
+///
+/// Each published name selects by the ARN of a resource this service holds, and a filter
+/// carrying several values selects ANY of them, so the entry names a resource as long as one
+/// of its values does.
+fn selects_nothing(
+    store: &crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State,
+    filter: &Filter,
+) -> bool {
+    match filter.name.as_str() {
+        "endpoint-arn" => !filter
+            .values
+            .iter()
+            .any(|value| store.endpoints.contains_key(value)),
+        "replication-instance-arn" => !filter
+            .values
+            .iter()
+            .any(|value| store.replication_instances.contains_key(value)),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => false,
+    }
 }
 
 /// Whether `record` satisfies every filter the request carries: each filter narrows the

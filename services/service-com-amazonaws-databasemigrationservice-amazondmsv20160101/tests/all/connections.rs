@@ -19,9 +19,11 @@
 //! 4. The report is narrowed by the filter names the `Filters` member doc publishes
 //!    ("Valid filter names: endpoint-arn | replication-instance-arn") and paged by
 //!    `MaxRecords` and `Marker`, inside the range the member doc publishes ("Default: 100",
-//!    "Constraints: Minimum 20, maximum 100"); a name outside that set is refused as a
-//!    parameter value DMS does not accept, while filters that select nothing are SERVED with
-//!    an empty list, as the recorded service serves them.
+//!    "Constraints: Minimum 20, maximum 100"); a name outside that set and a `MaxRecords`
+//!    outside that range are each refused as a parameter value DMS does not accept, and a
+//!    `Filters` entry naming no resource of the account raises the absent-resource fault the
+//!    report models — while a filter naming a resource that has no connection, and the
+//!    unfiltered report of an account that holds none, are served with an empty list.
 //! 5. A pairing DMS cannot test persists nothing: a value that is not written as an ARN, an
 //!    ARN naming no endpoint or no replication instance of the account, and a replication
 //!    instance that is not provisioned yet are each refused, and the account holds no
@@ -36,7 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_databasemigrationservice_amazondmsv20160101::state::{
     CONNECTION_SUCCESSFUL, CONNECTION_TESTING, INSTANCE_AVAILABLE, INSTANCE_CREATING,
-    MAX_RECORDS_MAX, MAX_RECORDS_MIN,
+    MAX_RECORDS_MAX, MAX_RECORDS_MIN, REPLICATION_INSTANCE_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_databasemigrationservice_amazondmsv20160101::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State;
 
@@ -55,6 +57,18 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundFault";
 
 /// The error code a resource that cannot take part in a connection test is reported under.
 const INVALID_RESOURCE_STATE: &str = "InvalidResourceStateFault";
+
+/// What DMS answers a `Filters` entry naming an endpoint the account does not hold: fixed
+/// text, naming neither the filter nor what the account holds.
+const NO_ENDPOINT_FILTER_MATCH: &str = "No Endpoints found using provided filter.";
+
+/// The same verdict about the other resource a connection is between.
+const NO_INSTANCE_FILTER_MATCH: &str = "No Replication Instances found using provided filter.";
+
+/// What DMS answers a `MaxRecords` outside the range this report publishes ("Constraints:
+/// Minimum 20, maximum 100"): fixed text naming the bounds and nothing the request sent,
+/// written out here rather than built from the source's own helper.
+const MAX_RECORDS_OUT_OF_RANGE: &str = "Invalid value for max records. Must be between 20 and 100";
 
 /// How often a case looks again at a condition it is waiting for.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -417,8 +431,8 @@ async fn a_running_test_is_reported_until_the_clock_settles_it() {
 }
 
 /// Every filter name the member doc publishes narrows the report to the connections that
-/// name the resource it selects on; a name outside that set is refused, and filters that
-/// select nothing raise the one error the report models.
+/// name the resource it selects on; a name outside that set is refused, and a filter naming
+/// no resource of the account raises the one error the report models.
 #[tokio::test]
 async fn every_documented_filter_narrows_the_report() {
     let emulator = Emulator::new();
@@ -516,33 +530,79 @@ async fn every_documented_filter_narrows_the_report() {
         );
     }
 
-    // A filter that selects a resource no connection names is SERVED, with an empty list:
-    // the report answers for the connections the account holds, and "none for this
-    // endpoint" is an answer, which is how a client asks whether an endpoint has been
-    // tested at all. It is the recorded service's answer there too.
-    for (case, filters) in [
+    // A `Filters` entry selects by the ARN of a RESOURCE: one that names no resource of the
+    // account is that resource not being found, while one that names a resource with no
+    // connection is SERVED with an empty list. `None` below is the served answer; `Some` is
+    // the refusal and the sentence it carries.
+    for (case, filters, refusal) in [
         (
-            "an endpoint no connection names",
+            "an endpoint of the account no connection names",
             json!({
                 "Filters": [{ "Name": "endpoint-arn", "Values": [untested_endpoint] }],
             }),
+            None,
         ),
         (
-            "a replication instance no connection names",
+            "both names together, selecting a pair nothing tested",
+            json!({
+                "Filters": [
+                    { "Name": "endpoint-arn", "Values": [untested_endpoint] },
+                    { "Name": "replication-instance-arn", "Values": [first_instance] },
+                ],
+            }),
+            None,
+        ),
+        (
+            "an endpoint the account does not hold",
+            json!({
+                "Filters": [{
+                    "Name": "endpoint-arn",
+                    "Values": [absent_arn("endpoint", "NOSUCHENDPOINT00000000000")],
+                }],
+            }),
+            Some(NO_ENDPOINT_FILTER_MATCH),
+        ),
+        (
+            "a replication instance the account does not hold",
             json!({
                 "Filters": [{
                     "Name": "replication-instance-arn",
                     "Values": [absent_arn("rep", "NOSUCHINSTANCE00000000000")],
                 }],
             }),
+            Some(NO_INSTANCE_FILTER_MATCH),
+        ),
+        (
+            "an endpoint that exists beside one that does not",
+            json!({
+                "Filters": [{
+                    "Name": "endpoint-arn",
+                    "Values": [
+                        absent_arn("endpoint", "NOSUCHENDPOINT00000000000"),
+                        first_endpoint,
+                    ],
+                }],
+            }),
+            None,
         ),
     ] {
-        let served = emulator.ok(case, "DescribeConnections", &filters).await;
-        assert_eq!(
-            connections(&served),
-            Vec::<Value>::new(),
-            "case {case:?}: expected an empty list of connections, got {served}"
-        );
+        let (status, response) = emulator.call("DescribeConnections", &filters).await;
+        match refusal {
+            Some(message) => assert_eq!(
+                (
+                    status,
+                    error_code(&response),
+                    text(&response, "/message")
+                ),
+                (400, RESOURCE_NOT_FOUND.to_string(), message.to_string()),
+                "case {case:?}: expected 400 {RESOURCE_NOT_FOUND} {message:?}, got {status} \
+                 {response}"
+            ),
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: expected the report to be served, got {status} {response}"
+            ),
+        }
     }
 
     // A name the report does not publish selects nothing it knows how to narrow by, so the
@@ -660,15 +720,27 @@ async fn max_records_bounds_the_page_and_a_marker_resumes_the_scan() {
         ("one below the published minimum", MAX_RECORDS_MIN - 1),
         ("one above the published maximum", MAX_RECORDS_MAX + 1),
         ("a page that holds nothing", 0),
+        ("a negative page", -1),
     ] {
         let (status, response) = emulator
             .call("DescribeConnections", &json!({ "MaxRecords": max_records }))
             .await;
+        // The sentence names the published bounds and NOTHING of the request, so every row
+        // is refused with the same text whatever value it sent.
         assert_eq!(
-            (status, error_code(&response)),
-            (400, VALIDATION.to_string()),
-            "case {case:?}: expected 400 {VALIDATION} for MaxRecords {max_records}, got \
-             {status} {response}"
+            (
+                status,
+                error_code(&response),
+                text(&response, "/message")
+            ),
+            (
+                400,
+                INVALID_PARAMETER_VALUE.to_string(),
+                MAX_RECORDS_OUT_OF_RANGE.to_string()
+            ),
+            "case {case:?}: expected 400 {INVALID_PARAMETER_VALUE} \
+             {MAX_RECORDS_OUT_OF_RANGE:?} for MaxRecords {max_records}, got {status} \
+             {response}"
         );
     }
 
@@ -730,10 +802,17 @@ async fn a_pairing_that_cannot_be_tested_is_refused_and_persists_nothing() {
             absent_instance.clone(),
             400,
             RESOURCE_NOT_FOUND,
-            format!(
-                "ReplicationInstanceArn {absent_instance} does not name a replication \
-                 instance in this account"
-            ),
+            REPLICATION_INSTANCE_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a second replication instance ARN that names no instance",
+            endpoint.clone(),
+            absent_arn("rep", "ANOTHERABSENTINSTANCE0000"),
+            400,
+            RESOURCE_NOT_FOUND,
+            // The sentence carries no part of the request, so a second absent ARN is
+            // refused with the very same text.
+            REPLICATION_INSTANCE_NOT_FOUND_MESSAGE.to_string(),
         ),
     ];
 

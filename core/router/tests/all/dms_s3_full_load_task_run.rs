@@ -815,12 +815,12 @@ async fn table_statistics_are_filtered_paged_and_refused_as_the_model_says() {
         (
             "a page smaller than the documented minimum",
             json!({ "ReplicationTaskArn": task_arn, "MaxRecords": 19 }),
-            "ValidationException",
+            "InvalidParameterValueException",
         ),
         (
             "a page larger than the documented maximum",
             json!({ "ReplicationTaskArn": task_arn, "MaxRecords": 501 }),
-            "ValidationException",
+            "InvalidParameterValueException",
         ),
         (
             "a marker no answer of this operation minted",

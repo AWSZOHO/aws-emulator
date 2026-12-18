@@ -383,8 +383,8 @@ async fn max_records_is_read_as_published_and_a_marker_walks_the_catalog_once() 
          got {defaulted:?}"
     );
 
-    // Each published bound is accepted; one past each is refused with the sentence naming the
-    // range.
+    // Each published bound is accepted; one past each is refused with the fixed sentence
+    // naming the range, which carries nothing of the request.
     for (case, requested, accepted) in [
         ("the published minimum", 20, true),
         ("the published maximum", 100, true),
@@ -407,8 +407,8 @@ async fn max_records_is_read_as_published_and_a_marker_walks_the_catalog_once() 
                 (status, error_code(&response), text(&response, "/message")),
                 (
                     400,
-                    VALIDATION.to_string(),
-                    format!("MaxRecords {requested} is outside the supported range 20-100")
+                    INVALID_PARAMETER_VALUE.to_string(),
+                    "Invalid value for max records. Must be between 20 and 100".to_string()
                 ),
                 "case {case:?}: expected {requested} to be refused, got {status} {response}"
             );

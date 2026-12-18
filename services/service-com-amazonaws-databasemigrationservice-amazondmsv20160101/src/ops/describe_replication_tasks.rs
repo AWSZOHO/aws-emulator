@@ -151,8 +151,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let filters = input.filters.unwrap_or_default();
         crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
-        let size = crate::state::page_size(input.max_records)
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let size = crate::state::page_size(input.max_records)?;
         let without_settings = input.without_settings.unwrap_or_default();
 
         let now = ::std::time::SystemTime::now();

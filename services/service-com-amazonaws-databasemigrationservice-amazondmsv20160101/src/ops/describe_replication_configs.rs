@@ -151,8 +151,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
         // This report's `MaxRecords` publishes no range of its own, so the reading every
         // paginated DMS describe shares applies.
-        let size = crate::state::page_size(input.max_records)
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let size = crate::state::page_size(input.max_records)?;
 
         let mut store = state.lock();
         // A read reports what the clock has already made due, so a read and a later read

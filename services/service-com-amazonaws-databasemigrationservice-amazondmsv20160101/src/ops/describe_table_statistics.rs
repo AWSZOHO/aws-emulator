@@ -177,8 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_records,
             crate::state::MAX_RECORDS_MIN,
             MAX_RECORDS_MAX,
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation)?;
+        )?;
 
         let now = ::std::time::SystemTime::now();
         // What a table's statistics say is what its load did, so the load the clock has

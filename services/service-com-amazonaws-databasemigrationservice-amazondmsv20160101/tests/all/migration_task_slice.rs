@@ -1220,9 +1220,18 @@ async fn max_records_is_bounded_and_a_marker_pages_the_scan() {
                 "case {case:?} on {operation}: expected {expected}, got {status} {response}"
             );
             if expected == 400 {
-                assert!(
-                    error_code(&response).contains("ValidationException"),
-                    "case {case:?} on {operation}: expected a ValidationException, got \
+                // One fixed sentence, naming the published bounds and nothing the request
+                // sent, under the error code DMS answers a parameter value with.
+                assert_eq!(
+                    (error_code(&response), text(&response, "/message")),
+                    (
+                        "InvalidParameterValueException".to_string(),
+                        format!(
+                            "Invalid value for max records. Must be between \
+                             {MAX_RECORDS_MIN} and {MAX_RECORDS_MAX}"
+                        )
+                    ),
+                    "case {case:?} on {operation}: expected the out-of-range refusal, got \
                      {response}"
                 );
             }

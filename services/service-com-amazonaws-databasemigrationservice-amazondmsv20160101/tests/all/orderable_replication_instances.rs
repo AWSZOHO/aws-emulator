@@ -50,6 +50,9 @@ const OPERATION: &str = "DescribeOrderableReplicationInstances";
 /// carries.
 const VALIDATION: &str = "ValidationException";
 
+/// The error code DMS answers a parameter whose value it does not accept with.
+const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
+
 /// A second Region, so an entry's zones can be read in two of them. Its zone letters are
 /// the Region's own, so the two lists differ.
 const OTHER_REGION: &str = "eu-west-1";
@@ -474,10 +477,10 @@ async fn a_max_records_or_marker_the_report_does_not_accept_is_refused() {
             (status, error_code(&response), text(&response, "/message")),
             (
                 400,
-                VALIDATION.to_string(),
+                INVALID_PARAMETER_VALUE.to_string(),
                 format!(
-                    "MaxRecords {requested} is outside the supported range \
-                     {MAX_RECORDS_MIN}-{MAX_RECORDS_MAX}"
+                    "Invalid value for max records. Must be between \
+                     {MAX_RECORDS_MIN} and {MAX_RECORDS_MAX}"
                 )
             ),
             "case {case:?}: expected {requested} to be refused, got {status} {response}"

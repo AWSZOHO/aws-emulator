@@ -102,8 +102,8 @@ pub mod task_run;
 pub mod task_settings;
 
 pub use arn_members::{
-    check_arn_member, invalid_arn_value_message, replication_instance_not_found_message,
-    replication_task_not_found_message, ARN_VENDOR, REPLICATION_TASK_ARN_MEMBER,
+    check_arn_member, invalid_arn_value_message, replication_task_not_found_message, ARN_VENDOR,
+    REPLICATION_INSTANCE_NOT_FOUND_MESSAGE, REPLICATION_TASK_ARN_MEMBER,
 };
 pub use assessment_runs::{
     assessment_run_name_in_use_message, no_individual_assessments_message,
@@ -1938,32 +1938,52 @@ pub fn decode_marker(marker: &str) -> Option<String> {
     (!arn.is_empty()).then_some(arn)
 }
 
-/// The page size a paginated describe uses for `max_records`, or the reason the
-/// request is refused.
+/// The page size a paginated describe uses for `max_records`, or the refusal of a value
+/// outside the range the report publishes.
 ///
 /// The member doc publishes both the default and the range: "Default: 100" and
 /// "Constraints: Minimum 20, maximum 100", which the model's plain `IntegerOptional`
-/// does not express.
-pub fn page_size(max_records: Option<i32>) -> Result<usize, String> {
+/// does not express. Generic over the operation's modelled error enum, so each report calls
+/// it with its own error channel and `?` carries the refusal straight out of the handler.
+pub fn page_size<E>(max_records: Option<i32>) -> Result<usize, crate::scaffolded::Scaffolded<E>> {
     page_size_in_range(max_records, MAX_RECORDS_MIN, MAX_RECORDS_MAX)
+}
+
+/// What DMS answers a `MaxRecords` outside the range the report's own member doc publishes.
+///
+/// Fixed text around the two BOUNDS, which come from that documentation and not from the
+/// request: the value the caller sent does not appear in it at all, so a caller matching the
+/// refusal of one report matches a sentence that varies only with the range that report
+/// publishes.
+///
+/// The refusal is a parameter-value fault — HTTP 400 with the error code
+/// `InvalidParameterValueException` — which this service's model declares for no operation,
+/// so it travels the handler's non-modelled refusal path
+/// ([`crate::scaffolded::Scaffolded::invalid_parameter_value`]) rather than the generic
+/// validation channel: a client branching on the error code has to see the code DMS answers
+/// for it.
+pub fn max_records_out_of_range_message(minimum: i32, maximum: i32) -> String {
+    format!("Invalid value for max records. Must be between {minimum} and {maximum}")
 }
 
 /// The same reading of `MaxRecords` for an operation whose own member doc publishes a
 /// DIFFERENT range — `DescribeTableStatistics` accepts up to 500 of them — so both
 /// operations refuse a value outside their range with one sentence rather than two
 /// readings of the same member.
-pub fn page_size_in_range(
+pub fn page_size_in_range<E>(
     max_records: Option<i32>,
     minimum: i32,
     maximum: i32,
-) -> Result<usize, String> {
+) -> Result<usize, crate::scaffolded::Scaffolded<E>> {
     let requested = max_records.unwrap_or(DEFAULT_MAX_RECORDS);
-    let refusal =
-        || format!("MaxRecords {requested} is outside the supported range {minimum}-{maximum}");
-    if !(minimum..=maximum).contains(&requested) {
-        return Err(refusal());
-    }
-    usize::try_from(requested).map_err(|_| refusal())
+    usize::try_from(requested)
+        .ok()
+        .filter(|_| (minimum..=maximum).contains(&requested))
+        .ok_or_else(|| {
+            crate::scaffolded::Scaffolded::invalid_parameter_value(
+                max_records_out_of_range_message(minimum, maximum),
+            )
+        })
 }
 
 /// The span of `records` one page covers when resuming at `marker`, plus the marker

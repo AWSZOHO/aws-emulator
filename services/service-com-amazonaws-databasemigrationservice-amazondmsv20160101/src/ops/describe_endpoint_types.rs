@@ -146,8 +146,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that pair narrows by nothing this report knows.
         let filters = input.filters.unwrap_or_default();
         crate::state::check_filter_names(&filters, crate::state::ENDPOINT_TYPE_FILTERS)?;
-        let size = crate::state::page_size(input.max_records)
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let size = crate::state::page_size(input.max_records)?;
 
         let catalog = crate::state::endpoint_type_catalog();
         // A `Filters` entry whose values match no entry narrows the report to nothing, and

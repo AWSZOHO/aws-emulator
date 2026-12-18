@@ -169,8 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let filters = input.filters.unwrap_or_default();
         crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
-        let size = crate::state::page_size(input.max_records)
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let size = crate::state::page_size(input.max_records)?;
         // "To use this option, choose true; otherwise, choose false (the default)"
         // (`WithoutSettings` doc), so a request that names neither option asks for the
         // whole record. `WithoutStatistics` asks to leave out the accounting of a RUN,

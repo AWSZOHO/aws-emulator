@@ -985,9 +985,15 @@ async fn max_records_is_bounded_and_a_marker_pages_the_migrations() {
         );
         if expected == 400 {
             assert_eq!(
-                error_code(&response),
-                VALIDATION,
-                "case {case:?}: expected a ValidationException, got {response}"
+                (error_code(&response), text(&response, "/message")),
+                (
+                    INVALID_PARAMETER_VALUE.to_string(),
+                    format!(
+                        "Invalid value for max records. Must be between \
+                         {MAX_RECORDS_MIN} and {MAX_RECORDS_MAX}"
+                    )
+                ),
+                "case {case:?}: expected the out-of-range refusal, got {response}"
             );
         }
     }

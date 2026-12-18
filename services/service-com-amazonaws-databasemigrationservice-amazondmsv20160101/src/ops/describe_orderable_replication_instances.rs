@@ -143,8 +143,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Default: 100 Constraints: Minimum 20, maximum 100" (`MaxRecords`) — the window
         // every paginated DMS describe shares.
-        let size = crate::state::page_size(input.max_records)
-            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let size = crate::state::page_size(input.max_records)?;
 
         // "List of Availability Zones for this replication instance": the zones of the
         // Region the request was signed for, read from the service that owns the account's
