@@ -126,21 +126,38 @@ impl<Eng> DescribeAppInstanceBot<Eng> {
     }
 }
 
-/// How this read answers an `AppInstanceBotArn` it resolves no live bot under: the service's
-/// one permanent refusal, in the variant of THIS operation's generated error enum.
+/// The crate's ONE unresolved-ARN verdict, in the variant of THIS operation's generated
+/// error enum for the class it names.
 ///
-/// This read does not DISCLOSE whether the service holds a bot under the ARN it is asked
-/// about — whether one is there is exactly what a caller addressing a bot ARN does not learn
-/// — so it refuses the call rather than reporting an absence, with the `Code` and the one
-/// fixed sentence the service refuses a request this caller may not make with
-/// ([`crate::state::FORBIDDEN_CODE`], [`crate::state::FORBIDDEN_REQUEST_MESSAGE`]). The
-/// sentence interpolates nothing: it names neither the addressed ARN nor the reason that ARN
-/// resolves to nothing, so one unresolvable bot ARN is answered exactly as the next.
-fn unresolved_bot_refusal() -> DescribeAppInstanceBotErrorModeled {
-    DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-        code: Some(crate::state::FORBIDDEN_CODE.to_string()),
-        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-    })
+/// The class, the `Code` and the sentence are the shared rule's
+/// ([`crate::state::unresolved_arn_decision`]); all this adds is the SHAPE, which is the most
+/// specific one this operation's own model declares for each class — the modelled
+/// `NotFoundException` (HTTP 404) for an ARN nothing here ever carried, this operation being
+/// the one in the service that declares a 404 shape, and the modelled `ForbiddenException`
+/// (HTTP 403) for an ARN at or under a deleted `AppInstance`, which is a request this caller
+/// may no longer make rather than an absence.
+fn unresolved_bot_refusal(
+    decision: crate::state::UnresolvedDecision,
+) -> DescribeAppInstanceBotErrorModeled {
+    let crate::state::UnresolvedDecision {
+        class,
+        code,
+        message,
+    } = decision;
+    match class {
+        crate::state::UnresolvedClass::Absence => {
+            DescribeAppInstanceBotErrorModeled::NotFoundException(NotFoundException {
+                code: Some(code.to_string()),
+                message: Some(message),
+            })
+        }
+        crate::state::UnresolvedClass::Forbidden => {
+            DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
+                code: Some(code.to_string()),
+                message: Some(message),
+            })
+        }
+    }
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
@@ -170,19 +187,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A reporting operation: it reads the stored bot and writes nothing.
         //
-        // Every `AppInstanceBotArn` this service holds no live bot under earns the ONE
-        // answer [`unresolved_bot_refusal`] states, whatever left it unresolvable: a bot id
-        // the live parent never minted, one it minted and then deleted, one cascaded away
-        // with its parent `AppInstance`, or an ARN of another account, another region or
-        // another resource kind. So this read resolves the ARN through the store alone and
-        // does not ask the crate's unresolved-ARN rule ([`crate::state::unresolved_arn_decision`])
-        // WHY the ARN resolves to nothing: that rule's two classes are the operations that
-        // report an ABSENCE, which this read does not, and the reason is one more thing the
-        // caller does not learn. The modelled `NotFoundException` (HTTP 404) this operation
-        // alone declares is therefore a shape it never serves: declaring an error shape is
-        // permission to serve it, not a requirement.
+        // Which class an `AppInstanceBotArn` this service holds no live bot under earns, and
+        // the `Code` and sentence it carries, is the crate's ONE unresolved-ARN rule
+        // ([`crate::state::unresolved_arn_decision`]); all this handler adds is the shape of
+        // its OWN model for each class ([`unresolved_bot_refusal`]). Because this operation
+        // declares the service's one 404 shape, the absence class is reported through the
+        // modelled `NotFoundException` rather than through the 400 shape the operations that
+        // declare no 404 report it through.
         let Some(record) = state.bot(&input.app_instance_bot_arn) else {
-            return Err(unresolved_bot_refusal().into());
+            return Err(unresolved_bot_refusal(crate::state::unresolved_arn_decision(
+                &state,
+                crate::state::AddressedResource::AppInstanceBot,
+                &input.app_instance_bot_arn,
+            ))
+            .into());
         };
 
         Ok(DescribeAppInstanceBotOutput {

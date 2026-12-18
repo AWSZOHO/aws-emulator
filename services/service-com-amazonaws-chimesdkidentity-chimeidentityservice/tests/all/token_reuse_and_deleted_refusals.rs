@@ -415,10 +415,10 @@ struct AddressedCall {
 /// Every operation of this service that is ADDRESSED to an app instance, to one of its
 /// users or to one of its bots, built over the three ARNs given.
 ///
-/// `DescribeAppInstanceBot` is not here: it reports no absence at all — a read of an
-/// `AppInstanceBotArn` this service holds no bot under is REFUSED rather than answered, where
-/// the second half of the table expects the `BadRequestException` (400) absence of every row;
-/// the suite that owns the bot rule asserts that (`app_instance_bot_description`), and
+/// `DescribeAppInstanceBot` is not here: it is the one operation whose model declares a 404
+/// shape, so it reports an absence through that shape rather than through the
+/// `BadRequestException` (400) the second half of this table expects of every row; the suite
+/// that owns the bot rule asserts that (`app_instance_bot_description`), and
 /// [`every_absence_is_reported_through_the_shape_each_model_declares`] walks the shape each
 /// model declares across the operations addressed by an ARN of this store.
 /// `DescribeAppInstanceAdmin` is out for another reason: the grant it addresses is the
@@ -1664,15 +1664,15 @@ async fn one_decision_refuses_an_unresolvable_arn_on_every_route_that_reads_it()
     );
 }
 
-/// The only shape in this model with HTTP status 404, and one no operation of this service
-/// SERVES.
+/// The only shape in this model with HTTP status 404, and the most specific absence shape
+/// any operation of this service declares.
 ///
 /// Source: `smithy_query(query="digest")` lists `"errors": ["NotFoundException"]` under
 /// `DescribeAppInstanceBot` and under no other operation, and
 /// `smithy_query(query="shape",shape="NotFoundException")` gives `"httpError": 404` with the
 /// doc "One or more of the resources in the request does not exist in the system". That read
-/// reports no absence — it refuses a read of an ARN it holds no bot under — so no answer of
-/// this service names this shape, which the rows below assert.
+/// is therefore the one operation of this service reporting an absence through it, which the
+/// rows below assert.
 const ABSENCE_SHAPE_404: &str = "NotFoundException";
 
 /// The absence shape every operation of this service declares, and so the one an operation
@@ -1709,14 +1709,22 @@ struct AbsenceShapeRoute {
 /// Every operation addressed by an ARN of this store, spanning the three resource kinds and
 /// the three verbs, with the absence shape its own model declares.
 ///
-/// `DescribeAppInstanceBot` is NOT a row: it is the one operation of this model that declares
-/// a 404 shape and it reports no absence at all — a read of an `AppInstanceBotArn` it holds
-/// no bot under is REFUSED, which the suite that owns the bot rule asserts
-/// (`app_instance_bot_description`). Every row below declares no 404 shape, so each reports
-/// the absence through the 400 shape. Source for each route and its required members:
-/// `smithy_query(query="digest")` and this crate's `OPERATIONS.md`.
+/// `DescribeAppInstanceBot` is the one row whose model declares a 404 shape, so it is the one
+/// row reporting its absence through `NotFoundException`; every other row declares no 404
+/// shape and reports the absence through the 400 shape. Source for each route and its
+/// required members: `smithy_query(query="digest")` and this crate's `OPERATIONS.md`.
 fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
     vec![
+        AbsenceShapeRoute {
+            label: "DescribeAppInstanceBot",
+            method: "GET",
+            path: |arns| format!("/app-instance-bots/{}", uri_encode(&arns.bot)),
+            body: |_arns| None,
+            addressed: |arns| arns.bot.clone(),
+            addressed_kind: "AppInstanceBot",
+            status: 404,
+            shape: ABSENCE_SHAPE_404,
+        },
         AbsenceShapeRoute {
             label: "UpdateAppInstanceBot",
             method: "PUT",
@@ -1802,17 +1810,16 @@ fn routes_reporting_an_absence() -> Vec<AbsenceShapeRoute> {
 
 /// RULE: an operation addressed by an ARN this service holds no live resource under reports
 /// the absence through the MOST SPECIFIC absence shape its OWN model declares — the modelled
-/// `BadRequestException` (HTTP 400) for every operation of this service that reports one —
+/// `NotFoundException` (HTTP 404) where it declares one, which in this service is
+/// `DescribeAppInstanceBot` alone, else the modelled `BadRequestException` (HTTP 400) —
 /// carrying the one `NotFound` code and the one sentence naming the resource the ARN was
 /// addressed as; an ARN at or under a DELETED `AppInstance` is no absence at all and earns
-/// the one modelled permanent refusal from every one of them, as does every read of an
-/// `AppInstanceBotArn` naming no bot, which is why the one operation declaring a 404 shape
-/// is no row here and no answer below names that shape.
+/// the one modelled permanent refusal from every one of them.
 ///
-/// The rows span what the rule generalises over: the verb the operation answers on and which
-/// of the three kinds the ARN is addressed as — and each row is driven over both ways an ARN
-/// names no live resource, plus a child ARN a LIVE parent never minted, which no deletion was
-/// involved in at all.
+/// The rows span what the rule generalises over: the verb the operation answers on, which
+/// of the three kinds the ARN is addressed as, and which absence shape its model declares —
+/// and each row is driven over both ways an ARN names no live resource, plus a child ARN a
+/// LIVE parent never minted, which no deletion was involved in at all.
 #[tokio::test]
 async fn every_absence_is_reported_through_the_shape_each_model_declares() {
     let emulator = Emulator::new();
@@ -1872,13 +1879,14 @@ async fn every_absence_is_reported_through_the_shape_each_model_declares() {
                 route.status
             );
             absence_codes.insert(answer["Code"].as_str().unwrap_or_default().to_string());
-            // No answer of this service names the one 404 shape its model declares: the read
-            // that declares it reports no absence to report through it.
-            assert!(
-                wire_shape.as_deref() != Some(ABSENCE_SHAPE_404)
-                    && !answer.to_string().contains(ABSENCE_SHAPE_404),
-                "case {case:?}: expected the answer to name {ABSENCE_SHAPE_404} nowhere, got \
-                 {wire_shape:?} {answer:?}"
+            // The 404 shape of this model is served by the one operation declaring it and by
+            // no other: every other row names the 400 shape and nothing else.
+            assert_eq!(
+                wire_shape.as_deref() == Some(ABSENCE_SHAPE_404)
+                    || answer.to_string().contains(ABSENCE_SHAPE_404),
+                route.shape == ABSENCE_SHAPE_404,
+                "case {case:?}: expected {ABSENCE_SHAPE_404} to be named only by the route \
+                 whose model declares it, got {wire_shape:?} {answer:?}"
             );
         }
 
