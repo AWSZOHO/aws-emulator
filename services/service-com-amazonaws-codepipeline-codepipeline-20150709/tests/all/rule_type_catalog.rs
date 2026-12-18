@@ -11,6 +11,9 @@
 //!   in existence — each with the configuration parameters a declaration of it fills in,
 //!   and neither `ruleOwnerFilter` nor `regionFilter` takes an entry away, because a
 //!   rule the service publishes it publishes in every Region;
+//! * each of those two filters is held to what the model admits for it — a Region label
+//!   within `AWSRegionName`'s length and an owner inside `RuleOwner`'s value set — so a
+//!   filter outside it is refused with the constraint rather than answered;
 //! * a rule declared in a stage condition carries every configuration property its rule
 //!   type reports as `required`, and a declaration leaving one out — like one naming a rule
 //!   type the Region does not publish — is refused as a malformed ACTION declaration: this
@@ -294,6 +297,95 @@ async fn neither_filter_takes_a_published_rule_type_away() {
             "case {case:?}: a rule type the service publishes belongs to every Region, got {response}"
         );
     }
+}
+
+/// The `@length` bounds `ListRuleTypesInput$regionFilter` is held to
+/// (`smithy_query(query="operation", operation="ListRuleTypes")` reports the member's
+/// target `AWSRegionName` with `length 4..30`).
+///
+/// Spelled here as the independent expectation rather than read back from the crate, so
+/// the listing's input is checked against the MODEL rather than against itself.
+const REGION_FILTER_LENGTH: (usize, usize) = (4, 30);
+
+#[tokio::test]
+async fn a_filter_outside_the_modelled_bounds_is_refused() {
+    let emulator = Emulator::new();
+    let published = providers(&emulator.ok("ListRuleTypes", &json!({})).await);
+    let (shortest, longest) = REGION_FILTER_LENGTH;
+
+    // A Region label AT either published bound is one the listing answers.
+    for (case, filter) in [
+        ("the shortest label the member admits", "r".repeat(shortest)),
+        ("the longest label the member admits", "r".repeat(longest)),
+    ] {
+        let (status, response) = emulator
+            .call("ListRuleTypes", &json!({"regionFilter": filter}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {response}"
+        );
+        assert_eq!(
+            providers(&response),
+            published,
+            "case {case:?}: a rule type the service publishes belongs to every Region, \
+             got {response}"
+        );
+    }
+
+    // One character PAST either bound is outside what the member admits, so the call is
+    // refused with the constraint the model states for it — and the refusal names the
+    // member and the bound rather than the value it rejected.
+    for (case, filter, requirement) in [
+        (
+            "one character under the lower bound",
+            "r".repeat(shortest - 1),
+            format!("Member must have length greater than or equal to {shortest}"),
+        ),
+        (
+            "one character over the upper bound",
+            "r".repeat(longest + 1),
+            format!("Member must have length less than or equal to {longest}"),
+        ),
+    ] {
+        let refusal = emulator
+            .refusal("ListRuleTypes", &json!({"regionFilter": filter.clone()}))
+            .await;
+        assert_eq!(
+            refusal,
+            (
+                400,
+                "ValidationException".to_string(),
+                format!(
+                    "1 validation error detected: Value at 'regionFilter' failed to \
+                     satisfy constraint: {requirement}"
+                )
+            ),
+            "case {case:?}: unexpected ListRuleTypes refusal"
+        );
+        assert!(
+            !refusal.2.contains(&filter),
+            "case {case:?}: the rejected value is not echoed back, got {:?}",
+            refusal.2
+        );
+    }
+
+    // And an owner outside `RuleOwner`'s value set is refused the same way: the catalog is
+    // closed, so `AWS` is the only owner a filter can name.
+    let refusal = emulator
+        .refusal("ListRuleTypes", &json!({"ruleOwnerFilter": "ThirdParty"}))
+        .await;
+    assert_eq!(
+        refusal,
+        (
+            400,
+            "ValidationException".to_string(),
+            "1 validation error detected: Value at 'ruleOwnerFilter' failed to satisfy \
+             constraint: Member must satisfy enum value set: [AWS]"
+                .to_string()
+        ),
+        "an owner outside the modelled value set is refused"
+    );
 }
 
 /// A declaration whose SECOND stage gates itself with one condition rule at `site`.
