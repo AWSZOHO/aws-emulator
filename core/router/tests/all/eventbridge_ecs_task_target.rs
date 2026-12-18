@@ -34,12 +34,23 @@
 //! are Amazon EC2's. Every fact is created through the owning service's own API and every
 //! value asserted is read back through `ListTasks`, `DescribeTasks` and `GetLogEvents`.
 //!
+//! The network configuration is a member of the run like every other: a target whose
+//! `EcsParameters` carry an `awsvpcConfiguration` launches a task into the subnet it names,
+//! with the elastic network interface Amazon ECS attaches to that task carrying a public IPv4
+//! address exactly when the target asked for one — "whether the task's elastic network
+//! interface receives a public IP address" (`AwsVpcConfiguration$assignPublicIp`, whose
+//! default is `DISABLED`) — and that interface is one Amazon EC2's own
+//! `DescribeNetworkInterfaces` returns. It is the TARGET's setting that decides, not an
+//! attribute of the subnet the task is placed in.
+//!
 //! The rows differ along what the rule generalises over: the FORM the target's input takes (a
 //! constant `Input`, an `InputPath` selecting the document out of the event, an
 //! `InputTransformer` rendering it from the event's own values), the command that input
-//! overrides, how many tasks the parameter block asks for, and — for the authorization table
-//! — which of the two actions a grant covers, which resource it names and which condition it
-//! is scoped by.
+//! overrides, how many tasks the parameter block asks for, — for the authorization table —
+//! which of the two actions a grant covers, which resource it names and which condition it is
+//! scoped by, and — for the address table — what the target's `AssignPublicIp` says (`ENABLED`,
+//! `DISABLED`, the member left out) beside whether the subnet it places into maps a public
+//! address onto what launches in it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,7 +59,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::form_encode;
+use crate::query_wire::{block_of, element, form_encode, opt_element};
 
 /// What EventBridge RECORDED about each handover it made, which is what a failed assertion
 /// below names: a run that was refused says so here, where a count of launched tasks cannot.
@@ -523,6 +534,17 @@ async fn seed(router: &MultiServiceRouter, engine: &engine::InMemoryEngine, case
     // is held before the first run.
     crate::ec2_network::register_network(engine, VPC, &[SUBNET], ZONE);
     crate::ec2_network::register_internet_route(engine, VPC);
+    given_cluster_group_and_role(router, case).await
+}
+
+/// The cluster every target below runs its task in, the log group the containers' `awslogs`
+/// driver delivers into and the execution role every revision below names; answers that
+/// role's ARN.
+///
+/// Held apart from [`seed`] because the network is not always the fixed one written into the
+/// store: a test whose rule is about the NETWORK a launched task joins builds its own through
+/// Amazon EC2's own operations ([`address_network`]) and shares the rest of the estate.
+async fn given_cluster_group_and_role(router: &MultiServiceRouter, case: &str) -> String {
     ecs(router, "CreateCluster", json!({ "clusterName": CLUSTER }), case).await;
     let (status, created) = logs(router, "CreateLogGroup", json!({ "logGroupName": GROUP })).await;
     assert_eq!(
@@ -1087,4 +1109,467 @@ async fn assert_launched(
          ({:?})",
         invocations(engine)
     );
+}
+
+/// The EC2 API version a client sends in an ec2Query body.
+const EC2_API_VERSION: &str = "2016-11-15";
+
+/// One ec2Query action, as its HTTP status and its XML body.
+async fn ec2_call(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
+    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(&form_encode(name));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("ec2.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization("ec2"))
+        .body(Bytes::from(body))
+        .expect("a well-formed ec2Query request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, String::from_utf8_lossy(response.body()).to_string())
+}
+
+/// One ec2Query action that must be served, as its XML body.
+async fn ec2(router: &MultiServiceRouter, case: &str, action: &str, params: &[(&str, &str)]) -> String {
+    let (status, body) = ec2_call(router, action, params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Amazon EC2 {action} to answer 200, got {status} with {body}"
+    );
+    body
+}
+
+/// `NatGatewayState` of a gateway that carries traffic, which the clock owes a gateway this
+/// account just created (`smithy_query(query="shape", shape="NatGatewayState")` on the ec2
+/// model).
+const NAT_GATEWAY_AVAILABLE: &str = "available";
+
+/// `Task$lastStatus` of a task whose containers are up — "the last known status for the task"
+/// (`smithy_query(query="doc", shape="Task", member="lastStatus")`) — and the one of a task
+/// that is over.
+const TASK_RUNNING: &str = "RUNNING";
+const TASK_STOPPED: &str = "STOPPED";
+
+/// `Attachment$type` of the interface an `awsvpc` task is allocated, and the
+/// `Attachment$status` of one whose interface is in place.
+const ELASTIC_NETWORK_INTERFACE: &str = "ElasticNetworkInterface";
+const ATTACHMENT_ATTACHED: &str = "ATTACHED";
+
+/// The `Attachment$details` entry naming the interface itself ("For elastic network
+/// interfaces, this includes the network interface ID, the MAC address, the subnet ID, and
+/// the private IPv4 address").
+const NETWORK_INTERFACE_ID_DETAIL: &str = "networkInterfaceId";
+
+/// The network the targets of the address table place their tasks in.
+struct AddressNetwork {
+    /// The subnet whose `MapPublicIpOnLaunch` attribute is set, and the one that leaves it as
+    /// `CreateSubnet` made it: the fact a row varies to show that the SUBNET's attribute
+    /// decides nothing about the interface of a task.
+    mapping_subnet: String,
+    plain_subnet: String,
+}
+
+/// Build that network through Amazon EC2's OWN operations: a VPC with an internet gateway and
+/// a default route to it, a public NAT gateway in the subnet that route serves, and the two
+/// task subnets, both routed to the internet through that gateway.
+///
+/// The NAT gateway is what lets a row vary `AssignPublicIp` without varying whether the task's
+/// image can be fetched at all: "with a public NAT gateway, internet-bound traffic from a
+/// private subnet can be routed to the NAT gateway" (`CreateNatGateway`), so a task with no
+/// public address of its own still reaches the registry its container's image is held in.
+async fn address_network(router: &MultiServiceRouter, case: &str) -> AddressNetwork {
+    let vpc = element(
+        &ec2(router, case, "CreateVpc", &[("CidrBlock", "10.60.0.0/16")]).await,
+        "vpcId",
+    );
+    let internet_gateway = element(
+        &ec2(router, case, "CreateInternetGateway", &[]).await,
+        "internetGatewayId",
+    );
+    ec2(
+        router,
+        case,
+        "AttachInternetGateway",
+        &[
+            ("InternetGatewayId", internet_gateway.as_str()),
+            ("VpcId", vpc.as_str()),
+        ],
+    )
+    .await;
+    let main_table = element(
+        &ec2(
+            router,
+            case,
+            "DescribeRouteTables",
+            &[("Filter.1.Name", "vpc-id"), ("Filter.1.Value.1", vpc.as_str())],
+        )
+        .await,
+        "routeTableId",
+    );
+    ec2(
+        router,
+        case,
+        "CreateRoute",
+        &[
+            ("RouteTableId", main_table.as_str()),
+            ("DestinationCidrBlock", "0.0.0.0/0"),
+            ("GatewayId", internet_gateway.as_str()),
+        ],
+    )
+    .await;
+    let gateway_subnet = given_subnet(router, case, &vpc, "10.60.0.0/24").await;
+    let allocation = element(&ec2(router, case, "AllocateAddress", &[]).await, "allocationId");
+    let nat_gateway = element(
+        &ec2(
+            router,
+            case,
+            "CreateNatGateway",
+            &[
+                ("SubnetId", gateway_subnet.as_str()),
+                ("AllocationId", allocation.as_str()),
+            ],
+        )
+        .await,
+        "natGatewayId",
+    );
+    // The gateway carries nothing until it is available, which the clock owes it — so the
+    // CONDITION is waited for before anything is placed behind it.
+    poll_until(
+        || async {
+            let described = ec2(
+                router,
+                case,
+                "DescribeNatGateways",
+                &[("NatGatewayId.1", nat_gateway.as_str())],
+            )
+            .await;
+            (opt_element(&described, "state").as_deref() == Some(NAT_GATEWAY_AVAILABLE))
+                .then_some(())
+        },
+        &format!("case {case:?}: the NAT gateway {nat_gateway} settling {NAT_GATEWAY_AVAILABLE}"),
+    )
+    .await;
+    let private_table = element(
+        &ec2(router, case, "CreateRouteTable", &[("VpcId", vpc.as_str())]).await,
+        "routeTableId",
+    );
+    ec2(
+        router,
+        case,
+        "CreateRoute",
+        &[
+            ("RouteTableId", private_table.as_str()),
+            ("DestinationCidrBlock", "0.0.0.0/0"),
+            ("NatGatewayId", nat_gateway.as_str()),
+        ],
+    )
+    .await;
+    let plain_subnet = given_subnet(router, case, &vpc, "10.60.1.0/24").await;
+    let mapping_subnet = given_subnet(router, case, &vpc, "10.60.2.0/24").await;
+    for subnet in [&plain_subnet, &mapping_subnet] {
+        ec2(
+            router,
+            case,
+            "AssociateRouteTable",
+            &[
+                ("RouteTableId", private_table.as_str()),
+                ("SubnetId", subnet.as_str()),
+            ],
+        )
+        .await;
+    }
+    // "Indicates whether to assign a public IPv4 address to an instance you launch in a VPC"
+    // is a SUBNET attribute, which this one carries and the other does not.
+    ec2(
+        router,
+        case,
+        "ModifySubnetAttribute",
+        &[
+            ("SubnetId", mapping_subnet.as_str()),
+            ("MapPublicIpOnLaunch.Value", "true"),
+        ],
+    )
+    .await;
+    for (subnet, mapped) in [(&plain_subnet, "false"), (&mapping_subnet, "true")] {
+        let described = ec2(router, case, "DescribeSubnets", &[("SubnetId.1", subnet.as_str())]).await;
+        assert_eq!(
+            opt_element(&described, "mapPublicIpOnLaunch").as_deref(),
+            Some(mapped),
+            "case {case:?}: the subnet {subnet} must report mapPublicIpOnLaunch {mapped}, got \
+             {described}"
+        );
+    }
+    AddressNetwork {
+        mapping_subnet,
+        plain_subnet,
+    }
+}
+
+/// One subnet of `vpc` holding `cidr_block`, in the zone every resource of this suite sits in.
+async fn given_subnet(router: &MultiServiceRouter, case: &str, vpc: &str, cidr_block: &str) -> String {
+    element(
+        &ec2(
+            router,
+            case,
+            "CreateSubnet",
+            &[
+                ("VpcId", vpc),
+                ("CidrBlock", cidr_block),
+                ("AvailabilityZone", ZONE),
+            ],
+        )
+        .await,
+        "subnetId",
+    )
+}
+
+/// One row of the address table: what ONE target of the rule asks for, and what the interface
+/// of the task it launches must then carry.
+struct AddressRow {
+    case: &'static str,
+    /// `Target$Id`, which is this target's own within the rule.
+    target_id: &'static str,
+    /// The family of this target's own revision, which is how the task it launched is told
+    /// from the twins'.
+    family: &'static str,
+    /// Whether it places into the subnet whose `MapPublicIpOnLaunch` attribute is set.
+    maps_public_ip_on_launch: bool,
+    /// The `AssignPublicIp` the target names, or `None` when it leaves the member out.
+    assign_public_ip: Option<&'static str>,
+    /// Whether the interface of the launched task must hold a public address.
+    public_address: bool,
+}
+
+/// The rows: the two twins of the differential (`ENABLED` and `DISABLED`, otherwise
+/// identical), the same pair in a subnet that maps a public address onto what launches in it,
+/// and a target that leaves the member out — whose default the model fixes at `DISABLED`.
+const ADDRESS_ROWS: &[AddressRow] = &[
+    AddressRow {
+        case: "a target asking for a public address",
+        target_id: "enabled-plain",
+        family: "ecsaddrenabledplain",
+        maps_public_ip_on_launch: false,
+        assign_public_ip: Some("ENABLED"),
+        public_address: true,
+    },
+    AddressRow {
+        case: "its twin in the same rule asking for none",
+        target_id: "disabled-plain",
+        family: "ecsaddrdisabledplain",
+        maps_public_ip_on_launch: false,
+        assign_public_ip: Some("DISABLED"),
+        public_address: false,
+    },
+    AddressRow {
+        case: "a target asking for a public address in a subnet that maps one on launch",
+        target_id: "enabled-mapping",
+        family: "ecsaddrenabledmapping",
+        maps_public_ip_on_launch: true,
+        assign_public_ip: Some("ENABLED"),
+        public_address: true,
+    },
+    AddressRow {
+        case: "a target asking for none in a subnet that maps one on launch",
+        target_id: "disabled-mapping",
+        family: "ecsaddrdisabledmapping",
+        maps_public_ip_on_launch: true,
+        assign_public_ip: Some("DISABLED"),
+        public_address: false,
+    },
+    AddressRow {
+        case: "a target leaving assignPublicIp out in a subnet that maps one on launch",
+        target_id: "omitted-mapping",
+        family: "ecsaddromittedmapping",
+        maps_public_ip_on_launch: true,
+        assign_public_ip: None,
+        public_address: false,
+    },
+];
+
+impl AddressRow {
+    /// The subnet this target places its task into.
+    fn subnet<'a>(&self, network: &'a AddressNetwork) -> &'a str {
+        if self.maps_public_ip_on_launch {
+            &network.mapping_subnet
+        } else {
+            &network.plain_subnet
+        }
+    }
+
+    /// The target this row writes: the revision it runs, the network its interface is created
+    /// in, and only the members it names.
+    fn target(&self, task_definition: &str, role: &str, network: &AddressNetwork) -> Value {
+        let mut awsvpc = json!({ "Subnets": [self.subnet(network)] });
+        if let Some(assign) = self.assign_public_ip {
+            awsvpc["AssignPublicIp"] = json!(assign);
+        }
+        json!({
+            "Id": self.target_id,
+            "Arn": cluster_arn(),
+            "RoleArn": role,
+            "EcsParameters": {
+                "TaskDefinitionArn": task_definition,
+                "TaskCount": 1,
+                "LaunchType": FARGATE,
+                "NetworkConfiguration": { "awsvpcConfiguration": awsvpc },
+            },
+        })
+    }
+}
+
+/// The interface the task's `ElasticNetworkInterface` attachment names, or `None` while Amazon
+/// ECS has not attached one yet.
+fn attached_interface(task: &Value) -> Option<String> {
+    task["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|attachment| {
+            attachment["type"].as_str() == Some(ELASTIC_NETWORK_INTERFACE)
+                && attachment["status"].as_str() == Some(ATTACHMENT_ATTACHED)
+        })
+        .filter_map(|attachment| attachment["details"].as_array())
+        .flatten()
+        .find(|detail| detail["name"].as_str() == Some(NETWORK_INTERFACE_ID_DETAIL))
+        .and_then(|detail| detail["value"].as_str().map(str::to_string))
+}
+
+/// What Amazon EC2 reports for ONE interface of the account: the subnet it was created in and
+/// the public address it holds, if any.
+#[derive(Debug)]
+struct Interface {
+    subnet_id: String,
+    public_ip: Option<String>,
+}
+
+/// `DescribeNetworkInterfaces` for ONE id, as that one interface.
+///
+/// The interface's OWN members are read past the attachment block, which carries members of
+/// those names too; the association the public address sits in is read off the whole item.
+async fn describe_interface(router: &MultiServiceRouter, case: &str, id: &str) -> Interface {
+    let body = ec2(
+        router,
+        case,
+        "DescribeNetworkInterfaces",
+        &[("NetworkInterfaceId.1", id)],
+    )
+    .await;
+    let item = block_of(&body, "networkInterfaceSet")
+        .unwrap_or_else(|| panic!("case {case:?}: no <networkInterfaceSet> for {id} in {body}"));
+    let own = item
+        .split_once("</attachment>")
+        .map_or(item, |(_, rest)| rest);
+    Interface {
+        subnet_id: opt_element(own, "subnetId").unwrap_or_default(),
+        public_ip: opt_element(item, "publicIp"),
+    }
+}
+
+/// Whether `address` is a public IPv4 address — one reachable from the internet, as opposed to
+/// an address out of a private or otherwise non-routable block.
+fn globally_routable(address: &str) -> bool {
+    let Ok(parsed) = address.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let [first, second, ..] = parsed.octets();
+    !(parsed.is_private()
+        || parsed.is_loopback()
+        || parsed.is_link_local()
+        || parsed.is_unspecified()
+        || parsed.is_broadcast()
+        || parsed.is_documentation()
+        || parsed.is_multicast()
+        // The shared address space carriers put behind their own NAT (RFC 6598), and the
+        // reserved space above the multicast range.
+        || (first == 100 && (64..128).contains(&second))
+        || first >= 240)
+}
+
+#[tokio::test]
+async fn an_ecs_targets_assign_public_ip_decides_the_address_its_launched_tasks_interface_holds() {
+    let setup = "the shared estate";
+    let (router, engine) = emulator();
+    let execution_role = given_cluster_group_and_role(&router, setup).await;
+    let network = address_network(&router, setup).await;
+    let role = given_role(&router, setup, "eventsPublicIp", EVENTS_PRINCIPAL, full_grant()).await;
+
+    // One revision per target, so the task one target launched is told from every twin's.
+    let mut definitions: Vec<String> = Vec::new();
+    for row in ADDRESS_ROWS {
+        definitions.push(given_task_definition(&router, row.case, row.family, &execution_role).await);
+    }
+    let targets: Vec<Value> = ADDRESS_ROWS
+        .iter()
+        .zip(&definitions)
+        .map(|(row, definition)| row.target(definition, &role, &network))
+        .collect();
+
+    let rule = "ecs-target-public-address";
+    let source = "suite.publicaddress";
+    given_rule(&router, setup, rule, source, json!(targets)).await;
+    publish(&router, setup, source, json!({ "token": "address" })).await;
+
+    for row in ADDRESS_ROWS {
+        let case = row.case;
+        let arns = placed_tasks(&router, case, json!({ "family": row.family })).await;
+        assert_eq!(
+            arns.len(),
+            1,
+            "case {case:?}: expected the target to launch one task, got {arns:?} ({:?})",
+            invocations(&engine)
+        );
+        let arn = arns[0].clone();
+
+        // The launch the event made is OBSERVABLE: the task comes up and reports the interface
+        // Amazon ECS attached to it.
+        let interface_id = poll_until(
+            || async {
+                let task = describe_task(&router, case, &arn).await;
+                assert_ne!(
+                    task["lastStatus"].as_str(),
+                    Some(TASK_STOPPED),
+                    "case {case:?}: the launched task stopped instead of coming up: {task}"
+                );
+                (task["lastStatus"].as_str() == Some(TASK_RUNNING))
+                    .then(|| attached_interface(&task))
+                    .flatten()
+            },
+            &format!("case {case:?}: the launched task {TASK_RUNNING} with an attached interface"),
+        )
+        .await;
+
+        // And that interface is Amazon EC2's own, in the subnet the target named, carrying a
+        // public address exactly when the TARGET asked for one.
+        let held = describe_interface(&router, case, &interface_id).await;
+        assert_eq!(
+            held.subnet_id,
+            row.subnet(&network),
+            "case {case:?}: the interface sits in the subnet the target named, got {held:?}"
+        );
+        assert_eq!(
+            held.public_ip.is_some(),
+            row.public_address,
+            "case {case:?}: a public address is held exactly when the target asked for one \
+             (assignPublicIp {:?}), got {held:?}",
+            row.assign_public_ip
+        );
+        if let Some(address) = held.public_ip.as_deref() {
+            assert!(
+                globally_routable(address),
+                "case {case:?}: expected a public IPv4 address reachable from the internet, got \
+                 {address:?}"
+            );
+        }
+    }
 }
