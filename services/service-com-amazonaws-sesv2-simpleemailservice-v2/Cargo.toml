@@ -136,6 +136,14 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # (`state::mail_manager_archiving`) and every message sent through such a set is deposited
 # into that archive there, the same way a send is handed to the account's receive path.
 service-com-amazonaws-mailmanager-mailmanagersvc = { workspace = true }
+# `pkcs8` and `pkcs1`: the readers of the private key a caller hands this service for Bring
+# Your Own DKIM (`state::dkim_signing_key`) — `pkcs8` for the `PrivateKeyInfo` wrapper a key
+# is issued in today, which names the key's algorithm, and `pkcs1` for the RSA structure
+# inside it and for a key handed over in that structure alone. Its `pkcs8` feature carries
+# the RSA algorithm identifier that wrapper is compared against. Nothing of the key is kept:
+# it is parsed to decide the request and dropped with it.
+pkcs8 = "0.10"
+pkcs1 = { version = "0.7", features = ["pkcs8"] }
 # `encoding_rs`: the register of character-set labels and their aliases, which is what a
 # `Content$Charset` a send states is read against (`state::send_validation`) — the
 # standard's own naming rather than a list of charset names kept in this crate.
@@ -192,8 +200,13 @@ uuid = "1"
 # suite brings into Certificate Manager, so what that service reads — and what the
 # association's preparation then asks it about — is a genuine certificate body rather than
 # a record written into the test. TEST-ONLY; the same generator that service's own import
-# suites use.
+# suites use. It is also where the DKIM signing suite's non-RSA key pairs come from.
 rcgen = "0.13"
+# `aws-lc-rs`: generates the real RSA key pairs the DKIM signing suite hands this service as
+# a Bring Your Own DKIM private key — a genuine key of a stated modulus length rather than a
+# literal pasted into the test. TEST-ONLY; the same generator this workspace mints RSA key
+# material with everywhere else.
+aws-lc-rs = "1"
 
 [lints]
 workspace = true

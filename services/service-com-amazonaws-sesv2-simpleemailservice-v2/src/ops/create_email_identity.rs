@@ -390,7 +390,10 @@ fn dkim_configuration(
             ))
         }
         _ => Err(bad_request(
-            "Bring Your Own DKIM requires both DomainSigningSelector and DomainSigningPrivateKey.",
+            // The one sentence SES states for Bring Your Own DKIM signing attributes it
+            // cannot configure a setup from, which is the class this is: the pair the
+            // caller has to supply is named, rather than which half of it was missing.
+            crate::state::BYO_DKIM_SIGNING_ATTRIBUTES_INVALID,
         )),
     }
 }

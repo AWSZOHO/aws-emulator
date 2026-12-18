@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutEmailIdentityDkimSigningAttributes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutEmailIdentityDkimSigningAttributes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutEmailIdentityDkimSigningAttributes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Configures DKIM for a domain identity the account holds — Easy DKIM, where SES owns the
+//! key pair and publishes the records, or Bring Your Own DKIM, where the caller's own key
+//! signs — and persists it on the identity, so a later `GetEmailIdentity` reports exactly
+//! what this call configured. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -109,6 +104,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{DkimOrigin, DkimState, IdentityKind};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -180,18 +176,262 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutEmailIdentityDkimSigningAttributes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutEmailIdentityDkimSigningAttributesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutEmailIdentityDkimSigningAttributes"))
+        // An email identity belongs to the Region it was created in, so the
+        // `EmailIdentity` this request names is resolved among the identities of the
+        // Region the caller signed for ([`crate::state::request_region`]).
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // The engine is not the shared in-memory engine, so this service has no
+            // store to write to. That is not a modelled SES state: answer the
+            // scaffold's 501 rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "PutEmailIdentityDkimSigningAttributes without the shared emulator state",
+            ));
+        };
+
+        // WHICH setup the request asks for is settled by the request alone, so it is
+        // read — and refused — before any identity of the account is looked up: these
+        // are the input's own constraints, and a request that satisfies none of them
+        // configures nothing whether or not the identity it names exists.
+        let requested = RequestedSetup::of(
+            &input.signing_attributes_origin,
+            input.signing_attributes.as_ref(),
+        )?;
+
+        let mut store = state.lock();
+        // A read of the table reports settled statuses; do the same here so this write
+        // lands on the same record a read would have reported.
+        store.settle(::std::time::SystemTime::now());
+
+        let Some(record) = store.identity_in_mut(&region, &input.email_identity) else {
+            // This call ADDRESSES the DKIM signing configuration of one identity of the
+            // account — the resource under `/v2/email/identities/{EmailIdentity}/dkim/
+            // signing` — so a name the account holds no identity under names no resource
+            // to configure, which is the modelled 404 ("the resource you attempted to
+            // access doesn't exist"), worded as every operation that addresses the
+            // identity record or a child of it words it
+            // ([`crate::state::email_identity_not_found`]).
+            return Err(
+                PutEmailIdentityDkimSigningAttributesErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(crate::state::email_identity_not_found(
+                            &input.email_identity,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "Used to configure or change the DKIM authentication settings for an email
+        // DOMAIN identity": DKIM signs a domain's mail and its keys are published in
+        // that domain's DNS, so an email-address identity has no DKIM configuration of
+        // its own to write ([`crate::state::dkim_authority`] reports its covering
+        // domain's), and a request naming one is refused as invalid input.
+        if record.identity_kind != IdentityKind::Domain {
+            return Err(bad_request(format!(
+                "DKIM signing attributes can only be configured for a domain identity, and {} is an email address.",
+                input.email_identity
+            )));
+        }
+
+        // The requested setup REPLACES the one the identity carried: "change from using
+        // no DKIM authentication to using Easy DKIM", "from using Easy DKIM to using
+        // BYODKIM", "from using BYODKIM to using Easy DKIM", or a new Easy DKIM key
+        // length. Either way SES has a new key pair to find records for, so the setup
+        // starts where a freshly configured one starts — `PENDING`, "the verification
+        // process was initiated, but it hasn't completed yet".
+        let configured = requested.configured(&record.dkim, &crate::state::identity_key(&record.name));
+        // A setup whose origin or token set has changed is a DIFFERENT set of records to
+        // look for, so the search for them starts over and the pass that resolves the
+        // identity's verification against the account's own DNS
+        // ([`crate::state::resolve_dkim_publication`]) observes the new set from scratch.
+        // A key rotation that leaves both alone leaves that search where it stands.
+        if configured.origin != record.dkim.origin || configured.tokens != record.dkim.tokens {
+            record.dkim_records_found_at = None;
+        }
+        record.dkim = configured;
+
+        // Reported from the record this call just wrote, through the ONE projection
+        // every operation that reports an identity's DKIM configuration goes through
+        // ([`crate::state::EmailIdentityRecord::dkim_attributes`], which is what
+        // `crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::dkim_attributes_of`
+        // resolves to for a domain identity) — so the status, the tokens and the
+        // publishing zone this response states are the ones the create stated and the
+        // ones every later read states.
+        let attributes = record.dkim_attributes();
+        let output = PutEmailIdentityDkimSigningAttributesOutput {
+            dkim_status: attributes.status,
+            dkim_tokens: attributes.tokens,
+            signing_hosted_zone: attributes.signing_hosted_zone,
+        };
+
+        // The Easy DKIM setup is a fact about the ACCOUNT's identity rather than about
+        // this API — the tokens an owner publishes are the same records whichever API
+        // handed them out — so the reconfigured setup is published to the account's
+        // identity registry and every other API over these identities reports it.
+        // Published after this service's own store is released, which keeps this
+        // service's lock order (its store, then the registry).
+        drop(store);
+        crate::state::publish_identity(&*self.engine, &input.email_identity);
+
+        Ok(output)
+    }
+}
+
+/// Refuse the request with this operation's input error.
+fn bad_request(message: impl Into<String>) -> PutEmailIdentityDkimSigningAttributesError {
+    PutEmailIdentityDkimSigningAttributesErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// The DKIM setup a request asks this operation to configure.
+///
+/// `SigningAttributesOrigin` is "the method to use to configure DKIM for the identity",
+/// and the operation documents two: `AWS_SES` — "configure DKIM for the identity by using
+/// Easy DKIM" — and `EXTERNAL` — "configure DKIM for the identity by using Bring Your Own
+/// DKIM (BYODKIM)". What `SigningAttributes` has to carry follows from which of the two the
+/// request names, so the two are read together and either names exactly one of these.
+enum RequestedSetup {
+    /// Easy DKIM: SES generates the key pair and publishes the records, so the request
+    /// carries at most the length of the pair to generate.
+    EasyDkim {
+        /// `NextSigningKeyLength`, when the request names one.
+        key_length: Option<String>,
+    },
+    /// Bring Your Own DKIM: the caller owns the pair, so the request carries the selector
+    /// naming its public key in the domain's DNS. The private key itself is read to decide
+    /// the request ([`crate::state::byo_dkim_private_key_is_signable`]) and dropped with
+    /// it: the member is `@sensitive`, so nothing of it is stored or echoed back.
+    ByoDkim {
+        /// `DomainSigningSelector`, "a string that's used to identify a public key in the
+        /// DNS configuration for a domain".
+        selector: String,
+    },
+}
+
+impl RequestedSetup {
+    /// The setup `origin` and `attributes` ask for, or the refusal they earn.
+    fn of(
+        origin: &str,
+        attributes: Option<&DkimSigningAttributes>,
+    ) -> Result<Self, PutEmailIdentityDkimSigningAttributesError> {
+        let default = DkimSigningAttributes::default();
+        let attributes = attributes.unwrap_or(&default);
+
+        // `DkimSigningAttributes$DomainSigningAttributesOrigin` documents, for this
+        // operation: "None of the values are allowed - use the SigningAttributesOrigin
+        // parameter instead". The member states the method for a create that replicates
+        // another Region's identity; here the method is the request's own required
+        // parameter, so a second statement of it is refused rather than silently losing
+        // to it.
+        if let Some(stated) = attributes.domain_signing_attributes_origin.as_deref() {
+            return Err(bad_request(format!(
+                "DomainSigningAttributesOrigin {stated} is not allowed for PutEmailIdentityDkimSigningAttributes; use SigningAttributesOrigin instead."
+            )));
+        }
+
+        let byo_dkim = (
+            attributes.domain_signing_selector.as_deref(),
+            attributes.domain_signing_private_key.as_deref(),
+        );
+        // The model's `DkimSigningAttributesOrigin` also carries the `AWS_SES_<REGION>`
+        // values, which ask SES to REPLICATE a parent identity's signing attributes from
+        // another Region — "the attribute to use for configuring DKIM for the identity
+        // depends on the operation", and for this one the documented values are `AWS_SES`
+        // and `EXTERNAL` alone. Naming a Region here names no method this operation
+        // configures, so it is refused rather than read as one of the two.
+        let method = [DkimOrigin::AwsSes, DkimOrigin::External]
+            .into_iter()
+            .find(|method| method.as_str() == origin);
+        match method {
+            // Easy DKIM. SES owns the key pair, so the caller's own selector and private
+            // key have nothing to configure here: a request that carries them while
+            // asking SES to own the pair contradicts itself and is refused rather than
+            // one half of it being dropped.
+            Some(DkimOrigin::AwsSes) => {
+                if byo_dkim.0.is_some() || byo_dkim.1.is_some() {
+                    return Err(bad_request(
+                        "DomainSigningSelector and DomainSigningPrivateKey can only be specified when SigningAttributesOrigin is EXTERNAL.",
+                    ));
+                }
+                // "[Easy DKIM] The key length of the future DKIM key pair to be
+                // generated." Only a value of the member's own enum names a key SES can
+                // generate; the value set is the generated const, so it follows the
+                // model.
+                if let Some(length) = attributes.next_signing_key_length.as_deref() {
+                    if !DKIM_SIGNING_KEY_LENGTH_VALUES.contains(&length) {
+                        return Err(bad_request(format!(
+                            "NextSigningKeyLength {length} is not one of {}.",
+                            DKIM_SIGNING_KEY_LENGTH_VALUES.join(", ")
+                        )));
+                    }
+                }
+                Ok(Self::EasyDkim {
+                    key_length: attributes.next_signing_key_length.clone(),
+                })
+            }
+            // Bring Your Own DKIM. The caller's key pair is what signs, so both halves of
+            // it are required: the selector that names the public key in DNS and the
+            // private key SES generates the signature with.
+            Some(DkimOrigin::External) => match byo_dkim {
+                (Some(selector), Some(private_key)) => {
+                    // "The private key must use 1024 or 2048-bit RSA encryption, and must
+                    // be encoded using base64 encoding": a key SES cannot sign with
+                    // configures a setup that can sign nothing, so it is refused here
+                    // rather than stored, with the one sentence SES states for signing
+                    // attributes it cannot configure a setup from.
+                    if !crate::state::byo_dkim_private_key_is_signable(private_key) {
+                        return Err(bad_request(
+                            crate::state::BYO_DKIM_SIGNING_ATTRIBUTES_INVALID,
+                        ));
+                    }
+                    Ok(Self::ByoDkim {
+                        selector: selector.to_string(),
+                    })
+                }
+                // One half of the pair on its own configures no signing either, so it earns
+                // that same sentence: SES states the pair the caller has to supply rather
+                // than which half of it was missing.
+                _ => Err(bad_request(crate::state::BYO_DKIM_SIGNING_ATTRIBUTES_INVALID)),
+            },
+            None => Err(bad_request(format!(
+                "SigningAttributesOrigin {origin} is not one of {}, {}.",
+                DkimOrigin::AwsSes.as_str(),
+                DkimOrigin::External.as_str()
+            ))),
+        }
+    }
+
+    /// The DKIM configuration the identity carries once this setup is applied to the
+    /// `current` one, for a domain identity whose normalised name is `key`.
+    ///
+    /// The Easy DKIM token set is a function of the domain rather than of the call
+    /// ([`crate::state::easy_dkim_tokens`]), so a domain whose Easy DKIM setup is
+    /// reconfigured keeps publishing the same records; BYODKIM's token set is the selector
+    /// that names the caller's public key.
+    fn configured(&self, current: &DkimState, key: &str) -> DkimState {
+        let mut configured = match self {
+            // The length the pair is generated at is the one the request names, and the
+            // one the identity's Easy DKIM key is already configured at when it names
+            // none — a request that says nothing about the key length changes none.
+            Self::EasyDkim { key_length } => DkimState::easy_dkim(
+                key,
+                key_length.clone().or_else(|| current.signing_key_length.clone()),
+            ),
+            Self::ByoDkim { selector } => DkimState::byo_dkim(selector),
+        };
+        // WHETHER messages from the identity are signed is `PutEmailIdentityDkimAttributes`'
+        // setting, not this call's: configuring which key signs neither turns signing on
+        // nor off, so the flag the account set stands. An identity DKIM has never been
+        // configured for carries no such setting — nothing has ever turned signing on or
+        // off for it — so configuring DKIM for it starts it signing, exactly as a create
+        // that configures DKIM does.
+        if !current.tokens.is_empty() {
+            configured.signing_enabled = current.signing_enabled;
+        }
+        configured
     }
 }

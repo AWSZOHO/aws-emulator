@@ -51,6 +51,9 @@ mod dedicated_ips;
 /// Whether a domain identity's Easy DKIM records are published in the account's own DNS,
 /// which is what completes its verification.
 mod dkim_publication;
+/// The private key a caller hands SES for Bring Your Own DKIM: whether it is a key SES can
+/// sign with, and how a key it cannot sign with is refused.
+mod dkim_signing_key;
 /// The order this service states an enumerated type's values in when it refuses a
 /// value outside them.
 mod enum_value_sets;
@@ -127,6 +130,7 @@ pub use configuration_sets::*;
 pub use custom_verification_templates::*;
 pub use dedicated_ips::*;
 pub use dkim_publication::*;
+pub use dkim_signing_key::*;
 pub use email_identities::*;
 pub use enum_value_sets::*;
 pub use export_file::*;
