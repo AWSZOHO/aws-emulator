@@ -48,6 +48,24 @@ Fix: the readable-archive check on inline deployment-package bytes in
 `crate::state::resolve_package_code`, with the crate's package fixture migrated to real
 archives.
 
+## Also carried here
+
+The same one check, in the same place, is what two more recorded checks need, filed as
+causes 1 and 2 of `20261106T225443Z-lambda-7-net-new-causes-createfunction-publishlayerversion-accept.md`
+(whose other five causes are resolved):
+
+- `lambda.create-function-non-zip-and-empty-zip-rejected-creating-nothing` — `CreateFunction`
+  with a `Code.ZipFile` that is not a zip, and with a syntactically valid zip holding no
+  entries, must be refused `400 InvalidParameterValueException` with 'Could not unzip
+  uploaded file. Please check your file, then try to upload again.' and 'Uploaded file must
+  be a non-empty zip' respectively, creating nothing.
+- `lambda.publish-layer-version-corrupt-zip-rejected-no-version-minted` —
+  `PublishLayerVersion` with the same non-zip bytes must be refused the same way, with no
+  version minted.
+
+So the fixture migration this issue scopes lands all three checks at once; the empty-archive
+sentence above is the second half of the same reading.
+
 ## Evidence
 'expected the call to be refused, but it succeeded: {ResponseMetadata: {HTTPStatusCode: 200},
 FunctionName: sim2real-behav-l8-corrupt-…}'.

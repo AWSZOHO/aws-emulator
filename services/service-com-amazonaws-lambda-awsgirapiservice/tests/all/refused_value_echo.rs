@@ -20,9 +20,11 @@
 //! bound, one past it and far past it.
 //!
 //! One bound is this emulator's and not AWS's, and is checked too: the quoted value is
-//! capped at [`LARGEST_QUOTED_VALUE_BYTES`] so a response can never be sized by the
-//! request. Past that cap the refusal still names the member, the requirement and the
-//! modelled limit, and the message stays smaller than the value.
+//! capped at [`LARGEST_QUOTED_VALUE_BYTES`], a model constant times a fixed factor, so a
+//! response can never be sized by the request. Up to that cap the value is quoted whole
+//! however many times its member's maximum it is — a prefix with a byte-count marker is a
+//! rendering AWS never emits — and past it the refusal still names the member, the
+//! requirement and the modelled limit, with the message smaller than the value.
 
 use std::sync::Arc;
 
@@ -60,11 +62,17 @@ const MAX_POLICY_BYTES: usize = 20_480;
 /// The modelled maximum of `CreateAlias$Description` (`Description`, `len 0..256`).
 const MAX_DESCRIPTION_BYTES: usize = 256;
 
+/// A size past every ceiling the shared restorer states by default (16 KiB for one value,
+/// 64 KiB for one message): a value this long used to be quoted as a prefix plus a
+/// byte-count marker, and is quoted whole.
+const PAST_THE_DEFAULT_CEILINGS: usize = 2 * MAX_POLICY_BYTES;
+
 /// The largest single value one clause of this service's refusal quotes back
-/// (`service::LARGEST_QUOTED_VALUE_BYTES`): twice the largest `@length` maximum this model
-/// puts on a string member. Past it the framework's own shortened rendering stands, which
-/// is this emulator's bound on a response's size and not an AWS behaviour.
-const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * MAX_POLICY_BYTES;
+/// (`service::LARGEST_QUOTED_VALUE_BYTES`): the largest `@length` maximum this model puts on
+/// a string member, times a fixed factor wide enough for the overshoots AWS is recorded
+/// quoting in full. Past it the framework's own shortened rendering stands, which is this
+/// emulator's bound on a response's size and not an AWS behaviour.
+const LARGEST_QUOTED_VALUE_BYTES: usize = 8 * MAX_POLICY_BYTES;
 
 /// The error code the JSON protocols answer a constraint refusal with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -315,9 +323,9 @@ async fn a_refusal_quotes_the_whole_value_the_caller_submitted() {
             maximum: MAX_POLICY_BYTES,
         },
         QuoteCase {
-            name: "a policy at the largest value this service quotes",
+            name: "a policy past every default quoting ceiling",
             member: Member::Policy,
-            value: padded_document(LARGEST_QUOTED_VALUE_BYTES),
+            value: padded_document(PAST_THE_DEFAULT_CEILINGS),
             maximum: MAX_POLICY_BYTES,
         },
         QuoteCase {
@@ -415,6 +423,60 @@ async fn a_value_inside_its_modelled_maximum_is_served() {
     }
 }
 
+/// RULE: a value many times its member's maximum is quoted WHOLE as well, up to the
+/// ceiling this service quotes — the clause names the member, the requirement and the
+/// modelled maximum, and the value between the quotes is every byte the caller sent.
+#[tokio::test]
+async fn a_value_many_times_its_maximum_is_quoted_whole() {
+    for (name, value) in [
+        (
+            "one byte past every default quoting ceiling",
+            padded_document(PAST_THE_DEFAULT_CEILINGS + 1),
+        ),
+        (
+            "twice every default quoting ceiling",
+            padded_document(2 * PAST_THE_DEFAULT_CEILINGS),
+        ),
+        (
+            "just under the ceiling this service quotes",
+            padded_document(LARGEST_QUOTED_VALUE_BYTES - 1_024),
+        ),
+    ] {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+        create_function(&router, "quoted-fn").await;
+        let answer = call(
+            &router,
+            "PUT",
+            &format!("{RESOURCE_POLICY_URI}/{}", function_arn("quoted-fn")),
+            &json!({ "Policy": value }),
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (400, VALIDATION_EXCEPTION.to_string()),
+            "case {name:?}: expected 400 {VALIDATION_EXCEPTION}, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        let reported = answer.message();
+        assert_eq!(
+            reported,
+            length_clause(&value, Member::Policy.path(), MAX_POLICY_BYTES),
+            "case {name:?}: expected the clause quoting all {} submitted bytes, got a {} byte \
+             message",
+            value.len(),
+            reported.len()
+        );
+        assert!(
+            !reported.contains("bytes]"),
+            "case {name:?}: expected no byte-count marker in the message, got a {} byte \
+             message",
+            reported.len()
+        );
+    }
+}
+
 /// RULE: past the ceiling this service quotes up to, the refusal still names the member,
 /// the requirement and the modelled maximum, and the message is smaller than the value —
 /// so no response is sized by the request.
@@ -453,8 +515,9 @@ async fn a_value_past_the_quoting_ceiling_is_still_refused_and_bounded() {
                 && reported.contains(&format!(
                     "Member must have length less than or equal to {MAX_POLICY_BYTES}"
                 )),
-            "case {name:?}: expected the length clause for the policy member, got {}",
-            answer.text()
+            "case {name:?}: expected the length clause for the policy member, got a {} byte \
+             message",
+            reported.len()
         );
         assert!(
             reported.len() < value.len(),
@@ -495,7 +558,10 @@ async fn a_refused_oversized_policy_leaves_the_stored_policy_untouched() {
 
     for (name, bytes) in [
         ("one byte past the maximum", MAX_POLICY_BYTES + 1),
-        ("past the quoting ceiling", LARGEST_QUOTED_VALUE_BYTES + 1),
+        (
+            "past every default quoting ceiling",
+            PAST_THE_DEFAULT_CEILINGS + 1,
+        ),
     ] {
         let refused = call(
             &router,

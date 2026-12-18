@@ -151,6 +151,58 @@ fn the_leaf_cap_marks_the_collection_incomplete() {
     );
 }
 
+/// RULE: a SERVICE that states its own per-value ceiling collects ONE such value whole —
+/// the walk's byte budget rises to that STATED ceiling and no further, so what one request
+/// can make this walk copy is bounded by a constant the service states rather than by
+/// anything the request carries. The restoring half of the same rule (one clause of one
+/// message quoting such a value) is pinned on the wire by the owning service, which is the
+/// only place a stated ceiling exists.
+#[test]
+fn a_stated_ceiling_raises_the_collection_budget_with_it_and_no_further() {
+    let stated = 4 * MAX_RESTORED_TOTAL;
+    let value = "x".repeat(stated);
+
+    let mut walk = SubmittedValues {
+        max_value: Some(stated),
+        ..SubmittedValues::default()
+    };
+    walk.path.push("member".to_string());
+    walk.record(Some(&value));
+    assert_eq!(
+        (walk.leaves.len(), walk.skipped),
+        (1, false),
+        "case one value at the stated ceiling: expected it collected whole and the \
+         collection complete, got {} leaf/leaves and skipped == {}",
+        walk.leaves.len(),
+        walk.skipped
+    );
+
+    // ... and a SECOND one does not fit: the budget is that stated ceiling, not a multiple
+    // of it, so the bytes this walk holds cannot be grown by sending more values.
+    walk.record(Some(&value));
+    assert_eq!(
+        (walk.leaves.len(), walk.skipped),
+        (1, true),
+        "case a second value at the stated ceiling: expected it dropped and the \
+         collection incomplete, got {} leaf/leaves and skipped == {}",
+        walk.leaves.len(),
+        walk.skipped
+    );
+
+    // A walk that states NO ceiling keeps this module's own budget, whatever it is handed.
+    let mut default = SubmittedValues::default();
+    default.path.push("member".to_string());
+    default.record(Some(&value));
+    assert_eq!(
+        (default.leaves.len(), default.skipped),
+        (0, true),
+        "case a value past the default ceiling: expected nothing collected, got {} \
+         leaf/leaves and skipped == {}",
+        default.leaves.len(),
+        default.skipped
+    );
+}
+
 /// RULE: the traversal's DEPTH is bounded by a stated constant just as its leaf count
 /// is — a value nested past the ceiling is not descended into and marks the collection
 /// incomplete — so a value built only of composites, which spends no leaf budget at

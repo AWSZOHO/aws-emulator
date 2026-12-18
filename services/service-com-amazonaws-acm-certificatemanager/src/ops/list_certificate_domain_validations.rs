@@ -10,14 +10,14 @@
 //! the certificate it names — `RequestCertificate` wrote those records, and this
 //! operation reads them.
 //!
-//! The challenge NAMES the kind of evidence that method asks for. The DNS arm names it and
-//! nothing more: the CNAME ACM created for a name is published ONCE, on the certificate's
-//! own detail at `DomainValidationOptions[*].ResourceRecord`, so this summary reports the
-//! arm as the empty structure rather than repeating that record — a client diffing the two
-//! configurations of a migration sees no record offered here that ACM never offered. The
-//! email arm carries the addresses ACM has already mailed, the empty list until the dispatch
-//! falls due, and names the covered name this summary is about, while the mail SUFFIX ACM
-//! writes to for that name stays the certificate detail's `[*].ValidationDomain`.
+//! The challenge NAMES the kind of evidence that method asks for and carries it. The DNS arm
+//! reports the CNAME ACM created for the name, which is what a client calls this operation
+//! for, and it is the same record the certificate's own detail publishes at
+//! `DomainValidationOptions[*].ResourceRecord`, read off the same stored validation, so the
+//! two surfaces cannot disagree about it. The email arm carries the addresses ACM has already
+//! mailed, the empty list until the dispatch falls due, and names the covered name this
+//! summary is about, while the mail SUFFIX ACM writes to for that name stays the certificate
+//! detail's `[*].ValidationDomain`.
 //!
 //! The summaries are reported in DOMAIN-NAME order, the total order this paginated read
 //! cuts and resumes its pages in.

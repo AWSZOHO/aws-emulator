@@ -85,7 +85,10 @@
 //! * [`MAX_RESTORED_TOTAL`] (64 KiB) — the restored bytes ALL clauses of one message may
 //!   carry together, so `violations x value size` is bounded as a product. For scale, the
 //!   framework's own ceiling on the same text is 100 clauses x 256 bytes ~= 25 KiB, so
-//!   this is the same order of magnitude rather than a new amplification class.
+//!   this is the same order of magnitude rather than a new amplification class. Where a
+//!   service states its own per-value ceiling above it, this rises to that STATED constant
+//!   and no further — one clause may quote one such value, so the product is bounded by a
+//!   model constant of that service rather than by anything of the request.
 //! * [`MAX_RECORDED_LEAVES`] (256) and [`MAX_RECORDED_BYTES`] (64 KiB) — the leaf count
 //!   and the owned bytes (paths plus values) this walk may collect from one request. The
 //!   leaf count is over every leaf VISITED, kept or dropped, so the traversal stops at the
@@ -2148,6 +2151,10 @@ pub(crate) const FRAMEWORK_ECHO_CEILING: usize = 256;
 pub const MAX_RESTORED_ECHO: usize = 16 * 1024;
 
 /// The restored bytes all clauses of one message may carry together.
+///
+/// A service that states its own per-value ceiling ([`refusing_violations_quoting_up_to`])
+/// raises this to that stated constant, because one clause may quote one such value; it is
+/// never raised by anything the request carries.
 const MAX_RESTORED_TOTAL: usize = 64 * 1024;
 
 /// The most leaves this walk collects from one request.
@@ -2155,8 +2162,17 @@ const MAX_RECORDED_LEAVES: usize = 256;
 
 /// The owned bytes — joined paths plus values, both caller-sized — this walk may collect
 /// from one request. Equal to [`MAX_RESTORED_TOTAL`]: a leaf that could never be restored
-/// within that budget is not worth copying.
+/// within that budget is not worth copying. A caller that states its own per-value ceiling
+/// above it collects to that stated constant, for the same reason and under the same rule.
 const MAX_RECORDED_BYTES: usize = MAX_RESTORED_TOTAL;
+
+/// The allowance a leaf's own PATH gets beside a value collected under a stated per-value
+/// ceiling ([`SubmittedValues::record`]).
+///
+/// A stated constant rather than the path's own length, because a path carries a caller's
+/// map keys: this keeps the collection budget a figure the SERVICE states, not one the
+/// request shapes. Wider than any member path this model surface nests.
+const MAX_RECORDED_PATH: usize = 1_024;
 
 /// The most member positions [`submitted_renderings`] records from one request. The same
 /// count bound the leaf collection states, for the same reason: the collection is never
@@ -2230,7 +2246,11 @@ pub fn with_submitted_values_up_to(
     // ONE pass over the leaves builds every lookup the loop below needs, so the cost is
     // O(leaves) rather than O(violations x leaves).
     let index = Submitted::of(&leaves);
-    let mut budget = MAX_RESTORED_TOTAL;
+    // One clause may quote up to the stated ceiling, so the bytes all clauses of one
+    // message restore is at least that much — the rule the module docs state for a service
+    // that states its own ceiling, and the one the echoed walk applies
+    // ([`echoed_and_rendered_over`]).
+    let mut budget = MAX_RESTORED_TOTAL.max(max_echo);
     for violation in &mut violations {
         // A value the walk WITHHELD is put back as that walk itself would have stored it —
         // the submitted value under the framework's own echo ceiling — so only the
@@ -4432,7 +4452,15 @@ impl SubmittedValues {
         // now has a hole in it, which `skipped` records.
         let leaf_path = path::join(&self.path);
         let bytes = leaf_path.len() + value.len();
-        if value.len() > self.value_bound() || self.recorded + bytes > MAX_RECORDED_BYTES {
+        // The byte budget is at least the largest single value this walk may copy, plus a
+        // STATED allowance for the path it was found at, so one value a service states its
+        // own ceiling for is collected whole; a caller that states none keeps this module's
+        // own budget. The allowance is a constant rather than the path's own length, which
+        // a caller's map keys contribute to, so nothing of the request raises this budget.
+        if value.len() > self.value_bound()
+            || self.recorded + bytes
+                > MAX_RECORDED_BYTES.max(self.value_bound().saturating_add(MAX_RECORDED_PATH))
+        {
             self.skipped = true;
             return;
         }

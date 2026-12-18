@@ -14,6 +14,39 @@ Issue-Commit: 2d5907cd7e831b17c8c4fd60b3b325267ed3fe4d
 
 # lambda: 7 net-new causes — CreateFunction/PublishLayerVersion accept invalid code packages, and four refusal messages are re-worded
 
+## Resolution
+
+Fixed here: cause 6, the `PutResourcePolicy` length refusal, which now quotes the submitted
+document whole — the rule being that a validation clause quotes the value the caller sent,
+whatever its length, applied to every string member of every operation of this service
+through the one wrapper that words a pre-handler refusal; and cause 7, the
+`ListFunctionVersionsByCapacityProvider` marker refusal, which now words the sentence
+recorded for that listing with the request's own marker in it.
+
+Already fixed before this change, and left as they are: causes 3 (code signing enforced on
+`CreateFunction`), 4 (the `TagResource` map clause) and 5 (the measured environment size) —
+each replays clean.
+
+Causes 1 and 2 are DECLINED here and are NOT fixed: `CreateFunction` and
+`PublishLayerVersion` still accept inline bytes that are no usable .zip archive, so the
+traces `lambda.create-function-non-zip-and-empty-zip-rejected-creating-nothing` and
+`lambda.publish-layer-version-corrupt-zip-rejected-no-version-minted` still fail. The
+reading itself is one check in one place (`crate::state::resolve_package_code`, with the
+layer publish's `layer_archive` beside it — `crate::state::s3_source` already applies the
+readable half to an S3-sourced object); what blocks it is this crate's package FIXTURE:
+478 of its 1729 integration tests create functions and publish layers from arbitrary
+non-archive bytes and assert those calls succeed — `package_bytes(n)` in
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/function_lifecycle.rs`
+and a dozen suites' own copies of it, down to `package_bytes(1)`, plus suites sending
+`"ZipFile": ""` and suites that deliberately deploy an unreadable package — and the
+smallest non-empty .zip archive is about 100 bytes, so most of those lengths cannot be
+archives at all. Migrating that fixture, with the size and digest expectations read off it,
+is the scope of the open issue
+`issues/things-that-do-not-work/20261128T180100Z-lambda-updatefunctioncode-accepts-a-corrupt-deployment-package.md`,
+which states that the same one check "covers CreateFunction, UpdateFunctionCode and
+PublishLayerVersion at once"; both traces above are named in that issue's body, so neither
+cause is lost.
+
 > _Note: this issue was identified against the code base at commit `2d5907cd7e831b17c8c4fd60b3b325267ed3fe4d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

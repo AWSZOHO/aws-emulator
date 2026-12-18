@@ -210,19 +210,25 @@ pub mod types_local;
 
 /// The largest single value ONE clause of this service's validation refusal quotes back.
 ///
-/// An AWS constraint message always quotes the value it refused in full, and the shared
-/// restorer's own ceiling (`service_common::validation`, 16 KiB) is sized for the members
-/// most models declare — so a member this model declares LONGER than that could never have
-/// its refusal quoted in full. The ceiling is therefore stated from the model: twice the
-/// largest `@length` maximum this model puts on a string member, `ResourcePolicy`'s 20480
-/// (`smithy_query(query="shape", shape="ResourcePolicy")`), so a document up to twice the
-/// size that member admits is quoted whole. It is a MODEL constant times a fixed factor,
-/// not a request-sized one; past it the framework's own shortened rendering stands, which
-/// is a deliberate bound on the size of a response and leaves that one divergence where it
-/// belongs — the frozen crate stores only the elided value, which
-/// `services/common/src/validation.rs` records as the core seam this whole re-read exists
-/// until.
-pub(crate) const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 20_480;
+/// An AWS constraint message always quotes the value it refused IN FULL — that is the one
+/// thing the sentence's value half is for — and the shared restorer's own ceiling
+/// (`service_common::validation`, 16 KiB) is sized for the members most models declare, so a
+/// value longer than it would be quoted as a prefix plus a `... [<n> bytes]` marker AWS never
+/// emits. A caller breaks a `@length` maximum by sending MORE than it, so the ceiling cannot
+/// be the maximum itself: it is that maximum times a fixed factor, wide enough for the
+/// OVERSHOOTS this service is recorded quoting in full — the largest `@length` maximum this
+/// model puts on a string member, `ResourcePolicy`'s 20480
+/// (`smithy_query(query="shape", shape="ResourcePolicy")`), times eight, which carries a
+/// document several times that maximum (the recorded `PutResourcePolicy` refusal of corpus
+/// `simparity-behavioral-aws-v1`, check `lambda.put-resource-policy-length-exceeded`, quotes
+/// one roughly four and a half times it) with headroom.
+///
+/// It is a MODEL constant times a fixed factor, not a request-sized one: past it the
+/// framework's own shortened rendering stands, so a message can never be sized by the request
+/// however much a caller sends, and that one divergence stays where it belongs — the frozen
+/// crate stores only the elided value, which `services/common/src/validation.rs` records as
+/// the core seam this whole re-read exists until.
+pub(crate) const LARGEST_QUOTED_VALUE_BYTES: usize = 8 * 20_480;
 
 /// Serve one `crate::ops::<module>::<Operation>` per line through `table`: behind this
 /// service's AUTHORIZATION gate ([`control_plane_authorization::Authorized`], so IAM decides
@@ -702,10 +708,11 @@ impl<O: ErasedOperation + 'static> ErasedOperation for NamingItsRequest<O> {
 /// already-built input to an operation — including on the data-plane operations, where a
 /// `Payload` blob makes that second read the larger one. What the second read KEEPS is
 /// bounded whatever the request's size (`service_common::validation` collects at most 256
-/// leaves and 64 KiB of them, and a blob contributes no leaf at all), so only the parse is
-/// paid twice; removing even that needs the core seam `services/common/src/validation.rs`
-/// records — handing a handler, or `override_refusal`, the input the framework already
-/// built.
+/// leaves, and at most 64 KiB of them or the one ceiling this service states for a single
+/// quoted value, [`LARGEST_QUOTED_VALUE_BYTES`], whichever is larger — a blob contributes no
+/// leaf at all), so only the parse is paid twice; removing even that needs the core seam
+/// `services/common/src/validation.rs` records — handing a handler, or `override_refusal`,
+/// the input the framework already built.
 struct StatedPerOperation<O> {
     operation: O,
 }

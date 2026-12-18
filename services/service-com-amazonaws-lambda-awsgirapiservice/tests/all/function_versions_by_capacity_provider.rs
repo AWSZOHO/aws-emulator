@@ -849,3 +849,92 @@ async fn a_capacity_provider_that_does_not_exist_is_refused() {
         served.text()
     );
 }
+
+/// RULE: this listing continues only from a `Marker` it ISSUED, and a value it never issued
+/// is refused `400 InvalidParameterValueException` with the sentence THIS listing words for
+/// it — fixed text quoting the token the request carried, exactly as it was sent.
+///
+/// The rows differ along what the rule generalises over: HOW the value fails to be a marker
+/// this listing hands out (text in no form at all, a bare function name, the unqualified ARN
+/// of a function, an ARN qualified by something that is no version, the empty value, a
+/// pagination token of another listing's alphabet) — and, as the control, the marker this
+/// listing DOES answer, which continues the walk instead of being refused.
+#[tokio::test]
+async fn a_marker_this_listing_never_issued_is_refused_naming_the_value() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    let rows = reporting_functions();
+    create_all(&router, &rows).await;
+    make_activation_due(&engine);
+
+    let unissued = [
+        ("text in no marker form at all", "not-a-real-marker!!".to_string()),
+        ("a bare function name", "fn-order".to_string()),
+        ("the unqualified ARN of a function", function_arn("fn-order")),
+        (
+            "an ARN qualified by something that is no version",
+            format!("{}:{}", function_arn("fn-order"), "an-alias"),
+        ),
+        ("the empty value", String::new()),
+        (
+            "a hexadecimal token of another listing's alphabet",
+            "deadbeefdeadbeef".to_string(),
+        ),
+    ];
+
+    for (form, marker) in unissued {
+        let case = format!("the listing continued from {form}");
+        let answer = list_versions(
+            &router,
+            FLEET_A,
+            &format!("?Marker={}", marker.replace(' ', "%20").replace(':', "%3A")),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            400,
+            "case {case:?}: expected 400, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        assert!(
+            answer.error_code().contains("InvalidParameterValueException"),
+            "case {case:?}: expected InvalidParameterValueException, got {:?}",
+            answer.error_code()
+        );
+        let expected = format!(
+            "The marker value isn't valid: {marker}. Specify a valid marker value and try \
+             again."
+        );
+        let reported = answer.message();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?}, got {reported:?}"
+        );
+    }
+
+    // The CONTROL: the `NextMarker` this listing answers continues the walk, so the
+    // refusals above are about the value and not about markers as such.
+    let first = list_versions(&router, FLEET_A, "?MaxItems=1").await;
+    let issued = first.next_marker().unwrap_or_else(|| {
+        panic!(
+            "setup: a page smaller than the order must answer a marker, got {}",
+            first.text()
+        )
+    });
+    let continued = list_versions(
+        &router,
+        FLEET_A,
+        &format!("?MaxItems=1&Marker={}", issued.replace(':', "%3A")),
+    )
+    .await;
+    assert_eq!(
+        continued.status,
+        200,
+        "case the listing continued from the marker it issued: expected it to be served, \
+         got {} {}",
+        continued.status,
+        continued.text()
+    );
+}

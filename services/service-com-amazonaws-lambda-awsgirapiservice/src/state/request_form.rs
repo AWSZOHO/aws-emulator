@@ -24,10 +24,14 @@
 //!    (400), with the fixed sentence that operation words for it — fixed, because the only
 //!    thing wrong is that a qualifier is there at all;
 //! 2. a `Marker` is "the pagination token that's returned by a previous request", so a value
-//!    no page of a listing ever handed back names no place to continue from, and every
-//!    paginated listing of this service refuses it with the one sentence Lambda words for it
-//!    ([`INVALID_MARKER_MESSAGE`], and the sentence the durable-execution API date words for
-//!    the same condition, [`INVALID_DURABLE_MARKER_MESSAGE`]).
+//!    no page of a listing ever handed back names no place to continue from, and the listing
+//!    refuses it with the sentence THAT listing words for it. Which sentence, and whether it
+//!    quotes the value the request carried, is a property of the listing and is RECORDED per
+//!    operation rather than derived — so this module holds one constant or one builder per
+//!    recorded sentence ([`INVALID_MARKER_MESSAGE`], [`INVALID_PAGINATION_KEY_MESSAGE`],
+//!    [`INVALID_DURABLE_MARKER_MESSAGE`], [`invalid_marker_value_message`] and
+//!    [`marker_value_not_valid_message`]), and a listing names the one recorded for it rather
+//!    than a default.
 //!
 //! Every sentence here is RECORDED behaviour, from corpus `simparity-wire-aws-v1` and corpus
 //! `simparity-behavioral-aws-v1`; each constant names the fixture or trace it was recorded
@@ -237,6 +241,35 @@ pub fn invalid_marker_value_message(marker: &str) -> String {
 /// the one part of it that is not the request's.
 pub const INVALID_MARKER_VALUE_PREFIX: &str = "Invalid marker value: ";
 
+/// What the CAPACITY-PROVIDER function-version listing refuses a `Marker` it did not issue
+/// with.
+///
+/// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] and
+/// [`INVALID_PAGINATION_KEY_MESSAGE`] — a value this listing never handed back names no place
+/// to continue from — worded as THIS listing words it, and quoting the token the request
+/// carried, exactly as it was sent, inside the sentence. Which sentence a listing words it
+/// with, and whether that sentence quotes the value, is RECORDED per operation rather than
+/// derived, exactly as the fault class a refusal names is.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, check
+/// `lambda.list-function-versions-by-capacity-provider-invalid-parameter-rejected`, where
+/// `ListFunctionVersionsByCapacityProvider` carrying a `Marker` this service never issued is
+/// answered `400 InvalidParameterValueException` with `message` exactly this.
+///
+/// What it quotes is held to the ceiling one clause of this service carries
+/// (`crate::service::LARGEST_QUOTED_VALUE_BYTES`, through the shared
+/// `service_common::validation::quoted_echo_up_to`), so a sentence a HANDLER words cannot
+/// carry more of one request than a clause the validating walk words.
+#[must_use]
+pub fn marker_value_not_valid_message(marker: &str) -> String {
+    format!(
+        "The marker value isn't valid: {}. Specify a valid marker value and try again.",
+        ::service_common::validation::quoted_echo_up_to(
+            marker,
+            crate::service::LARGEST_QUOTED_VALUE_BYTES
+        )
+    )
+}
 
 /// What an operation that RESOLVES the function version its request names says it could not
 /// FIND: the fixed `Function not found: ` followed by the function's own ARN spelled AT that

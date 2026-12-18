@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // walk.
         let start_after = match input.marker.as_deref() {
             Some(marker) => Some(marker_order(marker).ok_or_else(|| {
-                invalid_parameter(crate::state::INVALID_MARKER_MESSAGE.to_string())
+                invalid_parameter(crate::state::marker_value_not_valid_message(marker))
             })?),
             None => None,
         };
