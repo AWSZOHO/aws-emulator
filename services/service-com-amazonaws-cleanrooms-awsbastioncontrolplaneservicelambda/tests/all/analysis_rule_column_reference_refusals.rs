@@ -43,7 +43,7 @@ const COLUMNS: [&str; 5] = [
 
 /// The sentence AWS refuses an analysis rule's unsatisfied column reference with: fixed
 /// text, with the referenced-but-not-allowed column names as its only variable part.
-fn expected_message(columns: &[&str]) -> String {
+pub(crate) fn expected_message(columns: &[&str]) -> String {
     format!(
         "The following columns in the analysis rule aren't present in the allowed columns \
          list: [{}]. To be used in the analysis rule, columns must be specified as allowed \
@@ -101,7 +101,7 @@ fn policy_over(rule_type: &str, roles: [&'static str; 3]) -> (Value, Vec<&'stati
 
 /// The columns `referenced` names that `allowed` does not carry, each once, in the order
 /// the policy names them — what the refusal must list.
-fn stranded(referenced: &[&'static str], allowed: &[&'static str]) -> Vec<&'static str> {
+pub(crate) fn stranded(referenced: &[&'static str], allowed: &[&'static str]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for column in referenced {
         if !allowed.contains(column) && !out.contains(column) {
@@ -112,7 +112,7 @@ fn stranded(referenced: &[&'static str], allowed: &[&'static str]) -> Vec<&'stat
 }
 
 /// A configured table over `allowed`, and its id.
-async fn table_over(emulator: &Emulator, name: &str, allowed: &[&str]) -> String {
+pub(crate) async fn table_over(emulator: &Emulator, name: &str, allowed: &[&str]) -> String {
     let (status, created) = emulator
         .create_configured_table(json!({
             "name": name,
@@ -133,7 +133,7 @@ async fn table_over(emulator: &Emulator, name: &str, allowed: &[&str]) -> String
 
 /// Assert one refusal: HTTP 400, `ValidationException`, and AWS's sentence over exactly
 /// `expected_columns` — and that it interpolates neither the table nor the rule type.
-fn assert_column_reference_refusal(
+pub(crate) fn assert_column_reference_refusal(
     label: &str,
     table_id: &str,
     rule_type: &str,

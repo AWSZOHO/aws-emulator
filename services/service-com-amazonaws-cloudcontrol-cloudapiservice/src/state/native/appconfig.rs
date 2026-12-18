@@ -304,6 +304,10 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
             profile_type: desired
                 .profile_type
                 .unwrap_or_else(|| appconfig::FREEFORM_PROFILE_TYPE.to_string()),
+            // The ARN of what `KmsKeyIdentifier` names, resolved the one way the owning
+            // service resolves it, so a profile created through this API reports the same
+            // `KmsKeyArn` as one created through that service's own API; `None` where the
+            // model named no key.
             kms_key_identifier: desired.kms_key_identifier,
             // The ARN of what that identifier names, resolved above.
             kms_key_arn,

@@ -1864,7 +1864,7 @@ pub const PROTECTED_JOB_TYPE_VALUES: &[&str] = &["PYSPARK"];
 
 
 /// The values `ProtectedJobWorkerComputeType` accepts on the wire.
-pub const PROTECTED_JOB_WORKER_COMPUTE_TYPE_VALUES: &[&str] = &["CR.1X", "CR.4X"];
+pub const PROTECTED_JOB_WORKER_COMPUTE_TYPE_VALUES: &[&str] = &["CR.1X", "CR.4X", "CR.8X"];
 
 
 /// The values `ProtectedQueryStatus` accepts on the wire.

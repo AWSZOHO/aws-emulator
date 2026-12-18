@@ -3514,9 +3514,12 @@ pub fn analysis_rule_columns_outside_allowed_message(columns: &[String]) -> Stri
 /// member whose target is a column name: `AnalysisRuleList`'s `joinColumns` and
 /// `listColumns`; `AnalysisRuleAggregation`'s `aggregateColumns[].columnNames`,
 /// `joinColumns`, `dimensionColumns` and `outputConstraints[].columnName`;
-/// `AnalysisRuleCustom`'s `disallowedOutputColumns` and
-/// `differentialPrivacy.columns[].name`. A member that names an analysis, a function, a
-/// provider account or a threshold names no column and is not collected.
+/// `AnalysisRuleCustom`'s `disallowedOutputColumns`,
+/// `differentialPrivacy.columns[].name`, `aggregationThresholds[].identityColumns`,
+/// `aggregationThresholds[].outputColumnThresholds[].outputColumnName` and
+/// `comparisonControls`' `allowedLiteralComparisonColumns` and
+/// `allowedColumnComparisonColumns`. A member that names an analysis, a function, a
+/// provider account, a result receiver or a count names no column and is not collected.
 fn analysis_rule_referenced_columns(policy: &ConfiguredTableAnalysisRulePolicy) -> Vec<String> {
     let ConfiguredTableAnalysisRulePolicy::V1(v1) = policy;
     match v1 {
@@ -3552,6 +3555,28 @@ fn analysis_rule_referenced_columns(policy: &ConfiguredTableAnalysisRulePolicy) 
                     .flat_map(|privacy| privacy.columns.iter())
                     .map(|column| column.name.clone()),
             )
+            .chain(
+                custom
+                    .aggregation_thresholds
+                    .iter()
+                    .flatten()
+                    .flat_map(|threshold| {
+                        threshold.identity_columns.iter().cloned().chain(
+                            threshold
+                                .output_column_thresholds
+                                .iter()
+                                .flatten()
+                                .map(|override_| override_.output_column_name.clone()),
+                        )
+                    }),
+            )
+            .chain(custom.comparison_controls.iter().flat_map(|controls| {
+                controls
+                    .allowed_literal_comparison_columns
+                    .iter()
+                    .chain(controls.allowed_column_comparison_columns.iter())
+                    .cloned()
+            }))
             .collect(),
     }
 }
