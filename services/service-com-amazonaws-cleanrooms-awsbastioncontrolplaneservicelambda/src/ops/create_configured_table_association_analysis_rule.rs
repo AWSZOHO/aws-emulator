@@ -270,6 +270,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A collaboration analysis rule says which members may receive results of the
+        // queries it governs, so a policy that SPECIFIES that list and leaves it empty
+        // states that no member may — a configuration the service refuses rather than
+        // stores, on the create and the update alike.
+        if st::association_policy_specifies_no_result_receiver(&input.analysis_rule_policy) {
+            return Err(
+                CreateConfiguredTableAssociationAnalysisRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::EMPTY_RESULT_RECEIVERS_MESSAGE.to_string()),
+                        // No `reason`: the sentence states the requirement, and the
+                        // service classifies this refusal no further.
+                        reason: None,
+                        field_list: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The `(association, analysis rule type)` pair is the rule's identity, so a
         // second create under a type the association already holds a rule for collides
         // with the stored rule; the update operation is what replaces its policy.

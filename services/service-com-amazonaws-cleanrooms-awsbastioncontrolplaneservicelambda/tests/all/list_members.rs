@@ -326,9 +326,23 @@ async fn a_member_listing_reports_every_party_of_the_stored_collaboration() {
                     "case {who}: a party holding no membership reports no {absent}, got {summary}"
                 );
             }
+            // A party reports a responsibility for every cost the shape names: the one the
+            // creator set, else the documented default — the member who can query pays
+            // query compute, the member who can run jobs pays job compute, and no ability
+            // makes a member responsible for an ML cost.
             assert_eq!(
                 summary["paymentConfiguration"],
-                json!({ "queryCompute": { "isResponsible": expected.pays_query_compute } }),
+                json!({
+                    "queryCompute": { "isResponsible": expected.pays_query_compute },
+                    "machineLearning": {
+                        "modelTraining": { "isResponsible": false },
+                        "modelInference": { "isResponsible": false },
+                        "syntheticDataGeneration": { "isResponsible": false },
+                    },
+                    "jobCompute": {
+                        "isResponsible": expected.abilities.contains(&"CAN_RUN_JOB"),
+                    },
+                }),
                 "case {who}: expected queryCompute.isResponsible {}, got {summary}",
                 expected.pays_query_compute
             );

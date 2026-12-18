@@ -172,15 +172,15 @@ impl Emulator {
 
 /// One stored configured table association: the membership that holds it, its id and its
 /// ARN.
-struct Association {
-    membership_id: String,
-    id: String,
-    arn: String,
+pub(crate) struct Association {
+    pub(crate) membership_id: String,
+    pub(crate) id: String,
+    pub(crate) arn: String,
 }
 
 /// A collaboration, the caller's membership in it, a configured table and an association
 /// of that table under that membership.
-async fn association(emulator: &Emulator, name: &str) -> Association {
+pub(crate) async fn association(emulator: &Emulator, name: &str) -> Association {
     let (status, created) = emulator
         .create_collaboration(minimal_collaboration(name))
         .await;
@@ -305,8 +305,8 @@ fn round_trip_cases() -> Vec<Case> {
             additional: Some((2, false)),
         },
         PolicyShape {
-            label: "an empty receiver list and a wildcard additional analysis",
-            receivers: Some(vec![]),
+            label: "the caller's own account as the one receiver and a wildcard additional analysis",
+            receivers: Some(vec![account_id()]),
             additional: Some((1, true)),
         },
     ];
@@ -831,8 +831,8 @@ fn update_cases() -> Vec<UpdateCase> {
                 additional: Some((2, false)),
             },
             PolicyShape {
-                label: "one additional analysis and an empty receiver list",
-                receivers: Some(vec![]),
+                label: "one additional analysis and a different receiver",
+                receivers: Some(vec![account_id()]),
                 additional: Some((1, false)),
             },
         ),

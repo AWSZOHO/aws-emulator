@@ -12,9 +12,13 @@
 //! (`crate::state::table_reference_type`), and `analysisRuleTypes` starts empty because a
 //! configured table is created with no analysis rules.
 //!
-//! The one documented rule the model cannot express is enforced here with the modelled
+//! The two documented rules the model cannot express are enforced here with the modelled
 //! `ValidationException`: `selectedAnalysisMethods`, "when configured, you must specify
-//! at least two analysis methods" (`crate::state::MIN_SELECTED_ANALYSIS_METHODS`).
+//! at least two analysis methods" (`crate::state::MIN_SELECTED_ANALYSIS_METHODS`), and
+//! `allowedColumns`, "the columns of the underlying table that can be used by
+//! collaborations or analysis rules" — so every column the list names has to be a column
+//! the referenced dataset HAS (`crate::state::underlying_table`), the same rule
+//! `UpdateConfiguredTable` judges the list it leaves behind by.
 //!
 //! ## Shape of an operation
 //!
@@ -213,6 +217,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = st::request_region(ctx.parts());
+
+        // `allowedColumns` are "the columns of the underlying table that can be used by
+        // collaborations or analysis rules", so a column named there has to be a column the
+        // referenced dataset HAS: a list naming one it does not declare is refused, and
+        // nothing is created. The dataset's columns are resolved where its schema lives
+        // (`crate::state::underlying_table`), so a reference whose schema this service
+        // cannot resolve refuses nothing. Judged before the store is reached, because it is
+        // a property of the REQUEST and the dataset it points at.
+        if let Some(underlying) = st::underlying_table(&*self.engine, &input.table_reference) {
+            let absent = underlying.columns_outside(&input.allowed_columns);
+            if !absent.is_empty() {
+                return Err(CreateConfiguredTableErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::allowed_columns_outside_underlying_table_message(
+                            &underlying.name,
+                            &absent,
+                        )),
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: None,
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
 
         // Last, AFTER the request checks, so a bad request still answers 400 at the cap:

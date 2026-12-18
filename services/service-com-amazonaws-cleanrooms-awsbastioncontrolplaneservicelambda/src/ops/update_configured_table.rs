@@ -22,10 +22,12 @@
 //!   methods" (`crate::state::MIN_SELECTED_ANALYSIS_METHODS`) — documented on the same
 //!   member of `CreateConfiguredTable`, which enforces it on the same resource;
 //! * `allowedColumns` are "the columns of the underlying table that can be used by
-//!   collaborations or analysis rules", so the list this call leaves on the table must
-//!   still carry every column its stored analysis rule references
-//!   (`crate::state::analysis_rule_columns_outside_allowed`) — a narrowed list that drops
-//!   one is refused, and one that drops only columns no rule names is accepted.
+//!   collaborations or analysis rules", which binds the list this call leaves on the table
+//!   twice over: every column it names must be a column the referenced dataset HAS
+//!   (`crate::state::underlying_table`, whose answer the refusal reports the dataset by
+//!   name), and it must still carry every column the table's stored analysis rule
+//!   references (`crate::state::analysis_rule_columns_outside_allowed`) — a narrowed list
+//!   that drops one is refused, and one that drops only columns no rule names is accepted.
 //!
 //! Both are judged against the resource this call would LEAVE behind, so a request that
 //! omits a member is judged against the stored value of that member.
@@ -226,35 +228,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
-
-        let Some(stored) = store.configured_tables.get(&table_id) else {
-            return Err(
-                UpdateConfiguredTableErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: st::configured_table_not_found_message(&table_id),
-                        resource_id: table_id,
-                        resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE.to_string(),
-                    },
-                )
-                .into(),
-            );
+        // What this call would LEAVE on the table is read under the store's guard, and that
+        // guard is released before the schema behind the table reference is resolved: the
+        // catalog a reference names lives in another service's store, which is never
+        // reached while this one is held.
+        let (table_reference, allowed_columns, analysis_rule_policy) = {
+            let store = state.lock();
+            let Some(stored) = store.configured_tables.get(&table_id) else {
+                return Err(
+                    UpdateConfiguredTableErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: st::configured_table_not_found_message(&table_id),
+                            resource_id: table_id,
+                            resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE.to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            // A request that omits a member is judged against the stored value of that
+            // member, because both rules below are about the resource this call leaves.
+            let table_reference = input
+                .table_reference
+                .clone()
+                .unwrap_or_else(|| stored.table_reference.clone());
+            let allowed_columns = input
+                .allowed_columns
+                .clone()
+                .unwrap_or_else(|| stored.allowed_columns.clone());
+            let analysis_rule_policy = store
+                .analysis_rule_of_configured_table(&table_id)
+                .map(|rule| rule.policy.clone());
+            (table_reference, allowed_columns, analysis_rule_policy)
         };
 
         // `allowedColumns` are "the columns of the underlying table that can be used by
-        // collaborations or analysis rules", so every column an analysis rule names has to
-        // be one of them: a narrowed list that no longer carries a column the table's
-        // stored analysis rule references would leave that rule naming columns the table
-        // does not expose, and is refused. The check is against the list this call would
-        // LEAVE on the table, so a request that omits the member is judged against the
-        // stored one and a request that keeps every referenced column is accepted,
-        // whichever other columns it drops.
-        let allowed_columns = input
-            .allowed_columns
-            .clone()
-            .unwrap_or_else(|| stored.allowed_columns.clone());
-        if let Some(rule) = store.analysis_rule_of_configured_table(&table_id) {
-            let outside = st::analysis_rule_columns_outside_allowed(&rule.policy, &allowed_columns);
+        // collaborations or analysis rules", so a column named there has to be a column the
+        // referenced dataset HAS: a list naming one it does not declare is refused, and
+        // nothing is written. The dataset's columns are resolved where its schema lives
+        // (`crate::state::underlying_table`), so a reference whose schema this service
+        // cannot resolve refuses nothing.
+        if let Some(underlying) = st::underlying_table(&*self.engine, &table_reference) {
+            let absent = underlying.columns_outside(&allowed_columns);
+            if !absent.is_empty() {
+                return Err(UpdateConfiguredTableErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::allowed_columns_outside_underlying_table_message(
+                            &underlying.name,
+                            &absent,
+                        )),
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: None,
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Every column an analysis rule names has to be an allowed column too: a narrowed
+        // list that no longer carries a column the table's stored analysis rule references
+        // would leave that rule naming columns the table does not expose, and is refused. A
+        // request that keeps every referenced column is accepted, whichever other columns it
+        // drops.
+        if let Some(policy) = &analysis_rule_policy {
+            let outside = st::analysis_rule_columns_outside_allowed(policy, &allowed_columns);
             if !outside.is_empty() {
                 // The refusal states the unsatisfied column-reference constraint and names
                 // only the referenced-but-omitted columns — the same sentence every
@@ -274,13 +311,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        let mut store = state.lock();
+
         let Some(table) = store.configured_tables.get_mut(&table_id) else {
-            return Err(UpdateConfiguredTableErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: Some(format!("configured table {table_id} was not persisted")),
-                },
-            )
-            .into());
+            return Err(
+                UpdateConfiguredTableErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::configured_table_not_found_message(&table_id),
+                        resource_id: table_id,
+                        resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
         };
 
         if let Some(name) = input.name {

@@ -88,15 +88,16 @@ use crate::ops::types::{
     ConfiguredTableAssociationAnalysisRulePolicyV1, ConfiguredTableAssociationSchemaTypeProperties,
     ConfiguredTableAssociationSummary, DataEncryptionMetadata, DifferentialPrivacyParameters,
     DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, IdMappingTable,
-    IntermediateTable,
-    MLMemberAbilities,
+    IntermediateTable, JobComputePaymentConfig,
+    MLMemberAbilities, MLPaymentConfig,
     MemberChangeSpecification, MemberSpecification, MemberSummary, Membership,
     MembershipJobComputePaymentConfig, MembershipMLPaymentConfig,
     MembershipModelInferencePaymentConfig, MembershipModelTrainingPaymentConfig,
     MembershipPaymentConfiguration, MembershipProtectedJobResultConfiguration,
     MembershipProtectedQueryOutputConfiguration, MembershipProtectedQueryResultConfiguration,
     MembershipQueryComputePaymentConfig, MembershipSummary,
-    MembershipSyntheticDataGenerationPaymentConfig, PaymentConfiguration, PrivacyBudgetTemplate,
+    MembershipSyntheticDataGenerationPaymentConfig, ModelInferencePaymentConfig,
+    ModelTrainingPaymentConfig, PaymentConfiguration, PrivacyBudgetTemplate,
     PrivacyBudgetTemplateParametersInput, PrivacyBudgetTemplateParametersOutput,
     PrivacyBudgetTemplateSummary, PrivacyBudgetTemplateUpdateParameters,
     ProtectedQuery,
@@ -104,7 +105,8 @@ use crate::ops::types::{
     ProtectedQueryOutputConfiguration, ProtectedQueryResultConfiguration,
     ProtectedQueryS3OutputConfiguration, ProtectedQueryStatistics,
     QueryComputePaymentConfig, ResourceNotFoundException, Schema, SchemaStatusDetail,
-    SchemaStatusReason, SchemaTypeProperties, SnowflakeTableSchema, SyntheticDataParameters,
+    SchemaStatusReason, SchemaTypeProperties, SnowflakeTableSchema, SyntheticDataGenerationPaymentConfig,
+    SyntheticDataParameters,
     TableReference, WorkerComputeConfiguration, WorkerComputeConfigurationProperties,
 };
 
@@ -113,6 +115,12 @@ use crate::ops::types::{
 /// here rather than persisted a second time.
 mod schemas;
 pub use schemas::*;
+
+/// The UNDERLYING TABLE a configured table's `TableReference` points at: which columns the
+/// referenced dataset declares, resolved where that dataset's schema lives, so a column
+/// list can be diffed against it.
+mod underlying_tables;
+pub use underlying_tables::*;
 
 /// The RUN of a protected query: the statement a membership submitted, executed over the
 /// data the configured tables of its collaboration hold, with the rows it computed
@@ -3387,6 +3395,42 @@ pub fn configured_table_association_analysis_rule_policy_type(
     }
 }
 
+/// Whether a `ConfiguredTableAssociationAnalysisRulePolicy` SPECIFIES
+/// `allowedResultReceivers` and names none at all.
+///
+/// `allowedResultReceivers` is "the list of collaboration members who are allowed to
+/// receive results of queries run with this configured table", and the member is optional:
+/// a policy that leaves it out configures no receiver list of its own, while one that
+/// carries an EMPTY list states that no member may receive results — which is not a
+/// collaboration analysis rule the service accepts
+/// ([`EMPTY_RESULT_RECEIVERS_MESSAGE`]). `AllowedResultReceivers` carries no minimum
+/// length, so the boundary validator cannot refuse the empty list and the operations that
+/// take a policy do. One arm per member of the policy union, because every one of the
+/// three carries the same member.
+pub fn association_policy_specifies_no_result_receiver(
+    policy: &ConfiguredTableAssociationAnalysisRulePolicy,
+) -> bool {
+    let ConfiguredTableAssociationAnalysisRulePolicy::V1(v1) = policy;
+    let receivers = match v1 {
+        ConfiguredTableAssociationAnalysisRulePolicyV1::List(list) => &list.allowed_result_receivers,
+        ConfiguredTableAssociationAnalysisRulePolicyV1::Aggregation(aggregation) => {
+            &aggregation.allowed_result_receivers
+        }
+        ConfiguredTableAssociationAnalysisRulePolicyV1::Custom(custom) => {
+            &custom.allowed_result_receivers
+        }
+    };
+    receivers.as_ref().is_some_and(|receivers| receivers.is_empty())
+}
+
+/// What the service says when a collaboration analysis rule's policy states that no member
+/// may receive results ([`association_policy_specifies_no_result_receiver`]).
+///
+/// The whole sentence is fixed text: it states the unsatisfied requirement, and nothing of
+/// the request or of the addressed resource is interpolated into it.
+pub const EMPTY_RESULT_RECEIVERS_MESSAGE: &str =
+    "You must specify at least one result receiver in the collaboration analysis rule.";
+
 /// What the service says when the configured table a request ADDRESSES by its identifier is
 /// not one the store holds.
 ///
@@ -3774,31 +3818,79 @@ pub fn query_compute_payer(record: &CollaborationRecord) -> Option<String> {
 /// The `PaymentConfiguration` a member listing reports for one party to `record`.
 ///
 /// `MemberSummary$paymentConfiguration` is documented as "the collaboration member's
-/// payment responsibilities SET BY THE COLLABORATION CREATOR", so a party the creator
-/// configured reports that configuration as stored, untouched.
+/// payment responsibilities SET BY THE COLLABORATION CREATOR", so what the creator
+/// configured for a party is what that party reports.
 ///
-/// The member is required, so a party the creator configured for nothing reports the
-/// documented default instead: `QueryComputePaymentConfig$isResponsible` makes "the
-/// member who can query" the default payer for query compute, which is the one account
-/// [`query_compute_payer`] resolves for the collaboration — the other parties are not
-/// responsible for it. The costs the shape leaves OPTIONAL stay absent, because nobody
-/// was made responsible for them.
+/// Each cost the shape names is then reported, whether or not the creator configured one
+/// for it — the same materialisation [`membership_payment_configuration`] applies to the
+/// membership side of the same responsibilities: a party reports a responsibility for every
+/// cost, so a cost nobody was assigned reads as not-responsible rather than being left
+/// absent. The defaults are the documented ones:
+/// `QueryComputePaymentConfig$isResponsible` makes "the member who can query" the default
+/// payer for query compute — the one account [`query_compute_payer`] resolves for the
+/// collaboration — the same rule applies to job compute, whose paying ability is
+/// [`ABILITY_CAN_RUN_JOB`], and no ability makes a member the default payer for an ML cost
+/// ([`DEFAULT_ML_IS_RESPONSIBLE`]).
 pub fn member_payment_configuration(
     record: &CollaborationRecord,
     account_id: &str,
 ) -> PaymentConfiguration {
-    if let Some(configured) = record
-        .grant_for(account_id)
-        .and_then(|grant| grant.payment_configuration)
-    {
-        return configured;
-    }
-    PaymentConfiguration {
-        query_compute: QueryComputePaymentConfig {
+    let grant = record.grant_for(account_id);
+    let configured = grant
+        .as_ref()
+        .and_then(|grant| grant.payment_configuration.clone());
+    let query_compute = match &configured {
+        Some(configured) => configured.query_compute.clone(),
+        None => QueryComputePaymentConfig {
             is_responsible: query_compute_payer(record).as_deref() == Some(account_id),
         },
-        machine_learning: None,
-        job_compute: None,
+    };
+    let can_run_job = grant.is_some_and(|grant| {
+        grant
+            .member_abilities
+            .iter()
+            .any(|ability| ability == ABILITY_CAN_RUN_JOB)
+    });
+    PaymentConfiguration {
+        query_compute,
+        machine_learning: Some(materialize_member_ml_payment_config(
+            configured
+                .as_ref()
+                .and_then(|configured| configured.machine_learning.clone()),
+        )),
+        job_compute: Some(
+            configured
+                .and_then(|configured| configured.job_compute)
+                .unwrap_or(JobComputePaymentConfig {
+                    is_responsible: can_run_job,
+                }),
+        ),
+    }
+}
+
+/// The machine-learning block a MEMBER reports, with one configured sub-config per ML cost
+/// `MLPaymentConfig` names (`modelTraining`, `modelInference`, `syntheticDataGeneration`):
+/// whatever the creator set for that cost, else [`DEFAULT_ML_IS_RESPONSIBLE`]. The
+/// membership side of the same block is materialized the same way
+/// ([`membership_payment_configuration`]).
+fn materialize_member_ml_payment_config(configured: Option<MLPaymentConfig>) -> MLPaymentConfig {
+    let configured = configured.unwrap_or_default();
+    MLPaymentConfig {
+        model_training: Some(configured.model_training.unwrap_or(
+            ModelTrainingPaymentConfig {
+                is_responsible: DEFAULT_ML_IS_RESPONSIBLE,
+            },
+        )),
+        model_inference: Some(configured.model_inference.unwrap_or(
+            ModelInferencePaymentConfig {
+                is_responsible: DEFAULT_ML_IS_RESPONSIBLE,
+            },
+        )),
+        synthetic_data_generation: Some(configured.synthetic_data_generation.unwrap_or(
+            SyntheticDataGenerationPaymentConfig {
+                is_responsible: DEFAULT_ML_IS_RESPONSIBLE,
+            },
+        )),
     }
 }
 

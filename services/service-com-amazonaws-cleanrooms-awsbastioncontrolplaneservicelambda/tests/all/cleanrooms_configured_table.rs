@@ -59,7 +59,10 @@ pub(crate) fn table_reference(table_type: &str) -> Value {
             }
         }),
         // `SnowflakeTableReference`: secretArn matches
-        // `^arn:aws:secretsmanager:[a-z]{2}-[a-z]+-[0-9]:\d{12}:secret:.*$`.
+        // `^arn:aws:secretsmanager:[a-z]{2}-[a-z]+-[0-9]:\d{12}:secret:.*$`. Its
+        // `tableSchema` is the underlying table's own schema, and `allowedColumns` may name
+        // only columns that table has, so it declares every column these suites configure
+        // ([`COLUMN_NAMES`] and the unreferenced one the update suite drops).
         "SNOWFLAKE" => json!({
             "snowflake": {
                 "secretArn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:snowflake-creds",
@@ -69,8 +72,10 @@ pub(crate) fn table_reference(table_type: &str) -> Value {
                 "tableName": "ORDERS",
                 "tableSchema": {
                     "v1": [
-                        { "columnName": "order_id", "columnType": "BIGINT" },
-                        { "columnName": "amount", "columnType": "DECIMAL" },
+                        { "columnName": COLUMN_NAMES[0], "columnType": "BIGINT" },
+                        { "columnName": COLUMN_NAMES[1], "columnType": "DECIMAL" },
+                        { "columnName": COLUMN_NAMES[2], "columnType": "VARCHAR" },
+                        { "columnName": "unreferenced_column", "columnType": "VARCHAR" },
                     ]
                 },
             }

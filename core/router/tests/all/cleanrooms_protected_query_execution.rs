@@ -151,7 +151,7 @@ pub(crate) async fn glue(
 }
 
 /// One Clean Rooms call (restJson1, URI-routed), as its status and body.
-async fn cleanrooms_try(
+pub(crate) async fn cleanrooms_try(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
