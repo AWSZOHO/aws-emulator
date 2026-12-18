@@ -10,15 +10,15 @@
 //! results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call to
 //! indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
 //! continuation carrying a cursor is served the REMAINDER of the enumeration from that position
-//! on, while a value this listing can read no position out of is no continuation at all: the
-//! member is read as ABSENT, so the walk resuming with it is served the FIRST page and runs from
-//! there, delivering each item exactly once before it ends — "If this field is absent, there are no
-//! more results to retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An
-//! absent or empty member asks for that same first page.
+//! on, while a value this listing can place no position for is the continuation of a walk this
+//! process holds no enumeration for: it names THE END, so the walk resuming with it is served the
+//! empty final page and stops there — "If this field is absent, there are no more results to
+//! retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An
+//! absent or empty member asks for the first page instead.
 //!
-//! What a client gets from it: a caller holding a stale, truncated or rewritten token is served
-//! the items its request selects rather than a successful answer saying there are none, and its
-//! walk still terminates.
+//! What a client gets from it: a caller holding a stale, truncated or rewritten token is told its
+//! walk is finished rather than handed the beginning of the enumeration again, so no page of a
+//! walk ever re-delivers an item an earlier page of it already delivered.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the three reads of this
 //! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
@@ -203,7 +203,7 @@ fn hand_written_cursor() -> String {
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_at_the_first_page() {
+async fn a_walk_resumed_with_a_continuation_naming_no_position_is_already_over() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -253,7 +253,8 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_at_the_fir
             for (form, token) in rows {
                 let case = format!("{listing:?} in pages of {page_size:?} resumed with {form}");
                 // A client's walk: it loops while it is handed a token. Resumed with this value,
-                // it is served the first page and walks the selection to its end from there.
+                // it is served the END of the enumeration and stops there, having been handed no
+                // item it may already have had.
                 let mut collected: Vec<String> = Vec::new();
                 let mut carried = Some(token.clone());
                 let mut pages = 0_usize;
@@ -270,19 +271,13 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_at_the_fir
                         "case {case:?}: the walk must end rather than loop, it was served \
                          {pages} pages holding {collected:?}"
                     );
-                    if pages == 1 {
-                        assert_eq!(
-                            listing.delivered(&answered),
-                            first,
-                            "case {case:?}: expected the first page {first:?}, got {answered}"
-                        );
-                    }
                     collected.extend(listing.delivered(&answered));
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    collected, whole,
-                    "case {case:?}: expected the walk to deliver each item exactly once over \
+                    collected,
+                    Vec::<String>::new(),
+                    "case {case:?}: expected the walk to be over at once, delivering nothing over \
                      {pages} pages"
                 );
             }

@@ -245,10 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which POSITION of this enumeration the request's `NextToken` names, by the one rule
         // every listing of this service that SERVES such a token shares
         // ([`crate::state::ResumedAt`]). This read refuses no token: a cursor it minted names the
-        // alarm the page resumes at, and a value it can read no cursor of its own out of — one
-        // minted elsewhere, kept from another walk or rewritten in transit — names no position of
-        // this enumeration at all, so the member is read as ABSENT and the first page of the
-        // selection the request's other members name is answered.
+        // alarm the page resumes at, and a value it can place no cursor of its own in — one
+        // minted elsewhere, kept from another walk or from a previous run of this process, or
+        // rewritten in transit — names no position of the enumeration this process holds, so it
+        // names its END and the empty final page is answered.
         let start_at = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         // One page size for every path below, so paging behaves the same whichever filter
@@ -502,8 +502,8 @@ const EXCLUDED_SELECTOR_COUNT: usize = 5;
 
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
-/// of this enumeration, so this read names no position for it and answers the first page, the
-/// member read as absent ([`crate::state::ResumedAt`]).
+/// of this enumeration, so this read places no position for it and answers the empty final page
+/// (`crate::state::ResumedAt`).
 const LISTING: &str = "DescribeAlarms";
 
 /// How CloudWatch refuses a relationship request that carries a selector too: the relationship

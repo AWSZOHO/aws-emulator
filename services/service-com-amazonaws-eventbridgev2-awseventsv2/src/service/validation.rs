@@ -53,13 +53,12 @@
 //! delegated to the handler whatever else it omits.
 //!
 //! That leaves the idempotency token (`ClientToken`, `@idempotencyToken`) to the calls that
-//! declare it: the model marks the member optional and documents "The SDK generates one
-//! automatically when the field is omitted", so this door states nothing about a request that
-//! omits it and the call is SERVED, and a request stating a value the member cannot carry —
-//! outside its `@length` 1..64 or its `@pattern` — is refused by the member's OWN constraints,
-//! in the constraint envelope every other bad value is stated in
-//! ([`super::idempotency_token`]). The token a request DOES state is read once more by the
-//! handlers, where it decides replay (`crate::state::idempotency_token_of`).
+//! declare it: a request stating a value the member cannot carry — outside its `@length` 1..64
+//! or its `@pattern` — is refused here by the member's OWN constraints, in the constraint
+//! envelope every other bad value is stated in, while a request stating the member NOT AT ALL
+//! is refused by the handler that takes it, which is where the rule about that member lives
+//! ([`super::idempotency_token`]) and where the token a request does state decides replay
+//! (`crate::state::idempotency_token_of`).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -359,8 +358,9 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
     }
     // Every operation the model declares, each served through the same front door, which states
     // that operation's modelled rules and nothing besides them — so a request omitting a member
-    // the input shape leaves optional, the idempotency token included, is delegated
-    // ([`super::idempotency_token`]).
+    // the input shape leaves optional is delegated to the handler, which is where a rule about
+    // such a member lives (the idempotency token among them,
+    // [`super::idempotency_token`]).
     register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,

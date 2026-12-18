@@ -51,8 +51,9 @@
 /// reads it.
 pub mod management_events;
 
-/// The idempotency token every create of this service MAY carry ([`idempotency_token`]): the
-/// model leaves the member optional, and the value a request does state decides replay.
+/// The idempotency token every call of this service that takes one MUST carry
+/// ([`idempotency_token`]): the handler that takes it refuses a request stating none, and the
+/// value a request does state decides replay.
 pub mod idempotency_token;
 mod request_input;
 mod unapplied_patterns;

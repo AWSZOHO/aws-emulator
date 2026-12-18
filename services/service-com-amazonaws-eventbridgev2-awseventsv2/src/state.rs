@@ -184,20 +184,42 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// the member stated, with a value the member can carry.
 ///
 /// The ONE reading of that member for this service, so no two handlers can disagree about
-/// which call is idempotent on a token. It decides REPLAY alone: a stored resource's own token
-/// is what a later retry is matched against.
-///
-/// A call this member appears on is NOT held to carrying it. The model leaves the member
-/// optional on every input that declares it and documents it as one "The SDK generates \[…\]
-/// automatically when the field is omitted", so a request that reaches this service with the
-/// member absent is served — there is simply no earlier call it can be a retry of, and the
-/// create it carries mints its resource once, exactly as a create under a token never seen
-/// before does. Only the member's OWN constraints refuse a value — `@length` 1..64 over
-/// `@pattern` `^[\u{21}-\u{7e}]+$`, in the constraint envelope every other bad value is stated
-/// in ([`crate::service::validation`]) — so no handler has a rule of its own about the member.
+/// which call is idempotent on a token. It decides REPLAY: a stored resource's own token
+/// is what a later retry is matched against — and, through
+/// [`client_token_required`], it is also what every call declaring the member is held to
+/// STATING, so the reading is made in one place for both.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.trim().is_empty())
+}
+
+/// The whole `Message` of the `InvalidInputException` a call whose input declares
+/// [`CLIENT_TOKEN_MEMBER`] earns when the request states no token in it.
+///
+/// FIXED text of that error class, naming the member the request left out as the model spells
+/// it on the wire and nothing else of the request: what has to change is that the member is
+/// there at all.
+pub const CLIENT_TOKEN_REQUIRED_MESSAGE: &str = "ClientToken is required";
+
+/// The `InvalidInputException` ("A request parameter is missing or not valid.", `@httpError
+/// 400`) every call of this service that takes an idempotency token answers a request stating
+/// none ([`CLIENT_TOKEN_REQUIRED_MESSAGE`]).
+///
+/// This service SERVES only a call that states the token it can be idempotent on: every one of
+/// its creates provisions a resource under a name it then owns, and the rotation of a webhook
+/// credential replaces a secret, so a caller whose request timed out has to be able to repeat
+/// it without minting a second resource or rotating twice. The member carries
+/// `@idempotencyToken`, which a code-generated client fills in for every call it sends ("The
+/// SDK generates one automatically when the field is omitted"), so the only request that
+/// reaches a handler without it is one that left the member out deliberately.
+///
+/// Read from the REQUEST alone, so it is answered before the resource the request names is
+/// resolved: a create naming a bus that is not there and stating no token is the parameter
+/// refusal, not the not-found.
+pub fn client_token_required() -> crate::service::types_local::InvalidInputException {
+    crate::service::types_local::InvalidInputException {
+        message: Some(CLIENT_TOKEN_REQUIRED_MESSAGE.to_string()),
+    }
 }
 
 /// The whole `Message` of the `ResourceNotFoundException` answered for a value

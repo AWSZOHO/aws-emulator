@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `DescribeAlarms` answers a `NextToken` it cannot read a position out of.
+//! What `DescribeAlarms` answers a `NextToken` it cannot place a position for.
 //!
 //! THE RULE: a continuation token NAMES a position the enumeration already REACHED — "The token
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a continuation carrying a cursor is
 //! served the REMAINDER of the listing from that position on, and an ABSENT (or empty) member asks
-//! for the beginning. This listing refuses no token, and a value carrying no cursor of its own
-//! names no position of this enumeration at all: it is read as an ABSENT member, so the answer is
-//! the FIRST page of the selection the request's other members name — exactly the page the same
-//! request without the member is answered, the token it owes included.
+//! for the beginning. This listing refuses no token, and a value carrying no cursor of its own is
+//! the continuation of a walk this process holds no enumeration for: it names THE END of the
+//! selection the request's other members name, so the answer is the EMPTY final page — every list
+//! the read reports present and empty, and no token — whatever those members select. The rule
+//! itself, over both listings of this service that serve such a token, is
+//! `crate::unresumable_page_token`'s.
 //!
 //! What a client gets from it: a caller resuming with a stale, truncated, logged or rewritten
-//! token is served the alarms its filters select rather than a successful answer saying that no
-//! alarm matches, so an inventory sweep cannot conclude that an estate is empty because a cursor
-//! was not understood.
+//! token is told its walk is over rather than handed the beginning of the enumeration again, so a
+//! paginating sweep can never be served an alarm it has already processed, and never loops.
 //!
-//! The rows span what the rule generalises over: the FORM the unreadable value takes (a word, text
+//! The rows span what the rule generalises over: the FORM the unplaceable value takes (a word, text
 //! that is no cursor, a hexadecimal cursor whose bytes are no text, an opaque base64 blob of
 //! another service's form, a minted cursor truncated, and one with text appended) crossed with the
 //! selection the request names (no filter at all, an exact name list, a name list naming an alarm
@@ -121,7 +122,7 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_the_selection() {
+async fn a_next_token_this_listing_cannot_place_asks_for_the_end_of_the_selection() {
     let router = build_router();
     for (name, topic) in [
         ("other-quiet", "delta"),
@@ -201,18 +202,17 @@ async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_the_se
         for (form, token) in &tokens {
             let case = format!("{selection} resumed with {form} ({token:?})");
             let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
-            // The value names no position, so the member is read as absent: the page is the
-            // baseline's, and every list the read reports is present, as it is on any page.
+            // The value names no position of this enumeration, so it names its END: the empty
+            // final page, with every list the read reports present and empty and no token.
             assert_eq!(
                 listed(&answered),
-                expected,
-                "case {case:?}: expected the first page of the selection {expected:?}, got \
-                 {answered}"
+                Vec::<String>::new(),
+                "case {case:?}: expected the empty final page, got {answered}"
             );
             assert_eq!(
                 next_token(&answered),
-                next_token(&baseline),
-                "case {case:?}: expected the first page's own token, got {answered}"
+                None,
+                "case {case:?}: the end of a walk owes no token, got {answered}"
             );
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
                 assert!(
@@ -225,7 +225,7 @@ async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_the_se
             let again = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             assert_eq!(
                 listed(&again),
-                expected,
+                Vec::<String>::new(),
                 "case {case:?}: expected the same page twice, got {again}"
             );
             let untouched = ok(&router, "DescribeAlarms", &request).await;
@@ -239,7 +239,7 @@ async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_the_se
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_is_ignored_by_a_filtered_selection_too() {
+async fn a_next_token_this_listing_cannot_place_ends_a_filtered_selection_too() {
     // The recorded shape of the rule: a name list naming two alarms in DIFFERENT states, narrowed
     // by `StateValue`. "Specify this parameter to receive information only about alarms that are
     // currently in the state that you specify." (`DescribeAlarmsInput$StateValue`) — the selection
@@ -282,8 +282,9 @@ async fn a_next_token_this_listing_cannot_read_is_ignored_by_a_filtered_selectio
         let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
         assert_eq!(
             (listed(&answered), next_token(&answered)),
-            (expected.clone(), None),
-            "case {form:?}: expected the first page of the narrowed selection, got {answered}"
+            (Vec::<String>::new(), None),
+            "case {form:?}: expected the empty final page of the narrowed selection, got \
+             {answered}"
         );
     }
     // The narrowed selection is still what the same request without a token reports.

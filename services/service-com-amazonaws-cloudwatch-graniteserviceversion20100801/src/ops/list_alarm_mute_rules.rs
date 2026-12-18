@@ -98,8 +98,8 @@ pub enum ListAlarmMuteRulesErrorModeled {
     // answer with rather than the scaffold's 501.
     InternalServiceFault(InternalServiceFault),
     // Declared because the model declares it, and not answered by the handler below: a value this
-    // listing can read no cursor of its own out of names no position of its enumeration, so the
-    // member is read as absent and the first page answered rather than refused ([`ResumedAt`]).
+    // listing can place no cursor of its own in names no position of its enumeration, so it names
+    // the END of it and the empty final page is answered rather than a refusal ([`ResumedAt`]).
     InvalidNextToken(InvalidNextToken),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -182,8 +182,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // ([`crate::state::ResumedAt`], the one rule every listing of this service that SERVES an
         // unplaceable token shares): a value this listing can read a cursor out of names the rule
-        // the page starts at, and one it cannot names no position of the enumeration at all, so
-        // the member is read as ABSENT and the first page of the selection answered.
+        // the page starts at, and one it cannot names no position of the enumeration this process
+        // holds, so it names the END of it and the empty final page is answered.
         let resume = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         let now = crate::state::now_secs();
@@ -266,8 +266,8 @@ const MAX_PAGE_SIZE: usize = 100;
 
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
-/// of this enumeration, so this read names no position for it and answers the first page, the
-/// member read as absent ([`crate::state::ResumedAt`]).
+/// of this enumeration, so this read places no position for it and answers the empty final page
+/// ([`crate::state::ResumedAt`]).
 const LISTING: &str = "ListAlarmMuteRules";
 
 /// Whether `stored` targets the alarm the request filtered by, which a rule with no filter asked

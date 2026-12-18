@@ -66,6 +66,10 @@ enum Answer {
     Served,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
+    /// The member is not STATED at all, which this service's calls that take it are not served
+    /// without: the plain sentence of that class rather than a constraint envelope, since no
+    /// value was submitted for a clause to quote (`crate::a_call_states_its_idempotency_token`).
+    Required,
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -85,12 +89,12 @@ fn rows() -> Vec<Row> {
     let grammar = must_match(CLIENT_TOKEN_PATTERN);
     vec![
         Row {
-            // The member stated not at all: the model tags it `@idempotencyToken` and leaves it
-            // optional, so there is no value for the member's constraints to hold and the call
-            // is served — it is simply idempotent on nothing.
+            // The member stated not at all: every call of this service that takes the token is
+            // served only WITH it, so there is no value for the member's constraints to hold and
+            // the call is refused for the member being absent.
             case: "the member omitted",
             token: None,
-            answer: Answer::Served,
+            answer: Answer::Required,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -177,8 +181,23 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
             );
             false
         }
+        Answer::Required => {
+            assert_refused(
+                case,
+                status,
+                body,
+                INVALID_INPUT_STATUS,
+                INVALID_INPUT_EXCEPTION,
+                Some(CLIENT_TOKEN_REQUIRED),
+            );
+            false
+        }
     }
 }
+
+/// The whole `Message` a call that takes the token answers a request stating none, as a LITERAL.
+/// The rule itself is `crate::a_call_states_its_idempotency_token`'s.
+const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
 // ---------------------------------------------------------------------------
 // The boundary, on the create of an event bus

@@ -351,7 +351,7 @@ async fn summaries_project_every_stored_domain_validation() {
                     ["DnsValidationChallenge"];
                 assert!(
                     !record["ResourceRecord"].is_null(),
-                    "case {case}/{domain}: the detail must report the record, got {record}"
+                    "case {case}: the detail must report the record, got {record}"
                 );
                 assert_eq!(
                     &arm["ResourceRecord"],

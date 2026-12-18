@@ -14,6 +14,12 @@
 //! written here — a group that resolved once stops resolving when CloudWatch Logs no
 //! longer holds it.
 //!
+//! The ORDER is part of it: `{workspaceId}` names the call's PARENT resource, which this endpoint
+//! owns, so it is resolved FIRST — a write whose workspace this Region does not hold is answered
+//! the workspace's own `ResourceNotFoundException` (404) whatever the destination it names would
+//! have been judged, because a configuration of a workspace that is not there could not be written
+//! either way.
+//!
 //! The rows span what the rule generalises over rather than one recorded request: the log
 //! group name (a slashed path, one with the dots, dashes and `#` the name rule allows),
 //! whether the group was never created or was created and then deleted, the Region the
@@ -37,6 +43,10 @@ use smithy_server_runtime::MultiServiceRouter;
 /// LITERAL: the wire text is what is under test, so re-wording the constant in `src/state`
 /// cannot keep this suite green.
 const LOG_GROUP_DESTINATION_NOT_FOUND: &str = "Log group destination not found";
+
+/// The sentence the workspace-addressed operations answer for a workspace this account does not
+/// hold, as a LITERAL for the same reason.
+const WORKSPACE_NOT_FOUND: &str = "Workspace not found.";
 
 /// The Region every call below is signed for, and the Region the destination group must
 /// live in to resolve for it.
@@ -166,6 +176,25 @@ impl Emulator {
             assert!(
                 ::std::time::Instant::now() < deadline,
                 "the workspace never reached ACTIVE, last read {described}"
+            );
+            ::tokio::time::sleep(::std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Wait for a deleted workspace to be gone by polling it until the describe answers 404 —
+    /// the CONDITION the deletion window owes, under a generous deadline.
+    async fn deleted(&self, workspace_id: &str) {
+        let deadline = ::std::time::Instant::now() + ::std::time::Duration::from_secs(60);
+        loop {
+            let (status, described) = self
+                .aps("GET", &format!("/workspaces/{workspace_id}"), &Value::Null)
+                .await;
+            if status == 404 {
+                return;
+            }
+            assert!(
+                ::std::time::Instant::now() < deadline,
+                "the workspace never finished deleting, last read {described}"
             );
             ::tokio::time::sleep(::std::time::Duration::from_millis(25)).await;
         }
@@ -349,6 +378,113 @@ async fn an_update_refuses_a_destination_cloudwatch_logs_does_not_hold() {
         destinations(&target, 7),
         "case \"a group that is there\": the accepted update must be what reads report, \
          got {described}"
+    );
+}
+
+/// The workspace a request names is resolved BEFORE the destination its `destinations` name: a
+/// write on a workspace this Region does not hold is answered for that workspace — 404
+/// `ResourceNotFoundException` — whatever CloudWatch Logs would have said about the group, and
+/// nothing of either service is written.
+///
+/// The rows span what the rule generalises over: which of the two writers carries the request
+/// (`CreateQueryLoggingConfiguration` and `UpdateQueryLoggingConfiguration`), how the workspace
+/// fails to resolve (an id nothing was ever created under, and one of a workspace that was
+/// created and then deleted), and whether the destination the request names resolves at all (a
+/// log group CloudWatch Logs holds, and one it does not) — so the refusal is the workspace's
+/// whichever way the destination would have been judged.
+#[tokio::test]
+async fn a_workspace_that_does_not_resolve_outranks_the_destination_it_names() {
+    let emulator = Emulator::new();
+
+    // One group CloudWatch Logs DOES hold, so a row naming it would pass the destination check,
+    // and one it does not, so a row naming that one would fail it.
+    let held_group = "/aws/prometheus/parent-order-logs";
+    emulator.given_log_group(REGION, held_group).await;
+    let held = log_group_arn(REGION, held_group);
+    let absent = log_group_arn(REGION, "/aws/prometheus/never-created-at-all");
+
+    // A workspace that was held and has finished deleting: its id named no workspace afterwards,
+    // which is the second way the parent fails to resolve.
+    let doomed = emulator.active_workspace("doomed").await;
+    let (status, accepted) = emulator
+        .aps("DELETE", &format!("/workspaces/{doomed}"), &Value::Null)
+        .await;
+    assert_eq!(
+        status, 202,
+        "the deletion must be accepted, got {status} with {accepted}"
+    );
+    emulator.deleted(&doomed).await;
+
+    for (parent, workspace_id) in [
+        (
+            "an id no store ever minted",
+            "ws-00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        ("a workspace that finished deleting", doomed.clone()),
+    ] {
+        for (destination, arn) in [
+            ("a log group CloudWatch Logs holds", held.clone()),
+            ("a log group nothing ever created", absent.clone()),
+        ] {
+            for (method, writer) in [
+                ("POST", "CreateQueryLoggingConfiguration"),
+                ("PUT", "UpdateQueryLoggingConfiguration"),
+            ] {
+                let case = format!("{writer} on {parent} naming {destination}");
+                let (status, refused) = emulator
+                    .aps(
+                        method,
+                        &format!("/workspaces/{workspace_id}/logging/query"),
+                        &json!({ "destinations": destinations(&arn, 11) }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 404,
+                    "case {case:?}: an unresolved workspace must answer 404, got {refused}"
+                );
+                assert_eq!(
+                    refused["__type"].as_str().unwrap_or_default(),
+                    "ResourceNotFoundException",
+                    "case {case:?}: expected the modelled ResourceNotFoundException, got {refused}"
+                );
+                assert_eq!(
+                    refused["message"].as_str().unwrap_or_default(),
+                    WORKSPACE_NOT_FOUND,
+                    "case {case:?}: expected the workspace's own sentence, got {refused}"
+                );
+            }
+        }
+    }
+
+    // The destination check still stands where the workspace DOES resolve: the same create on a
+    // held workspace, naming the group nothing created, is the destination refusal.
+    let workspace_id = emulator.active_workspace("parent-order").await;
+    let (status, refused) = emulator
+        .aps(
+            "POST",
+            &format!("/workspaces/{workspace_id}/logging/query"),
+            &json!({ "destinations": destinations(&absent, 11) }),
+        )
+        .await;
+    assert_destination_not_found(
+        "a held workspace naming a log group nothing ever created",
+        status,
+        &refused,
+    );
+
+    // And the same create naming the group CloudWatch Logs holds is accepted, so neither check
+    // refuses a request both of them admit.
+    let (status, accepted) = emulator
+        .aps(
+            "POST",
+            &format!("/workspaces/{workspace_id}/logging/query"),
+            &json!({ "destinations": destinations(&held, 11) }),
+        )
+        .await;
+    assert_eq!(
+        status, 202,
+        "case \"a held workspace naming a group that is there\": the create must be accepted, \
+         got {accepted}"
     );
 }
 

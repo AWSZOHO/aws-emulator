@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A chain built WITHOUT the optional idempotency token still delivers: end to end over the
+//! A chain built through this service's creates delivers: end to end over the
 //! real `MultiServiceRouter`, with Amazon SQS mounted beside EventBridge V2 on ONE engine, so
 //! the delivery is asserted where a client observes it — in the depth the target queue reports
 //! and in the messages it hands back.
 //!
-//! The rule under test: **a member the operation's input shape leaves OPTIONAL is one a request
-//! may omit, so a create whose input declares `ClientToken` (`@idempotencyToken`, which the
-//! model marks on none of them as `@required` and documents as one "The SDK generates \[…\]
-//! automatically when the field is omitted") is SERVED when the request states it not at all,
-//! and the resource it mints is a resource like any other: the bus provisions, the subscriber
-//! on it runs, and an event published to that bus is delivered to the subscriber's target.**
+//! The rule under test: **a resource this service mints is a resource like any other: the bus
+//! provisions, the subscriber on it runs, and an event published to that bus is delivered to the
+//! subscriber's target.**
 //!
-//! Why this suite: a create refused for the omitted member mints no bus, so every resource
+//! Why this suite: a create refused mints no bus, so every resource
 //! built on that bus — the subscriber and the delivery it owes — is impossible, and a client
 //! watching the target queue sees a depth that never rises and a receive that returns nothing.
-//! The whole rule over every call that takes the member is
-//! `crate::a_call_omitting_the_idempotency_token_is_served`; what is pinned HERE is that a
-//! tokenless chain really does carry an event to its target.
+//! What each create does with the idempotency token it carries is
+//! `crate::a_call_states_its_idempotency_token`'s rule; what is pinned HERE is that a
+//! built chain really does carry an event to its target.
 //!
 //! The rows span the number of events one publish carries — one, two, and more than the ten a
 //! single `SendMessageBatch` holds, so the fan-out crosses the batch bound — rather than one
@@ -64,16 +61,17 @@ const RUNNING: &str = "RUNNING";
 /// cross the bound.
 const MAX_QUEUE_BATCH_ENTRIES: usize = 10;
 
-/// A bus called `name` created with NO `ClientToken` at all, polled until it reports `ACTIVE`
-/// — the state `CreateSubscriber` requires of it.
+/// A bus called `name` created with the `ClientToken` every call of this service that takes one
+/// is served only with, polled until it reports `ACTIVE` — the state `CreateSubscriber` requires
+/// of it.
 async fn tokenless_active_bus(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     let created = eventsv2_ok::<CreateEventBus<InMemoryEngine>>(
         router,
         &CreateEventBusInput {
             name: name.to_string(),
-            // The member the model leaves optional, stated by NOTHING here: this is the
-            // request under test.
-            client_token: None,
+            // The token the create is served with (`crate::a_call_states_its_idempotency_token`);
+            // what this suite is about is the DELIVERY chain, not the member.
+            client_token: Some(format!("{name}-token")),
             ..Default::default()
         },
         case,
@@ -105,7 +103,8 @@ async fn tokenless_active_bus(router: &MultiServiceRouter, case: &str, name: &st
     }
 }
 
-/// A subscriber on `event_bus_arn` delivering to `target_arn`, created with NO `ClientToken`.
+/// A subscriber on `event_bus_arn` delivering to `target_arn`, created with the `ClientToken`
+/// such a create is served with.
 async fn tokenless_subscriber(
     router: &MultiServiceRouter,
     case: &str,
@@ -123,7 +122,7 @@ async fn tokenless_subscriber(
                 target_arn: target_arn.to_string(),
                 ..Default::default()
             },
-            client_token: None,
+            client_token: Some(format!("{name}-token")),
             ..Default::default()
         },
         case,

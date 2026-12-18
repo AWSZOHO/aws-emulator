@@ -203,6 +203,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The idempotency token this call is served only WITH
+        // ([`crate::state::client_token_required`]). Read from the request alone, so it is
+        // answered before this service's store is reached and before anything the request
+        // names is resolved.
+        let Some(client_token) = crate::state::idempotency_token_of(input.client_token.as_deref())
+        else {
+            return Err(CreateEventBusErrorModeled::InvalidInputException(
+                crate::state::client_token_required(),
+            )
+            .into());
+        };
+        let client_token = client_token.to_string();
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventBusErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),
@@ -231,25 +243,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the model names. The token is read off the stored bus, so a bus that
         // is gone replays nothing and its name is free again. The lookup is per
         // region, because a bus belongs to the region its create named.
-        //
-        // A create that states no token states nothing to match against: the
-        // member is optional in the model ("The SDK generates one automatically
-        // when the field is omitted"), so such a create is served and mints its
-        // bus once, as a create under a token never seen before does. A value
-        // the member cannot carry is refused by the member's own constraints at
-        // this service's input-validation front door.
-        if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
-            if let Some(bus) = state.bus_by_client_token(&region, token) {
-                if !matches_stored(bus, &input) {
-                    return Err(CreateEventBusErrorModeled::IdempotentParameterMismatchException(
-                        // The wording of this error class, which names neither
-                        // the token nor the bus it already minted.
-                        crate::state::idempotent_parameter_mismatch(),
-                    )
-                    .into());
-                }
-                return Ok(created_response(bus, now));
+        if let Some(bus) = state.bus_by_client_token(&region, &client_token) {
+            if !matches_stored(bus, &input) {
+                return Err(CreateEventBusErrorModeled::IdempotentParameterMismatchException(
+                    // The wording of this error class, which names neither
+                    // the token nor the bus it already minted.
+                    crate::state::idempotent_parameter_mismatch(),
+                )
+                .into());
             }
+            return Ok(created_response(bus, now));
         }
 
         // A bus name is unique per account AND region, so only a bus in the

@@ -169,12 +169,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
 
+        // `workspaceId` names this call's PARENT resource, and the parent is resolved FIRST:
+        // a request whose workspace this account does not hold in this Region is answered for
+        // that workspace — the modelled `ResourceNotFoundException` (404) — before any
+        // reference the request makes to ANOTHER service's resource is resolved, because what
+        // this endpoint owns is the workspace, and a configuration of a workspace that is not
+        // there could not be written whatever its destinations named. The same lookup runs
+        // again below, under one lock with the rest of the write; this is the ORDER alone, and
+        // it persists nothing. What the clock has already made due is materialised first, so a
+        // workspace whose deletion window has passed is as absent here as it is there.
+        let holds_the_workspace = {
+            let mut store = state.lock();
+            store.materialize_due(now);
+            store
+                .region(&region)
+                .workspaces
+                .contains_key(&input.workspace_id)
+        };
+        if !holds_the_workspace {
+            return Err(
+                UpdateQueryLoggingConfigurationErrorModeled::ResourceNotFoundException(
+                    crate::state::workspace_not_found(&input.workspace_id),
+                )
+                .into(),
+            );
+        }
+
         // The log groups the configuration would publish into are CloudWatch Logs'
         // resources, not this service's, so a destination is resolved against the service
         // that owns them and one it holds no group for is refused with the modelled
         // `ValidationException` (400) — otherwise the caller is answered a success for a
         // destination no record can ever reach. It is a judgement on the request's own
-        // `destinations`, so it runs BEFORE anything is looked up in this service's store,
+        // `destinations`, so it runs before anything else of this service's store is read,
         // exactly as `CreateScraper` resolves the subnets its `source` names; nothing is
         // persisted either way, and a CloudWatch Logs that could not be asked refuses
         // nothing.

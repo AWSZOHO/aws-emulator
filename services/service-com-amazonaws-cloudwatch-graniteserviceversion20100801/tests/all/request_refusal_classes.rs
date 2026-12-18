@@ -280,10 +280,10 @@ async fn a_next_token_a_listing_cannot_read_is_answered_in_that_listings_own_ter
             );
         }
 
-        // The alarm LISTING refuses no token: a value it can read no cursor of its own out of
-        // names no position of its selection, so the member is read as absent and the FIRST page
-        // of the selection is answered
-        // (`tests/all/continuation_cannot_restart_a_listing.rs` holds that rule over every
+        // The alarm LISTING refuses no token: a value it can place no cursor of its own for is
+        // the continuation of a walk this process holds no enumeration for, so it names THE END
+        // of the selection and the EMPTY final page is answered
+        // (`tests/all/unresumable_page_token.rs` holds that rule over every
         // listing of this service that serves such a token).
         let listed = ok(&router, "DescribeAlarms", &json!({"NextToken": token})).await;
         let named: Vec<String> = listed["MetricAlarms"]
@@ -296,15 +296,14 @@ async fn a_next_token_a_listing_cannot_read_is_answered_in_that_listings_own_ter
             .collect();
         assert_eq!(
             named,
-            vec!["paged-alarm".to_string()],
-            "case {case:?}: a token the alarm listing cannot read must be answered the first \
-             page, got {listed}"
+            Vec::<String>::new(),
+            "case {case:?}: a token the alarm listing cannot place must be answered the empty \
+             final page, got {listed}"
         );
         assert_eq!(
             listed.get("NextToken"),
             None,
-            "case {case:?}: the whole selection fits in the page asked for, so no token is owed, \
-             got {listed}"
+            "case {case:?}: the end of a walk owes no token, got {listed}"
         );
         // And the alarm itself is still there to be read without a token.
         let whole = ok(&router, "DescribeAlarms", &json!({})).await;

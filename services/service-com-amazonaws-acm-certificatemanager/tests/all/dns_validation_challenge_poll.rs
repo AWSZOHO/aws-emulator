@@ -230,18 +230,21 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
             let row = format!("{case}/{name}");
             let summary = summary_for(&row, &polled, name);
 
-            // The summary says which method the name stands under and nothing more: the
-            // DNS arm is the EMPTY structure, and no record is repeated anywhere under
-            // either configuration.
+            // The summary says which method the name stands under AND carries the CNAME to
+            // publish on the DNS arm, which is the record the certificate's own detail
+            // reports for the same name.
+            let published = &described
+                .get(*name)
+                .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"))
+                ["ResourceRecord"];
             assert_eq!(
                 summary["RequestedValidationConfiguration"]["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": {} }),
-                "case {row}: the DNS arm names the method and carries nothing, got {summary}"
+                json!({ "DnsValidationChallenge": { "ResourceRecord": published } }),
+                "case {row}: the DNS arm carries the record the detail publishes, got {summary}"
             );
             assert!(
-                find_resource_record(&summary["RequestedValidationConfiguration"]).is_none()
-                    && find_resource_record(&summary["ActiveValidationConfiguration"]).is_none(),
-                "case {row}: no record is published under a validation configuration, got \
+                find_resource_record(&summary["RequestedValidationConfiguration"]).is_some(),
+                "case {row}: the record is reachable from the summary a client polls, got \
                  {summary}"
             );
             assert_eq!(

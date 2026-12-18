@@ -241,7 +241,7 @@ async fn a_continuation_delivers_the_remainder_after_the_position_its_token_name
 }
 
 #[tokio::test]
-async fn a_token_no_position_can_be_read_out_of_is_answered_the_first_page() {
+async fn a_token_no_position_can_be_placed_for_is_answered_the_end() {
     for listing in LISTINGS {
         for total in [1_usize, 3] {
             let case = format!("{listing:?}: {total} items");
@@ -279,26 +279,28 @@ async fn a_token_no_position_can_be_read_out_of_is_answered_the_first_page() {
             ));
 
             // What the listing answers a request carrying NO token at all: the page every value
-            // above must be answered too.
-            let (first, first_owed) = page(&router, listing, None, None).await;
-            let (first_of_one, first_of_one_owed) = page(&router, listing, Some(1), None).await;
+            // above is NOT answered, because each of them names the end of the enumeration.
+            let (first, _) = page(&router, listing, None, None).await;
+            assert_eq!(
+                first, identities,
+                "case {case:?}: the items must be stored before they are paged, got {first:?}"
+            );
 
             for (form, token) in tokens {
                 let case = format!("{case} continued with {form} ({token:?})");
                 let (items, owed) = page(&router, listing, None, Some(&token)).await;
                 assert_eq!(
                     (&items, &owed),
-                    (&first, &first_owed),
-                    "case {case:?}: expected the first page {first:?}, got {items:?}"
+                    (&Vec::<String>::new(), &None),
+                    "case {case:?}: expected the empty final page, got {items:?}"
                 );
-                // Asked for again with a page size, the same value is still read as an absent
-                // member: the first page of that size, and a read of a position consumes nothing.
+                // Asked for again with a page size, the same value still names the END of the
+                // enumeration, and a read of a position consumes nothing.
                 let (again, again_owed) = page(&router, listing, Some(1), Some(&token)).await;
                 assert_eq!(
                     (&again, &again_owed),
-                    (&first_of_one, &first_of_one_owed),
-                    "case {case:?}: expected the first page of one {first_of_one:?}, got \
-                     {again:?}"
+                    (&Vec::<String>::new(), &None),
+                    "case {case:?}: expected the empty final page again, got {again:?}"
                 );
             }
 

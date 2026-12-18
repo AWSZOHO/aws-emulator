@@ -7,10 +7,10 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be read out of is no continuation at all: this read, which refuses no token,
-//! reads the member as ABSENT and answers the FIRST page of the selection, the token it owes
-//! included. The alarm KIND is no part
-//! of that decision:
+//! enumeration can be placed for is the continuation of a walk this process holds no enumeration
+//! for: this read, which refuses no token, answers it THE END of the selection — every list it
+//! reports present and empty, and no token (`crate::unresumable_page_token`). The alarm KIND is no
+//! part of that decision:
 //! one enumeration carries the alarms of every type the request asked for
 //! (`DescribeAlarmsInput$AlarmTypes`), so one page is cut out of it and one position is resumed
 //! from however the three reported lists divide it up.
@@ -78,7 +78,7 @@ fn page(described: &Value) -> (Vec<(&'static str, Vec<String>)>, Option<String>)
     (listed(described), next_token(described))
 }
 
-/// Each form a value this listing can read no cursor out of takes, `minted` being a cursor it
+/// Each form a value this listing can place no cursor for takes, `minted` being a cursor it
 /// really issued so the last two are that cursor damaged rather than values written out by hand.
 fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
     vec![
@@ -138,7 +138,7 @@ fn request(types: Option<&[&str]>, max_records: Option<i64>, extra: &Value) -> V
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_every_alarm_type() {
+async fn a_next_token_this_listing_cannot_place_ends_the_walk_of_every_alarm_type() {
     let router = build_router();
     given_alarms_of_every_kind(&router).await;
 
@@ -226,17 +226,18 @@ async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_every_
                 )
                 .await;
                 for (member, _) in &expected.0 {
-                    // The answer is a PAGE, not a refusal: every list the read reports is present.
-                    assert!(
-                        answered.get(member).and_then(Value::as_array).is_some(),
-                        "case {case:?}: expected {member} present, got {answered}"
+                    // The answer is a PAGE, not a refusal: every list the read reports is present,
+                    // and EMPTY, because the value names the end of this selection.
+                    assert_eq!(
+                        answered.get(member).and_then(Value::as_array).map(Vec::len),
+                        Some(0),
+                        "case {case:?}: expected {member} present and empty, got {answered}"
                     );
                 }
                 assert_eq!(
-                    page(&answered),
-                    expected,
-                    "case {case:?}: expected the first page of that selection {expected:?}, got \
-                     {answered}"
+                    next_token(&answered),
+                    None,
+                    "case {case:?}: the end of a walk owes no token, got {answered}"
                 );
                 // Nothing was consumed: the same request answers the same page again, and the
                 // selection is still there to be read without a token.
@@ -248,7 +249,7 @@ async fn a_next_token_this_listing_cannot_read_asks_for_the_first_page_of_every_
                 .await;
                 assert_eq!(
                     page(&again),
-                    expected,
+                    page(&answered),
                     "case {case:?}: expected the same page twice, got {again}"
                 );
             }

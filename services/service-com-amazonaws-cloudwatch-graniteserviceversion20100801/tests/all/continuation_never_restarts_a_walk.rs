@@ -10,18 +10,18 @@
 //! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a request carrying
 //! a cursor this listing minted is served the REMAINDER of the listing from that position on,
 //! while the ABSENT (or empty) member asks for the beginning. A listing of this service that
-//! SERVES such a token rather than refusing the modelled `InvalidNextToken` reads a value carrying
-//! no cursor of its own as an ABSENT member — it names no position of the enumeration at all — and
-//! answers the FIRST page, while a cursor it did mint whose key sorts past every item names the end
-//! of the selection: the item list present and EMPTY with no token, "If this field is
+//! SERVES such a token rather than refusing the modelled `InvalidNextToken` answers a value
+//! carrying no cursor of its own with the END of its enumeration — the empty final page, which
+//! terminates a walk — while a cursor it did mint whose key sorts past every item names that same
+//! end: the item list present and EMPTY with no token, "If this field is
 //! absent, there are no more results to retrieve."
 //! (`ListAlarmMuteRulesOutput$NextToken`).
 //!
 //! What a client gets from it: an SDK paginator walking with the cursors this listing minted
 //! reaches the end delivering each item exactly once, so an inventory diff never sees duplicates;
 //! one that resumes with a token this process did not mint (one kept from another run, one a proxy
-//! rewrote, a tampered value) is served the first page of its selection rather than a successful
-//! answer saying there is nothing to read.
+//! rewrote, a tampered value) is told its walk is over rather than handed items it may already
+//! have processed.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token), how many items it holds, the page size the walk uses, and the
@@ -215,16 +215,8 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
             }
 
             // A continuation this process did not mint names no position of this enumeration, so
-            // the member is read as absent: the walk carrying it is served the FIRST page of the
-            // selection rather than a page saying there is nothing to read.
-            let first = listing.delivered(
-                &ok(
-                    &router,
-                    listing.operation(),
-                    &listing.request(None, None),
-                )
-                .await,
-            );
+            // it names its END: the empty final page, which terminates the walk rather than
+            // handing it the items it may already have had.
             let mut carried = continuations_this_process_did_not_mint();
             carried.push((
                 "a hand-written value in this service's cursor encoding",
@@ -240,8 +232,8 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 .await;
                 assert_eq!(
                     listing.delivered(&answered),
-                    first,
-                    "case {case:?}: expected the first page {first:?}, got {answered}"
+                    Vec::<String>::new(),
+                    "case {case:?}: expected the empty final page, got {answered}"
                 );
                 // The answer is a page, not a refusal: the item list is present, as on any page.
                 assert!(
