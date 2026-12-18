@@ -34,6 +34,7 @@
 //! named twice, which version is the default, and which key names the template — so no row
 //! is the specification.
 
+use service_com_amazonaws_ec2_amazonec2::state::INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, error_code, error_message};
@@ -725,9 +726,7 @@ async fn a_request_outside_the_parameters_deletes_nothing() {
             .concat(),
             400,
             "InvalidParameterValue",
-            "Invalid value 'newest' for version. Valid values are $Latest, $Default, and \
-             numbers"
-                .to_string(),
+            INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE.to_string(),
         ),
         (
             format!("{MAX_DELETED_VERSIONS} versions, the most a request may name"),

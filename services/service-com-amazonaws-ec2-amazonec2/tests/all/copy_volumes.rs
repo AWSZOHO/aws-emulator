@@ -27,7 +27,7 @@
 use service_com_amazonaws_ec2_amazonec2::state::VOLUME_SIZE_RANGES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, elements, error_code, indexed};
+use super::ec2_query::{call, element, elements, error_code, error_message, indexed};
 use super::volume_lifecycle::{
     is_volume_id, p, past_the_transition, required_iops, zone_id, zone_name, REGION,
 };
@@ -342,41 +342,84 @@ async fn every_copy_type_accepts_its_published_size_bounds_and_refuses_one_past_
     }
 }
 
-/// RULE 1: `SourceVolumeId` must name a volume of the account — a value this service cannot
-/// READ as a volume id (one outside the published forms) is malformed, and an id it can read
-/// that the account holds no volume for is not found.
+/// RULE 1: `SourceVolumeId` must name a volume of the account, and the copy's validator
+/// DECODES the id before it resolves anything: a value outside the published volume-id forms
+/// AND a long-form value whose identifier no mint of this account ever allotted are both the
+/// volume id kind's malformed class, while an id it can decode that the account holds no
+/// volume for is the not-found class.
+///
+/// The rows differ along WHAT makes the id unresolvable — its width, its alphabet, its case,
+/// its prefix, the leading digit of its long form, and, for the ids the service CAN decode,
+/// whether the account ever held a volume under it — so no row is the specification.
 #[tokio::test]
 async fn the_source_volume_must_be_one_the_account_holds() {
-    // (case, the id the request names, the error code it is refused with)
-    let rows: [(&str, &str, &str); 6] = [
+    /// What a row expects: the code, and the sentence built from the id the request sent.
+    enum Refusal {
+        /// The id kind's malformed class: `The volume ID '<id>' is malformed`.
+        Malformed,
+        /// The id kind's not-found class: `The volume '<id>' does not exist.`
+        NotFound,
+    }
+
+    // (case, the id the request names, the class it is refused with)
+    let rows: [(&str, &str, Refusal); 8] = [
         (
-            "a long id of the printed form the account holds no volume for",
+            // The `vol-0123456789abcdef0` shape documentation examples reach for: inside the
+            // printed long form, but above every identifier this account's mint has issued, so
+            // it names no volume the account could ever have held.
+            "a long id whose identifier no mint of this account allotted",
             "vol-0123456789abcdef0",
-            "InvalidVolume.NotFound",
+            Refusal::Malformed,
         ),
         (
-            "a short id no volume has",
-            "vol-01234567",
-            "InvalidVolume.NotFound",
+            "another long id above the mint",
+            "vol-0b40dcc22096bb199",
+            Refusal::Malformed,
         ),
-        ("an id of the wrong length", "vol-012345", "InvalidVolumeID.Malformed"),
+        (
+            "a long form whose leading digit no issued id carries",
+            "vol-1234567890abcdef0",
+            Refusal::Malformed,
+        ),
+        ("an id of the wrong length", "vol-012345", Refusal::Malformed),
         (
             "an id with a non-hex digit",
             "vol-0123456789abcdefg",
-            "InvalidVolumeID.Malformed",
+            Refusal::Malformed,
         ),
-        ("another resource's id", "snap-0123456789abcdef0", "InvalidVolumeID.Malformed"),
+        (
+            "another resource's id",
+            "snap-0123456789abcdef0",
+            Refusal::Malformed,
+        ),
         (
             "an id with an upper-case digit",
             "vol-0123456789ABCDEF0",
-            "InvalidVolumeID.Malformed",
+            Refusal::Malformed,
+        ),
+        (
+            // The retired SHORT form carries no identifier to decode, so the service reads it
+            // and answers about the VOLUME it names.
+            "a short id no volume has",
+            "vol-01234567",
+            Refusal::NotFound,
         ),
     ];
 
-    for (case, source_id, expected_code) in rows {
+    for (case, source_id, expected) in rows {
         let router = emulator();
         // A real volume exists, so the refusal is about the id the request named.
         let stored = source_volume(&router, case, 0, "gp3", 4, Vec::new()).await;
+        let (expected_code, expected_message) = match expected {
+            Refusal::Malformed => (
+                "InvalidVolumeID.Malformed",
+                format!("The volume ID '{source_id}' is malformed"),
+            ),
+            Refusal::NotFound => (
+                "InvalidVolume.NotFound",
+                format!("The volume '{source_id}' does not exist."),
+            ),
+        };
         let (status, body) = copy(&router, &copy_params(source_id, Vec::new())).await;
         assert_eq!(
             status, 400,
@@ -389,11 +432,47 @@ async fn the_source_volume_must_be_one_the_account_holds() {
             error_code(&body)
         );
         assert_eq!(
+            error_message(&body),
+            expected_message,
+            "case {case:?}: expected the message {expected_message:?}, got {:?}",
+            error_message(&body)
+        );
+        assert_eq!(
             described_ids(&router, case, &[]).await,
             vec![stored.clone()],
             "case {case:?}: a refused copy stores nothing"
         );
     }
+
+    // The not-found half stays reachable for a LONG-form id too: an id this service issued,
+    // whose volume the account has since deleted, is one it can decode — so the copy reports
+    // the volume absent rather than the id unreadable.
+    let router = emulator();
+    let case = "the id of a volume the account deleted";
+    let withdrawn = source_volume(&router, case, 0, "gp3", 4, Vec::new()).await;
+    let (status, body) = call(&router, REGION, "DeleteVolume", &[p("VolumeId", &withdrawn)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the volume under test must be deletable, got {status} with body {body}"
+    );
+    let (status, body) = copy(&router, &copy_params(&withdrawn, Vec::new())).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidVolume.NotFound",
+        "case {case:?}: expected InvalidVolume.NotFound, got {}",
+        error_code(&body)
+    );
+    let expected_message = format!("The volume '{withdrawn}' does not exist.");
+    assert_eq!(
+        error_message(&body),
+        expected_message,
+        "case {case:?}: expected the message {expected_message:?}, got {:?}",
+        error_message(&body)
+    );
 }
 
 /// RULE 3: the copy's IOPS, throughput and Multi-Attach follow the rules the model

@@ -160,6 +160,28 @@ impl From<AssignPrivateIpAddressesErrorModeled> for AssignPrivateIpAddressesErro
     }
 }
 
+/// How the wire spells the SET of addresses the request names, as the refusal of this input's
+/// mutual-exclusion rule names it.
+///
+/// `PrivateIpAddresses` carries the `xmlName` `privateIpAddress` and the `@ec2QueryName`
+/// `PrivateIpAddress`, so ec2Query spells the list `PrivateIpAddress.N`, and EC2 calls the
+/// whole SET `privateIpAddressSet` where it refuses it beside the other three members
+/// (`smithy_query(query="operation",operation="AssignPrivateIpAddresses")`). That is the one
+/// place this spelling is used — [`crate::state::PRIVATE_IP_ADDRESS_PARAMETER`] is how the
+/// refusals that name ONE address of the list spell the member.
+const PRIVATE_IP_ADDRESS_SET_PARAMETER: &str = "privateIpAddressSet";
+
+/// How the wire spells `SecondaryPrivateIpAddressCount`, in the same refusal.
+const SECONDARY_PRIVATE_IP_ADDRESS_COUNT_PARAMETER: &str = "secondaryPrivateIpAddressCount";
+
+/// How the wire spells `Ipv4Prefixes`, in the same refusal: the LIST's entries are spelled
+/// `Ipv4Prefix.N` (the member's `xmlName`), and EC2 names the parameter they make up in the
+/// plural.
+const IPV4_PREFIXES_PARAMETER: &str = "ipv4Prefixes";
+
+/// How the wire spells `Ipv4PrefixCount`, in the same refusal.
+const IPV4_PREFIX_COUNT_PARAMETER: &str = "ipv4PrefixCount";
+
 /// The `AssignPrivateIpAddresses` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -209,22 +231,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "You can optionally use Prefix Delegation on the network interface" (above). A
-        // delegated prefix is a RANGE of the subnet taken out of its addresses, which this
-        // slice does not hold for IPv4 — `CreateNetworkInterface` refuses the same members
-        // for the same reason — so a request that asks for one is refused as unwritten
-        // rather than answered with an interface that silently lacks it.
-        if input
-            .ipv4_prefixes
-            .as_ref()
-            .is_some_and(|prefixes| !prefixes.is_empty())
-            || input.ipv4_prefix_count.is_some_and(|count| count > 0)
-        {
-            return Err(Scaffolded::not_implemented(
-                "AssignPrivateIpAddresses with IPv4 Prefix Delegation prefixes",
-            ));
-        }
-
         // "You must specify either the IP addresses or the IP address count in the request"
         // (above): the ask is either NAMED or COUNTED — "You can't specify this parameter
         // when also specifying a number of secondary IP addresses"
@@ -236,16 +242,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(String::as_str)
             .collect();
         let secondary_count = input.secondary_private_ip_address_count.unwrap_or_default();
-        if !named.is_empty() && secondary_count > 0 {
-            // Two parameters that select mutually exclusively, refused with the ONE sentence
-            // this service states such a pair in
-            // ([`crate::state::parameters_cannot_be_combined`]), naming each member as the
-            // wire spells it.
-            return Err(state::parameters_cannot_be_combined(
-                state::PRIVATE_IP_ADDRESS_PARAMETER,
-                "secondaryPrivateIpAddressCount",
+        let named_prefixes = input
+            .ipv4_prefixes
+            .as_ref()
+            .is_some_and(|prefixes| !prefixes.is_empty());
+        let counted_prefixes = input.ipv4_prefix_count.is_some_and(|count| count > 0);
+        // The FOUR members of this input select mutually exclusively: each of them says so of
+        // the others — "you can't specify this parameter when also specifying a number of
+        // secondary IP addresses" (`PrivateIpAddresses`), "you can't specify this parameter
+        // when also specifying private IP addresses" (`SecondaryPrivateIpAddressCount`), "you
+        // can't use this option if you use the Ipv4PrefixCount option" (`Ipv4Prefixes`) and
+        // "you can't use this option if you use the Ipv4 Prefixes option" (`Ipv4PrefixCount`) —
+        // so a request carrying two of them asks for two assignments where only one may be
+        // made. EC2 states the WHOLE rule rather than the pair that was sent, naming all four
+        // parameters as the wire spells them
+        // ([`crate::state::only_one_parameter_may_be_specified`]), so a caller that swaps one
+        // for another is not refused a second time.
+        let selections = [
+            (PRIVATE_IP_ADDRESS_SET_PARAMETER, !named.is_empty()),
+            (SECONDARY_PRIVATE_IP_ADDRESS_COUNT_PARAMETER, secondary_count > 0),
+            (IPV4_PREFIXES_PARAMETER, named_prefixes),
+            (IPV4_PREFIX_COUNT_PARAMETER, counted_prefixes),
+        ];
+        if selections.iter().filter(|(_, present)| *present).count() > 1 {
+            let names: Vec<&str> = selections.iter().map(|(name, _)| *name).collect();
+            return Err(state::only_one_parameter_may_be_specified(&names));
+        }
+
+        // "You can optionally use Prefix Delegation on the network interface" (above). A
+        // delegated prefix is a RANGE of the subnet taken out of its addresses, which this
+        // slice does not hold for IPv4 — `CreateNetworkInterface` refuses the same members
+        // for the same reason — so a request that asks for one is refused as unwritten
+        // rather than answered with an interface that silently lacks it.
+        if named_prefixes || counted_prefixes {
+            return Err(Scaffolded::not_implemented(
+                "AssignPrivateIpAddresses with IPv4 Prefix Delegation prefixes",
             ));
         }
+
         // The model declares no `@range` on the count, so a negative one reaches here; a
         // number of addresses to assign cannot be below zero.
         if secondary_count < 0 {

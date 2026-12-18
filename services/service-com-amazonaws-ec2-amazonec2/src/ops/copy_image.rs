@@ -38,13 +38,15 @@
 //!    Availability Zones ([`crate::state::availability_zones_in_region`]) — the same reason
 //!    `CopySnapshot` refuses its own two destination members.
 //!
-//! The SOURCE is resolved out of the account's one image store, which is keyed by `ImageId`
-//! alone: `SourceRegion` is VALIDATED as a Region of the account's partition and then
-//! recorded as the parent's Region, because this emulator holds no per-Region image store to
-//! read another Region's AMIs from — the reading `CopySnapshot` and `CopyFpgaImage` give
-//! their own `SourceRegion`. An id the account can see no image for is refused through the
-//! crate's shared image-id policy ([`crate::state::require_visible_image`]: malformed before
-//! not-found), the pair the describes of the account's images answer.
+//! The SOURCE is resolved out of the account's image store IN THE REGION the request named as
+//! the source: `SourceRegion` is "the name of the Region that contains the AMI to copy", and an
+//! AMI is a resource of one Region, so the Region takes part in resolving the image and is then
+//! recorded as the parent's. How an id that resolves to nothing is refused follows EC2's own
+//! ordering — the FORM question first, in the quoted-id sentence this crate words a malformed
+//! AMI id with, and then the EXISTENCE one, which for a copy is the class of a request the
+//! service cannot serve naming the source AMI and the Region it was looked for in
+//! ([`source_image_not_found_in_region`]) rather than the AMI-id not-found class the describes
+//! of this Region's own images answer.
 //!
 //! ## Shape of an operation
 //!
@@ -212,6 +214,31 @@ impl From<CopyImageErrorModeled> for CopyImageError {
     }
 }
 
+/// Refuse a copy whose `SourceImageId` names no AMI the account can see IN THE REGION the
+/// request named as the source: HTTP 400 [`crate::state::INVALID_REQUEST`], with EC2's
+/// sentence for that condition — the fixed text `Source AMI ` and ` not found in region `,
+/// then the two values the request supplied.
+///
+/// The copy is a CROSS-REGION reference: `SourceRegion` is "the name of the Region that
+/// contains the AMI to copy", so what a caller has to be told is that the AMI is not visible
+/// in THAT Region, which is why EC2 answers the class of a request it cannot serve and names
+/// the Region it looked in rather than the AMI-id class
+/// ([`crate::state::invalid_ami_id_not_found`]) the operations that resolve an image of their
+/// OWN Region answer. Both values are cut to the bound every echoed request value of this
+/// crate is held to ([`crate::state::echoed_resource_id`]).
+///
+/// The id's FORM is a different question and is answered before this one, in the quoted-id
+/// sentence this crate words a malformed AMI id with
+/// ([`crate::state::invalid_ami_id_malformed`]), so a value EC2 cannot read as an AMI id is
+/// still told apart from an AMI that is not there.
+fn source_image_not_found_in_region(image_id: &str, source_region: &str) -> CopyImageError {
+    crate::state::invalid_request(format!(
+        "Source AMI {} not found in region {}",
+        crate::state::echoed_resource_id(image_id),
+        crate::state::echoed_resource_id(source_region)
+    ))
+}
+
 /// The `CopyImage` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -256,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             TRANSITION_DELAY, VOLUME_ID_PREFIX, dry_run_operation, image_name_is_well_formed,
             image_payload_bytes, invalid_ami_id_malformed, invalid_ami_id_not_found,
             invalid_ami_name_duplicate, invalid_ami_name_malformed, is_catalog_region,
-            iso8601_utc, regions_in_partition_of, request_region, require_resolvable_image_by,
+            iso8601_utc, regions_in_partition_of, request_region, require_resolvable_image_with,
             require_service_state, resource_limit_exceeded, snapshot_limit_exceeded,
             snapshot_payload_bytes,
         };
@@ -475,14 +502,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an AMI being a resource of one Region — resolved through EC2's STRICT image-id
         // reading: a value this service cannot read as an AMI id it ever issued is answered as
         // malformed before any image is looked up — in the quoted-id sentence this crate words
-        // that code with — and only a readable id the account can see no image of that Region
-        // for is reported absent, so a caller can tell a value EC2 cannot read from an AMI that
-        // is not there.
-        let source = require_resolvable_image_by(
+        // that code with — and a readable id the account can see no image of that Region for
+        // is answered as a copy whose SOURCE is not there, naming the Region it was looked for
+        // in ([`source_image_not_found_in_region`]), so a caller can tell a value EC2 cannot
+        // read from an AMI that is not visible in the Region it named.
+        let source = require_resolvable_image_with(
             &store,
             &source_region,
             &input.source_image_id,
             invalid_ami_id_malformed,
+            |image_id| source_image_not_found_in_region(image_id, &source_region),
         )?
         .clone();
 

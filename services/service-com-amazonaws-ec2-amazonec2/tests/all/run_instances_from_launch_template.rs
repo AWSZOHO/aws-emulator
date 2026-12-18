@@ -29,7 +29,9 @@
 
 use std::collections::BTreeMap;
 
-use service_com_amazonaws_ec2_amazonec2::state::DEFAULT_INSTANCE_TYPE;
+use service_com_amazonaws_ec2_amazonec2::state::{
+    DEFAULT_INSTANCE_TYPE, INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, error_code, error_message};
@@ -635,9 +637,7 @@ async fn a_template_the_account_does_not_hold_launches_nothing() {
                 p("LaunchTemplate.Version", "latest"),
             ],
             "InvalidParameterValue",
-            "Invalid value 'latest' for version. Valid values are $Latest, $Default, \
-             and numbers"
-                .to_string(),
+            INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE.to_string(),
         ),
         (
             "both of the template's keys at once".to_string(),

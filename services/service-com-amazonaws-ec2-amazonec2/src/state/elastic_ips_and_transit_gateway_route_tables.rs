@@ -2291,6 +2291,27 @@ pub fn require_resolvable_image_by<'store, E>(
     image_id: &str,
     malformed: fn(&str) -> Scaffolded<E>,
 ) -> Result<&'store Image, Scaffolded<E>> {
+    require_resolvable_image_with(store, region, image_id, malformed, invalid_ami_id_not_found)
+}
+
+/// [`require_resolvable_image_by`] for an operation whose recorded refusal words the
+/// NOT-FOUND half its own way as well.
+///
+/// The RULE is still the one above and is still not repeated — the FORM question
+/// ([`image_id_is_readable`]) before the EXISTENCE one, and the images the account can see in
+/// the Region asked about ([`image_is_visible`], [`super::image_in_region`]) as the set an id
+/// resolves against. Both SENTENCES are the asking operation's, because EC2's per-operation
+/// validators agree about neither: the copy of an AMI across Regions is recorded answering
+/// [`INVALID_REQUEST`] and a sentence naming the source AMI and the Region it was looked for
+/// in, where the operations that resolve an image of the Region they were called in answer
+/// [`invalid_ami_id_not_found`].
+pub fn require_resolvable_image_with<'store, E>(
+    store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    image_id: &str,
+    malformed: fn(&str) -> Scaffolded<E>,
+    not_found: impl FnOnce(&str) -> Scaffolded<E>,
+) -> Result<&'store Image, Scaffolded<E>> {
     if !image_id_is_readable(store, image_id) {
         return Err(malformed(image_id));
     }
@@ -2299,7 +2320,7 @@ pub fn require_resolvable_image_by<'store, E>(
     // absent as an id no image ever carried.
     super::image_in_region(store, region, image_id)
         .filter(|image| image_is_visible(image, ::engine::emulator_account_id()))
-        .ok_or_else(|| invalid_ami_id_not_found(image_id))
+        .ok_or_else(|| not_found(image_id))
 }
 
 /// EC2's sentence for an `EnableFastLaunch` naming an AMI the feature cannot apply to.
@@ -2385,6 +2406,22 @@ pub enum LaunchTemplateVersionRequest {
 pub const EMPTY_LAUNCH_TEMPLATE_VERSION_MESSAGE: &str =
     "The launch template version number cannot be empty.";
 
+/// EC2's sentence for a launch template version token that is neither of the two aliases nor a
+/// number: fixed text end to end, naming the three values the member admits and NOT the word
+/// the request sent.
+///
+/// "Valid values are $Latest, $Default, and numbers"
+/// (`DescribeLaunchTemplateVersionsRequest$Versions`) is the rule, and this is how EC2 states
+/// it: the aliases are spelled as the model spells them
+/// ([`LAUNCH_TEMPLATE_VERSION_DEFAULT`] before [`LAUNCH_TEMPLATE_VERSION_LATEST`], the order
+/// the sentence names them in) rather than written out a second time, and a caller reads the
+/// RULE rather than its own value back. One sentence for the one refusal, so every operation
+/// that takes a launch template version states it the same way
+/// ([`launch_template_version_request`], the crate's one reading of that member).
+pub const INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE: &str =
+    "Invalid launch template version: either '$Default', '$Latest', or a numeric version are \
+     allowed.";
+
 /// The version a request named, or the refusal for a word that is neither an alias nor a
 /// number.
 ///
@@ -2406,14 +2443,13 @@ pub fn launch_template_version_request<E>(
             Ok(number) => Ok(LaunchTemplateVersionRequest::Numbered(number)),
             // "Valid values are $Latest, $Default, and numbers"
             // (`DescribeLaunchTemplateVersionsRequest$Versions`): the refusal states that
-            // rule, the value the request sent and the two aliases and the kind of value
-            // admitted beside it, with the aliases spelled as the model spells them rather
-            // than written out a second time.
-            Err(_) => Err(invalid_parameter_value(format!(
-                "Invalid value '{version}' for version. Valid values are \
-                 {LAUNCH_TEMPLATE_VERSION_LATEST}, {LAUNCH_TEMPLATE_VERSION_DEFAULT}, \
-                 and numbers"
-            ))),
+            // rule and NOTHING of the request — EC2's sentence for a version token it cannot
+            // read is fixed text end to end, naming the two aliases and the numeric version it
+            // admits and never echoing the word that was sent
+            // ([`INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE`]).
+            Err(_) => Err(invalid_parameter_value(
+                INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE,
+            )),
         },
     }
 }

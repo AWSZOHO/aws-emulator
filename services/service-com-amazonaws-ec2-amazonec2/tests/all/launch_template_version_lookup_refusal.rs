@@ -282,3 +282,106 @@ async fn a_launch_from_an_absent_launch_template_version_states_the_same_sentenc
         );
     }
 }
+
+/// RULE: a version TOKEN that is neither of the two aliases nor a number is a different
+/// refusal from a version the template does not hold — it is refused `InvalidParameterValue`
+/// with EC2's sentence for the rule itself, which is FIXED text naming the three values the
+/// member admits and never echoing the word the request sent.
+///
+/// The rows span what the rule generalises over: a word that looks like an alias with the
+/// sigil missing, each alias mis-cased, a word that is no version at all, a number with
+/// something stuck to it, and a value that is not even a word — asserted on the operation the
+/// member belongs to and on a LAUNCH that reads the same member, so the sentence belongs to
+/// the member's one reading rather than to one handler.
+#[tokio::test]
+async fn an_unreadable_launch_template_version_token_states_the_rule_and_nothing_of_the_request() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let launch_template_id = template_with_versions(
+        "unreadable tokens",
+        &router,
+        "lookup.unreadable",
+        &[FIRST_IMAGE],
+    )
+    .await;
+
+    // (case, the version token the request sends)
+    let tokens: &[(&str, &str)] = &[
+        ("the latest alias with its sigil missing", "latest"),
+        ("the default alias with its sigil missing", "default"),
+        ("the latest alias mis-cased", "$latest"),
+        ("the default alias mis-cased", "$DEFAULT"),
+        ("a word that is no version at all", "newest"),
+        ("a number with a suffix stuck to it", "1a"),
+        ("a number with a sigil stuck to it", "$1"),
+        ("a value that is not a word at all", "-"),
+    ];
+    for (case, token) in tokens {
+        let (status, body) = api(
+            &router,
+            "DescribeLaunchTemplateVersions",
+            &[
+                p("LaunchTemplateId", &launch_template_id),
+                p("LaunchTemplateVersion.1", token),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the read to be refused, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {case:?}: expected EC2's invalid-value code, got {}: {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            ec2::INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE,
+            "case {case:?}: expected EC2's sentence for the version rule, got {:?}",
+            error_message(&body)
+        );
+        assert!(
+            !error_message(&body).contains(token),
+            "case {case:?}: the sentence states the rule and echoes no value, got {:?}",
+            error_message(&body)
+        );
+
+        // The same member, read by a LAUNCH: one reading, one sentence.
+        let (status, body) = api(
+            &router,
+            "RunInstances",
+            &[
+                p("LaunchTemplate.LaunchTemplateId", &launch_template_id),
+                p("LaunchTemplate.Version", token),
+                p("MinCount", "1"),
+                p("MaxCount", "1"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the launch to be refused, got {status}: {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            ec2::INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE,
+            "case {case:?}: a launch states the same sentence, got {:?}",
+            error_message(&body)
+        );
+    }
+
+    // Nothing above was served: the template still reports exactly the version it holds.
+    let (status, body) = api(
+        &router,
+        "DescribeLaunchTemplateVersions",
+        &[p("LaunchTemplateId", &launch_template_id)],
+    )
+    .await;
+    assert_eq!(status, 200, "the template must still be readable: {body}");
+    assert_eq!(
+        elements(&body, "versionNumber"),
+        vec!["1".to_string()],
+        "a refused version token leaves the template as it was, got {body}"
+    );
+}

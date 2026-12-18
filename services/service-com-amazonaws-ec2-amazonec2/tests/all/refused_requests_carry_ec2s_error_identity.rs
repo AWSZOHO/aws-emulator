@@ -841,9 +841,10 @@ fn copy_params(name: &str, source_image_id: &str) -> Vec<(String, String)> {
 
 /// RULE: a value an image copy cannot read as an AMI id this service ever issued is refused
 /// `InvalidAMIID.Malformed` BEFORE any image is looked up, in the one quoted-id sentence this
-/// service answers that code with and echoing the value the request sent; only a readable id
-/// the account can see no image for is `InvalidAMIID.NotFound`. A client branches on the two
-/// codes to tell a typo from an AMI that is not there.
+/// service answers that code with and echoing the value the request sent; a readable id the
+/// account can see no image for in the Region the request named is the class of a request the
+/// service cannot serve instead. A client branches on the two codes to tell a typo from an AMI
+/// that is not there.
 ///
 /// The rows span the forms a value can take outside the id this service issues: the wrong
 /// number of hexadecimal digits, the documentation-shaped long id no mint ever allots, another
@@ -877,7 +878,8 @@ async fn an_image_copy_tells_an_unreadable_ami_id_from_an_absent_one() {
     }
 
     // A SHORT-form id is one this service can read, so an account that holds no image under it
-    // is told the image does not exist rather than that the id is malformed.
+    // is told the copy's SOURCE is not in the Region it named rather than that the id is
+    // malformed.
     let (status, body) = op(
         &router,
         "CopyImage",
@@ -890,8 +892,14 @@ async fn an_image_copy_tells_an_unreadable_ami_id_from_an_absent_one() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidAMIID.NotFound",
-        "a readable id the account can see no image for does not exist, got {body}"
+        "InvalidRequest",
+        "a readable id the account can see no image for is a request that cannot be served, got \
+         {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        format!("Source AMI ami-12345678 not found in region {REGION}"),
+        "the refusal names the source AMI and the Region it was looked for in, got {body}"
     );
 
     // And an AMI that exists is copied: the refusals above are about the value.

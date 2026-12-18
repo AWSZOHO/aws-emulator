@@ -1064,7 +1064,7 @@ fn refusal_rows(source_id: &str, duplicate_name: &str) -> Vec<RefusalRow> {
             "a readable source id the account can see no image for",
             copy_params("copy-unknown-source", UNKNOWN_IMAGE_ID, REGION, Vec::new()),
             400,
-            "InvalidAMIID.NotFound",
+            "InvalidRequest",
         ),
         (
             "no source Region at all",
@@ -1267,6 +1267,132 @@ async fn a_copy_that_cannot_be_served_is_refused_and_stores_nothing() {
             stored_image_count(&engine),
             before,
             "case {case:?}: a refused copy stores no image"
+        );
+    }
+}
+
+/// RULE 7, the wording of the two refusals a copy's SOURCE earns: a value the service cannot
+/// read as an AMI id is the id kind's malformed class, quoting the value EXACTLY as the request
+/// sent it, while a readable id the account can see no image for IN THE REGION THE REQUEST
+/// NAMED is the class of a request the service cannot serve, naming that AMI and that Region.
+///
+/// The malformed rows differ along WHAT puts the value outside what EC2 can read — its width in
+/// either direction, its alphabet, its case, its prefix, and a long form whose identifier no
+/// mint of this account ever allotted — and each one asserts that the quoted identifier is the
+/// request's own, since the message exists so a caller can find the bad value in its own input.
+/// The not-found rows differ along WHY the account sees no image there: no image of that id at
+/// all, an image this Region holds that the request looked for in another, and an image another
+/// account keeps private.
+#[tokio::test]
+async fn a_source_the_account_cannot_resolve_is_refused_with_the_class_that_says_why() {
+    let (router, engine) = emulator();
+
+    // (case, the id the request sends) — every one of them refused as unreadable, with the
+    // value quoted back verbatim.
+    let unreadable: [(&str, &str); 8] = [
+        ("one hexadecimal digit short of the long form", "ami-0123456789abcdef"),
+        ("one digit past the long form", "ami-0123456789abcdef01"),
+        ("one digit short of the short form", "ami-0123456"),
+        ("a non-hexadecimal digit", "ami-0123456789abcdefg"),
+        ("an upper-case suffix", "ami-0123456789ABCDEF0"),
+        ("another resource kind's id", "snap-0123456789abcdef0"),
+        ("no resource-id prefix at all", "image-1"),
+        // Inside the printed long form, but above every identifier this account's mint has
+        // issued: it names no image the account could ever have held.
+        (
+            "a long id whose identifier no mint of this account allotted",
+            UNREADABLE_IMAGE_ID,
+        ),
+    ];
+    for (case, image_id) in unreadable {
+        let (status, body) = op(
+            &router,
+            "CopyImage",
+            &copy_params("copy-unreadable", image_id, REGION, Vec::new()),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidAMIID.Malformed",
+            "case {case:?}: expected InvalidAMIID.Malformed, got {} in {body}",
+            error_code(&body)
+        );
+        let expected = format!("Invalid id: \"{image_id}\"");
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            error_message(&body)
+        );
+    }
+
+    // An AMI this Region holds, so a request that looks for it in ANOTHER Region sees none.
+    let held_here = seed(
+        &engine,
+        ImageSpec {
+            region: Some(REGION.to_string()),
+            ..own_spec("source-held-in-this-region")
+        },
+    );
+    // A private AMI of another account: stored, and invisible to the caller.
+    let another_accounts = seed(
+        &engine,
+        ImageSpec {
+            owner_id: PARTNER_ACCOUNT.to_string(),
+            ..own_spec("source-of-another-account")
+        },
+    );
+
+    // (case, the id the request sends, the Region it names as the source)
+    let unresolvable: [(&str, &str, &str); 4] = [
+        (
+            "a short id no image of the account carries",
+            UNKNOWN_IMAGE_ID,
+            REGION,
+        ),
+        (
+            "the same id looked for in another Region of the partition",
+            UNKNOWN_IMAGE_ID,
+            OTHER_REGION,
+        ),
+        (
+            "an AMI this Region holds, looked for in another Region",
+            held_here.as_str(),
+            OTHER_REGION,
+        ),
+        (
+            "a private AMI of another account",
+            another_accounts.as_str(),
+            REGION,
+        ),
+    ];
+    for (case, image_id, source_region) in unresolvable {
+        let (status, body) = op(
+            &router,
+            "CopyImage",
+            &copy_params("copy-unresolvable", image_id, source_region, Vec::new()),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidRequest",
+            "case {case:?}: expected InvalidRequest, got {} in {body}",
+            error_code(&body)
+        );
+        let expected = format!("Source AMI {image_id} not found in region {source_region}");
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            error_message(&body)
         );
     }
 }

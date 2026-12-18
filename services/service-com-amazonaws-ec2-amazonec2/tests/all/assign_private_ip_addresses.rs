@@ -904,3 +904,100 @@ async fn a_request_for_ipv4_prefixes_is_not_written_yet() {
         "a refused prefix request records nothing, got {described:?}"
     );
 }
+
+/// RULE: the four members that say WHAT to assign select mutually exclusively, so a request
+/// that carries more than one of them is refused `InvalidParameterCombination` with EC2's
+/// sentence for that rule — which names ALL FOUR parameters, whichever of them the request
+/// carried, so a caller that swaps one for another is not refused a second time.
+///
+/// The rows are the pairs and the larger combinations a request can carry: each pair of the
+/// four, a request carrying three of them, and one carrying all four. A request carrying
+/// exactly ONE of them is not refused by this rule, which the suite's other tests show.
+#[tokio::test]
+async fn naming_more_than_one_way_to_assign_states_the_whole_mutual_exclusion_rule() {
+    let case = "mutual exclusion";
+    let (router, _engine) = super::ec2_query::emulator();
+    let router = &router;
+    let vpc_id = fixture_vpc(case, router).await;
+    let subnet = create_subnet(case, router, &vpc_id, "10.80.51.0/24").await;
+    let interface = create_interface(case, router, &subnet, Some("10.80.51.100")).await;
+
+    /// The one sentence EC2 states the rule in: fixed text naming the four parameters as the
+    /// wire spells them, with no value of the request in it.
+    const EXPECTED: &str = "You may specify one and only one of privateIpAddressSet or \
+                            secondaryPrivateIpAddressCount or ipv4Prefixes or ipv4PrefixCount, \
+                            but not more than one of them.";
+
+    // (case, the members the request carries beside the interface id)
+    let named = param("PrivateIpAddress.1", "10.80.51.20");
+    let counted = param("SecondaryPrivateIpAddressCount", "2");
+    let prefixes = param("Ipv4Prefix.1", "10.80.51.32/28");
+    let prefix_count = param("Ipv4PrefixCount", "1");
+    let rows: Vec<(&str, Vec<Param>)> = vec![
+        (
+            "the addresses and a count of them",
+            vec![named.clone(), counted.clone()],
+        ),
+        (
+            "the addresses and named prefixes",
+            vec![named.clone(), prefixes.clone()],
+        ),
+        (
+            "the addresses and a count of prefixes",
+            vec![named.clone(), prefix_count.clone()],
+        ),
+        (
+            "a count of addresses and named prefixes",
+            vec![counted.clone(), prefixes.clone()],
+        ),
+        (
+            "a count of addresses and a count of prefixes",
+            vec![counted.clone(), prefix_count.clone()],
+        ),
+        (
+            "named prefixes and a count of them",
+            vec![prefixes.clone(), prefix_count.clone()],
+        ),
+        (
+            "three of the four",
+            vec![named.clone(), counted.clone(), prefixes.clone()],
+        ),
+        (
+            "all four at once",
+            vec![
+                named.clone(),
+                counted.clone(),
+                prefixes.clone(),
+                prefix_count.clone(),
+            ],
+        ),
+    ];
+
+    for (row, extra) in rows {
+        let mut params = vec![param("NetworkInterfaceId", &interface)];
+        params.extend(extra);
+        let (status, body) = call(router, "AssignPrivateIpAddresses", &params).await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "InvalidParameterCombination",
+            "case {row:?}: expected InvalidParameterCombination, got {code:?} in {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, EXPECTED,
+            "case {row:?}: expected the message {EXPECTED:?}, got {message:?}"
+        );
+    }
+
+    // Nothing above was recorded: the interface still holds the address it was created with.
+    let described = described_address_list(router, case, &interface).await;
+    assert_eq!(
+        described,
+        vec!["10.80.51.100".to_string()],
+        "a refused assignment records nothing, got {described:?}"
+    );
+}

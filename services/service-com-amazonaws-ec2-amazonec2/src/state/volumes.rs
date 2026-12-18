@@ -1204,15 +1204,16 @@ pub const VOLUME_IDS_PARAMETER: &str = "volumes";
 /// WHICH bad-id code that is belongs to the OPERATION, not to this reader: see
 /// [`invalid_id_parameter_value`].
 ///
-/// It is the printed form and NOTHING beyond it that decides whether this service can read a
-/// volume id, which is what the recorded refusals of THIS id kind carry: a `vol-` id of the
-/// printed long form the account holds no volume under is answered `InvalidVolume.NotFound`
-/// with `The volume '<id>' does not exist.` — by the snapshot a volume is taken into and by
-/// the copy of one alike — whether or not this process's own mint ever handed that identifier
-/// out. Which of the two readings a kind takes is recorded WITH that kind rather than argued
-/// from first principles here: the kinds whose recordings show the stricter one add the decode
-/// clause ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause
-/// and the kinds that read it live), and this kind's recordings show this one.
+/// It is the printed form and NOTHING beyond it that this reader asks, which is what the
+/// recorded refusals of the operations that RESOLVE a volume of this Region carry: a `vol-` id
+/// of the printed long form the account holds no volume under is answered
+/// `InvalidVolume.NotFound` with `The volume '<id>' does not exist.` — by the snapshot a volume
+/// is taken into and by the delete of one alike — whether or not this process's own mint ever
+/// handed that identifier out. Which reading an OPERATION gives the id is recorded with that
+/// operation rather than argued from first principles here: a validator whose recorded refusal
+/// of a documentation-shaped long id is the malformed class adds the decode clause
+/// ([`volume_id_is_readable`], which is what the COPY of a volume reads), and the resolvers
+/// above read this one.
 ///
 /// The rule itself is [`issued_id_is_well_formed`] — the reading `DescribeVolumes` already
 /// holds its `VolumeIds` entries to, and the one every resource kind recorded refusing a
@@ -1279,6 +1280,48 @@ pub fn require_volume_mut<'store, E>(
         .get_mut(volume_id)
         .filter(|record| !record.is_withdrawn_at(now))
         .ok_or_else(|| invalid_volume_id_not_found(volume_id))
+}
+
+/// Whether this service can DECODE `id` as a volume id — the stricter of the two readings a
+/// volume id is given here.
+///
+/// [`volume_id_is_well_formed`]'s printed form PLUS the decode EC2 makes of a long-form id
+/// before it resolves anything: a long-form value whose obfuscated identifier this service
+/// never issued names no volume it could ever have held, so it is no volume id rather than a
+/// volume that is absent
+/// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause and
+/// its reasoning live). The retired SHORT form carries no identifier to decode, so a
+/// short-form id the account holds no volume under is still reported absent.
+///
+/// WHICH of the two readings an operation gives a volume id is a fact of that operation's
+/// validator, recorded per operation — the same way the AMI id kind has a printed-form
+/// reading for the describes of the account's images ([`image_id_is_well_formed`]) and a
+/// decoding one for the validators recorded refusing a documentation-shaped long id
+/// ([`image_id_is_readable`]). The operations that resolve a volume of this Region out of the
+/// store keep the printed-form reading their own recordings show ([`require_volume`], cited
+/// there); the COPY of a volume reads this one, its recorded refusal of a long-form id no mint
+/// of the account ever allotted being that kind's malformed class rather than
+/// `InvalidVolume.NotFound`.
+pub fn volume_id_is_readable(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> bool {
+    volume_id_is_well_formed(id) && !store.long_form_id_was_never_issued(id)
+}
+
+/// [`require_volume`] for an operation whose validator DECODES the long-form id it was given
+/// ([`volume_id_is_readable`]) rather than reading its printed form alone.
+///
+/// The RULE is the one [`require_volume`] states and is not repeated: the FORM question before
+/// the EXISTENCE question, each half answered by the one body that words it — the malformed
+/// half [`invalid_volume_id_malformed`], the existence half [`require_held_volume`] — so no
+/// two operations disagree about what each refusal says. Only how wide the FORM question is
+/// belongs to the asking operation.
+pub fn require_decodable_volume<'store, E>(
+    store: &'store ComAmazonawsEc2Amazonec2State,
+    volume_id: &str,
+) -> Result<&'store VolumeRecord, crate::scaffolded::Scaffolded<E>> {
+    if !volume_id_is_readable(store, volume_id) {
+        return Err(invalid_volume_id_malformed(volume_id));
+    }
+    require_held_volume(store, volume_id)
 }
 
 /// The first half of that rule on its own: a volume id this service cannot read is refused

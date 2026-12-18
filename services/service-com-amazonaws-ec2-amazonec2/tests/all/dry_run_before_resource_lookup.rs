@@ -270,8 +270,7 @@ async fn an_unreadable_id_is_refused_even_under_a_dry_run() {
                 p("LaunchTemplate.Version", "latest"),
             ],
             "InvalidParameterValue",
-            "Invalid value 'latest' for version. Valid values are $Latest, $Default, \
-             and numbers"
+            service_com_amazonaws_ec2_amazonec2::state::INVALID_LAUNCH_TEMPLATE_VERSION_MESSAGE
                 .to_string(),
         ),
         (

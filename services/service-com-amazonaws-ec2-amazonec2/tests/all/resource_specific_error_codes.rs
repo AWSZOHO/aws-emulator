@@ -12,7 +12,10 @@
 //! 1. AN ID THIS SERVICE CANNOT READ IS A BAD ID, NOT A MISSING RESOURCE. A volume id is
 //!    `vol-` plus 8 or 17 lowercase hexadecimal digits, the long form led by `0` and never the
 //!    all-zero placeholder; anything outside that form is refused before any lookup, and every
-//!    id it can read that the account holds no volume for is `InvalidVolume.NotFound`.
+//!    id a validator can read that the account holds no volume for is `InvalidVolume.NotFound`.
+//!    How wide "can read" is belongs to the validator: a describe of the account's volumes reads
+//!    the printed form alone, while the COPY of a volume also DECODES the long form, so a
+//!    long-form identifier no mint of the account ever allotted is a bad id there.
 //! 2. WHICH bad-id code is a fact of the OPERATION, not of the id: one that resolves the
 //!    single volume it acts on (`CopyVolumes`) answers the resource-level
 //!    `InvalidVolumeID.Malformed`, while one whose id LIST is validated as a request
@@ -61,8 +64,10 @@ const PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// The volume ids the table below is written against.
 ///
 /// The first row is a long-form id of the printed form whose identifier this process's mint
-/// has not reached, so it is READ and resolved and found missing; the second is the retired
-/// SHORT form, which is resolved and found missing too.
+/// has not reached: the copy DECODES it, so the copy reads it as no volume id at all, while the
+/// describe reads the printed form alone and resolves it and finds it missing. The second is the
+/// retired SHORT form, which carries no identifier to decode and so is resolved and found
+/// missing by both.
 /// Every other row is outside the printed form, along a different way of being outside it: a
 /// suffix of neither published length, a non-hexadecimal digit, an upper-case digit, another
 /// resource's prefix and no prefix at all.
@@ -71,7 +76,7 @@ fn volume_id_cases() -> Vec<VolumeIdCase> {
         (
             "a long id of the printed form the mint has not reached",
             "vol-04fd27e9e8a1b2c3d",
-            NOT_FOUND,
+            MALFORMED,
             NOT_FOUND,
         ),
         (

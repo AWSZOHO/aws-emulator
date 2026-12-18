@@ -812,6 +812,25 @@ pub fn parameters_cannot_be_combined<E>(first: &str, second: &str) -> Scaffolded
     ))
 }
 
+/// Refuse a request that named more than one of a SET of members that select mutually
+/// exclusively: HTTP 400 `InvalidParameterCombination`, worded with the sentence EC2 states
+/// such a rule in — the fixed text `You may specify one and only one of `, the members named
+/// in turn and separated by ` or `, then `, but not more than one of them.`
+///
+/// Beside [`parameters_cannot_be_combined`] rather than replacing it, and for a different
+/// shape of rule: that one names the PAIR a request carried, which is what EC2 answers where
+/// two members conflict, while this states the WHOLE rule — every member of the set, whichever
+/// of them the request carried — which is what EC2 answers where three or more select
+/// mutually exclusively, so a caller that swaps one of them for another is not refused twice.
+/// The members are named as the WIRE spells them, by the asking operation, because the
+/// sentence names the parameters a caller sent rather than the shapes behind them.
+pub fn only_one_parameter_may_be_specified<E>(parameters: &[&str]) -> Scaffolded<E> {
+    invalid_parameter_combination(format!(
+        "You may specify one and only one of {}, but not more than one of them.",
+        parameters.join(" or ")
+    ))
+}
+
 /// Refuse a create that would take the store past [`MAX_VPCS`]: HTTP 400
 /// `VpcLimitExceeded`.
 pub fn vpc_limit_exceeded<E>() -> Scaffolded<E> {
