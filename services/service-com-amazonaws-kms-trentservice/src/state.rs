@@ -38,7 +38,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
     AliasListEntry, CustomKeyStoresListEntry, KeyLastUsageData, KeyMetadata, Tag,
-    XksProxyConfigurationType, CUSTOMER_MASTER_KEY_SPEC_VALUES, DATA_KEY_SPEC_VALUES,
+    XksProxyConfigurationType, DATA_KEY_SPEC_VALUES,
 };
 
 /// Who a request speaks for, and whether the key policy, the caller's identity policies
@@ -63,6 +63,8 @@ mod ed25519ph;
 mod grants;
 mod import;
 mod key_agreement;
+mod key_identifier_scope;
+mod key_policy_quota;
 mod macs;
 mod ml_kem;
 mod multi_region;
@@ -79,6 +81,8 @@ pub use ec_private_key::*;
 pub use grants::*;
 pub use import::*;
 pub use key_agreement::*;
+pub use key_identifier_scope::*;
+pub use key_policy_quota::*;
 pub use macs::*;
 pub use ml_kem::*;
 pub use multi_region::*;
@@ -930,6 +934,10 @@ impl ComAmazonawsKmsTrentserviceState {
             KeyIdentifier::Alias { alias, .. } => self
                 .alias(region, alias.as_str())
                 .and_then(|alias| self.key_in(region, &alias.target_key_id)),
+            // An ARN of another partition or another service names no key here, so
+            // there is nothing to look up: a key of this endpoint is never reachable
+            // through it, whatever its resource part happens to say.
+            KeyIdentifier::Foreign { .. } => None,
         }?;
         // A key ARN addresses one key in one Region of one account: an ARN whose
         // Region or account segment names another endpoint's key is not found
@@ -986,6 +994,11 @@ enum KeyIdentifier {
         alias: String,
         scope: Option<(String, String)>,
     },
+    /// A well-formed ARN of another partition or another service's namespace, which
+    /// names no key of this endpoint whatever its resource part says. `field` is the
+    /// ARN field that places it outside ([`foreign_arn_field`]), which is what the
+    /// refusal names.
+    Foreign { field: String },
 }
 
 impl KeyIdentifier {
@@ -993,6 +1006,9 @@ impl KeyIdentifier {
     fn scope(&self) -> Option<(&str, &str)> {
         let scope = match self {
             Self::KeyId { scope, .. } | Self::Alias { scope, .. } => scope.as_ref()?,
+            // An ARN outside this endpoint's partition and namespace pins the lookup
+            // to nothing: it resolves to no key at all.
+            Self::Foreign { .. } => return None,
         };
         Some((scope.0.as_str(), scope.1.as_str()))
     }
@@ -1024,12 +1040,14 @@ const ACCOUNT_ID_LEN: usize = 12;
 
 /// Parse a `KeyId` member into the thing it names.
 ///
-/// The three steps are ordered the way KMS resolves an ARN: its SHAPE as a KMS key or
+/// The steps are ordered the way KMS resolves an ARN: WHOSE namespace it is in (the
+/// partition and the service, [`foreign_arn_field`]), then its SHAPE as a KMS key or
 /// alias ARN, then AUTHORIZATION of the account it names, and only then — in
 /// [`ComAmazonawsKmsTrentserviceState::lookup`] — the existence of the resource. So an
-/// ARN whose account-id segment is not an account id is refused for want of permission
-/// whatever it goes on to name, and a cross-account ARN never discloses whether the
-/// resource it names exists.
+/// ARN of another partition or another service resolves to no key whatever its resource
+/// part says, an ARN whose account-id segment is not an account id is refused for want
+/// of permission whatever it goes on to name, and a cross-account ARN never discloses
+/// whether the resource it names exists.
 fn parse_key_identifier(id: &str) -> Result<KeyIdentifier, IdentifierRefusal> {
     let Some(rest) = id.strip_prefix("arn:") else {
         return Ok(if let Some(name) = id.strip_prefix(ALIAS_PREFIX) {
@@ -1051,7 +1069,20 @@ fn parse_key_identifier(id: &str) -> Result<KeyIdentifier, IdentifierRefusal> {
     let [partition, service, region, account, resource] = segments.as_slice() else {
         return Err(IdentifierRefusal::MalformedArn);
     };
-    if partition.is_empty() || *service != ARN_SERVICE || region.is_empty() || account.is_empty() {
+    if partition.is_empty() {
+        return Err(IdentifierRefusal::MalformedArn);
+    }
+    // The partition and the service namespace are read BEFORE the rest of the ARN,
+    // in the order the fields appear: an ARN of another partition, or of another
+    // service, is a well-formed ARN that names nothing of this endpoint's, so it
+    // resolves to no key at all rather than being read as a key ARN with a bad body
+    // ([`foreign_arn_field`]) — whatever its Region, account and resource say.
+    if let Some(field) = foreign_arn_field(partition, service) {
+        return Ok(KeyIdentifier::Foreign {
+            field: field.to_string(),
+        });
+    }
+    if region.is_empty() || account.is_empty() || resource.is_empty() {
         return Err(IdentifierRefusal::MalformedArn);
     }
     let scope = Some(((*region).to_string(), (*account).to_string()));
@@ -1089,16 +1120,19 @@ fn parse_key_identifier(id: &str) -> Result<KeyIdentifier, IdentifierRefusal> {
 /// alias that resolves to no key is reported as a missing ALIAS, never as a missing
 /// key identifier.
 ///
-/// BEFORE that, the Region: a key or alias ARN pins the request to one Region, so an
-/// ARN naming a Region other than the one the request was signed for can never be
-/// served by this endpoint at all, and KMS answers by naming the ARN's OWN Region
-/// rather than a resource of the endpoint's. The recording this is read from is
-/// `kms-key-description-update-and-cancel-deletion#task#5` of the
-/// `simparity-wire-aws-v1` wire corpus: `UpdateKeyDescription` with
-/// `KeyId = arn:aws:kms:us-east-1:<account>:key/<id>` sent to the **us-west-2**
-/// endpoint answers HTTP 400 `NotFoundException: Invalid arn us-east-1` — `us-east-1`
-/// is the Region in the ARN, not the Region of the endpoint, which is the one case
-/// that tells the two apart.
+/// BEFORE that, the ARN's OWN FIELDS, read in the order they appear — the partition,
+/// the service namespace, then the Region: an ARN that names any of them other than
+/// this endpoint's can never be served here at all, so KMS answers by naming THAT
+/// FIELD rather than a resource of the endpoint's. The recordings this is read from are
+/// of the `simparity-wire-aws-v1` wire corpus:
+/// `kms-key-description-update-and-cancel-deletion#task#5`, where
+/// `UpdateKeyDescription` with `KeyId = arn:aws:kms:us-east-1:<account>:key/<id>` sent
+/// to the **us-west-2** endpoint answers HTTP 400
+/// `NotFoundException: Invalid arn us-east-1` — the Region in the ARN, not the Region of
+/// the endpoint, which is the one case that tells the two apart — and
+/// `kms-describe-key-malformed-arn-not-found#task#3`/`#task#4`, where an ARN of another
+/// service and an ARN of another partition answer the same refusal naming the service
+/// token and the partition token respectively.
 ///
 /// AND BEFORE the ARN is built, what the identifier names: a key id KMS could have
 /// issued ([`names_a_key_id`]) names a key this endpoint could have held, so it is
@@ -1111,19 +1145,25 @@ fn parse_key_identifier(id: &str) -> Result<KeyIdentifier, IdentifierRefusal> {
 /// Region is a different (absent) key. The exact sentences are examples of KMS's;
 /// what this function pins is WHICH resource, in which form, the message names.
 ///
-/// An identifier that is an ARN but not a KMS key or alias ARN has no resource ARN to
-/// name, so the refusal names the identifier itself, with the same `Invalid arn …`
-/// wording the Region case carries. The operations that model `InvalidArnException`
-/// answer that instead and never reach this case; `Encrypt`, `Decrypt`,
-/// `GetKeyLastUsage` and the tagging operations, which report such an identifier as not
-/// found, do.
+/// An identifier that is an ARN of this endpoint's own partition and namespace but no
+/// KMS key or alias ARN has no resource ARN to name, so the refusal names the identifier
+/// itself, with the same `Invalid arn …` wording the field cases carry. The operations
+/// that model `InvalidArnException` answer that instead and never reach this case;
+/// `Encrypt`, `Decrypt`, `GetKeyLastUsage` and the tagging operations, which report such
+/// an identifier as not found, do.
 pub fn key_not_found_message(region: &str, requested: &str) -> String {
-    if let Some(arn_region) = arn_region(requested) {
-        if arn_region != region {
-            return not_a_key_arn_message(arn_region.as_str());
-        }
-    }
+    // The ARN's own fields are read in the order they appear, and in ONE place: the
+    // partition and the service namespace are what `parse_key_identifier` reports as
+    // `Foreign`, the Region is read next, and only then what the identifier names.
     match parse_key_identifier(requested) {
+        Ok(KeyIdentifier::Foreign { field }) => not_a_key_arn_message(&field),
+        // An ARN pinned to another Region can never be served here either, so it is
+        // reported by the Region it carries ([`names_another_region`], which answers
+        // this only for an ARN of this service that names a Region at all) — whether or
+        // not the rest of that ARN reads as a key or alias resource.
+        _ if names_another_region(region, requested) => {
+            not_a_key_arn_message(&arn_region(requested).unwrap_or_default())
+        }
         Ok(KeyIdentifier::Alias { alias, scope }) => {
             // An identifier that already WAS an ARN is reported as given; a bare
             // `alias/<name>` is reported as this endpoint's alias ARN, which is what
@@ -3177,16 +3217,12 @@ impl Cmk {
                 .as_ref()
                 .map(|imported| imported.expiration_model.clone()),
             key_manager: Some(self.key_manager.clone()),
-            // "The KeySpec and CustomerMasterKeySpec fields have the same value"
-            // (`smithy_query(shape="KeyMetadata")` -> `CustomerMasterKeySpec`) — for
-            // every spec the DEPRECATED enum can express. `CustomerMasterKeySpec`
-            // was frozen before the newer specs were added
-            // (`smithy_query(shape="CustomerMasterKeySpec")` lists its values), so a
-            // key whose spec it cannot name reports the spec through `KeySpec` only
-            // rather than putting an unmodelled value on the wire.
-            customer_master_key_spec: CUSTOMER_MASTER_KEY_SPEC_VALUES
-                .contains(&self.key_spec.as_str())
-                .then(|| self.key_spec.clone()),
+            // "The KeySpec and CustomerMasterKeySpec fields have the same value …
+            // KMS supports both fields" (`smithy_query(shape="KeyMetadata")` ->
+            // `CustomerMasterKeySpec`), so the deprecated member carries the key's
+            // spec for EVERY spec: a reader still built on it reads the same answer
+            // as a reader of `KeySpec`, whichever spec the key has.
+            customer_master_key_spec: Some(self.key_spec.clone()),
             key_spec: Some(self.key_spec.clone()),
             // Each of these five lists "is present only when the KeyUsage of the
             // KMS key is" the matching one (`smithy_query(shape="KeyMetadata")`),
@@ -4688,8 +4724,14 @@ pub fn judge_key_policy(
     if !is_well_formed_key_policy(policy) {
         return Err(KeyPolicyRefusal::Malformed);
     }
+    // The lockout check reads the document as the KEY WILL HOLD IT
+    // ([`attached_key_policy`]), not as the request laid it out: the `Policy` member
+    // admits whitespace between a document's tokens, and a document differing from
+    // another only by that layout grants and denies exactly the same things — so the
+    // path a document leaves open cannot depend on how it was written out.
+    let attached = attached_key_policy(policy);
     if !bypass_policy_lockout_safety_check
-        && !authorization::permits_policy_management(caller, policy, key_arn)
+        && !authorization::permits_policy_management(caller, &attached, key_arn)
     {
         return Err(KeyPolicyRefusal::Lockout);
     }

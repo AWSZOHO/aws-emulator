@@ -210,12 +210,13 @@ async fn create_key_mints_a_key_of_every_ml_kem_key_spec() {
             "AWS_KMS",
             "case {case}: KMS generated this key's material, got {metadata}"
         );
-        // The deprecated spec enum was frozen before these specs existed, so it names
-        // none of them, and the per-usage algorithm lists belong to the other usages.
-        assert!(
-            metadata["CustomerMasterKeySpec"].is_null(),
-            "case {case}: the deprecated CustomerMasterKeySpec cannot name this spec, so \
-             it must be omitted, got {metadata}"
+        // "The KeySpec and CustomerMasterKeySpec fields have the same value", so the
+        // deprecated member carries this spec too; the per-usage algorithm lists belong
+        // to the other usages.
+        assert_eq!(
+            metadata["CustomerMasterKeySpec"], metadata["KeySpec"],
+            "case {case}: the deprecated spec member reports the same value as KeySpec, \
+             got {metadata}"
         );
         for member in [
             "EncryptionAlgorithms",

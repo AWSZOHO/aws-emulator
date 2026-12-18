@@ -15,8 +15,9 @@
 //!    its kind.
 //! 2. A KMS key is a regional resource, so the reader serves only the keys of the
 //!    endpoint's Region and account: an identifier that names no key there is
-//!    `NotFoundException`, and an identifier this member does not take at all — an ARN
-//!    that is no KMS key ARN, or an alias — is `InvalidArnException`.
+//!    `NotFoundException` — an ARN of another partition, service namespace or Region
+//!    among them — and an identifier this member does not take at all — an ARN of this
+//!    endpoint that is no KMS key ARN, or an alias — is `InvalidArnException`.
 //! 3. The listing is paged by `Limit` and by a `Marker` the reader minted for that key:
 //!    no page is longer than the limit, `Truncated` says whether entries remain,
 //!    `NextMarker` is present only then, and the pages together hold every entry exactly
@@ -342,8 +343,10 @@ async fn the_reader_serves_only_the_keys_of_its_own_region_and_account() {
 
     let local_key_id = keys[0].1.clone();
 
-    // Rows: a well-formed identifier that names no key of this account and Region.
-    let not_found: [(&str, String); 4] = [
+    // Rows: a well-formed identifier that names no key of this account and Region,
+    // including an ARN whose partition or service namespace is not this endpoint's,
+    // which names no key here whatever its resource part says.
+    let not_found: [(&str, String); 6] = [
         (
             "an unknown key id",
             "22222222-2222-4222-2222-222222222222".to_string(),
@@ -360,6 +363,11 @@ async fn the_reader_serves_only_the_keys_of_its_own_region_and_account() {
             "this key's ARN in another account",
             format!("arn:aws:kms:{REGION}:999999999999:key/{local_key_id}"),
         ),
+        (
+            "this key's ARN in another partition",
+            format!("arn:aws-cn:kms:{REGION}:{account}:key/{local_key_id}"),
+        ),
+        ("another service's ARN", "arn:aws:s3:::my-bucket".to_string()),
     ];
     for (case, identifier) in not_found {
         let (status, code) =
@@ -377,12 +385,11 @@ async fn the_reader_serves_only_the_keys_of_its_own_region_and_account() {
     // Rows: an ARN that is no KMS key or alias ARN at all, and the two alias forms,
     // which this operation's `KeyId` does not take at all — both answered by the one
     // error the model gives it for an identifier it will not read.
-    let malformed: [(&str, String); 7] = [
+    let malformed: [(&str, String); 6] = [
         (
             "an unknown resource type",
             format!("arn:aws:kms:{REGION}:{account}:thing/{local_key_id}"),
         ),
-        ("another service's ARN", "arn:aws:s3:::my-bucket".to_string()),
         (
             "an empty key id",
             format!("arn:aws:kms:{REGION}:{account}:key/"),

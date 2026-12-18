@@ -496,10 +496,11 @@ async fn the_listing_holds_only_the_grants_of_the_key_it_names() {
 }
 
 /// An identifier that resolves to no key of this account and Region is refused, and
-/// which refusal it gets follows from WHY it resolves to nothing: an ARN that is no KMS
-/// key or alias ARN is `InvalidArnException`, one whose account segment names no account
-/// at all is an authorization failure, and a well-formed identifier that simply names no
-/// such key is `NotFoundException`.
+/// which refusal it gets follows from WHY it resolves to nothing: an ARN of this
+/// endpoint's own partition and namespace that is no KMS key or alias ARN is
+/// `InvalidArnException`, one whose account segment names no account at all is an
+/// authorization failure, and a well-formed identifier that simply names no such key —
+/// an ARN of another partition or another service among them — is `NotFoundException`.
 #[tokio::test]
 async fn an_identifier_that_names_no_key_is_refused() {
     let router = router();
@@ -527,6 +528,11 @@ async fn an_identifier_that_names_no_key_is_refused() {
             "this key's ARN in another account",
             format!("arn:aws:kms:{REGION}:999999999999:key/{key_id}"),
         ),
+        (
+            "this key's ARN in another partition",
+            format!("arn:aws-cn:kms:{REGION}:{account}:key/{key_id}"),
+        ),
+        ("another service's ARN", "arn:aws:s3:::my-bucket".to_string()),
     ];
     for (case, identifier) in not_found {
         let (status, code) = failure(&router, "ListGrants", &json!({"KeyId": identifier})).await;
@@ -545,7 +551,6 @@ async fn an_identifier_that_names_no_key_is_refused() {
             "an unknown resource type",
             format!("arn:aws:kms:{REGION}:{account}:thing/{key_id}"),
         ),
-        ("another service's ARN", "arn:aws:s3:::my-bucket".to_string()),
         (
             "an empty key id",
             format!("arn:aws:kms:{REGION}:{account}:key/"),

@@ -320,13 +320,16 @@ async fn cancel_key_deletion_is_refused_unless_the_key_is_pending_deletion() {
         );
     }
 
-    // An identifier that names no key, and one that is not a key ARN at all.
+    // An identifier that names no key, and one that is not a key ARN at all. An ARN of
+    // another service names no key of this endpoint whatever its resource says, so it
+    // joins the first group rather than the ARN-syntax one.
     let absent = [
         ("unknown key id", "11111111-2222-3333-4444-555555555555".to_string()),
         (
             "unknown key ARN",
             format!("arn:aws:kms:{REGION}:{account}:key/11111111-2222-3333-4444-555555555555"),
         ),
+        ("another service's ARN", format!("arn:aws:s3:::bucket/{account}")),
     ];
     for (case, identifier) in absent {
         let (status, code) =
@@ -341,7 +344,10 @@ async fn cancel_key_deletion_is_refused_unless_the_key_is_pending_deletion() {
         );
     }
     let malformed = [
-        ("another service's ARN", format!("arn:aws:s3:::bucket/{account}")),
+        (
+            "a resource type this service does not address",
+            format!("arn:aws:kms:{REGION}:{account}:thing/abc"),
+        ),
         ("too few segments", "arn:aws:kms".to_string()),
     ];
     for (case, identifier) in malformed {

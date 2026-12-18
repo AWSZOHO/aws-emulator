@@ -434,14 +434,15 @@ async fn a_reference_of_another_endpoint_is_refused_and_one_kms_declines_unresol
     let unminted = "3f6a0c18-4b2e-4d71-9a53-8e1c7b204d9f";
 
     // A key ARN "addresses one key in one Region of one account", so a reference naming
-    // ANOTHER endpoint's key names no key here and is refused exactly as an unminted one is.
-    // A reference KMS declines BEFORE it resolves anything is refused for want of PERMISSION
-    // rather than for absence — the data key the write needs cannot be minted under it, so
-    // the write is refused with KMS's own denial sentence on S3's `AccessDenied` channel
-    // instead of the not-found relay — and an identifier that is no key reference at all
-    // resolves to no key of this account and is served. The rows pin that division so the
-    // scope of each refusal is deliberate.
-    let rows: [OtherEndpointRow; 5] = [
+    // ANOTHER endpoint's key — another account, another Region, another partition or
+    // another service's namespace — names no key here and is refused exactly as an unminted
+    // one is. A reference KMS declines BEFORE it resolves anything is refused for want of
+    // PERMISSION rather than for absence — the data key the write needs cannot be minted
+    // under it, so the write is refused with KMS's own denial sentence on S3's `AccessDenied`
+    // channel instead of the not-found relay — and an identifier of this endpoint's own
+    // namespace that is no key reference at all resolves to no key of this account and is
+    // served. The rows pin that division so the scope of each refusal is deliberate.
+    let rows: [OtherEndpointRow; 7] = [
         (
             "a key ARN of another account at this endpoint",
             format!("arn:aws:kms:{REGION}:111122223333:key/{unminted}"),
@@ -451,6 +452,18 @@ async fn a_reference_of_another_endpoint_is_refused_and_one_kms_declines_unresol
         (
             "a key ARN of another Region",
             format!("arn:aws:kms:eu-west-1:{}:key/{unminted}", engine::emulator_account_id()),
+            Some((400, KMS_NOT_FOUND_CODE)),
+            404,
+        ),
+        (
+            "a key ARN of another partition",
+            format!("arn:aws-cn:kms:{REGION}:{}:key/{unminted}", engine::emulator_account_id()),
+            Some((400, KMS_NOT_FOUND_CODE)),
+            404,
+        ),
+        (
+            "an ARN of another service's namespace",
+            "arn:aws:s3:::ledger".to_string(),
             Some((400, KMS_NOT_FOUND_CODE)),
             404,
         ),
@@ -470,8 +483,11 @@ async fn a_reference_of_another_endpoint_is_refused_and_one_kms_declines_unresol
             404,
         ),
         (
-            "an ARN that is no KMS key or alias ARN at all",
-            "arn:aws:s3:::ledger".to_string(),
+            "an ARN of this endpoint that is no KMS key or alias ARN at all",
+            format!(
+                "arn:aws:kms:{REGION}:{}:ledger/{unminted}",
+                engine::emulator_account_id()
+            ),
             None,
             200,
         ),

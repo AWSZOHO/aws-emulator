@@ -302,14 +302,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The document is judged LAST, and nothing is written until it passes, so a
-        // refusal leaves the key with exactly the policy it had.
-        if input.policy.len() > crate::state::MAX_KEY_POLICY_BYTES {
+        // refusal leaves the key with exactly the policy it had. The quota measures the
+        // document's content rather than the layout the `Policy` member's pattern admits
+        // (`crate::state::key_policy_quota_refusal`).
+        if let Some(message) = crate::state::key_policy_quota_refusal(&input.policy) {
             return Err(PutKeyPolicyErrorModeled::LimitExceededException(LimitExceededException {
-                message: Some(format!(
-                    "A key policy document can be at most {} bytes, but the request carried {}.",
-                    crate::state::MAX_KEY_POLICY_BYTES,
-                    input.policy.len()
-                )),
+                message: Some(message),
             })
             .into());
         }

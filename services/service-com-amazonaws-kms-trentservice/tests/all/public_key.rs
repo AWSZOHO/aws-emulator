@@ -6,7 +6,7 @@
 //! The rule under test: for an asymmetric KMS key in a usable key state,
 //! `GetPublicKey` reports the PUBLIC half of that key's own key pair as a DER-encoded
 //! X.509 `SubjectPublicKeyInfo`, together with the key's ARN, its `KeySpec` (and the
-//! deprecated `CustomerMasterKeySpec` for every spec that enum can name), its
+//! deprecated `CustomerMasterKeySpec`, which carries the same value), its
 //! `KeyUsage` and exactly the one algorithm list that usage selects; a key that has no
 //! public half is refused with the modelled error for why; and the call only reports —
 //! it changes nothing a later caller sees.
@@ -27,8 +27,9 @@ use super::harness::{
 
 /// One row of the spec table: an asymmetric `KeySpec`, the `KeyUsage` the key is
 /// created with, the algorithm list the answer must carry under that usage, the
-/// `CustomerMasterKeySpec` the answer reports (absent for a spec the deprecated enum
-/// cannot name) and the DER `OBJECT IDENTIFIER` the published key must carry.
+/// `CustomerMasterKeySpec` the answer reports (the same value as `KeySpec`, which the
+/// deprecated member mirrors) and the DER `OBJECT IDENTIFIER` the published key must
+/// carry.
 struct SpecCase {
     key_spec: &'static str,
     key_usage: &'static str,
@@ -77,9 +78,10 @@ const OID_SM2: &[u8] = &[0x06, 0x08, 0x2A, 0x81, 0x1C, 0xCF, 0x55, 0x01, 0x82, 0
 /// SM2 — under each `KeyUsage`
 /// `smithy_query(query="doc",shape="CreateKeyRequest",member="KeyUsage")` says that spec
 /// accepts, with the algorithms the "Key spec reference" gives for the pair. The
-/// `CustomerMasterKeySpec` column is the value list of
-/// `smithy_query(query="shape",shape="CustomerMasterKeySpec")`, the deprecated enum,
-/// which names no Edwards25519 key.
+/// `CustomerMasterKeySpec` column is the value `KeySpec` carries: "the KeySpec and
+/// CustomerMasterKeySpec fields have the same value"
+/// (`smithy_query(query="shape",shape="GetPublicKeyResponse")`), so the deprecated member
+/// mirrors it for every spec.
 ///
 /// The ML-DSA specs are deliberately NOT here: no library in this workspace produces an
 /// ML-DSA key pair, so such a key holds no private key to publish the public half of —
@@ -185,9 +187,9 @@ const SPEC_CASES: &[SpecCase] = &[
         key_usage: "SIGN_VERIFY",
         algorithms_member: "SigningAlgorithms",
         algorithms: &["ED25519_PH_SHA_512", "ED25519_SHA_512"],
-        // The deprecated enum was frozen before this spec existed, so the answer
-        // reports the spec through `KeySpec` alone.
-        customer_master_key_spec: None,
+        // "The KeySpec and CustomerMasterKeySpec fields have the same value", whatever
+        // the spec is — the deprecated member carries this one too.
+        customer_master_key_spec: Some("ECC_NIST_EDWARDS25519"),
         rsa_modulus_bits: None,
         object_identifier: OID_ED25519,
     },
@@ -621,8 +623,15 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
             "NotFoundException",
         ),
         (
-            "an ARN that is not a KMS key or alias ARN",
+            // An ARN of another service names no key of this endpoint, so it resolves
+            // to nothing rather than being read as a KMS ARN with a bad body.
+            "an ARN of another service",
             "arn:aws:s3:::my-bucket".to_string(),
+            "NotFoundException",
+        ),
+        (
+            "an ARN of this service that is no key or alias ARN",
+            format!("arn:aws:kms:{REGION}:{}:thing/mine", engine::emulator_account_id()),
             "InvalidArnException",
         ),
         (

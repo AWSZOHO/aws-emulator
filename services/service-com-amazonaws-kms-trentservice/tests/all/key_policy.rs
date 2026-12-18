@@ -794,9 +794,10 @@ async fn a_key_policy_document_is_bounded_by_the_quota() {
 /// key id and a key ARN ("Specify the key ID or key ARN of the KMS key",
 /// `smithy_query(query="doc",shape="GetKeyPolicyRequest",member="KeyId")`) — so a
 /// document attached through one form is served through the other, while an identifier
-/// that names no key of this endpoint is refused (`NotFoundException`), one that is an
-/// ARN but not a KMS key or alias ARN is refused as `InvalidArnException`, and one that
-/// names an ALIAS is refused as `InvalidArnException` for its kind.
+/// that names no key of this endpoint is refused (`NotFoundException`) — an ARN whose
+/// partition or service namespace is not this endpoint's among them — one that is an ARN
+/// of this endpoint but not a KMS key or alias ARN is refused as `InvalidArnException`,
+/// and one that names an ALIAS is refused as `InvalidArnException` for its kind.
 #[tokio::test]
 async fn the_policy_operations_resolve_every_key_identifier_form() {
     let router = router();
@@ -865,7 +866,12 @@ async fn the_policy_operations_resolve_every_key_identifier_form() {
         (
             "an IAM ARN",
             format!("arn:aws:iam::{account}:user/someone"),
-            "InvalidArnException",
+            "NotFoundException",
+        ),
+        (
+            "a key ARN of another partition",
+            format!("arn:aws-cn:kms:{REGION}:{account}:key/{key_id}"),
+            "NotFoundException",
         ),
         (
             "a KMS ARN naming neither a key nor an alias",

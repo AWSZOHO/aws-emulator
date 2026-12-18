@@ -29,25 +29,6 @@ const ALGORITHM_MEMBERS: [&str; 4] = [
     "KeyAgreementAlgorithms",
 ];
 
-/// The `KeySpec` values the DEPRECATED `CustomerMasterKeySpec` enum can name
-/// (`smithy_query(shape="CustomerMasterKeySpec")`); a key of any other spec reports
-/// its spec through `KeySpec` alone.
-const DEPRECATED_SPEC_VALUES: [&str; 13] = [
-    "ECC_NIST_P256",
-    "ECC_NIST_P384",
-    "ECC_NIST_P521",
-    "ECC_SECG_P256K1",
-    "HMAC_224",
-    "HMAC_256",
-    "HMAC_384",
-    "HMAC_512",
-    "RSA_2048",
-    "RSA_3072",
-    "RSA_4096",
-    "SM2",
-    "SYMMETRIC_DEFAULT",
-];
-
 /// One row of the spec table: a `KeySpec`, the `KeyUsage` the request carries (or
 /// `None` to leave it out), and the algorithm list the key then reports.
 struct SpecCase {
@@ -348,18 +329,10 @@ async fn create_key_mints_every_modelled_key_spec_with_the_algorithms_it_support
             "case {case}: expected KeyUsage {}, got {metadata}",
             spec_case.expected_usage
         );
-        if DEPRECATED_SPEC_VALUES.contains(&spec_case.key_spec) {
-            assert_eq!(
-                metadata["CustomerMasterKeySpec"], metadata["KeySpec"],
-                "case {case}: the deprecated spec member reports the same value, got {metadata}"
-            );
-        } else {
-            assert!(
-                metadata["CustomerMasterKeySpec"].is_null(),
-                "case {case}: the deprecated CustomerMasterKeySpec enum cannot name this \
-                 spec, so it must be omitted, got {metadata}"
-            );
-        }
+        assert_eq!(
+            metadata["CustomerMasterKeySpec"], metadata["KeySpec"],
+            "case {case}: the deprecated spec member reports the same value, got {metadata}"
+        );
         assert_eq!(
             metadata[spec_case.algorithms_member],
             json!(spec_case.algorithms),

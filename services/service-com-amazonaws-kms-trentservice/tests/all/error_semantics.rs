@@ -458,18 +458,40 @@ async fn get_key_last_usage_refuses_the_identifiers_it_cannot_resolve() {
     let key_id = text("setup", &metadata, "KeyId");
 
     // Rows: identifiers that are ARN-shaped but are not KMS key ARNs this endpoint can
-    // resolve. They differ in HOW the ARN fails: an extra colon-delimited field, a
-    // missing Region, another service, an empty resource, too few segments.
-    let invalid_arns = vec![
-        format!("arn:aws:kms::{REGION}:{account}:key/{key_id}"),
-        format!("arn:aws:kms::{REGION}:{account}:key/00000000-0000-0000-0000-000000000000"),
-        format!("arn:aws:kms::{account}:key/{key_id}"),
-        format!("arn:aws:kms:{REGION}:{account}:thing/{key_id}"),
-        format!("arn:aws:kms:{REGION}:{account}:key/"),
-        "arn:aws:s3:::my-bucket".to_string(),
-        "arn:aws:kms".to_string(),
+    // resolve, each with the part of it the refusal names. They differ in HOW the ARN
+    // fails: an extra colon-delimited field, a missing Region, another service, another
+    // partition, an empty resource, too few segments. An ARN whose service namespace or
+    // partition is not this endpoint's is named by THAT field, since no endpoint of this
+    // one can serve it; every other unreadable ARN is named as it came.
+    let invalid_arns: Vec<(String, String)> = vec![
+        (
+            format!("arn:aws:kms::{REGION}:{account}:key/{key_id}"),
+            format!("arn:aws:kms::{REGION}:{account}:key/{key_id}"),
+        ),
+        (
+            format!("arn:aws:kms::{REGION}:{account}:key/00000000-0000-0000-0000-000000000000"),
+            format!("arn:aws:kms::{REGION}:{account}:key/00000000-0000-0000-0000-000000000000"),
+        ),
+        (
+            format!("arn:aws:kms::{account}:key/{key_id}"),
+            format!("arn:aws:kms::{account}:key/{key_id}"),
+        ),
+        (
+            format!("arn:aws:kms:{REGION}:{account}:thing/{key_id}"),
+            format!("arn:aws:kms:{REGION}:{account}:thing/{key_id}"),
+        ),
+        (
+            format!("arn:aws:kms:{REGION}:{account}:key/"),
+            format!("arn:aws:kms:{REGION}:{account}:key/"),
+        ),
+        ("arn:aws:s3:::my-bucket".to_string(), "s3".to_string()),
+        (
+            format!("arn:aws-cn:kms:{REGION}:{account}:key/{key_id}"),
+            "aws-cn".to_string(),
+        ),
+        ("arn:aws:kms".to_string(), "arn:aws:kms".to_string()),
     ];
-    for identifier in invalid_arns {
+    for (identifier, token) in invalid_arns {
         let (status, code, message) = refused(
             &router,
             REGION,
@@ -487,8 +509,8 @@ async fn get_key_last_usage_refuses_the_identifiers_it_cannot_resolve() {
         );
         assert_eq!(
             message,
-            format!("Invalid arn {identifier}"),
-            "case {identifier:?}: expected the refusal to name the ARN, got {message:?}"
+            format!("Invalid arn {token}"),
+            "case {identifier:?}: expected the refusal to name {token:?}, got {message:?}"
         );
     }
 

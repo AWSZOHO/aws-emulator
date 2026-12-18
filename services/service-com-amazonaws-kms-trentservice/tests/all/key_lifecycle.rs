@@ -963,11 +963,12 @@ async fn schedule_key_deletion_honours_the_documented_waiting_period() {
 // Key identifiers
 // ---------------------------------------------------------------------------
 
-/// An identifier that names no key is `NotFoundException`; an identifier that is an
-/// ARN but not a KMS key or alias ARN is `InvalidArnException` on the operations
-/// that model it; and an identifier that names an ALIAS is `InvalidArnException` on the
-/// operations whose `KeyId` takes a key id or key ARN only, whatever the alias resolves
-/// to.
+/// An identifier that names no key is `NotFoundException` — an ARN whose partition or
+/// service namespace is not this endpoint's among them, since it names no key here
+/// whatever its resource part says; an identifier that is an ARN of this endpoint but not
+/// a KMS key or alias ARN is `InvalidArnException` on the operations that model it; and an
+/// identifier that names an ALIAS is `InvalidArnException` on the operations whose `KeyId`
+/// takes a key id or key ARN only, whatever the alias resolves to.
 #[tokio::test]
 async fn unknown_and_malformed_key_identifiers_are_refused() {
     let router = router();
@@ -993,6 +994,11 @@ async fn unknown_and_malformed_key_identifiers_are_refused() {
             "this key's ARN in another account",
             format!("arn:aws:kms:{REGION}:999999999999:key/{key_id}"),
         ),
+        (
+            "this key's ARN in another partition",
+            format!("arn:aws-cn:kms:{REGION}:{account}:key/{key_id}"),
+        ),
+        ("another service's ARN", "arn:aws:s3:::my-bucket".to_string()),
     ];
     for (case, identifier) in not_found {
         for operation in ["DescribeKey", "ScheduleKeyDeletion", "DisableKey", "EnableKey"] {
@@ -1059,13 +1065,13 @@ async fn unknown_and_malformed_key_identifiers_are_refused() {
         }
     }
 
-    // ARNs that are not KMS key or alias ARNs at all.
+    // ARNs of this endpoint's own partition and namespace that are not KMS key or alias
+    // ARNs at all.
     let malformed: Vec<(&str, String)> = vec![
         (
             "unknown resource type",
             format!("arn:aws:kms:{REGION}:{account}:thing/{key_id}"),
         ),
-        ("another service", "arn:aws:s3:::my-bucket".to_string()),
         (
             "empty key id",
             format!("arn:aws:kms:{REGION}:{account}:key/"),

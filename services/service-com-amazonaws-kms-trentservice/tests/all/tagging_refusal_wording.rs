@@ -251,9 +251,10 @@ async fn a_key_id_that_is_no_key_identifier_is_reported_as_an_invalid_one() {
 
 /// T2, the other half: an identifier that is an ARN this service cannot read as a key or
 /// alias ARN is reported by the tagging operations as a missing resource — never as an
-/// ARN-syntax error — naming the part of the identifier that could not be read: the Region
-/// it pins the request to when that Region is not the endpoint's, since no endpoint of
-/// this one can serve it, and otherwise the identifier itself.
+/// ARN-syntax error — naming the part of the identifier that could not be read: the ARN
+/// FIELD that is not this endpoint's when there is one (its partition, its service
+/// namespace, or the Region it pins the request to), since no endpoint of this one can
+/// serve it, and otherwise the identifier itself.
 #[tokio::test]
 async fn the_tagging_operations_report_an_unreadable_arn_as_a_missing_resource() {
     let router = router();
@@ -261,8 +262,9 @@ async fn the_tagging_operations_report_an_unreadable_arn_as_a_missing_resource()
 
     // Rows: the case, the identifier, and the token the refusal names. They differ in
     // which field of the ARN is unreadable (a missing resource field, an empty key id, a
-    // resource type this service does not address, another vendor's namespace, a truncated
-    // ARN) and in whether the ARN names this endpoint's Region or another's.
+    // resource type this service does not address, another vendor's namespace, another
+    // partition, a truncated ARN) and in whether the ARN names this endpoint's Region or
+    // another's.
     let rows: Vec<(String, String, String)> = vec![
         (
             "an ARN with no resource field at all".to_string(),
@@ -293,7 +295,12 @@ async fn the_tagging_operations_report_an_unreadable_arn_as_a_missing_resource()
         (
             "another vendor's ARN".to_string(),
             "arn:aws:s3:::my-bucket".to_string(),
-            "arn:aws:s3:::my-bucket".to_string(),
+            "s3".to_string(),
+        ),
+        (
+            "a key ARN of another partition".to_string(),
+            format!("arn:aws-cn:kms:{REGION}:{account}:key/abc"),
+            "aws-cn".to_string(),
         ),
         (
             "an ARN truncated to its vendor".to_string(),

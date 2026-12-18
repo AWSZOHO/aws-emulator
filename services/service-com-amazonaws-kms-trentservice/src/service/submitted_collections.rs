@@ -62,7 +62,7 @@
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
 use service_common::validation::{
-    list_of_element, refusing_violations_with_mapped_echoes, submitted_request_leaves,
+    list_of_element, refusing_violations_with_mapped_echoes_quoting_up_to, submitted_request_leaves,
 };
 use service_common::validation_message::{
     aws_validation_refusal_over_elements_quoting_withholding,
@@ -73,6 +73,20 @@ use smithy_server_runtime::{
     protocol_error_response_with, BoxFuture, ErasedOperation, Operation, OperationContext,
     Refusal, Refused, Service, Violation,
 };
+
+/// The largest single value ONE clause of this service's constraint refusal quotes back.
+///
+/// An AWS constraint message quotes the value it refused in full, which is the restoring rule
+/// above ([`super::stated_value_half`]), and the shared restorer's own ceiling
+/// (`service_common::validation`, 16 KiB) is sized for the members most models declare — so a
+/// member this model declares LONGER than that could never have its refusal quoted in full.
+/// The ceiling is therefore stated from the MODEL: twice the largest `@length` maximum this
+/// model puts on a string member, `PolicyType`'s 131072
+/// (`smithy_query(query="shape",shape="PolicyType")`), so a value up to twice the size that
+/// member admits is quoted whole — and a value refused FOR being past that maximum, which is
+/// necessarily longer than it, is quoted whole too. It is a model constant times a fixed
+/// factor, never a request-sized one; past it the framework's own shortened rendering stands.
+const LARGEST_QUOTED_VALUE_BYTES: usize = 2 * 131_072;
 
 /// The `@pattern` expressions this service publishes EXACTLY as the model writes them,
 /// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
@@ -191,7 +205,11 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
     let protocol = svc
         .override_protocol()
         .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-    let (refusing, submitted_lists) = refusing_violations_with_mapped_echoes::<Op>(protocol, req);
+    let (refusing, submitted_lists) = refusing_violations_with_mapped_echoes_quoting_up_to::<Op>(
+        protocol,
+        req,
+        LARGEST_QUOTED_VALUE_BYTES,
+    );
     // The character classes the front door holds a custom key store's NAME and its ID to,
     // which no validating walk applies because this model declares neither
     // ([`super::published_character_classes`]): read from the request itself, and only for an

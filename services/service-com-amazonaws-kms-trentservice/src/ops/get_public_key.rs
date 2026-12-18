@@ -463,14 +463,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the request used.
                 key_id: Some(key.arn.clone()),
                 public_key: Some(public_key),
-                // "The KeySpec and CustomerMasterKeySpec fields have the same value" — for
-                // every spec the DEPRECATED enum can express, which was frozen before the
-                // newer specs were added, so a key whose spec it cannot name reports the
-                // spec through `KeySpec` alone rather than putting an unmodelled value on
-                // the wire. Exactly as `KeyMetadata` reports the pair.
-                customer_master_key_spec: CUSTOMER_MASTER_KEY_SPEC_VALUES
-                    .contains(&key.key_spec.as_str())
-                    .then(|| key.key_spec.clone()),
+                // "The KeySpec and CustomerMasterKeySpec fields have the same value … KMS
+                // supports both fields", so the deprecated member carries the key's spec
+                // for every spec — exactly as `KeyMetadata` reports the pair.
+                customer_master_key_spec: Some(key.key_spec.clone()),
                 key_spec: Some(key.key_spec.clone()),
                 key_usage: Some(key.key_usage.clone()),
                 // Each list "appears in the response only when the KeyUsage of the public

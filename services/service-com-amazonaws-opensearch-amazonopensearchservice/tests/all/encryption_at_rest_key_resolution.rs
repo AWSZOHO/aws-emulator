@@ -396,13 +396,27 @@ fn rows(keys: &Keys) -> Vec<Row> {
             }),
         },
         Row {
-            // An ARN that is not a KMS key or alias ARN is a malformed identifier rather
-            // than a missing key, which KMS answers on its own error channel.
+            // An ARN of another service names no key of this endpoint whatever its
+            // resource part says, so KMS reports it as the missing key it is, naming the
+            // field that places it outside — exactly as it does for the Region below.
             case: "an ARN of another service".to_string(),
             options: enabled("arn:aws:s3:::a-bucket"),
             refused: Some(Refused::KmsError {
-                code: "InvalidArnException",
-                detail: "The specified ARN is not valid: arn:aws:s3:::a-bucket.".to_string(),
+                code: "NotFoundException",
+                detail: "Invalid arn s3".to_string(),
+            }),
+        },
+        Row {
+            // ... and the same for an ARN of another partition, which is the first field
+            // of a key ARN and so the one named here.
+            case: "a key ARN of another partition".to_string(),
+            options: enabled(&format!(
+                "arn:aws-cn:kms:{REGION}:{}:key/{UNCREATED_KEY_ID}",
+                ::engine::emulator_account_id()
+            )),
+            refused: Some(Refused::KmsError {
+                code: "NotFoundException",
+                detail: "Invalid arn aws-cn".to_string(),
             }),
         },
     ];
