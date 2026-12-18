@@ -287,6 +287,17 @@ fn qualified_spelling_of_another(model_id: &str, published: &[String]) -> bool {
     false
 }
 
+/// The canonical invocation a model's description page carries: the `InvokeModel` request
+/// that names the model, which is the same request for every model of the catalogue but the
+/// id in it. Written out here rather than read off the handler, so a suite comparing against
+/// the projection below asserts the TEMPLATE and not the implementation of it.
+pub fn expected_invoke_example(model_id: &str) -> String {
+    format!(
+        "{{ \"modelId\": \"{model_id}\", \"contentType\": \"application/json\", \
+         \"accept\": \"application/json\", \"body\": \"...\" }}"
+    )
+}
+
 /// The WHOLE projection of the published catalog row `model` that a listing
 /// (`ListFoundationModels`) and a read (`GetFoundationModel`) must both report for it in
 /// `region`: the ten members `FoundationModelSummary`/`FoundationModelDetails` declare
@@ -382,11 +393,15 @@ pub fn expected_foundation_model_projection(
         // Every offered model has launched, so its projection carries its launch instant.
         "startOfLifeTime": model.start_of_life_time,
     });
-    // Both ends of the legacy window AWS publishes, for a deprecated model and for no
-    // other; `publicExtendedAccessTime` is published for none.
+    // The legacy window AWS publishes, for a deprecated model and for no other — and inside
+    // it, the instant the model stops being offered to a caller not already using it, for a
+    // deprecated model AWS grants that extended access for and for no other.
     if let Some(window) = model.legacy_window {
         lifecycle["legacyTime"] = json!(window.entered_at);
         lifecycle["endOfLifeTime"] = json!(window.end_of_life_at);
+        if let Some(extended) = window.public_extended_access_at {
+            lifecycle["publicExtendedAccessTime"] = json!(extended);
+        }
     }
 
     let mut projection = json!({
@@ -429,6 +444,24 @@ pub fn expected_foundation_model_projection(
     projection["explicitPromptCaching"] = json!({ "isSupported": published("PROMPT_CACHING") });
     projection["intelligentPromptRouting"] =
         json!({ "isSupported": published("INTELLIGENT_PROMPT_ROUTING") });
+
+    // What Amazon Bedrock publishes ABOUT the model rather than as a capability of it,
+    // carried by the entry of a model the catalogue publishes a description page for and by
+    // no other row: the prose and the context window that page states, beside the model's own
+    // release date (its launch instant) and an invocation of its own id.
+    if let Some(page) = bedrock::state::published_description(model.model_id) {
+        let mut description = json!({
+            "fullDescription": page.full_description,
+            "shortDescription": page.short_description,
+            "modelAttributes": page.model_attributes,
+            "invokeExample": expected_invoke_example(model.model_id),
+            "releaseDate": model.start_of_life_time,
+        });
+        if let Some(window) = page.max_context_window {
+            description["maxContextWindow"] = json!(window);
+        }
+        projection["description"] = description;
+    }
 
     if !answers_a_turn {
         return projection;

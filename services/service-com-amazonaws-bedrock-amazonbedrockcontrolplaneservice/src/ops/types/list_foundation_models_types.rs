@@ -93,6 +93,7 @@ pub struct FoundationModelSummary {
     pub latency_optimization_supported: Option<bool>,
     pub batch_supported: Option<BatchSupport>,
     pub converse: Option<ConverseSupport>,
+    pub description: Option<ModelDescription>,
 }
 
 bedrock_schema_and_codec!(
@@ -224,6 +225,14 @@ bedrock_schema_and_codec!(
         18,
         opt,
         struct_of(ConverseSupport)
+    ),
+    (
+        M_DESCRIPTION,
+        description,
+        "description",
+        19,
+        opt,
+        struct_of(ModelDescription)
     ),
 );
 

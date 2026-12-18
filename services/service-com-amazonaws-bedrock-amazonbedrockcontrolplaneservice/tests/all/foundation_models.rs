@@ -170,11 +170,15 @@ async fn an_unfiltered_listing_reports_every_catalog_row_in_model_id_order() {
             // Every offered model has launched, so a summary reports its launch instant.
             "startOfLifeTime": model.start_of_life_time,
         });
-        // Both ends of the legacy window AWS publishes, for a deprecated model and for no
-        // other; `publicExtendedAccessTime` is published for none.
+        // The legacy window AWS publishes, for a deprecated model and for no other — the
+        // instant inside it at which the model stops being offered to a caller not already
+        // using it among them, where AWS grants that access.
         if let Some(window) = model.legacy_window {
             lifecycle["legacyTime"] = json!(window.entered_at);
             lifecycle["endOfLifeTime"] = json!(window.end_of_life_at);
+            if let Some(extended) = window.public_extended_access_at {
+                lifecycle["publicExtendedAccessTime"] = json!(extended);
+            }
         }
         // The projection a read of this one model reports too
         // (`crate::support::expected_foundation_model_projection`): a listing and a read

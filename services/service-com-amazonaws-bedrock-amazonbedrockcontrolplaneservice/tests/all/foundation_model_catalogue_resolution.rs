@@ -613,11 +613,23 @@ async fn every_catalogued_model_reports_the_lifecycle_instants_published_for_it(
                 }
             }
         }
-        // Nothing publishes a public extended access instant per model.
-        assert!(
-            lifecycle.get("publicExtendedAccessTime").is_none(),
-            "case {case}: no public extended access instant is published, got {lifecycle:?}"
-        );
+        // The extended-access instant is published INSIDE a legacy window, for the deprecated
+        // models AWS grants that access for and for no other row.
+        let extended = model
+            .legacy_window
+            .and_then(|window| window.public_extended_access_at);
+        match extended {
+            Some(published) => assert_eq!(
+                instant("publicExtendedAccessTime"),
+                Some(date_time_seconds(case, published)),
+                "case {case}: publicExtendedAccessTime must be the instant published for the \
+                 row, got {lifecycle:?}"
+            ),
+            None => assert!(
+                lifecycle.get("publicExtendedAccessTime").is_none(),
+                "case {case}: no extended access is published for this row, got {lifecycle:?}"
+            ),
+        }
     }
 }
 

@@ -14,6 +14,12 @@ pub use published_routing::*;
 mod agreement_terms;
 pub use agreement_terms::*;
 
+/// What Amazon Bedrock publishes ABOUT a model — the prose of its catalogue page, the context
+/// window it is published with, its release date and a canonical invocation of it — here for
+/// the reason [`agreement_terms`] is, and re-exported the same way.
+mod descriptions;
+pub use descriptions::*;
+
 /// One foundation model Amazon Bedrock offers, as this control plane reports it.
 ///
 /// Every field is `&'static` because the catalog is PUBLISHED data rather than anything a
@@ -95,6 +101,14 @@ pub struct LegacyWindow {
     /// `FoundationModelLifecycle$endOfLifeTime` — "Time when the model is no longer
     /// available for use", the far end of the window, as RFC 3339.
     pub end_of_life_at: &'static str,
+    /// `FoundationModelLifecycle$publicExtendedAccessTime` — the instant INSIDE the window at
+    /// which the model stops being available to new callers and goes on being served to the
+    /// callers already using it, as RFC 3339.
+    ///
+    /// An `Option` because it is published for the deprecated models AWS grants that extended
+    /// access for and for no other: a model withdrawn from everyone at its end of life has no
+    /// such instant, and one for it is not something to invent.
+    pub public_extended_access_at: Option<&'static str>,
 }
 
 /// `ModelModality` — a model that takes text only.
@@ -449,6 +463,25 @@ pub(super) const fn under_qualified_id(
     provisioned_capacity(FoundationModel { model_id, ..model })
 }
 
+/// The same row with the lifecycle of a DEPRECATED model: it publishes
+/// [`LIFECYCLE_LEGACY`] and the legacy window published for the model ([`LegacyWindow`]) —
+/// when it entered the state, when it stops being offered to a caller that is not already
+/// using it, and when it stops being available at all.
+///
+/// A wrapper for the reason [`provisioned_capacity`] is one: the move into legacy state
+/// changes the lifecycle a row publishes and nothing else about the model, so every other
+/// published fact of it is carried over rather than restated.
+pub(super) const fn deprecated(
+    model: FoundationModel,
+    legacy_window: LegacyWindow,
+) -> FoundationModel {
+    FoundationModel {
+        lifecycle_status: LIFECYCLE_LEGACY,
+        legacy_window: Some(legacy_window),
+        ..model
+    }
+}
+
 /// The published row of the deprecated Cohere Command model, named so the catalog can
 /// publish it under its base id and under the qualified id of the same model
 /// ([`under_qualified_id`]) without holding two copies of its facts.
@@ -468,6 +501,7 @@ const COHERE_COMMAND: FoundationModel = FoundationModel {
     legacy_window: Some(LegacyWindow {
         entered_at: "2025-04-30T00:00:00Z",
         end_of_life_at: "2027-06-30T00:00:00Z",
+        public_extended_access_at: None,
     }),
 };
 
@@ -762,15 +796,19 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         legacy_window: None,
     },
     // Anthropic Claude — the Claude 4 and Claude 5 generations, each row under the line
-    // ("family") its provider publishes it in. Every one of them is offered through a
-    // CROSS-REGION INFERENCE PROFILE alone ([`inference_profile_only`]): the generations from
-    // Claude 4 on are invoked by naming such a profile rather than the model id, so no row of
-    // the line publishes an on-demand or a reserved-capacity offering over the id itself.
+    // ("family") its provider publishes it in: Anthropic brands a LINE by its tier (Claude
+    // Opus, Claude Sonnet, Claude Haiku, Claude Fable) and a model of that line by the
+    // generation it belongs to, so the generation is part of the model's name and not of its
+    // family. Every one of them is offered through a CROSS-REGION INFERENCE PROFILE alone
+    // ([`inference_profile_only`]): the generations from Claude 4 on are invoked by naming
+    // such a profile rather than the model id, so no row of the line publishes an on-demand
+    // or a reserved-capacity offering over the id itself. Two of them are DEPRECATED, and
+    // publish the legacy window AWS states for them ([`deprecated`]).
     inference_profile_only(text_model(
         "anthropic.claude-fable-5",
         "Claude Fable 5",
         "Anthropic",
-        "Claude Fable 5",
+        "Claude Fable",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-05-05T00:00:00Z",
@@ -779,7 +817,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-fable-5-1",
         "Claude Fable 5.1",
         "Anthropic",
-        "Claude Fable 5",
+        "Claude Fable",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-08-11T00:00:00Z",
@@ -788,25 +826,37 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "Claude Haiku 4.5",
         "Anthropic",
-        "Claude Haiku 4.5",
+        "Claude Haiku",
         IN_TEXT_AND_IMAGE,
         BATCH_ROUTING_CACHING_AND_LATENCY,
         "2025-10-01T00:00:00Z",
     )),
-    inference_profile_only(text_model(
-        "anthropic.claude-opus-4-1-20250805-v1:0",
-        "Claude Opus 4.1",
-        "Anthropic",
-        "Claude Opus 4",
-        IN_TEXT_AND_IMAGE,
-        BATCH_AND_CACHING,
-        "2025-08-05T00:00:00Z",
-    )),
+    deprecated(
+        inference_profile_only(text_model(
+            "anthropic.claude-opus-4-1-20250805-v1:0",
+            "Claude Opus 4.1",
+            "Anthropic",
+            "Claude Opus",
+            IN_TEXT_AND_IMAGE,
+            BATCH_AND_CACHING,
+            "2025-08-05T00:00:00Z",
+        )),
+        // The legacy window this catalogue states for the model: it entered legacy state on
+        // the day its line's successor generation became available (the launch instant of
+        // `anthropic.claude-opus-5` below), and the two instants after that — when it stops
+        // being offered to a caller not already using it, and when it is withdrawn — are a
+        // span this catalogue chooses rather than one AWS states per model.
+        LegacyWindow {
+            entered_at: "2026-08-25T00:00:00Z",
+            end_of_life_at: "2027-02-25T00:00:00Z",
+            public_extended_access_at: Some("2026-11-25T00:00:00Z"),
+        },
+    ),
     inference_profile_only(text_model(
         "anthropic.claude-opus-4-5-20251101-v1:0",
         "Claude Opus 4.5",
         "Anthropic",
-        "Claude Opus 4",
+        "Claude Opus",
         IN_TEXT_AND_IMAGE,
         BATCH_AND_CACHING,
         "2025-11-01T00:00:00Z",
@@ -815,7 +865,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-4-6-v1",
         "Claude Opus 4.6",
         "Anthropic",
-        "Claude Opus 4",
+        "Claude Opus",
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2026-02-05T00:00:00Z",
@@ -824,7 +874,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-4-7",
         "Claude Opus 4.7",
         "Anthropic",
-        "Claude Opus 4",
+        "Claude Opus",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-04-14T00:00:00Z",
@@ -833,7 +883,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-4-8",
         "Claude Opus 4.8",
         "Anthropic",
-        "Claude Opus 4",
+        "Claude Opus",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-06-16T00:00:00Z",
@@ -842,7 +892,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-5",
         "Claude Opus 5",
         "Anthropic",
-        "Claude Opus 5",
+        "Claude Opus",
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2026-08-25T00:00:00Z",
@@ -851,25 +901,36 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-5-5",
         "Claude Opus 5.5",
         "Anthropic",
-        "Claude Opus 5",
+        "Claude Opus",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-10-20T00:00:00Z",
     )),
-    inference_profile_only(text_model(
-        "anthropic.claude-sonnet-4-20250514-v1:0",
-        "Claude Sonnet 4",
-        "Anthropic",
-        "Claude Sonnet 4",
-        IN_TEXT_AND_IMAGE,
-        CROSS_REGION_BATCH_AND_CACHING,
-        "2025-05-14T00:00:00Z",
-    )),
+    deprecated(
+        inference_profile_only(text_model(
+            "anthropic.claude-sonnet-4-20250514-v1:0",
+            "Claude Sonnet 4",
+            "Anthropic",
+            "Claude Sonnet",
+            IN_TEXT_AND_IMAGE,
+            CROSS_REGION_BATCH_AND_CACHING,
+            "2025-05-14T00:00:00Z",
+        )),
+        // The legacy window this catalogue states for the model, read the way the Claude Opus
+        // 4.1 row's is: it entered legacy state on the day `anthropic.claude-sonnet-5` became
+        // available, and the span to the two instants after that is this catalogue's choice
+        // rather than one AWS states per model.
+        LegacyWindow {
+            entered_at: "2026-07-14T00:00:00Z",
+            end_of_life_at: "2027-01-14T00:00:00Z",
+            public_extended_access_at: Some("2026-10-14T00:00:00Z"),
+        },
+    ),
     inference_profile_only(text_model(
         "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "Claude Sonnet 4.5",
         "Anthropic",
-        "Claude Sonnet 4",
+        "Claude Sonnet",
         IN_TEXT_AND_IMAGE,
         BATCH_AND_CACHING,
         "2025-09-29T00:00:00Z",
@@ -878,7 +939,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-sonnet-4-6",
         "Claude Sonnet 4.6",
         "Anthropic",
-        "Claude Sonnet 4",
+        "Claude Sonnet",
         IN_TEXT_AND_IMAGE,
         CROSS_REGION_BATCH_AND_CACHING,
         "2026-02-24T00:00:00Z",
@@ -887,7 +948,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-sonnet-5",
         "Claude Sonnet 5",
         "Anthropic",
-        "Claude Sonnet 5",
+        "Claude Sonnet",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-07-14T00:00:00Z",
@@ -896,7 +957,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-sonnet-5-5",
         "Claude Sonnet 5.5",
         "Anthropic",
-        "Claude Sonnet 5",
+        "Claude Sonnet",
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-09-29T00:00:00Z",
@@ -3556,10 +3617,16 @@ pub(super) const MODALITY_VIDEO: &str = "VIDEO";
 ///
 /// `modelLifecycle` reports the row's `status`, the row's launch instant
 /// ([`FoundationModel::start_of_life_time`], which every offered model has) and, for a
-/// deprecated model, both ends of the legacy window AWS publishes for it
-/// ([`FoundationModel::legacy_window`]): when it entered that state and when it stops being
-/// available. `publicExtendedAccessTime` is left out, because nothing publishes it per
-/// model: it is part of a legacy window AWS states no instant for.
+/// deprecated model, the legacy window AWS publishes for it
+/// ([`FoundationModel::legacy_window`]): when it entered that state, when it stops being
+/// offered to a caller not already using it, and when it stops being available at all. A
+/// model still in life reports none of the three, and a deprecated model AWS grants no
+/// extended access for reports no `publicExtendedAccessTime`, because an instant nothing
+/// publishes is not one to invent.
+///
+/// `description` is what Amazon Bedrock publishes ABOUT the model rather than a capability of
+/// it ([`model_description`]), and it is published for the models whose catalogue entry
+/// carries a description page, so it is reported for those rows and dropped from every other.
 ///
 /// The members after `modelLifecycle` are the model's CAPABILITIES. The ones that answer
 /// about an INVOCATION of the model — the APIs it is reachable through, the Amazon Bedrock
@@ -3594,7 +3661,10 @@ pub fn foundation_model_summary(model: &FoundationModel, region: &str) -> Founda
             legacy_time: model
                 .legacy_window
                 .and_then(|window| published_instant(window.entered_at)),
-            public_extended_access_time: None,
+            public_extended_access_time: model
+                .legacy_window
+                .and_then(|window| window.public_extended_access_at)
+                .and_then(published_instant),
         }),
         model_family: model_answers_a_turn(model).then(|| model.model_family.to_string()),
         inference_apis_supported: Some(model_inference_apis_supported(model)),
@@ -3608,6 +3678,7 @@ pub fn foundation_model_summary(model: &FoundationModel, region: &str) -> Founda
             .then(|| model_latency_optimization_supported(model)),
         batch_supported: model_answers_a_turn(model).then(|| model_batch_support(model)),
         converse: model_converse_support(model),
+        description: model_description(model),
     }
 }
 
@@ -3683,6 +3754,7 @@ pub fn foundation_model_details(model: &FoundationModel, region: &str) -> Founda
         latency_optimization_supported: summary.latency_optimization_supported,
         batch_supported: summary.batch_supported,
         converse: summary.converse,
+        description: summary.description,
     }
 }
 

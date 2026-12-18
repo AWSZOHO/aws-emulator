@@ -277,12 +277,27 @@ async fn a_catalogue_row_reports_its_instants_as_rfc_3339_text() {
                 }
             }
         }
-        // Nothing publishes this instant per model, so no row reports one.
-        assert!(
-            lifecycle.get("publicExtendedAccessTime").is_none(),
-            "case {case:?}: no row publishes a public extended access instant, got \
-             {lifecycle:?}"
-        );
+        // The extended-access instant is published inside a legacy window, for the deprecated
+        // models AWS grants that access for and for no other row — as text, like the rest of
+        // the window.
+        match model
+            .legacy_window
+            .and_then(|window| window.public_extended_access_at)
+        {
+            Some(published) => {
+                let reported = instant_text(&case, lifecycle, "publicExtendedAccessTime");
+                assert_eq!(
+                    reported, published,
+                    "case {case:?}: expected the published extended-access instant \
+                     {published:?}, got {reported:?}"
+                );
+            }
+            None => assert!(
+                lifecycle.get("publicExtendedAccessTime").is_none(),
+                "case {case:?}: a row granted no extended access reports no instant for it, \
+                 got {lifecycle:?}"
+            ),
+        }
     }
 }
 

@@ -57,6 +57,83 @@ bedrock_schema_and_codec!(
     (M_IS_SUPPORTED, is_supported, "isSupported", 0, opt, boolean),
 );
 
+/// What Amazon Bedrock PUBLISHES ABOUT a model beside what the model can do: the prose a
+/// catalogue entry renders for it, the context window it is published with, a canonical
+/// invocation of it and the day it was released.
+///
+/// Reported for a model whose catalogue entry carries a description page and dropped from
+/// every other summary, because the page is published per model rather than for the whole
+/// catalogue; inside a page, a member the entry publishes no value for is dropped too, so a
+/// client reading one of them is reading published data or nothing.
+/// `crate::state::model_description` builds one.
+#[derive(Debug, Clone, Default)]
+pub struct ModelDescription {
+    pub full_description: Option<String>,
+    pub short_description: Option<String>,
+    pub model_attributes: Option<String>,
+    pub max_context_window: Option<String>,
+    pub invoke_example: Option<String>,
+    pub release_date: Option<String>,
+    pub policy: Option<String>,
+}
+
+bedrock_schema_and_codec!(
+    ModelDescription,
+    MODEL_DESCRIPTION_SCHEMA,
+    "com.amazonaws.bedrock#ModelDescription",
+    "com.amazonaws.bedrock",
+    "ModelDescription",
+    (
+        M_FULL_DESCRIPTION,
+        full_description,
+        "fullDescription",
+        0,
+        opt,
+        string
+    ),
+    (
+        M_SHORT_DESCRIPTION,
+        short_description,
+        "shortDescription",
+        1,
+        opt,
+        string
+    ),
+    (
+        M_MODEL_ATTRIBUTES,
+        model_attributes,
+        "modelAttributes",
+        2,
+        opt,
+        string
+    ),
+    (
+        M_MAX_CONTEXT_WINDOW,
+        max_context_window,
+        "maxContextWindow",
+        3,
+        opt,
+        string
+    ),
+    (
+        M_INVOKE_EXAMPLE,
+        invoke_example,
+        "invokeExample",
+        4,
+        opt,
+        string
+    ),
+    (
+        M_RELEASE_DATE,
+        release_date,
+        "releaseDate",
+        5,
+        opt,
+        string
+    ),
+    (M_POLICY, policy, "policy", 6, opt, string),
+);
+
 /// The calling modes the Converse API offers for a model: it answers a turn in one piece,
 /// and it streams that answer back.
 #[derive(Debug, Clone, Default)]

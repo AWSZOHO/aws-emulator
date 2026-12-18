@@ -233,6 +233,7 @@ use crate::ops::types::{
     EvaluationConfig,
     ConverseSupport, FeaturesSupport,
     ConverseApiSupport, InferenceApisSupport, InvokeModelApiSupport,
+    ModelDescription,
     ModelInvocationJobInputDataConfig, ModelInvocationJobOutputDataConfig,
     ModelInvocationJobSummary,
     EvaluationInferenceConfig, EvaluationOutputDataConfig, FoundationModelDetails,

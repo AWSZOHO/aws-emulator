@@ -115,7 +115,7 @@ const CASES: &[Case] = &[
         model_id: "anthropic.claude-opus-4-6-v1",
         note: "a token count is answered for it, prompt caching is published for it, and only \
                the CROSS-REGION batch tables list it",
-        model_family: "Claude Opus 4",
+        model_family: "Claude Opus",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: true,
@@ -131,7 +131,7 @@ const CASES: &[Case] = &[
         model_id: "anthropic.claude-opus-4-7",
         note: "a model of the SAME provider and line no token count is answered for, which \
                no batch table lists",
-        model_family: "Claude Opus 4",
+        model_family: "Claude Opus",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
