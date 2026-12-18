@@ -121,8 +121,8 @@ const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 const IOT_DOC_NAMESPACE: &str = "http://iot.amazonaws.com/doc/2015-10-02/";
 
 /// What this service serves a request behind so that the error SHAPE a refusal names is
-/// named the way AWS IoT names it: a shape of `qualified` carries [`IOT_DOC_NAMESPACE`],
-/// and every other shape keeps the bare name the framework's serializer writes.
+/// named the way AWS IoT names it: a shape of `qualified` carries [`IOT_DOC_NAMESPACE`], and
+/// every other shape keeps the bare name the framework's serializer writes.
 ///
 /// `qualified` holds the shapes the WHOLE service names that way — the namespace is the one
 /// the shape is declared in — so one wrapper serves every operation of it and no operation

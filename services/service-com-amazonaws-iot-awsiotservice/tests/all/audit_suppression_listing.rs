@@ -240,13 +240,17 @@ impl Row {
     }
 }
 
-/// How this service states that a `checkName` names no audit check.
-fn unknown_check_message(check_name: &str) -> String {
-    format!("Invalid audit check name: {check_name}")
+/// How this service states that a `checkName` names no audit check: FIXED text that echoes
+/// nothing of the name the request carried.
+fn unknown_check_message(_check_name: &str) -> String {
+    "Request contains an invalid Audit Check Name.".to_string()
 }
 
-/// How this service states that a `resourceIdentifier` identifies no resource.
-const UNIDENTIFIED_RESOURCE_MESSAGE: &str = "resourceIdentifier must identify a resource";
+/// How this service states that a `resourceIdentifier` identifies no resource: the member,
+/// the identifier the request carried as the wire carried it, and the rule it broke.
+fn unidentified_resource_message(identifier: &str) -> String {
+    format!("Invalid value for resourceIdentifier=[{identifier}] need exactly one identifier.")
+}
 
 /// The identity of one listed entry: the pair that identifies the suppression it reports.
 fn identity(entry: &Value) -> (Value, Value) {
@@ -793,7 +797,7 @@ async fn a_filter_half_no_suppression_could_carry_is_refused() {
         (
             "an identifier with no member set",
             json!({ "resourceIdentifier": {} }),
-            UNIDENTIFIED_RESOURCE_MESSAGE.to_string(),
+            unidentified_resource_message("{}"),
         ),
         (
             "an identifier whose nested identifiers name nothing",
@@ -803,7 +807,9 @@ async fn a_filter_half_no_suppression_could_carry_is_refused() {
                     "issuerCertificateIdentifier": {},
                 },
             }),
-            UNIDENTIFIED_RESOURCE_MESSAGE.to_string(),
+            unidentified_resource_message(
+                "{\"policyVersionIdentifier\":{},\"issuerCertificateIdentifier\":{}}",
+            ),
         ),
     ];
 

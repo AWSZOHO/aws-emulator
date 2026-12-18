@@ -430,10 +430,10 @@ fn ambiguous_ca_message(issuer: &str) -> String {
 }
 
 /// The message a registration naming a status only IoT's own machinery sets is refused
-/// with: the sentence every certificate write states an unsettable status in, named after
-/// the operation the caller asked for it with.
+/// with: the sentence a REGISTRATION states such a status in, worded after the action it
+/// refused rather than after a status transition.
 fn unsettable_status_message(status: &str) -> String {
-    format!("Not allowed to update to {status} status using RegisterCertificate call")
+    format!("Not allowed to register certificate with {status} status")
 }
 
 /// The message a registration of material the account already holds is refused with: the

@@ -3387,8 +3387,8 @@ pub mod certificate_registrations;
 pub use certificate_registrations::{
     ambiguous_signing_ca_message, certificate_store_full_message, unknown_signing_ca_message,
     unmatched_signing_ca_message, unregistered_signing_ca_message,
-    unsettable_registration_status_message, unsettable_registration_without_ca_status_message,
-    CertificateRegistration, CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER,
+    unsettable_registration_status_message, CertificateRegistration,
+    CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER,
 };
 
 // The CERTIFICATE SIGNING REQUEST a caller hands `CreateCertificateFromCsr` — what this
@@ -3564,6 +3564,7 @@ pub mod audit_configuration;
 pub use audit_configuration::{
     check_custom_configuration, is_audit_check, AccountAuditConfiguration,
     AuditConfigurationRefusal, CheckCustomConfiguration, AUDIT_CHECK_NAMES,
+    INVALID_AUDIT_CHECK_NAME_MESSAGE,
 };
 
 // What a DEVICE DEFENDER AUDIT does — which checks one may target, what each check
@@ -3628,13 +3629,15 @@ pub use not_found::{
     missing_authorizer_message, missing_billing_group_message, missing_command_execution_message,
     missing_command_message, missing_fleet_metric_message, missing_job_execution_job_message,
     missing_job_execution_message, missing_job_message, missing_job_template_message,
-    missing_job_target_thing_message, missing_thing_group_message, missing_thing_message,
+    missing_job_target_thing_group_message, missing_job_target_thing_message,
+    missing_thing_group_message, missing_thing_message,
     missing_thing_type_message,
     tagged_thing_group_not_found_message, thing_group_write_not_found_message,
     thing_registration_task_cancel_not_found_message,
     thing_write_not_found_message,
     unauthorized_topic_rule_message,
-    unrecognized_index_name_message, unresolved_resource_message,
+    unrecognized_aggregation_index_name_message, unrecognized_index_name_message,
+    unresolved_resource_message,
     MISSING_THING_REGISTRATION_TASK_MESSAGE,
 };
 

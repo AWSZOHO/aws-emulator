@@ -50,9 +50,11 @@
 //!   the group record addressed by name — `UpdateThingGroup` — states the group name alone
 //!   ([`thing_group_write_not_found_message`]), the operations addressing a
 //!   resource by ARN alone — the tagging plane — state
-//!   [`tagged_thing_group_not_found_message`] and the operations that write a THING's
+//!   [`tagged_thing_group_not_found_message`], the operations that write a THING's
 //!   membership of a group state
-//!   [`membership_missing_thing_group_message`];
+//!   [`membership_missing_thing_group_message`] and the operations that point WORK at the
+//!   devices a group names state the jobs plane's own sentence over the requested name
+//!   ([`missing_job_target_thing_group_message`]);
 //! * the BULK THING REGISTRATION TASK family, whose operations that REPORT on a task state
 //!   the family's opaque sentence ([`MISSING_THING_REGISTRATION_TASK_MESSAGE`]) while the
 //!   operation that CANCELS one — `StopThingRegistrationTask` — states the record lookup it
@@ -133,8 +135,23 @@ pub fn missing_job_target_thing_message(thing_name: &str) -> String {
     plane_not_found("Thing", thing_name)
 }
 
+/// How the JOBS plane states that a `targets` entry names no thing GROUP this account
+/// holds.
+///
+/// A target is resolved by the plane that runs work on devices, so the miss is stated the
+/// way that plane states every other one ([`plane_not_found`]) and over the name the
+/// request's own target ARN carried: the family noun in TWO capitalised words, that name,
+/// and the clause ` cannot be found.` — the thing-group counterpart of
+/// [`missing_job_target_thing_message`], and not the registry families' account-qualified
+/// sentence ([`missing_thing_group_message`]), which is what a READ of the group record
+/// answers with. Nothing of the serving account appears in it: the account is no part of the
+/// name a caller asked for.
+pub fn missing_job_target_thing_group_message(thing_group_name: &str) -> String {
+    plane_not_found("Thing Group", thing_group_name)
+}
+
 /// How this service states that a `thingGroupName` names no thing group this account
-/// holds — for a reader of one, a writer of one, and for a job whose target named it.
+/// holds — for a reader of one and for a writer of one.
 pub fn missing_thing_group_message(thing_group_name: &str) -> String {
     registry_not_found("ThingGroup", thing_group_name)
 }
@@ -380,6 +397,25 @@ pub fn missing_audit_task_message(task_id: &str) -> String {
 /// text names the member it is about, and the variable part is the name the request sent.
 pub fn unrecognized_index_name_message(index_name: &str) -> String {
     format!("Unrecognized indexName {index_name}")
+}
+
+/// How the FLEET-INDEX AGGREGATION reads refuse an `indexName` that is no fleet index of
+/// this service at all.
+///
+/// The other half of [`unrecognized_index_name_message`], and split from it for the same
+/// reason the families above are split: the operations that AGGREGATE over an index —
+/// `GetPercentiles`, `GetCardinality`, `GetStatistics` and `GetBucketsAggregation` — state
+/// the member and the CATALOG a caller has to choose from, and echo nothing of the name the
+/// request sent, while the index registry's own read (`DescribeIndex`) and the writers that
+/// name an index (the fleet-metric plane, a dynamic thing group's query) state the name they
+/// could not recognise. The variable part here is the catalog itself
+/// ([`super::FLEET_INDEX_NAMES`], in the order this service publishes it), so a caller reads
+/// off the refusal exactly which indexes it may aggregate over.
+pub fn unrecognized_aggregation_index_name_message() -> String {
+    format!(
+        "Invalid indexName. Expected one of: [{}]",
+        super::FLEET_INDEX_NAMES.join(", ")
+    )
 }
 
 /// How this service states that an `authorizerName` names no authorizer this account

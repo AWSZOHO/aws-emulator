@@ -21,15 +21,22 @@
 //! rejected value: where that value is a COLLECTION, AWS quotes the collection the request
 //! submitted — a list as `[<element>, …]`, a map as `{<key>=<value>, …}` — while the
 //! framework's walk, which length-checks a collection member before it descends into the
-//! entries, has only a summary of its SIZE and so quotes a value no caller sent.
+//! entries, has only a summary of its SIZE and so quotes a value no caller sent. The same
+//! list is what a clause about a constraint the collection's ELEMENTS broke quotes, which
+//! AWS states ONCE at the collection member over the element shape's whole constraint set
+//! ([`super::validation`] owns that statement).
 //!
 //! # Why a per-operation layer
 //!
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is handed
 //! the violations alone — neither the operation they were found in nor the request they came
 //! from — so neither fact can be recovered there. This layer is where both are:
-//! [`StatingModelledRefusal`] wraps ONE operation, so the shape is that operation's, and it
-//! holds the request, so the submitted collection can be read back out of it.
+//! [`StatingModelledRefusal`] wraps ONE operation, so the shape is that operation's and the
+//! input schema a collection's element set is read off is that operation's own, and it holds
+//! the request, so the submitted collection can be read back out of it. An operation is
+//! served through it to have EITHER stated — the shape its model declares, or a clause only
+//! the request can fill — and every other operation is refused by the seam behind it, which
+//! states the same envelope and clauses without those two halves.
 //!
 //! Nothing is re-implemented and no check is repeated in other words: the violations come
 //! from this tree's shared collecting walk
@@ -113,7 +120,7 @@ fn stated_refusal<Op: Operation>(
     req: &WireRequest,
     code: &str,
 ) -> Option<WireResponse> {
-    let (refusing, _lists) =
+    let (refusing, _submitted_lists) =
         ::service_common::validation::refusing_violations_with_mapped_echoes::<Op>(
             svc.definition().protocol(),
             req,
@@ -141,10 +148,27 @@ fn stated_refusal<Op: Operation>(
             quoted
         })
         .collect();
+    // The LIST a clause stated AT a collection member quotes is the value that member held,
+    // which no violation carries: it is read off the request those violations were found in,
+    // and only for a refusal that HAS such a clause — a constraint reported at an element —
+    // so a request refused for anything else pays nothing for it.
+    let quoted_lists = if violations
+        .iter()
+        .any(|violation| ::service_common::validation::list_of_element(&violation.path).is_some())
+    {
+        ::service_common::validation::submitted_request_rendered_lists::<Op>(
+            svc.definition().protocol(),
+            req,
+        )
+    } else {
+        ::std::collections::HashMap::new()
+    };
     let stated = super::validation::refused_under(
         &Refusal::Invalid(violations.clone()),
         code,
         &quoting_a_collection,
+        &[Op::INPUT_SCHEMA],
+        &|collection| quoted_lists.get(collection).cloned(),
     )?;
     Some(svc.definition().refusal_response(
         ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
@@ -169,14 +193,21 @@ macro_rules! serve {
     };
 }
 
-/// The operations of this service whose model declares [`VALIDATION_EXCEPTION`] for an
-/// invalid request, each wrapped so that a constraint refusal of it names that shape, and
-/// built from the SAME shared engine, so a wrapped operation reads and writes the one store.
+/// The operations of this service whose refusal this layer states: those whose model
+/// declares [`VALIDATION_EXCEPTION`] for an invalid request, and those whose clause quotes a
+/// COLLECTION the request carried — each wrapped so that the refusal names the shape the
+/// operation models, and built from the SAME shared engine, so a wrapped operation reads and
+/// writes the one store.
 ///
-/// The list is the model's: these are the operations of the software-package catalog and the
-/// commands plane, the two planes whose errors include that shape
-/// (`smithy_query(query="operation",operation="<name>")` for any of them). Every OTHER
-/// operation of this service is served by the generated routing table and refused by
+/// The first list is the model's: these are the operations of the software-package catalog
+/// and the commands plane, the two planes whose errors include that shape
+/// (`smithy_query(query="operation",operation="<name>")` for any of them). The second is the
+/// classic surface's `GetPercentiles`, whose `percents` is the list of constrained elements
+/// this service's recorded refusals state at the collection member with the submitted list
+/// quoted (`smithy_query(query="shape",shape="PercentList")`: a list whose `Percent` element
+/// carries `@range min 0, max 100`) — a clause only a layer holding the request can fill. An
+/// operation of the classic surface is added to that list by naming it beside this one;
+/// every operation named in neither is served by the generated routing table and refused by
 /// [`super::validation`] under the classic surface's legacy shape, so no operation has to be
 /// named here to be refused correctly.
 pub(super) fn stated_refusals<Eng: Send + Sync + 'static>(
@@ -209,6 +240,12 @@ pub(super) fn stated_refusals<Eng: Send + Sync + 'static>(
         update_package::UpdatePackage,
         update_package_configuration::UpdatePackageConfiguration,
         update_package_version::UpdatePackageVersion,
+    );
+    serve!(
+        table,
+        engine,
+        super::INVALID_REQUEST_EXCEPTION,
+        get_percentiles::GetPercentiles,
     );
     table
 }

@@ -423,8 +423,9 @@ const POSITION_ABSENT_MEMBER: char = '-';
 pub enum AuditSuppressionRefusal {
     /// A `checkName` that names no audit check ([`super::AUDIT_CHECK_NAMES`]).
     UnknownCheck(String),
-    /// A `resourceIdentifier` that identifies no resource at all — no member of it is set.
-    UnidentifiedResource,
+    /// A `resourceIdentifier` that identifies no resource at all — no member of it is set —
+    /// carrying that identifier as a message states it ([`resource_identifier_json`]).
+    UnidentifiedResource(String),
     /// An expiration definition that is neither alternative: both an `expirationDate` and a
     /// set `suppressIndefinitely` flag, or neither of them
     /// ([`AuditSuppressionExpiration`]).
@@ -442,8 +443,15 @@ impl AuditSuppressionRefusal {
             Self::UnknownCheck(check_name) => {
                 super::AuditConfigurationRefusal::UnknownCheck(check_name.clone()).message()
             }
-            Self::UnidentifiedResource => {
-                format!("{AUDIT_SUPPRESSION_RESOURCE_MEMBER} must identify a resource")
+            // The member the identifier was carried at, the identifier ITSELF as the wire
+            // carried it ([`resource_identifier_json`], in brackets) and the rule it broke:
+            // a `ResourceIdentifier` has to name one resource, so a caller reads off the
+            // refusal both what it sent and what it has to send instead.
+            Self::UnidentifiedResource(identifier) => {
+                format!(
+                    "Invalid value for {AUDIT_SUPPRESSION_RESOURCE_MEMBER}=[{identifier}] need \
+                     exactly one identifier."
+                )
             }
             // Wholly fixed text: the rule is about the SHAPE of the definition rather than
             // about any value the request carried, so the sentence names the alternatives
@@ -472,7 +480,9 @@ pub fn audit_suppression_key(
     }
     let key = AuditSuppressionKey::of(check_name, resource_identifier);
     if !key.identifies_a_resource() {
-        return Err(AuditSuppressionRefusal::UnidentifiedResource);
+        return Err(AuditSuppressionRefusal::UnidentifiedResource(
+            resource_identifier_json(resource_identifier),
+        ));
     }
     Ok(key)
 }
@@ -671,7 +681,9 @@ pub fn audit_suppression_filter(
     }
     if let Some(resource_identifier) = resource_identifier {
         if !AuditSuppressionKey::of("", resource_identifier).identifies_a_resource() {
-            return Err(AuditSuppressionRefusal::UnidentifiedResource);
+            return Err(AuditSuppressionRefusal::UnidentifiedResource(
+                resource_identifier_json(resource_identifier),
+            ));
         }
     }
     Ok(AuditSuppressionFilter {
@@ -785,14 +797,22 @@ mod tests {
     }
 
     /// An identifier with no member at all identifies nothing, and the pair it is half of is
-    /// refused rather than keyed.
+    /// refused rather than keyed — with the identifier the request carried stated in the
+    /// refusal.
     #[test]
     fn an_identifier_naming_nothing_is_refused() {
         let refusal = audit_suppression_key(a_check(), &ResourceIdentifier::default());
         assert_eq!(
             refusal,
-            Err(AuditSuppressionRefusal::UnidentifiedResource),
+            Err(AuditSuppressionRefusal::UnidentifiedResource(
+                "{}".to_string()
+            )),
             "case empty identifier: got {refusal:?}"
+        );
+        assert_eq!(
+            AuditSuppressionRefusal::UnidentifiedResource("{}".to_string()).message(),
+            "Invalid value for resourceIdentifier=[{}] need exactly one identifier.",
+            "case empty identifier: the refusal states the identifier it was handed"
         );
     }
 
@@ -1245,7 +1265,7 @@ mod tests {
             audit_suppression_filter(None, Some(&ResourceIdentifier::default())).err();
         assert_eq!(
             unidentified,
-            Some(AuditSuppressionRefusal::UnidentifiedResource),
+            Some(AuditSuppressionRefusal::UnidentifiedResource("{}".to_string())),
             "case empty identifier: expected the family's unidentified-resource refusal"
         );
     }

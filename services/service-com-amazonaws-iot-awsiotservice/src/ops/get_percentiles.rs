@@ -164,7 +164,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A name outside the set of indexes this service recognises is a request it
         // cannot act on at all, which is a different refusal from an index the account
-        // does not have: the modelled `InvalidRequestException` ahead of any lookup.
+        // does not have: the modelled `InvalidRequestException` ahead of any lookup, over
+        // the aggregation plane's own sentence, which names the catalog a caller has to
+        // choose from ([`crate::state::unrecognized_aggregation_index_name_message`]).
         // "The name of the index to search" defaults to the thing index, as it does for
         // every other aggregation this service serves.
         let index_name = input
@@ -174,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::FLEET_INDEX_NAMES.contains(&index_name.as_str()) {
             return Err(
                 GetPercentilesErrorModeled::InvalidRequestException(InvalidRequestException {
-                    message: Some(crate::state::unrecognized_index_name_message(&index_name)),
+                    message: Some(crate::state::unrecognized_aggregation_index_name_message()),
                 })
                 .into(),
             );

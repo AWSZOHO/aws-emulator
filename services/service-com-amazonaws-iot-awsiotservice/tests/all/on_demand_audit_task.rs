@@ -717,7 +717,7 @@ async fn start_on_demand_audit_task_refuses_what_it_cannot_audit() {
         RefusalCase {
             case: "a name outside the catalog of audit checks",
             targets: vec!["NOT_AN_AUDIT_CHECK".to_string()],
-            message: "Invalid audit check name: NOT_AN_AUDIT_CHECK".to_string(),
+            message: "Request contains an invalid Audit Check Name.".to_string(),
         },
         RefusalCase {
             case: "a catalog check this account has not enabled",

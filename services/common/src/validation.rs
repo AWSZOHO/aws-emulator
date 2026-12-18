@@ -3622,6 +3622,36 @@ pub fn submitted_request_lists<O: Operation>(
         .unwrap_or_default()
 }
 
+/// [`submitted_request_lists`] built from the walk's own RENDERINGS rather than from the
+/// request's string LEAVES, so a list of NUMBERS is offered too.
+///
+/// Why both: [`submitted_lists`] rebuilds a list out of the leaves the walk copied, and a
+/// number is not caller-sent BYTES — the walk records no leaf for one — so a list of doubles,
+/// integers or booleans contributes no entry there at all and a clause stated at such a
+/// member could never quote the value it held. The walk's RENDERING of a position is the
+/// text a clause states it with, which it has for a number as much as for a string, and a
+/// composite renders from its children, so a list of scalars comes back here as
+/// `[<element>, …]` under the member path the validating walk reports it at.
+///
+/// Every position the walk rendered comes back, a leaf's as well as a collection's, so a
+/// caller reads the one path its clause is stated at. The same deserializer the violations
+/// came from, so the input read here is the input they were found in, and every bound
+/// [`submitted_renderings`] states applies — nothing here is sized by the request. A body the
+/// codec cannot read at all yields nothing.
+#[must_use]
+pub fn submitted_request_rendered_lists<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> HashMap<String, String> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
+        return HashMap::new();
+    };
+    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    drop(deserializer);
+    read.map(|input| rendered_positions(submitted_renderings(&input, O::INPUT_SCHEMA)))
+        .unwrap_or_default()
+}
+
 /// Every list of SCALAR elements `input` carried, keyed by the member path the validating
 /// walk reports that list at, and rendered as the value AWS states AT that member: the
 /// elements in position order, comma-separated, in brackets ([`rendered_list`]).

@@ -1521,7 +1521,10 @@ pub const CERTIFICATE_PROVIDER_OPERATION_VALUES: &[&str] = &["CreateCertificateF
 
 
 /// The values `CertificateStatus` accepts on the wire.
-pub const CERTIFICATE_STATUS_VALUES: &[&str] = &["ACTIVE", "INACTIVE", "PENDING_ACTIVATION", "PENDING_TRANSFER", "REGISTER_INACTIVE", "REVOKED"];
+///
+/// Wider than the published snapshot declares: the type admits the transitional status as
+/// well, which this crate's overlay model declares (`smithy-model/LOCAL-ADDITIONS.md`).
+pub const CERTIFICATE_STATUS_VALUES: &[&str] = &["ACTIVE", "INACTIVE", "PENDING_ACTIVATION", "PENDING_TRANSFER", "REGISTER_INACTIVE", "REVOKED", "TRANSITION_TO_TRUST_CHAIN"];
 
 
 /// The values `CommandExecutionStatus` accepts on the wire.

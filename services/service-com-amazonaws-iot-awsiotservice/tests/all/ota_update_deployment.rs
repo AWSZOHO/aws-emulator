@@ -772,7 +772,9 @@ async fn a_refused_create_records_no_update_and_no_execution() {
             files: one_file.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            message_carries: format!("ThingGroup {ACCOUNT_ID}:fleet-unknown not found."),
+            // The jobs plane's sentence for a target that names no thing GROUP of this
+            // account, built from the name the target ARN carried.
+            message_carries: "Thing Group fleet-unknown cannot be found.".to_string(),
         },
         RefusalCase {
             case: "a thing target naming a device the registry does not hold",

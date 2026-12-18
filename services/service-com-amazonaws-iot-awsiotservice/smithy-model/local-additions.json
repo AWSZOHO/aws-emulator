@@ -125,6 +125,136 @@
           "traits": { "smithy.api#enumValue": "DISABLED" }
         }
       }
+    },
+    "com.amazonaws.iot#CertificateStatus": {
+      "type": "enum",
+      "members": {
+        "ACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ACTIVE" }
+        },
+        "INACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INACTIVE" }
+        },
+        "REVOKED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "REVOKED" }
+        },
+        "PENDING_TRANSFER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PENDING_TRANSFER" }
+        },
+        "REGISTER_INACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "REGISTER_INACTIVE" }
+        },
+        "PENDING_ACTIVATION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PENDING_ACTIVATION" }
+        },
+        "TRANSITION_TO_TRUST_CHAIN": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TRANSITION_TO_TRUST_CHAIN" }
+        }
+      }
+    },
+    "com.amazonaws.iot#CertificatePem": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 65536 },
+        "smithy.api#pattern": "^[\\s\\S]*$"
+      }
+    },
+    "com.amazonaws.iot#CertificateId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 64, "max": 64 },
+        "smithy.api#pattern": "^(0x)?[a-fA-F0-9]+$"
+      }
+    },
+    "com.amazonaws.iot#SetAsActiveFlag": {
+      "type": "boolean"
+    },
+    "com.amazonaws.iot#RegisterCertificate": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.iot#RegisterCertificateRequest" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/certificate/register",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.iot#RegisterCertificateRequest": {
+      "type": "structure",
+      "members": {
+        "certificatePem": {
+          "target": "com.amazonaws.iot#CertificatePem",
+          "traits": { "smithy.api#required": {} }
+        },
+        "caCertificatePem": { "target": "com.amazonaws.iot#CertificatePem" },
+        "setAsActive": {
+          "target": "com.amazonaws.iot#SetAsActiveFlag",
+          "traits": {
+            "smithy.api#httpQuery": "setAsActive",
+            "smithy.api#deprecated": {}
+          }
+        },
+        "status": { "target": "com.amazonaws.iot#CertificateStatus" }
+      }
+    },
+    "com.amazonaws.iot#RegisterCertificateWithoutCA": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.iot#RegisterCertificateWithoutCARequest" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/certificate/register-no-ca",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.iot#RegisterCertificateWithoutCARequest": {
+      "type": "structure",
+      "members": {
+        "certificatePem": {
+          "target": "com.amazonaws.iot#CertificatePem",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": { "target": "com.amazonaws.iot#CertificateStatus" }
+      }
+    },
+    "com.amazonaws.iot#UpdateCertificate": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.iot#UpdateCertificateRequest" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "PUT",
+          "uri": "/certificates/{certificateId}",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.iot#UpdateCertificateRequest": {
+      "type": "structure",
+      "members": {
+        "certificateId": {
+          "target": "com.amazonaws.iot#CertificateId",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "newStatus": {
+          "target": "com.amazonaws.iot#CertificateStatus",
+          "traits": {
+            "smithy.api#httpQuery": "newStatus",
+            "smithy.api#required": {}
+          }
+        }
+      }
     }
   }
 }

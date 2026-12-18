@@ -227,9 +227,9 @@ pub fn unnamed_certificate_message(logical_id: &str) -> String {
 
 /// How this service states that a certificate resource asks for a status no caller may set.
 ///
-/// `CertificateStatus` models six values, but two of them are the service's own
-/// ([`super::INTERNAL_CERTIFICATE_STATUSES`]) and no writer may put a certificate into one,
-/// so the statuses this names are the ones a declaration may ask for
+/// `CertificateStatus` admits the statuses the type declares, but two of them are the
+/// service's own ([`super::INTERNAL_CERTIFICATE_STATUSES`]) and no writer may put a
+/// certificate into one, so the statuses this names are the ones a declaration may ask for
 /// ([`settable_certificate_statuses`]).
 pub fn unmodeled_certificate_status_message(logical_id: &str, status: &str) -> String {
     template_format_error_message(&format!(

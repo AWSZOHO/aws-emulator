@@ -435,8 +435,10 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// refused, or `None` for a group this service can expand.
     ///
     /// A group the registry does not hold names no devices at all, which is the
-    /// modelled 404; a DYNAMIC group's devices are the things its query selects, which
-    /// this emulator does not evaluate, so it is the modelled 400 — never a 200 that
+    /// modelled 404, stated in the jobs plane's own sentence over the name the target ARN
+    /// carried ([`super::not_found::missing_job_target_thing_group_message`]); a DYNAMIC
+    /// group's devices are the things its query selects, which this emulator does not
+    /// evaluate, so it is the modelled 400 — never a 200 that
     /// reports group-targeted work as dispatched while queueing nothing. A static
     /// group is expanded into its members, however many it holds, including none.
     pub fn thing_group_target_refusal(
@@ -445,7 +447,7 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     ) -> Option<super::JobTargetsRefusal> {
         match self.thing_groups.get(thing_group_name) {
             None => Some(super::JobTargetsRefusal::NotFound(
-                super::not_found::missing_thing_group_message(thing_group_name),
+                super::not_found::missing_job_target_thing_group_message(thing_group_name),
             )),
             Some(group) if group.dynamic_query.is_some() => {
                 Some(super::JobTargetsRefusal::Invalid(

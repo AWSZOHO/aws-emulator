@@ -66,6 +66,17 @@ pub fn is_audit_check(check_name: &str) -> bool {
     AUDIT_CHECK_NAMES.contains(&check_name)
 }
 
+/// How this service states that a request carried a name outside the catalog of audit checks
+/// ([`AUDIT_CHECK_NAMES`]).
+///
+/// Wholly FIXED text: the refusal states that the request contains an invalid audit check
+/// name and echoes nothing of the name back, so the sentence carries no variable part. It is
+/// ONE rule however the name arrives — in an audit configuration's `auditCheckConfigurations`
+/// key, in an audit task's or a scheduled audit's `targetCheckNames`, or as the `checkName`
+/// half of an audit suppression's identity — so every path states this one sentence, which is
+/// what this service's recorded refusal of an unrecognised check name shows.
+pub const INVALID_AUDIT_CHECK_NAME_MESSAGE: &str = "Request contains an invalid Audit Check Name.";
+
 /// The CUSTOM CONFIGURATION one audit check takes: the `configName` that configures it and
 /// the `configValue` Device Defender uses until an update sets another.
 #[derive(Debug, Clone, Copy)]
@@ -177,9 +188,10 @@ impl AuditConfigurationRefusal {
     /// broke, so the caller can fix the request from the text alone.
     pub fn message(&self) -> String {
         match self {
-            Self::UnknownCheck(check_name) => {
-                format!("Invalid audit check name: {check_name}")
-            }
+            // FIXED text: AWS states that the request carried a check name it does not
+            // recognise and echoes NONE of it back, so the sentence has no variable part —
+            // whichever operation of the audit family the name arrived at.
+            Self::UnknownCheck(_) => INVALID_AUDIT_CHECK_NAME_MESSAGE.to_string(),
             Self::UnknownConfigName {
                 check_name,
                 config_name,

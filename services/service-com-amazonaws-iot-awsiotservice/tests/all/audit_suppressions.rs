@@ -628,9 +628,15 @@ async fn a_check_outside_the_catalog_is_refused() {
             "case {check_name:?}: expected InvalidRequestException, got {}",
             reply.text()
         );
+        assert_eq!(
+            reply.error_message(),
+            "Request contains an invalid Audit Check Name.",
+            "case {check_name:?}: expected the family's fixed sentence, got {:?}",
+            reply.error_message()
+        );
         assert!(
-            reply.error_message().contains(check_name),
-            "case {check_name:?}: expected the refusal to name the check, got {:?}",
+            check_name.is_empty() || !reply.error_message().contains(check_name),
+            "case {check_name:?}: expected the sentence to echo no name, got {:?}",
             reply.error_message()
         );
     }

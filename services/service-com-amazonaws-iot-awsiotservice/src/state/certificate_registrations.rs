@@ -182,19 +182,20 @@ pub fn ambiguous_signing_ca_message(issuer: &str) -> String {
     ))
 }
 
-/// The message a registration refuses a `status` no caller may ask for with: the one
-/// sentence every certificate write states an unsettable status in
-/// ([`super::certificates::unsettable_status_message`]), named after the operation the
-/// caller asked for it with.
+/// The message a registration refuses a `status` no caller may ask for with: AWS IoT words
+/// the refusal of a REGISTRATION after the action it refused — registering a certificate —
+/// rather than after a status transition, so the fixed text is `Not allowed to register
+/// certificate with ` and ` status`, and the status the request carried is its only variable
+/// part.
+///
+/// One sentence for both registration paths: `RegisterCertificate` and
+/// `RegisterCertificateWithoutCA` register the same material under the same rule, so neither
+/// the operation the caller used nor the presence of a signing CA is part of it. The status
+/// UPDATE of a certificate states the transition sentence instead
+/// ([`super::certificates::unsettable_target_status_message`]), which names the direction of
+/// the move it refused.
 pub fn unsettable_registration_status_message(status: &str) -> String {
-    super::certificates::unsettable_status_message("to", status, "RegisterCertificate")
-}
-
-/// The same sentence for the registration of a certificate that has no issuer CA, whose
-/// only variable parts are the status the request carried and the operation it carried it
-/// to ([`unsettable_registration_status_message`]).
-pub fn unsettable_registration_without_ca_status_message(status: &str) -> String {
-    super::certificates::unsettable_status_message("to", status, "RegisterCertificateWithoutCA")
+    format!("Not allowed to register certificate with {status} status")
 }
 
 /// The message a registration past the emulator's own capacity is refused with, naming the
@@ -237,11 +238,7 @@ impl super::ComAmazonawsIotAwsiotserviceState {
         request: CertificateRegistration,
         now: SystemTime,
     ) -> Result<RegisteredCertificate, CertificateRegistrationRefusal> {
-        let status = registered_status(
-            request.status.as_deref(),
-            request.set_as_active,
-            unsettable_registration_status_message,
-        )?;
+        let status = registered_status(request.status.as_deref(), request.set_as_active)?;
 
         let Some(certificate) = read_certificate_material(&request.certificate_pem) else {
             return Err(CertificateRegistrationRefusal::InvalidCertificate(
@@ -374,11 +371,7 @@ impl super::ComAmazonawsIotAwsiotserviceState {
         status: Option<&str>,
         now: SystemTime,
     ) -> Result<RegisteredCertificate, CertificateRegistrationRefusal> {
-        let status = registered_status(
-            status,
-            None,
-            unsettable_registration_without_ca_status_message,
-        )?;
+        let status = registered_status(status, None)?;
 
         let Some(certificate) = read_certificate_material(&certificate_pem) else {
             return Err(CertificateRegistrationRefusal::InvalidCertificate(
@@ -501,17 +494,18 @@ struct RegisteredMaterial<'a> {
 /// may connect with it yet. A registration that carries no `setAsActive` member at all
 /// names none, and is read exactly like one that left it out.
 ///
-/// `refusal_message` words the refusal of a status only IoT's own machinery sets, because
-/// that sentence names the OPERATION the caller asked for it with.
+/// `refusal_message` is this plane's own
+/// ([`unsettable_registration_status_message`]): one sentence for both registration paths,
+/// because a registration is refused for the action it asked for and not for the operation
+/// it was asked with.
 fn registered_status(
     status: Option<&str>,
     set_as_active: Option<bool>,
-    refusal_message: fn(&str) -> String,
 ) -> Result<String, CertificateRegistrationRefusal> {
     if let Some(status) = status {
         if INTERNAL_CERTIFICATE_STATUSES.contains(&status) {
             return Err(CertificateRegistrationRefusal::UnsettableStatus(
-                refusal_message(status),
+                unsettable_registration_status_message(status),
             ));
         }
         return Ok(status.to_string());

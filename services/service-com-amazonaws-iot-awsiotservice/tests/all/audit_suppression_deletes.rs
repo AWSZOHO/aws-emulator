@@ -58,12 +58,16 @@ const DEVICE_CERTIFICATE_ID: &str =
 const CA_CERTIFICATE_ID: &str =
     "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 
-/// How this service states that a `resourceIdentifier` identifies no resource.
-const UNIDENTIFIED_RESOURCE_MESSAGE: &str = "resourceIdentifier must identify a resource";
+/// How this service states that a `resourceIdentifier` identifies no resource: the member,
+/// the identifier the request carried as the wire carried it, and the rule it broke.
+fn unidentified_resource_message(identifier: &str) -> String {
+    format!("Invalid value for resourceIdentifier=[{identifier}] need exactly one identifier.")
+}
 
-/// How this service states that a `checkName` names no audit check.
-fn unknown_check_message(check_name: &str) -> String {
-    format!("Invalid audit check name: {check_name}")
+/// How this service states that a `checkName` names no audit check: FIXED text that echoes
+/// nothing of the name the request carried.
+fn unknown_check_message(_check_name: &str) -> String {
+    "Request contains an invalid Audit Check Name.".to_string()
 }
 
 /// One row of the table: a suppression the account holds, and the pair that addresses it.
@@ -651,7 +655,7 @@ fn unaddressable_pairs() -> Vec<(&'static str, Value, String)> {
                 "checkName": "CONFLICTING_CLIENT_IDS_CHECK",
                 "resourceIdentifier": {},
             }),
-            UNIDENTIFIED_RESOURCE_MESSAGE.to_string(),
+            unidentified_resource_message("{}"),
         ),
         (
             "an identifier whose only members are empty nested identifiers",
@@ -662,7 +666,9 @@ fn unaddressable_pairs() -> Vec<(&'static str, Value, String)> {
                     "issuerCertificateIdentifier": {},
                 },
             }),
-            UNIDENTIFIED_RESOURCE_MESSAGE.to_string(),
+            unidentified_resource_message(
+                "{\"policyVersionIdentifier\":{},\"issuerCertificateIdentifier\":{}}",
+            ),
         ),
     ]
 }

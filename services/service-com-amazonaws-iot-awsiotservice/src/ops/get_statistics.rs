@@ -171,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::FLEET_INDEX_NAMES.contains(&index_name.as_str()) {
             return Err(
                 GetStatisticsErrorModeled::InvalidRequestException(InvalidRequestException {
-                    message: Some(crate::state::unrecognized_index_name_message(&index_name)),
+                    message: Some(crate::state::unrecognized_aggregation_index_name_message()),
                 })
                 .into(),
             );
