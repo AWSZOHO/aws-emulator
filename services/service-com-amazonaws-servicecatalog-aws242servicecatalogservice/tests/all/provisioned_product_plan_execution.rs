@@ -15,13 +15,11 @@
 //!   record of that operation, answered in the non-terminal status the clock owes the
 //!   completion of, every member of which comes from the plan and the provisioned product
 //!   it names;
-//! * that record is reported under the type of the operation it is the record of, by
-//!   every reader of it at any instant: an execution against a provisioned product this
-//!   account already holds MODIFIES it (`UPDATE_PROVISIONED_PRODUCT`) from the answer to
-//!   the request onwards, while one against the provisioned product its own plan
-//!   registered is accepted as the provisioning it asks for (`PROVISION_PRODUCT`) and,
-//!   once that provisioning has been performed, is the record of the change made to the
-//!   provisioned product Service Catalog then holds (`UPDATE_PROVISIONED_PRODUCT`);
+//! * that record has ONE type — the type of the operation it is the record of — and
+//!   every reader of it reports that one type at every instant: an execution against a
+//!   provisioned product this account already holds MODIFIES it
+//!   (`UPDATE_PROVISIONED_PRODUCT`), while one against the provisioned product its own
+//!   plan registered carries out the provisioning it asks for (`PROVISION_PRODUCT`);
 //! * a plan is executed ONCE: a repeat of the request that executed it replays that
 //!   execution's record, and any other execution of it is refused on the status the plan
 //!   is now in, as is a plan whose change set was never computed;
@@ -157,13 +155,9 @@ struct ExecutionCase {
     /// holds MODIFIES it.
     provisioned_first: bool,
     tags: &'static [(&'static str, &'static str)],
-    /// The `RecordType` the execution's own answer reports: the operation the request is
-    /// accepted as, while the change it carries out is still in flight.
+    /// The `RecordType` of the operation the execution carries out, which every reader of
+    /// the one record it mints reports, in flight and once it has settled alike.
     record_type: &'static str,
-    /// The `RecordType` every read of that record reports once the change HAS been
-    /// carried out: the operation the execution performed on the provisioned product
-    /// Service Catalog holds.
-    settled_record_type: &'static str,
 }
 
 /// The launch one row plans a provisioning of.
@@ -420,7 +414,6 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             provisioned_first: false,
             tags: &[],
             record_type: PROVISION_PRODUCT,
-            settled_record_type: UPDATE_PROVISIONED_PRODUCT,
         },
         ExecutionCase {
             case: "a plan for a new provisioned product, two declared buckets, two tags",
@@ -430,7 +423,6 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             provisioned_first: false,
             tags: &[("env", "prod"), ("owner", "platform")],
             record_type: PROVISION_PRODUCT,
-            settled_record_type: UPDATE_PROVISIONED_PRODUCT,
         },
         ExecutionCase {
             case: "a plan for a provisioned product this account already holds",
@@ -440,7 +432,6 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             provisioned_first: true,
             tags: &[("env", "stage")],
             record_type: UPDATE_PROVISIONED_PRODUCT,
-            settled_record_type: UPDATE_PROVISIONED_PRODUCT,
         },
         ExecutionCase {
             case: "a Marketplace product's plan for a new provisioned product",
@@ -450,7 +441,6 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             provisioned_first: false,
             tags: &[("tier", "2")],
             record_type: PROVISION_PRODUCT,
-            settled_record_type: UPDATE_PROVISIONED_PRODUCT,
         },
     ];
 
@@ -619,7 +609,7 @@ async fn executing_a_plan_carries_the_planned_change_out() {
         let settled = record_settles_to(&router, case.case, &record_id, SUCCEEDED).await;
         assert_eq!(
             settled["RecordType"].as_str(),
-            Some(case.settled_record_type),
+            Some(case.record_type),
             "case {:?}: a plan's execution is recorded as the operation it PERFORMED on the \
              provisioned product, got {settled}",
             case.case
@@ -686,11 +676,11 @@ async fn executing_a_plan_carries_the_planned_change_out() {
             })
             .collect();
         assert!(
-            history.contains(&(record_id.clone(), case.settled_record_type.to_string())),
+            history.contains(&(record_id.clone(), case.record_type.to_string())),
             "case {:?}: expected the history to carry the execution's own record as a \
              {} record, got {history:?}",
             case.case,
-            case.settled_record_type
+            case.record_type
         );
 
         // The provisioned product the execution provisioned or modified: settled, carrying
@@ -846,7 +836,6 @@ async fn a_plan_is_executed_once() {
         "the repeated execution request",
         &again["RecordDetail"],
         PROVISION_PRODUCT,
-        UPDATE_PROVISIONED_PRODUCT,
     );
 
     // Any OTHER execution of that plan is refused on the status the plan is now in, which
@@ -1008,42 +997,30 @@ struct RecordTypeCase {
     /// Whether this account already holds the provisioned product when the plan is
     /// created.
     provisioned_first: bool,
-    /// The `RecordType` every reader reports while the execution is in flight.
-    requested: &'static str,
-    /// The `RecordType` every reader reports once the execution has been performed.
-    performed: &'static str,
+    /// The `RecordType` of the operation the execution carries out: the one type every
+    /// reader of its record reports, whatever state that reader finds the record in.
+    record_type: &'static str,
 }
 
 /// Assert that `detail` — one reader's `RecordDetail` of a plan execution's record —
-/// reports it under the type the state that reader found it in calls for: `requested`
-/// while the operation is still in flight, `performed` once it has completed.
+/// reports it under `record_type`, the type of the operation the execution carried out.
 ///
-/// Checking the PAIR rather than the clock is what keeps this independent of how fast the
-/// host runs: a reader that finds the record already settled is held to the settled type,
-/// and one that finds it in flight to the type the request was accepted as — what no
-/// reader may do is report a type of its own.
-fn assert_record_type_of_state(
-    case: &str,
-    reader: &str,
-    detail: &Value,
-    requested: &str,
-    performed: &str,
-) {
+/// A record has ONE type, so no reader and no state of the record changes it: the status
+/// the reader found the record in is reported in the failure message, which is what keeps
+/// this independent of how fast the host runs.
+fn assert_record_type_of_state(case: &str, reader: &str, detail: &Value, record_type: &str) {
     let status = detail["Status"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no record Status in {detail}"));
-    let wanted = match status {
-        CREATED => requested,
-        SUCCEEDED => performed,
-        other => panic!(
-            "case {case:?}: {reader} reported the record in status {other:?}, got {detail}"
-        ),
-    };
+    assert!(
+        matches!(status, CREATED | SUCCEEDED),
+        "case {case:?}: {reader} reported the record in status {status:?}, got {detail}"
+    );
     assert_eq!(
         detail["RecordType"].as_str(),
-        Some(wanted),
-        "case {case:?}: expected {reader} to report a record in status {status} as {wanted}, \
-         got {detail}"
+        Some(record_type),
+        "case {case:?}: expected {reader} to report the record — in status {status} — as \
+         {record_type}, got {detail}"
     );
 }
 
@@ -1081,10 +1058,10 @@ async fn record_history_detail(
 
 /// Every reader of a plan execution's ONE record — the execution's own answer, a repeat of
 /// that request, `DescribeRecord` and `ListRecordHistory` — reports it under the type of
-/// the operation the execution is, for the state that read finds the record in: the
-/// provisioning the request was accepted as while the change is in flight, and the change
-/// made to the provisioned product Service Catalog holds once that change has been carried
-/// out. No reader reports a type of its own.
+/// the operation the execution is, at every instant of that operation's lifetime: the
+/// provisioning of the product the plan registered, or the change to the provisioned
+/// product this account already held. No reader, and no state of the record, reports a
+/// type of its own.
 #[tokio::test]
 async fn every_reader_reports_a_plan_execution_under_the_type_of_its_operation() {
     // The rows differ along the one thing the rule discriminates on — whether this account
@@ -1095,22 +1072,19 @@ async fn every_reader_reports_a_plan_execution_under_the_type_of_its_operation()
             case: "a plan for a provisioned product this account does not hold",
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: false,
-            requested: PROVISION_PRODUCT,
-            performed: UPDATE_PROVISIONED_PRODUCT,
+            record_type: PROVISION_PRODUCT,
         },
         RecordTypeCase {
             case: "a plan for a provisioned product this account already holds",
             product_type: "CLOUD_FORMATION_TEMPLATE",
             provisioned_first: true,
-            requested: UPDATE_PROVISIONED_PRODUCT,
-            performed: UPDATE_PROVISIONED_PRODUCT,
+            record_type: UPDATE_PROVISIONED_PRODUCT,
         },
         RecordTypeCase {
             case: "a Marketplace product's plan for a provisioned product it does not hold",
             product_type: "MARKETPLACE",
             provisioned_first: false,
-            requested: PROVISION_PRODUCT,
-            performed: UPDATE_PROVISIONED_PRODUCT,
+            record_type: PROVISION_PRODUCT,
         },
     ];
 
@@ -1193,12 +1167,11 @@ async fn every_reader_reports_a_plan_execution_under_the_type_of_its_operation()
             case.case,
             "the execution's own answer",
             &executed["RecordDetail"],
-            case.requested,
-            case.performed,
+            case.record_type,
         );
 
-        // The three other readers of that one record, each held to the type the state it
-        // finds the record in calls for.
+        // The three other readers of that one record, each held to the one type the
+        // operation the execution carried out has.
         let (status, described) =
             call(&router, "DescribeRecord", &json!({"Id": record_id})).await;
         assert_eq!(
@@ -1210,18 +1183,11 @@ async fn every_reader_reports_a_plan_execution_under_the_type_of_its_operation()
             case.case,
             "DescribeRecord",
             &described["RecordDetail"],
-            case.requested,
-            case.performed,
+            case.record_type,
         );
         let listed =
             record_history_detail(&router, case.case, &provision_product_id, &record_id).await;
-        assert_record_type_of_state(
-            case.case,
-            "ListRecordHistory",
-            &listed,
-            case.requested,
-            case.performed,
-        );
+        assert_record_type_of_state(case.case, "ListRecordHistory", &listed, case.record_type);
         let (status, again) = call(&router, "ExecuteProvisionedProductPlan", &execution).await;
         assert_eq!(
             status, 200,
@@ -1238,16 +1204,15 @@ async fn every_reader_reports_a_plan_execution_under_the_type_of_its_operation()
             case.case,
             "the repeated execution request",
             &again["RecordDetail"],
-            case.requested,
-            case.performed,
+            case.record_type,
         );
 
         // ...and once the change the execution carries out HAS been carried out, every
-        // reader reports the one record as the operation it performed.
+        // reader still reports the one record as the operation it performed.
         let settled = record_settles_to(&router, case.case, &record_id, SUCCEEDED).await;
         assert_eq!(
             settled["RecordType"].as_str(),
-            Some(case.performed),
+            Some(case.record_type),
             "case {:?}: expected the settled record to report the operation the execution \
              performed, got {settled}",
             case.case
@@ -1256,7 +1221,7 @@ async fn every_reader_reports_a_plan_execution_under_the_type_of_its_operation()
             record_history_detail(&router, case.case, &provision_product_id, &record_id).await;
         assert_eq!(
             listed["RecordType"].as_str(),
-            Some(case.performed),
+            Some(case.record_type),
             "case {:?}: expected the history to report the settled record the same way \
              DescribeRecord does, got {listed}",
             case.case

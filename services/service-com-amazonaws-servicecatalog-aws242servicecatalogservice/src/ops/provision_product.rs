@@ -564,10 +564,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::Record {
             id: record_id.clone(),
             record_type: crate::state::RECORD_TYPE_PROVISION_PRODUCT.to_string(),
-            // This request IS the provisioning of the product, so the operation it
-            // performs is the one it was accepted as: every read of this record reports
-            // that one type.
-            completed_record_type: None,
             provisioned_product_id: provisioned_product_id.clone(),
             provisioned_product_name: input.provisioned_product_name.clone(),
             provisioned_product_type: provisioned_product_type.clone(),

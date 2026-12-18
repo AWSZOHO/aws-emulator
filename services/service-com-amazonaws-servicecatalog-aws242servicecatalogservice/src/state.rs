@@ -1378,28 +1378,13 @@ impl ProvisionedProductPlan {
 pub struct Record {
     /// The minted record id (`rec-…`).
     pub id: String,
-    /// A `RecordType` value: which request this record is the record OF, as the request
-    /// that created it was ACCEPTED — the type every read of this record reports while
-    /// the operation it describes is still in flight ([`Record::reported_type`]).
-    pub record_type: String,
-    /// The `RecordType` every read reports once the operation this record describes has
-    /// been PERFORMED, for a record whose completed operation Service Catalog classifies
-    /// differently from the request it accepted; `None` — every record but the execution
-    /// of a plan that provisioned the product — is reported under [`Record::record_type`]
-    /// throughout.
+    /// A `RecordType` value: which request operation this record is the record OF.
     ///
-    /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
-    /// `servicecatalog-provisioned-product-plan-execute`): the execution of a plan that
-    /// provisions a product this account does not yet hold is ANSWERED as
-    /// [`RECORD_TYPE_PROVISION_PRODUCT`] — the provisioning the caller asked the plan to
-    /// carry out — while a read of that same record once the provisioning has been
-    /// performed reports [`RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT`], the change the
-    /// execution made to the provisioned product Service Catalog registered when the plan
-    /// was created. Both types are reported from this ONE stored record, through the one
-    /// projection every reader uses ([`Record::detail`]), so the execution's answer,
-    /// `DescribeRecord` and `ListRecordHistory` never report one record two ways at the
-    /// same instant.
-    pub completed_record_type: Option<String>,
+    /// ONE type per record, decided when the request that created it is accepted and
+    /// never re-decided: it is what every reader of the record — the answer to that
+    /// request, a replay of it, `DescribeRecord` and `ListRecordHistory` — reports, at
+    /// every instant of the operation's lifetime ([`Record::detail`]).
+    pub record_type: String,
     pub provisioned_product_id: String,
     pub provisioned_product_name: String,
     pub provisioned_product_type: String,
@@ -1650,27 +1635,10 @@ impl Record {
     /// one whose outputs are "information about the product created as the result of a
     /// request", as opposed to a change or a termination of one already provisioned.
     ///
-    /// Read from the stored type the request was accepted as, which is what the operation
-    /// DID to the provisioned product, and not from the type a read reports it under
-    /// ([`Record::reported_type`]).
+    /// Read from this record's one stored type, which is the operation it is the record
+    /// OF ([`Record::record_type`]).
     pub fn provisions_the_product(&self) -> bool {
         self.record_type == RECORD_TYPE_PROVISION_PRODUCT
-    }
-
-    /// The `RecordType` every read of this record reports at `now`.
-    ///
-    /// The type the request was accepted as while the operation it started is still in
-    /// flight, and from the instant that operation has been PERFORMED the type its
-    /// completed work is classified under, for a record that carries one
-    /// ([`Record::completed_record_type`]) — the same clock the service's own record tags
-    /// are owed by ([`Record::tag_list`]). An operation that did NOT happen performed no
-    /// work to reclassify, so a failed record keeps reporting the type its request was
-    /// accepted as.
-    pub fn reported_type(&self, now: SystemTime) -> &str {
-        match &self.completed_record_type {
-            Some(completed) if self.status(now) == RECORD_STATUS_SUCCEEDED => completed,
-            _ => &self.record_type,
-        }
     }
 
     /// "The time when the record was last updated": the instant it was created
@@ -1686,9 +1654,9 @@ impl Record {
 
     /// This record as the modelled `RecordDetail`: every member comes from stored
     /// state, so the provisioning request and a later read report the same values — and
-    /// the members the CLOCK owes (the status, the updated time, the service's own record
-    /// tags, and the type a completed operation is classified under) are derived HERE
-    /// from `now`, so every reader of one record reports it the one way at any instant.
+    /// the members the CLOCK owes (the status, the updated time and the service's own
+    /// record tags) are derived HERE from `now`, so every reader of one record reports it
+    /// the one way at any instant.
     pub fn detail(&self, now: SystemTime) -> RecordDetail {
         RecordDetail {
             record_id: Some(self.id.clone()),
@@ -1697,7 +1665,7 @@ impl Record {
             created_time: Some(reported_time(self.created_time)),
             updated_time: Some(reported_time(self.updated_time(now))),
             provisioned_product_type: Some(self.provisioned_product_type.clone()),
-            record_type: Some(self.reported_type(now).to_string()),
+            record_type: Some(self.record_type.clone()),
             provisioned_product_id: Some(self.provisioned_product_id.clone()),
             product_id: Some(self.product_id.clone()),
             provisioning_artifact_id: Some(self.provisioning_artifact_id.clone()),
@@ -3164,3 +3132,93 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 
 /// The region an unsigned request's ARNs are minted in.
 const DEFAULT_REGION: &str = "us-east-1";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record of `record_type` whose operation falls due `completed_at`, carrying
+    /// `failure` as its outcome: the smallest record every reader's projection runs over.
+    fn record(
+        record_type: &str,
+        created_time: SystemTime,
+        failure: Option<LaunchFailure>,
+    ) -> Record {
+        Record {
+            id: "rec-000000000000f".to_string(),
+            record_type: record_type.to_string(),
+            provisioned_product_id: "pp-000000000000f".to_string(),
+            provisioned_product_name: "a-provisioned-product".to_string(),
+            provisioned_product_type: PROVISIONED_PRODUCT_TYPE_CFN_STACK.to_string(),
+            product_id: "prod-000000000000f".to_string(),
+            provisioning_artifact_id: "pa-000000000000f".to_string(),
+            path_id: "lp-000000000000f".to_string(),
+            created_time,
+            completed_at: created_time + PROVISIONING_COMPLETES_AFTER,
+            tags: BTreeMap::new(),
+            launch_graph: None,
+            failure,
+            service_action: None,
+        }
+    }
+
+    /// A record has ONE `RecordType` — the operation it is the record OF — and the
+    /// projection every reader of a record goes through reports that one type whatever
+    /// state the record is in at the instant it is read: in flight, completed, or failed.
+    ///
+    /// The rows span the types a record carries (`smithy_query query="doc"
+    /// shape="RecordDetail" member="RecordType"`: PROVISION_PRODUCT,
+    /// UPDATE_PROVISIONED_PRODUCT, TERMINATE_PROVISIONED_PRODUCT, plus the type the
+    /// execution of a self-service action carries) and, for each, the instants either side
+    /// of the one the operation's completion falls due at, with and without an outcome
+    /// that failed.
+    #[test]
+    fn every_read_of_one_record_reports_its_one_record_type() {
+        let created_time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let failures = [
+            ("no failure", None),
+            (
+                "a launch CloudFormation refused",
+                Some(LaunchFailure {
+                    code: Some("ValidationError".to_string()),
+                    description: "the stack could not be created".to_string(),
+                }),
+            ),
+        ];
+        let instants = [
+            ("the instant it was created", created_time),
+            (
+                "while the operation is in flight",
+                created_time + PROVISIONING_COMPLETES_AFTER / 2,
+            ),
+            (
+                "the instant the operation completes",
+                created_time + PROVISIONING_COMPLETES_AFTER,
+            ),
+            (
+                "long after the operation completed",
+                created_time + PROVISIONING_COMPLETES_AFTER * 1_000,
+            ),
+        ];
+        for record_type in [
+            RECORD_TYPE_PROVISION_PRODUCT,
+            RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT,
+            RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT,
+            RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION,
+        ] {
+            for (outcome, failure) in &failures {
+                let record = record(record_type, created_time, failure.clone());
+                for (when, now) in instants {
+                    let reported = record.detail(now).record_type;
+                    assert_eq!(
+                        reported.as_deref(),
+                        Some(record_type),
+                        "case {record_type:?}/{outcome:?}/{when:?}: expected the one type the \
+                         record carries, got {reported:?} on a record in status {:?}",
+                        record.status(now)
+                    );
+                }
+            }
+        }
+    }
+}

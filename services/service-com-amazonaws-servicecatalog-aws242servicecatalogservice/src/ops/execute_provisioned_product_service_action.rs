@@ -249,10 +249,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // (`crate::state::RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION`).
                 record_type: crate::state::RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION
                     .to_string(),
-                // Executing a self-service action runs an automation on the provisioned
-                // product; it provisions and modifies nothing, so every read of this
-                // record reports that one type.
-                completed_record_type: None,
                 provisioned_product_id: provisioned.id.clone(),
                 provisioned_product_name: provisioned.name.clone(),
                 provisioned_product_type: provisioned.r#type.clone(),

@@ -253,19 +253,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Provisions or modifies a product based on the resource changes for the
             // specified plan": the RECORD this execution creates is the record of the request
             // operation it performs on the provisioned product Service Catalog manages, so its
-            // `RecordType` is the type of THAT operation. A plan executed against a
-            // provisioned product that is already provisioned MODIFIES it, from the answer to
-            // this request onwards. A plan executed against the provisioned product its own
-            // `CreateProvisionedProductPlan` registered — one nothing has provisioned, whose
-            // resources "have not yet been created" — is accepted as the PROVISIONING the
-            // caller asked the plan to carry out, and once that provisioning has been
-            // performed the record reports the change the execution made to the provisioned
-            // product Service Catalog now holds: RECORDED BEHAVIOUR, which answers such an
-            // execution `PROVISION_PRODUCT` and reports the settled record of it as
-            // `UPDATE_PROVISIONED_PRODUCT`. Both come from the ONE stored record, through
-            // the projection every reader of a record uses, so this response,
-            // `DescribeRecord` and `ListRecordHistory` cannot report it two ways at one
-            // instant (`crate::state::Record::reported_type`).
+            // `RecordType` is the type of THAT operation — ONE type, decided here and
+            // reported identically by this response, by a replay of this request, by
+            // `DescribeRecord` and by `ListRecordHistory`, at every instant. A plan executed
+            // against a provisioned product that is already provisioned MODIFIES it. A plan
+            // executed against the provisioned product its own `CreateProvisionedProductPlan`
+            // registered — one nothing has provisioned, whose resources "have not yet been
+            // created" — carries out the PROVISIONING the caller asked the plan for, so the
+            // record of it is the record of that provisioning.
             let record_type = if provisioned.plan_created {
                 crate::state::RECORD_TYPE_PROVISION_PRODUCT
             } else {
@@ -300,14 +295,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let record = crate::state::Record {
                 id: record_id.clone(),
                 record_type: record_type.to_string(),
-                // ...and once the change this execution carries out HAS been made, the
-                // record of it is the record of that change to the provisioned product
-                // Service Catalog holds: the one type a settled read reports, which for a
-                // plan executed against an already-provisioned product is the type the
-                // execution was accepted as in the first place.
-                completed_record_type: Some(
-                    crate::state::RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT.to_string(),
-                ),
                 provisioned_product_id: plan.provisioned_product_id.clone(),
                 provisioned_product_name,
                 provisioned_product_type,
