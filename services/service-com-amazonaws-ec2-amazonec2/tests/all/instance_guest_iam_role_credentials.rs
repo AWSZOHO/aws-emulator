@@ -11,13 +11,16 @@
 //! `arn:aws:sts::<account>:assumed-role/<role name>/<instance id>`, whose user id is the
 //! composite of the role's own id and the instance's. The credentials belong to the instance
 //! rather than to one read, so reading the path twice reads one credential; and they belong to
-//! the role the instance runs as NOW, so replacing the association serves a session of the new
-//! role and publishes nothing under the old role's name.
+//! the role the instance runs as NOW, so a swap — of the profile the association names, or of
+//! the role that profile carries — serves a session of the new role and publishes nothing under
+//! the old role's name.
 //!
 //! The rows differ along what the rule generalises over: whether the profile's name is the
 //! role's name or another name entirely, the IAM path the profile and role are held under, and
 //! the name a read asks the credentials under (the role's, and a name that is not the role's).
-//! The swap is its own case, which is the one thing a single row cannot carry.
+//! A swap is its own case, which is the one thing a single row cannot carry, and there are two
+//! of them: the association is replaced with one over another profile, and the profile the
+//! association already names is made to carry another role instead.
 //!
 //! Every expected value is read back from the service that OWNS it — the role's id and ARN
 //! from IAM's own response, the caller identity from the token service's own
@@ -289,16 +292,141 @@ async fn replacing_the_association_changes_the_credentials_the_guest_is_served()
     );
 }
 
-/// Create the role `role_name` under `path`, an instance profile named `profile_name` under
-/// the same path, and bind the one to the other — the chain a client provisions before it
-/// launches an instance that runs as a profile — and answer what IAM holds about the role.
-async fn held_role(
+/// RULE: the credentials belong to the role the instance runs as NOW — changing WHICH ROLE the
+/// instance profile carries, with the association the launch made left exactly as it was, serves
+/// a session of the role the profile carries now and publishes nothing under the one it carried
+/// before.
+///
+/// The rows differ along what the rule generalises over: whether the role swapped in is held
+/// beside the first one or under another IAM path entirely.
+#[tokio::test]
+async fn swapping_the_role_on_the_profile_changes_the_credentials_the_guest_is_served() {
+    // (what the case is, the profile's name, the role the launch ran as, the role swapped in,
+    // the IAM path that second role is held under)
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "a swap to a role held beside the first",
+            "imds-swap-profile",
+            "imds-swap-role-first",
+            "imds-swap-role-second",
+            "/",
+        ),
+        (
+            "a swap to a role held under another IAM path",
+            "imds-pathed-swap-profile",
+            "imds-pathed-swap-role",
+            "imds-pathed-swap-role-next",
+            "/sim-swapped-path/",
+        ),
+    ];
+    for (case, profile_name, first_role, second_role, second_path) in rows {
+        let (router, engine) = emulator();
+        let credentials = CredentialStore::default();
+        let first = held_role(&router, case, profile_name, first_role, "/").await;
+        let second_id = created_role(&router, case, second_role, second_path).await;
+        let instance_id = launch(&router, case, &image(&engine), Some(profile_name)).await;
+        booted(&router, &engine, case, &instance_id).await;
+
+        let before = document(&engine, &credentials, &instance_id, &first.name, case);
+        // Only the code and the key id of a document are ever reported by a case here: a
+        // failure's own message must carry nothing of the secret or the token the document
+        // also holds.
+        let (served_before, key_before) = (before["Code"].as_str(), before["AccessKeyId"].clone());
+        assert_eq!(
+            served_before,
+            Some(DOCUMENT_CODE),
+            "case {case:?}: expected the document's own code before the swap, got \
+             {served_before:?}"
+        );
+
+        // The swap itself: "an instance profile can contain only one role"
+        // (`AddRoleToInstanceProfile`), so the role it carries is given up before the other one
+        // is added — and NOTHING of the instance's association is touched.
+        iam_call(
+            &router,
+            case,
+            "RemoveRoleFromInstanceProfile",
+            &[
+                ("InstanceProfileName", profile_name),
+                ("RoleName", first_role),
+            ],
+        )
+        .await;
+        iam_call(
+            &router,
+            case,
+            "AddRoleToInstanceProfile",
+            &[
+                ("InstanceProfileName", profile_name),
+                ("RoleName", second_role),
+            ],
+        )
+        .await;
+
+        // The listing now names the role the profile carries, and the document published under
+        // it is another session — of that role, as the token service reports it.
+        let listed = read(&engine, &credentials, &instance_id, "iam/security-credentials/");
+        assert_eq!(
+            listed,
+            vec![(*second_role).to_string()],
+            "case {case:?}: expected the listing to name the role swapped in, got {listed:?}"
+        );
+        let after = document(&engine, &credentials, &instance_id, second_role, case);
+        let reported = (after["Code"].as_str(), after["Type"].as_str());
+        assert_eq!(
+            reported,
+            (Some(DOCUMENT_CODE), Some(DOCUMENT_TYPE)),
+            "case {case:?}: expected the document's own code and type after the swap, got \
+             {reported:?}"
+        );
+        let key_after = after["AccessKeyId"].clone();
+        assert_ne!(
+            key_after, key_before,
+            "case {case:?}: expected the swap to change the credential served, got {key_after} \
+             against {key_before}"
+        );
+        let identity = caller_identity(
+            &router,
+            case,
+            after["AccessKeyId"].as_str().unwrap_or_default(),
+        )
+        .await;
+        assert_eq!(
+            identity,
+            (
+                format!("{second_id}:{instance_id}"),
+                format!(
+                    "arn:aws:sts::{}:assumed-role/{second_role}/{instance_id}",
+                    engine::emulator_account_id()
+                ),
+            ),
+            "case {case:?}: expected the credentials served after the swap to speak for the \
+             role the profile carries now"
+        );
+
+        // And the role the profile carried before publishes nothing: the machine does not run
+        // as it any more.
+        let stale = read(
+            &engine,
+            &credentials,
+            &instance_id,
+            &format!("iam/security-credentials/{first_role}"),
+        );
+        assert!(
+            stale.is_empty(),
+            "case {case:?}: expected nothing under the role the profile gave up, got {stale:?}"
+        );
+    }
+}
+
+/// Create the role `role_name` under `path` and answer `Role$RoleId`, the id a session minted
+/// of it carries — a role no instance profile carries yet, which a swap then binds to one.
+async fn created_role(
     router: &MultiServiceRouter,
     case: &str,
-    profile_name: &str,
     role_name: &str,
     path: &str,
-) -> HeldRole {
+) -> String {
     let created = iam_call(
         router,
         case,
@@ -310,8 +438,21 @@ async fn held_role(
         ],
     )
     .await;
-    let id = element(&created, "RoleId")
-        .unwrap_or_else(|| panic!("case {case:?}: IAM reported no RoleId: {created}"));
+    element(&created, "RoleId")
+        .unwrap_or_else(|| panic!("case {case:?}: IAM reported no RoleId: {created}"))
+}
+
+/// Create the role `role_name` under `path`, an instance profile named `profile_name` under
+/// the same path, and bind the one to the other — the chain a client provisions before it
+/// launches an instance that runs as a profile — and answer what IAM holds about the role.
+async fn held_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    profile_name: &str,
+    role_name: &str,
+    path: &str,
+) -> HeldRole {
+    let id = created_role(router, case, role_name, path).await;
     iam_call(
         router,
         case,
