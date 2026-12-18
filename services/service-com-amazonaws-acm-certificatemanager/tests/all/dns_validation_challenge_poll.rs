@@ -15,7 +15,7 @@
 //! `DomainValidationOptions[*].ResourceRecord`, so the two surfaces cannot hand a client two
 //! different records. The sibling suites
 //! [`crate::dns_validation_challenge_publication`] and
-//! [`crate::dns_validation_challenge_record`] hold the same rule against a store whose owed
+//! [`crate::dns_validation_challenge_record`] hold the rule against a store whose owed
 //! transitions are held out, while this one drives the CLIENT's own shape — a bounded poll
 //! over an untouched store, reading the challenge union the way a client that does not know
 //! which arm a name stands under has to.
@@ -252,6 +252,11 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
                 find_resource_record(&summary["RequestedValidationConfiguration"]).is_some(),
                 "case {row}: the record is reachable from the summary a client polls, got \
                  {summary}"
+            );
+            assert_eq!(
+                summary["RequestedValidationConfiguration"]["ValidationMethod"].as_str(),
+                Some("DNS"),
+                "case {row}: the summary names the method the name stands under, got {summary}"
             );
             assert_eq!(
                 summary["RequestedValidationConfiguration"]["ValidationStatus"].as_str(),

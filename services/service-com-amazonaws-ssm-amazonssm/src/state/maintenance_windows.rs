@@ -1390,25 +1390,20 @@ impl MaintenanceWindowRecord {
 
     /// The instant this window's stated ACTIVATION names, read in the window's own zone, or
     /// `None` when it states none and when the instant it states is one this reader cannot
-    /// place. The ONE reading of that bound: the series above and
-    /// [`Self::activation_has_begun`] both take it from here.
-    fn activation_instant(&self) -> Option<SystemTime> {
-        self.stated_start_date()
-            .and_then(|stated| window_instant(stated, self.zone()))
-    }
-
-    /// Whether this window's stated ACTIVATION has been reached at `now` — true for a window
-    /// stating none, and for one whose activation this reader cannot place.
+    /// place.
     ///
     /// "The date and time, in ISO-8601 Extended format, for when you want the maintenance window
     /// to become active. `StartDate` allows you to delay activation of the maintenance window
-    /// until the specified future date" (`CreateMaintenanceWindowRequest$StartDate`): a window
-    /// whose activation is still ahead is not active yet, whatever its schedule names — which is
-    /// what tells an instant the window is merely scheduled for from one it may already run at.
+    /// until the specified future date" (`CreateMaintenanceWindowRequest$StartDate`): the window
+    /// runs at no occurrence standing before it, which is what the series above reads it for
+    /// ([`Self::scheduled_executions`]), and it is the earliest instant the window could run at,
+    /// which is what the instant a window became RUNNABLE is read from
+    /// ([`super::maintenance_window_runs::runnable_at`]). The ONE reading of that bound: both
+    /// take it from here.
     #[must_use]
-    pub fn activation_has_begun(&self, now: SystemTime) -> bool {
-        self.activation_instant()
-            .is_none_or(|active_from| active_from <= now)
+    pub fn activation_instant(&self) -> Option<SystemTime> {
+        self.stated_start_date()
+            .and_then(|stated| window_instant(stated, self.zone()))
     }
 
     /// The modelled `MaintenanceWindowIdentity` for this record: "information about the

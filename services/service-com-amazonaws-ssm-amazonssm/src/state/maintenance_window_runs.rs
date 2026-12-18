@@ -21,7 +21,7 @@
 //! series a window reports its upcoming executions from
 //! ([`super::maintenance_windows::MaintenanceWindowRecord::scheduled_executions`]) — so a
 //! window's next execution, its reported schedule and the runs it opens can never disagree,
-//! and a window that is disabled, outside its activation interval or on a schedule naming no
+//! and a window that is disabled, past its activation interval or on a schedule naming no
 //! instant this emulator can place opens no run at all. A window with no registered task has
 //! nothing to run, so an occurrence of it opens no run either.
 //!
@@ -30,9 +30,10 @@
 //! ([`super::maintenance_window_executions::MaintenanceWindowExecutionRecord::occurrence`]) and
 //! the search for what a window still owes resumes past the last occurrence this store already
 //! holds a run for. The FIRST run of a window is owed from the instant the window became
-//! RUNNABLE — the instant it first had both a schedule naming an occurrence and a task to run
-//! ([`runnable_at`]) — however far ahead the occurrence it is recorded against stands, and it
-//! opens at that instant; every later run opens at its own occurrence.
+//! RUNNABLE — the instant it first had a schedule naming an occurrence, a task to run and its
+//! own activation ([`runnable_at`]) — however far ahead the occurrence it is recorded against
+//! stands, and it opens at that instant or at this one when that instant is itself still ahead;
+//! every later run opens at its own occurrence.
 //!
 //! HOW FAR a run has got is the CLOCK's and the WORK's, not a caller's: the progression is
 //! computed from the instant the run opened at, the priority groups its tasks fall into and
@@ -137,10 +138,19 @@ pub const MAX_RUNS_OPENED_PER_PASS: usize = 4;
 /// so it is opened exactly once. It is read against the CLOCK alone, so the run is owed from
 /// that instant whether or not anybody is reading, and it applies to the FIRST run of a window
 /// only: a window that has already run follows its own series exactly, opening each later run at
-/// its own occurrence. What it never jumps over is the window's own ACTIVATION
-/// ([`super::maintenance_windows::MaintenanceWindowRecord::activation_has_begun`]): a client that
-/// delays a window's activation to a stated date has asked for the window not to be active at
-/// all until then, which is a bound on the window rather than the cadence of its schedule.
+/// its own occurrence.
+///
+/// The window's own ACTIVATION is a lead-in of the same kind — "`StartDate` allows you to delay
+/// activation of the maintenance window until the specified future date"
+/// (`CreateMaintenanceWindowRequest$StartDate`) is the gap a client states before the window may
+/// run at all — so the instant a window became runnable is never earlier than it
+/// ([`super::maintenance_windows::MaintenanceWindowRecord::activation_instant`]), and the wait to
+/// it is compressed exactly as the wait to the occurrence is rather than sat out. What the
+/// activation still decides is WHICH occurrence that first run is recorded against: the series a
+/// window reports its executions from names no instant before it
+/// ([`super::maintenance_windows::MaintenanceWindowRecord::scheduled_executions`]), so a window
+/// runs at no occurrence standing before its activation, and one whose activation interval has
+/// already CLOSED names no occurrence at all and opens no run.
 ///
 /// WHAT A READER THEN SEES: an occurrence a run was opened for is not one the window will run at
 /// again ([`ComAmazonawsSsmAmazonssmState::maintenance_window_schedule_searches_after`]), so a
@@ -766,9 +776,9 @@ impl ComAmazonawsSsmAmazonssmState {
     ///
     /// A window that has not run at all is owed its FIRST run from the instant it became
     /// RUNNABLE ([`runnable_at`]) — however far ahead the occurrence that run is recorded
-    /// against stands — and that run opens at that instant rather than at the occurrence
-    /// itself; every later run of the window opens at its own occurrence. The occurrence each
-    /// run was opened FOR is what it is recorded against
+    /// against stands, and whether or not that instant is itself still ahead — and that run
+    /// opens then rather than at the occurrence itself; every later run of the window opens at
+    /// its own occurrence. The occurrence each run was opened FOR is what it is recorded against
     /// ([`super::maintenance_window_executions::MaintenanceWindowExecutionRecord::occurrence`]),
     /// so an occurrence opened ahead of the clock is not opened again when the clock reaches
     /// it.
@@ -780,6 +790,7 @@ impl ComAmazonawsSsmAmazonssmState {
                     continue;
                 };
                 let created_date = window.created_date;
+                let activation_at = window.activation_instant();
                 let runs = self.maintenance_window_executions_of(&region, &window_id);
                 let has_run = !runs.is_empty();
                 let opened_through = self
@@ -795,10 +806,8 @@ impl ComAmazonawsSsmAmazonssmState {
                 // The first run of a window is owed from the instant the window became
                 // runnable, so a window that has never run opens the run its first occurrence
                 // owes however far ahead that occurrence stands; a window that has already run
-                // waits for the occurrence itself. A window whose own ACTIVATION is still ahead
-                // is not active at all yet, so nothing of its schedule is brought forward over
-                // that bound ([`super::maintenance_windows::MaintenanceWindowRecord::activation_has_begun`]).
-                if occurrences.is_empty() && !has_run && window.activation_has_begun(now) {
+                // waits for the occurrence itself.
+                if occurrences.is_empty() && !has_run {
                     occurrences.extend(scheduled.first().copied());
                 }
                 if occurrences.is_empty() {
@@ -823,15 +832,21 @@ impl ComAmazonawsSsmAmazonssmState {
                         .then_with(|| left.registered_at.cmp(&right.registered_at))
                         .then_with(|| left.window_task_id.cmp(&right.window_task_id))
                 });
-                let runnable_at = runnable_at(created_date, &tasks);
+                // The instant the window first had everything it needs to run: a schedule
+                // naming an occurrence, a task to run and its own ACTIVATION
+                // ([`super::maintenance_windows::MaintenanceWindowRecord::activation_instant`]),
+                // which is the earliest instant any run of it could stand at.
+                let runnable_at = runnable_at(created_date, &tasks)
+                    .max(activation_at.unwrap_or(created_date));
                 (occurrences, tasks, runnable_at)
             };
             for occurrence in occurrences {
                 // A run of an occurrence the clock has reached opens at that occurrence; the
                 // first run of a window, opened ahead of its occurrence, opens at the instant
-                // the window became runnable — the instant it was owed from, so what the clock
-                // owes it from there is counted from there and two callers read the same run
-                // whenever either of them first asked.
+                // the window became runnable, or at this one when that instant is itself still
+                // ahead — the instant it was owed from, so what the clock owes it from there is
+                // counted from there and two callers read the same run whenever either of them
+                // first asked.
                 let opened_at = if occurrence <= now {
                     occurrence
                 } else {
