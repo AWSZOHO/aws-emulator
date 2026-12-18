@@ -178,6 +178,11 @@ pub(super) fn reported_arn_member(provisioner: Provisioner) -> Option<&'static s
         // position, under the `DBInstanceArn` member of the record that door reports one as.
         Provisioner::NeptuneDbCluster => "DBClusterArn",
         Provisioner::NeptuneDbInstance => "DBInstanceArn",
+        // The Amazon DocumentDB GLOBAL CLUSTER is in that position too: the same front door
+        // holds its tag list, under the `GlobalClusterArn` member of the record its own read
+        // answers with ([`super::docdb_resources`]), so a declaration that changes its tags is
+        // reconciled through that service's own tagging calls.
+        Provisioner::DocdbGlobalCluster => "GlobalClusterArn",
         _ => return None,
     })
 }

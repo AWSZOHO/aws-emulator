@@ -161,6 +161,8 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP => {
             Some(Provisioner::DocdbDbClusterParameterGroup)
         }
+        docdb_resources::DOCDB_EVENT_SUBSCRIPTION => Some(Provisioner::DocdbEventSubscription),
+        docdb_resources::DOCDB_GLOBAL_CLUSTER => Some(Provisioner::DocdbGlobalCluster),
         RDS_DB_PROXY => Some(Provisioner::RdsDbProxy),
         RDS_DB_PROXY_TARGET_GROUP => Some(Provisioner::RdsDbProxyTargetGroup),
         REDSHIFT_CLUSTER => Some(Provisioner::RedshiftCluster),

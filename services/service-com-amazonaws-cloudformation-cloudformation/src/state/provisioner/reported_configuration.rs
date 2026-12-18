@@ -351,6 +351,7 @@ impl Provisioner {
                     ctx,
                     region,
                     physical_resource_id,
+                    RDS_SDK_SERVICE,
                 ))
                 .await
             }
@@ -482,6 +483,28 @@ impl Provisioner {
                     physical_resource_id,
                     docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS,
                 )
+                .await
+            }
+            // ...and the subscription and the global cluster are read back by the calls their
+            // siblings of the same documents are read back by
+            // ([`rds_event_subscriptions`], [`rds_global_clusters`]), each by the name or
+            // identifier it was created under.
+            Self::DocdbEventSubscription => {
+                Box::pin(rds_event_subscriptions::read_subscription(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                ))
+                .await
+            }
+            Self::DocdbGlobalCluster => {
+                Box::pin(rds_global_clusters::read_global_cluster(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                ))
                 .await
             }
             Self::NeptuneGlobalCluster => {

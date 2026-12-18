@@ -404,8 +404,13 @@ impl Provisioner {
                 rds_option_groups::delete_option_group(ctx, region, physical_resource_id).await
             }
             Self::RdsEventSubscription => {
-                rds_event_subscriptions::delete_subscription(ctx, region, physical_resource_id)
-                    .await
+                rds_event_subscriptions::delete_subscription(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    RDS_SDK_SERVICE,
+                )
+                .await
             }
             Self::RdsDbParameterGroup => {
                 delete_parameter_group(
@@ -539,6 +544,28 @@ impl Provisioner {
                     region,
                     physical_resource_id,
                     docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS,
+                )
+                .await
+            }
+            // The subscription is addressed by the name it was created under, and the global
+            // cluster by the identifier it was created under — each this resource's physical id
+            // — through the arms of the types of the same documents
+            // ([`rds_event_subscriptions`], [`rds_global_clusters`]).
+            Self::DocdbEventSubscription => {
+                rds_event_subscriptions::delete_subscription(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                )
+                .await
+            }
+            Self::DocdbGlobalCluster => {
+                rds_global_clusters::delete_global_cluster(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    docdb_resources::DOCDB_SDK_SERVICE,
                 )
                 .await
             }

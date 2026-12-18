@@ -520,6 +520,8 @@ impl Provisioner {
                     region,
                     resource,
                     propagated,
+                    rds_event_subscriptions::RDS_EVENT_SUBSCRIPTION,
+                    RDS_SDK_SERVICE,
                 ))
                 .await
             }
@@ -713,6 +715,37 @@ impl Provisioner {
                     propagated,
                     docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS,
                 )
+                .await
+            }
+            // `AWS::DocDB::EventSubscription` publishes `Tags` as that same `{Key, Value}` list,
+            // which is the shape this front door's `CreateEventSubscription` takes
+            // (`smithy_query(query="operation", operation="CreateEventSubscription")` on that
+            // control plane's model), so a subscription a stack creates carries the tags
+            // CloudFormation gives it beside the declared ones.
+            Self::DocdbEventSubscription => {
+                Box::pin(rds_event_subscriptions::create_subscription(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                    docdb_resources::DOCDB_EVENT_SUBSCRIPTION,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                ))
+                .await
+            }
+            // `AWS::DocDB::GlobalCluster` publishes `Tags` as that same `{Key, Value}` list,
+            // which is the shape the `CreateGlobalCluster` of this front door takes, so a
+            // global cluster a stack creates carries the tags CloudFormation gives it beside
+            // the declared ones — the position the Amazon RDS global cluster above is in.
+            Self::DocdbGlobalCluster => {
+                Box::pin(rds_global_clusters::create_global_cluster(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                    docdb_resources::DOCDB_GLOBAL_CLUSTER,
+                    docdb_resources::DOCDB_SDK_SERVICE,
+                ))
                 .await
             }
             Self::RdsDbProxy => create_db_proxy(ctx, region, resource, propagated).await,

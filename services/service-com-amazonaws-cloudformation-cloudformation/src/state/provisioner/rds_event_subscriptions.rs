@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The per-type provisioning arm of Amazon RDS's EVENT NOTIFICATION SUBSCRIPTION: the
-//! subscription an `AWS::RDS::EventSubscription` declares. One file of [`super`]'s per-type
-//! arms, dispatched to by its `Provisioner`.
+//! The per-type provisioning arm of the EVENT NOTIFICATION SUBSCRIPTION of this relational
+//! front door: the subscription an `AWS::RDS::EventSubscription` declares, and the one an
+//! `AWS::DocDB::EventSubscription` declares — the same document against the same call, so one
+//! arm serves both ([`super::docdb_resources`]). One file of [`super`]'s per-type arms,
+//! dispatched to by its `Provisioner`.
 //!
 //! "Ref returns the subscription name", and the type states that name itself
 //! (`SubscriptionName`, read through `super::template::declared_name_property`), so the
@@ -73,24 +75,32 @@ const CREATE_EVENT_SUBSCRIPTION_MEMBERS: &[(&str, QueryMember)] = &[
 /// stack publishes) and the tag list this arm merges with the ones CloudFormation propagates.
 const EVENT_SUBSCRIPTION_PROPERTIES_NOT_SENT: &[&str] = &[SUBSCRIPTION_NAME_MEMBER, TAGS_PROPERTY];
 
-/// Create the event notification subscription an `AWS::RDS::EventSubscription` declares, under
-/// the name the declaration states — this resource's physical id, which is what its `Ref`
-/// returns.
+/// Create the event notification subscription a declaration of either control plane's
+/// event-subscription type asks for — `AWS::RDS::EventSubscription` and the
+/// `AWS::DocDB::EventSubscription` whose declaration is the same document against the same
+/// call — under the name the declaration states, which is this resource's physical id and what
+/// its `Ref` returns.
 ///
 /// The subscription is created in the service that OWNS it, which is the whole point of
 /// provisioning it: the `SnsTopicArn`, `SourceIds` and `EventCategories` the declaration names
-/// are resolved by Amazon RDS exactly as they are for a client's own call, so a value that
+/// are resolved by that service exactly as they are for a client's own call, so a value that
 /// service refuses fails the resource and rolls the stack back rather than publishing a
 /// subscription nothing holds.
 ///
-/// The type publishes no `Fn::GetAtt` attribute of its own — `Ref` is its one return value — so
-/// the create reports none: the record that service answered with is read back through its own
-/// `DescribeEventSubscriptions`, under the name the stack published.
+/// `resource_type` is the declared type, which a property outside the create's catalogue is
+/// refused by name, and `sdk_service` the name this type's provider reports the called service
+/// under ([`call_query_as`]).
+///
+/// Neither type publishes an `Fn::GetAtt` attribute of its own — `Ref` is their one return
+/// value — so the create reports none: the record that service answered with is read back
+/// through its own `DescribeEventSubscriptions`, under the name the stack published.
 pub(crate) async fn create_subscription(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     propagated: &[(String, String)],
+    resource_type: &'static str,
+    sdk_service: &'static str,
 ) -> Result<Created, Refusal> {
     let mut parameters = query_members(
         &resource.properties,
@@ -98,7 +108,7 @@ pub(crate) async fn create_subscription(
         // Every property of this type is its member's own name.
         &[],
         EVENT_SUBSCRIPTION_PROPERTIES_NOT_SENT,
-        RDS_EVENT_SUBSCRIPTION,
+        resource_type,
     )?;
     parameters.push((
         SUBSCRIPTION_NAME_MEMBER.to_string(),
@@ -110,9 +120,10 @@ pub(crate) async fn create_subscription(
         "Tag",
         &tags_of(&resource.properties, propagated),
     );
-    call_query(
+    call_query_as(
         ctx,
         RDS_SIGNING_NAME,
+        sdk_service,
         region,
         RDS_API_VERSION,
         "CreateEventSubscription",
@@ -123,16 +134,18 @@ pub(crate) async fn create_subscription(
 }
 
 /// Delete the subscription a stack created, addressed by its name — this resource's physical id.
-/// A subscription Amazon RDS no longer holds (`SubscriptionNotFound`) is already in the state
-/// the delete asks for.
+/// A subscription that service no longer holds (`SubscriptionNotFound`) is already in the state
+/// the delete asks for. `sdk_service` is [`create_subscription`]'s.
 pub(crate) async fn delete_subscription(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
+    sdk_service: &'static str,
 ) -> Result<(), Refusal> {
-    match call_query(
+    match call_query_as(
         ctx,
         RDS_SIGNING_NAME,
+        sdk_service,
         region,
         RDS_API_VERSION,
         "DeleteEventSubscription",
@@ -146,9 +159,10 @@ pub(crate) async fn delete_subscription(
     }
 }
 
-/// The subscription's configuration as Amazon RDS reports it, for drift detection. A
+/// The subscription's configuration as that service reports it, for drift detection. A
 /// subscription it no longer holds (`SubscriptionNotFound`) was deleted, as is an answer that
 /// carries no record of one at all: either way that service holds nothing under the name.
+/// `sdk_service` is [`create_subscription`]'s.
 ///
 /// Its scalar members are read the way every other awsQuery record's are, which covers the
 /// properties a declaration can drift in under the same name (`SnsTopicArn`, `SourceType`,
@@ -160,10 +174,12 @@ pub(crate) async fn read_subscription(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
+    sdk_service: &'static str,
 ) -> Result<Option<Value>, Refusal> {
-    match call_query(
+    match call_query_as(
         ctx,
         RDS_SIGNING_NAME,
+        sdk_service,
         region,
         RDS_API_VERSION,
         "DescribeEventSubscriptions",
@@ -183,7 +199,7 @@ pub(crate) async fn read_subscription(
     }
 }
 
-/// The one parameter a call about an EXISTING subscription takes: the name Amazon RDS holds it
+/// The one parameter a call about an EXISTING subscription takes: the name that service holds it
 /// under, which is this resource's physical id.
 fn addressed(physical_resource_id: &str) -> Vec<(String, String)> {
     vec![(

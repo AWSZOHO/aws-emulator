@@ -813,11 +813,18 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::DMS::ReplicationInstance",
     "AWS::DMS::ReplicationSubnetGroup",
     "AWS::DMS::ReplicationTask",
-    // Amazon DocumentDB
+    // Amazon DocumentDB. The DB CLUSTER, its member instance, the subnet group, the cluster
+    // parameter group, the event notification subscription and the global cluster are created
+    // in the owning control plane (`super::provisioner::docdb_resources`), which is served by
+    // the one relational front door this emulator mounts for the `rds` signing name:
+    // `CreateDBCluster`, `CreateDBInstance`, `CreateDBSubnetGroup`,
+    // `CreateDBClusterParameterGroup`, `CreateEventSubscription` and `CreateGlobalCluster`.
     "AWS::DocDB::DBCluster",
     "AWS::DocDB::DBClusterParameterGroup",
     "AWS::DocDB::DBInstance",
     "AWS::DocDB::DBSubnetGroup",
+    crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION,
+    crate::state::provisioner::docdb_resources::DOCDB_GLOBAL_CLUSTER,
     // Amazon DynamoDB
     "AWS::DynamoDB::GlobalTable",
     "AWS::DynamoDB::Table",

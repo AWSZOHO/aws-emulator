@@ -451,7 +451,14 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         | crate::state::provisioner::rds_cluster_endpoints::RDS_DB_CLUSTER_ENDPOINT
         | crate::state::provisioner::rds_global_clusters::RDS_GLOBAL_CLUSTER
         // Amazon Neptune's global database is the same member of the same call.
-        | crate::state::provisioner::neptune_relational::NEPTUNE_GLOBAL_CLUSTER => {
+        | crate::state::provisioner::neptune_relational::NEPTUNE_GLOBAL_CLUSTER
+        // So is Amazon DocumentDB's global cluster: its own model declares that member
+        // `@length(min: 1, max: 255)` with pattern `^[A-Za-z][0-9A-Za-z-:._]*$`
+        // (`smithy_query(query="operation", operation="CreateGlobalCluster")` on that control
+        // plane's model), and the one front door that serves all three holds a global cluster's
+        // identifier to the Amazon RDS identifier rule above — so a generated name is held to
+        // the stricter of the two, which is the one the create would refuse it by.
+        | crate::state::provisioner::docdb_resources::DOCDB_GLOBAL_CLUSTER => {
             rules(63, Characters::LowercaseAlphanumeric)
         }
         // Amazon RDS `CreateEventSubscription.SubscriptionName`: "The name of the
@@ -459,7 +466,10 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // characters" (that member's own doc) — RDS's model carries no `@length` for it. That
         // member states no case folding, so a generated name is held as generated and only the
         // LENGTH is a bound one could break.
-        crate::state::provisioner::rds_event_subscriptions::RDS_EVENT_SUBSCRIPTION => {
+        crate::state::provisioner::rds_event_subscriptions::RDS_EVENT_SUBSCRIPTION
+        // Amazon DocumentDB's subscription is the same member of the same call on the one
+        // front door that serves both control planes.
+        | crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION => {
             rules(254, Characters::AsGenerated)
         }
         // Amazon RDS `CreateDBProxy.DBProxyName`: `@length(min: 1, max: 63)` with pattern
@@ -1545,6 +1555,12 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // generated `<stack>-<logical id>-<unique id>` would name no subscription that service
         // holds.
         crate::state::provisioner::rds_event_subscriptions::RDS_EVENT_SUBSCRIPTION => {
+            Some(crate::state::provisioner::rds_event_subscriptions::SUBSCRIPTION_NAME_MEMBER)
+        }
+        // Amazon DocumentDB's `AWS::DocDB::EventSubscription` publishes the same
+        // `SubscriptionName` against the same call, with the same last segment, so it is read
+        // through the same member.
+        crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION => {
             Some(crate::state::provisioner::rds_event_subscriptions::SUBSCRIPTION_NAME_MEMBER)
         }
         // The same service's `PutResourcePolicy` identifies an ACCOUNT-scoped policy by its

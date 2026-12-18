@@ -2,8 +2,10 @@
 
 //! The per-type provisioning arms of the Amazon DocumentDB types: the cluster an
 //! `AWS::DocDB::DBCluster` declares, the instance an `AWS::DocDB::DBInstance` declares, the
-//! subnet group an `AWS::DocDB::DBSubnetGroup` declares and the cluster parameter group an
-//! `AWS::DocDB::DBClusterParameterGroup` declares. One file of [`super`]'s per-type arms,
+//! subnet group an `AWS::DocDB::DBSubnetGroup` declares, the cluster parameter group an
+//! `AWS::DocDB::DBClusterParameterGroup` declares, the event notification subscription an
+//! `AWS::DocDB::EventSubscription` declares and the global cluster an
+//! `AWS::DocDB::GlobalCluster` declares. One file of [`super`]'s per-type arms,
 //! dispatched to by its `Provisioner`.
 //!
 //! ## Why the arms ride the Amazon RDS front door
@@ -55,6 +57,26 @@ pub(crate) const DOCDB_DB_SUBNET_GROUP: &str = "AWS::DocDB::DBSubnetGroup";
 /// `AWS::DocDB::DBClusterParameterGroup`: the cluster parameter group a cluster's
 /// `DBClusterParameterGroupName` names, whose `Ref` is the group name.
 pub(crate) const DOCDB_DB_CLUSTER_PARAMETER_GROUP: &str = "AWS::DocDB::DBClusterParameterGroup";
+
+/// `AWS::DocDB::EventSubscription`: the event notification subscription that publishes this
+/// control plane's events to an Amazon SNS topic, whose `Ref` is the subscription name — the
+/// `SubscriptionName` `CreateEventSubscription` takes, and the handle
+/// `DescribeEventSubscriptions`, `ModifyEventSubscription` and `DeleteEventSubscription` each
+/// address one by (`smithy_query(query="operation", operation="CreateEventSubscription")` on
+/// this control plane's model). It is the same document `AWS::RDS::EventSubscription` declares
+/// against the same call, which is why one arm serves both
+/// ([`super::rds_event_subscriptions`]).
+pub(crate) const DOCDB_EVENT_SUBSCRIPTION: &str = "AWS::DocDB::EventSubscription";
+
+/// `AWS::DocDB::GlobalCluster`: a global cluster spanning Regions, whose `Ref` returns the
+/// `GlobalClusterIdentifier` — the identifier `CreateGlobalCluster` takes
+/// (`@length(min: 1, max: 255)`, pattern `^[A-Za-z][0-9A-Za-z-:._]*$`) and
+/// `DescribeGlobalClusters`, `ModifyGlobalCluster` and `DeleteGlobalCluster` each address one
+/// by (`smithy_query(query="operation", operation="CreateGlobalCluster")` on this control
+/// plane's model) — so this resource's physical id needs no replacing by what the create
+/// answered. The same document `AWS::RDS::GlobalCluster` declares against the same call, which
+/// is why one arm serves both ([`super::rds_global_clusters`]).
+pub(crate) const DOCDB_GLOBAL_CLUSTER: &str = "AWS::DocDB::GlobalCluster";
 
 /// The name a provider of one of these types reports the called service under: `DocDB`, this
 /// control plane's own `sdkId` (`smithy_query(query="service_info")` on that model), which is

@@ -1155,6 +1155,25 @@ pub(super) enum Provisioner {
     /// `DBClusterParameterGroupName` names, created and deleted by the same front door's
     /// parameter-group calls ([`docdb_resources::DOCDB_DB_CLUSTER_PARAMETER_GROUP_CALLS`]).
     DocdbDbClusterParameterGroup,
+    /// `AWS::DocDB::EventSubscription`: the event notification subscription that publishes this
+    /// control plane's events to an Amazon SNS topic, whose declaration is the same document
+    /// `AWS::RDS::EventSubscription`'s is against the same `CreateEventSubscription` — so it is
+    /// created, read and removed through that type's arm
+    /// ([`rds_event_subscriptions`]), under this type's own name and SDK service. The topic the
+    /// subscription publishes to is resolved by that service against Amazon SNS, and each
+    /// declared category against the ones it publishes for the declared source type, so a
+    /// declaration it refuses fails the resource rather than publishing a subscription nothing
+    /// holds.
+    DocdbEventSubscription,
+    /// `AWS::DocDB::GlobalCluster`: a global cluster spanning Regions, which
+    /// `CreateGlobalCluster` creates under the identifier the declaration states — the
+    /// identifier this type's `Ref` returns — `DescribeGlobalClusters` reports and
+    /// `DeleteGlobalCluster` deletes. Its declaration is the same document
+    /// `AWS::RDS::GlobalCluster`'s is against the same call, so it is created through that
+    /// type's arm ([`rds_global_clusters`]); a cluster joins a global cluster by naming it, and
+    /// a client's own read of that service reports the one a completed stack declared, so a
+    /// stack declaring one has to create it there for real.
+    DocdbGlobalCluster,
     /// `AWS::RDS::OptionGroup`: an option group of Amazon RDS, which `CreateOptionGroup`
     /// creates under the name the stack decided — the name this type's `Ref` returns — and
     /// `DeleteOptionGroup` deletes by it. Amazon RDS resolves a DB instance's
