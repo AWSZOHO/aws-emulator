@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS an ECR Public repository is published at is the ECR Public universal prefix of
-//! the gallery this emulator serves, and it is the same for every principal that reads it —
-//! never one that moves with who asked.
+//! The ADDRESS an ECR Public repository is published at is an address this emulator is reached
+//! at, and it is the same for every principal that reads it — never one that moves with who
+//! asked.
 //!
 //! The rule under test: `Repository$repositoryUri` is "The URI for the repository. You can
 //! use this URI for container image `push` and `pull` operations"
-//! (`smithy_query(query="shape", shape="Repository")`), and `Registry$registryUri` "contains a
-//! universal prefix and the registry alias", so the value leads with that universal prefix — the
-//! fixed `public`.`ecr` labels over the domain this emulator is served in, with no port —
-//! followed by the registry's alias and the repository's own name. Which PRINCIPAL asked reaches
+//! (`smithy_query(query="shape", shape="Repository")`), so the value is one a client DIALS: it
+//! leads with the `host[:port]` of the endpoint this process reports for itself, followed by the
+//! registry's alias and the repository's own name. Which PRINCIPAL asked reaches
 //! none of it, and neither does the Region its credential scope names, nor the owning account,
 //! which is published in `registryId` instead.
 //!
@@ -30,7 +29,7 @@
 //! `RepositoryName` pattern admits. Every principal — and every endpoint claim — is published
 //! ONE value: that is this suite's own ground.
 //!
-//! Which domain the fixed labels stand over, for each address this process can be served at,
+//! Which address this process publishes, for each address it can be served at,
 //! has its home in the ecr-public crate's own `published_gallery_address` suite, which stands up
 //! one emulator per address form. It is read here only as the precondition this suite rests on.
 //!
@@ -39,13 +38,14 @@
 //! is refused the create, the same inline policy is widened with the missing `Allow`, and the
 //! repository the identical call then makes is read back — by that principal, by the account's
 //! own credential, through the named read, the unfiltered page and the delete that echoes the
-//! record last. Every one of those answers has to carry an authority whose first two labels are
-//! exactly `public` and `ecr` over a non-empty domain, with no account id, no `dkr` label and no
-//! Region label, followed by the registry's alias and the repository's own name — and
+//! record last. Every one of those answers has to carry an authority that is a bare `host[:port]`
+//! this emulator answers on rather than a registry NAME this service minted, with no account id,
+//! no `dkr` label and no Region label, followed by the registry's alias and the repository's own
+//! name — and
 //! `registryUri + "/" + repositoryName == repositoryUri` with `DescribeRegistries`. Asserting
 //! the shape, rather than the one authority this suite's emulator is served at, is what makes
-//! the test say "a public registry's URI" rather than "the string this build happens to
-//! compose".
+//! the test say "an address a client of this process can reach" rather than "the string this
+//! build happens to compose".
 
 use std::sync::Arc;
 
@@ -90,17 +90,15 @@ const REPOSITORY_NOT_FOUND: (u16, &str) = (400, "RepositoryNotFoundException");
 /// The address this suite's emulator is served at.
 const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 
-/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every call below is answered at.
-/// It is not what is published — that is [`PUBLISHED_AUTHORITY`] — and it is spelled out here
-/// because a caller claiming it is one of the rows.
+/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every call below is answered at,
+/// and what every URI this suite's emulator publishes leads with ([`PUBLISHED_AUTHORITY`]).
 const SERVED_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The authority every URI this suite's emulator publishes leads with: the ECR Public universal
-/// prefix over the domain [`SERVED_URL_BASE`] is served in — the zone RFC 6761 reserves for the
-/// loopback interface, that base naming an address literal — and no port. Spelled out rather
-/// than derived, so what is asserted is the value itself and not a recomputation of the
-/// implementation's own reading.
-const PUBLISHED_AUTHORITY: &str = "public.ecr.localhost";
+/// The authority every URI this suite's emulator publishes leads with: the `host[:port]` of
+/// [`SERVED_URL_BASE`] itself, that being the one address a client of this process can reach.
+/// Spelled out rather than derived, so what is asserted is the value itself and not a
+/// recomputation of the implementation's own reading.
+const PUBLISHED_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The grants the creating principal carries: it may create a repository and read one back.
 const AUTHOR_GRANTS: &[&str] = &[
@@ -125,8 +123,8 @@ const REPOSITORY_NAMES: [&str; 4] = ["ab", "nginx", "team.app_v1-2", "project-a/
 struct Addressed {
     case: &'static str,
     host: Option<String>,
-    /// The authority published to such a call: [`PUBLISHED_AUTHORITY`] for every row, since a
-    /// public registry's universal prefix is a property of the service and of where this
+    /// The authority published to such a call: [`PUBLISHED_AUTHORITY`] for every row, since the
+    /// address a registry publishes is a property of where this
     /// emulator is served, not of what a caller claims.
     published: String,
 }
@@ -436,8 +434,8 @@ fn published_uri(case: &str, repository: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `uri` is the value `name` is published at — the ECR Public universal prefix of
-/// this gallery, the registry's `alias`, then the repository's own name — and that nothing of
+/// Assert that `uri` is the value `name` is published at — the address this emulator is reached
+/// at, the registry's `alias`, then the repository's own name — and that nothing of
 /// WHO asked reached it.
 fn assert_published_uri(
     case: &str,
@@ -450,20 +448,17 @@ fn assert_published_uri(
     assert_eq!(
         uri,
         format!("{authority}/{alias}/{name}"),
-        "case {case:?}: expected the universal prefix of this gallery, the registry's alias and \
+        "case {case:?}: expected the address this emulator is served at, the registry's alias and \
          the repository's own name, got {uri:?}"
     );
     let (published, _path) = uri
         .split_once('/')
         .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no path"));
-    // An authority and nothing else: no scheme, no path, no userinfo and no port, because a
-    // client writes the value into an image reference.
+    // An authority and nothing else: no scheme, no path and no userinfo, because a client writes
+    // the value into an image reference. The port stays, being half of the address it dials.
     assert!(
-        !published.is_empty()
-            && !published.contains('@')
-            && !published.contains("//")
-            && !published.contains(':'),
-        "case {case:?}: expected a bare portless registry authority, got {published:?}"
+        !published.is_empty() && !published.contains('@') && !published.contains("//"),
+        "case {case:?}: expected a bare registry authority, got {published:?}"
     );
     // What the authority is NOT: a host AWS serves, which resolves at the real public gallery
     // rather than anywhere near this process.
@@ -505,14 +500,15 @@ fn code_of(body: &Value) -> String {
         .to_string()
 }
 
-/// Assert `uri` keeps the SHAPE of an ECR Public registry URI — the authority's first two labels
-/// exactly [`GALLERY_PREFIX_LABELS`] over a non-empty domain, carrying no account id, no
-/// `dkr` label and no Region label, and `expected_path` after it.
+/// Assert `uri` keeps the SHAPE of the address an ECR Public repository is published at — a bare
+/// `host[:port]` this emulator answers on rather than a registry NAME this service minted,
+/// carrying no account id, no `dkr` label and no Region label, and `expected_path` after it.
 ///
 /// Asserted as a shape rather than against the one authority this suite's emulator is served at,
-/// because the domain those fixed labels stand over follows where this process is served while
-/// the labels, the absences and the path do not: they are what tells a public registry's URI
-/// from a private `<account>.dkr.ecr.<region>` one, whatever endpoint answered the call.
+/// because which address answers follows where this process is served while the absences and the
+/// path do not: a name composed for the registry — the fixed `public`.`ecr` labels over a zone,
+/// as much as the private `<account>.dkr.ecr.<region>` form — is answered by no resolver on the
+/// machine a client runs on, whatever endpoint answered the call.
 fn assert_public_registry_shape(case: &str, uri: &str, expected_path: &str) {
     let (authority, path) = uri
         .split_once('/')
@@ -520,15 +516,16 @@ fn assert_public_registry_shape(case: &str, uri: &str, expected_path: &str) {
     let labels: Vec<&str> = authority.split('.').collect();
     let [public, ecr] = GALLERY_PREFIX_LABELS;
     assert!(
-        labels.len() > GALLERY_PREFIX_LABELS.len()
-            && labels[0].eq_ignore_ascii_case(public)
-            && labels[1].eq_ignore_ascii_case(ecr),
-        "case {case:?}: expected the labels {public}.{ecr} over a domain, got {authority:?}"
+        !authority.is_empty() && !authority.contains('@') && !authority.contains("//"),
+        "case {case:?}: expected a bare registry authority, got {authority:?}"
     );
-    let domain = labels[GALLERY_PREFIX_LABELS.len()..].join(".");
+    // Never a name this service minted for the registry: the fixed labels over a zone name a
+    // host nothing here answers on.
     assert!(
-        !domain.is_empty() && !domain.split('.').any(str::is_empty),
-        "case {case:?}: expected a non-empty domain under {public}.{ecr}, got {authority:?}"
+        labels.len() <= GALLERY_PREFIX_LABELS.len()
+            || !(labels[0].eq_ignore_ascii_case(public) && labels[1].eq_ignore_ascii_case(ecr)),
+        "case {case:?}: expected an address this emulator answers on rather than the labels \
+         {public}.{ecr} over a domain, got {authority:?}"
     );
     // What a public registry's authority is NOT: the private registry's `dkr` label, a Region
     // label, the owning account — published in `registryId` instead — or a host AWS serves its
@@ -629,7 +626,7 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                 let expected = format!("{}/{alias}/{name}", reading.published);
                 assert_eq!(
                     read, expected,
-                    "case {case:?}: expected the universal prefix of this gallery, whoever \
+                    "case {case:?}: expected the address this emulator is served at, whoever \
                      asked, got {read:?}"
                 );
 

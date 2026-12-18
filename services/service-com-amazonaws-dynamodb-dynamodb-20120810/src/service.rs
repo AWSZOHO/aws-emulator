@@ -392,12 +392,12 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///   `UPDATED_NEW` as `UPDATE_NEW`;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
-///   gives `AND OR`), in that order, and spells the combining value `AND` as `ALL` — the
-///   legacy spelling of that operator, the one the service's own check of the member states.
-///   A set this check names is the service's own rendering and not the set the API accepts:
-///   it is the same kind of difference `returnValues` states one member of, and a request
-///   carrying a spelling the clause lists but the model does not declare is refused exactly
-///   like any other value outside the member's enum.
+///   gives `AND OR`), in that declaration order — which is not the order the generic request
+///   validator states the same member's values in (`[OR, AND]`, its own), so the two readers of
+///   one member are told apart by the order as well as by the clause's form.
+/// A value set a check names is the service's own rendering and not the set the API accepts:
+/// a request carrying a spelling the clause lists but the member's enum does not declare is
+/// refused exactly like any other value outside that enum.
 ///
 /// Every difference is the service's and is reproduced rather than normalised, because a
 /// client matching the message has to read the same text from the emulator and from
@@ -411,7 +411,7 @@ const SERVICE_CHECKED_ENUMS: &[(&str, &[&str], CheckedEnumClause)] = &[
     ),
     (
         "conditionalOperator",
-        &["ALL", "OR"],
+        &["AND", "OR"],
         CheckedEnumClause::RequirementAlone,
     ),
 ];

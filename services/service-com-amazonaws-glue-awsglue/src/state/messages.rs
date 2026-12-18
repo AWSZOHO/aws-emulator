@@ -1541,9 +1541,13 @@ pub fn custom_catalog_not_supported(catalog_id: &str) -> String {
 /// same reason: the id addresses no catalog a write of this surface describes.
 pub const ROOT_CATALOG_NOT_UPDATABLE: &str = ROOT_CATALOG_NOT_DELETABLE;
 
-/// An `UpdateCatalog` addressing a catalog whose databases live in a source OUTSIDE the Glue
-/// Data Catalog ([`super::CatalogDefinition::is_federated`]): such a catalog's definition is
-/// the federation's, so the Data Catalog serves no write of it at all.
+/// An `UpdateCatalog` whose `CatalogInput` STATES the federation
+/// (`CatalogInput$FederatedCatalog`): where a catalog's databases live is the federation's own
+/// definition, so the Data Catalog writes it for no catalog. The properties the Data Catalog
+/// IS the record of are written for such a catalog like any other, so an input that states
+/// none of the federation is served
+/// ([`super::create_database_default_permissions_outside_the_setting`] is the one verdict that
+/// precedes this, being a verdict on a value the input itself carries).
 ///
 /// Recorded constant: the whole sentence is fixed text — it names neither the catalog
 /// addressed, nor the source it points at, nor any member of the stated input — and it carries

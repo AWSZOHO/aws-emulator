@@ -374,10 +374,10 @@ async fn the_combining_member_outranks_the_other_value_sets_of_a_query() {
         // The set is the one the service's own check of this member states: the member's own
         // enum
         // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
-        // gives `AND OR`) with the combining value spelled `ALL`.
+        // gives `AND OR`), in that declaration order.
         let expected = format!(
             "Value '{operator}' at 'conditionalOperator' failed to satisfy constraint: Member \
-             must satisfy enum value set: [ALL, OR]"
+             must satisfy enum value set: [AND, OR]"
         );
         assert_eq!(
             stated, expected,
@@ -408,7 +408,7 @@ async fn the_combining_member_outranks_the_other_value_sets_of_a_query() {
     // requires, which is not a value-set finding at all — the clause is counted in the
     // envelope beside that absence and the admissible set is stated as the validator's own
     // clause about this member states it — the model's member names, in the validator's own
-    // order — which is not the set the service's own check states ([ALL, OR] above).
+    // order — which is not the order the service's own check states them in ([AND, OR] above).
     for (case, operator) in [
         ("a value of no enum", "XOR"),
         ("a declared value in the wrong case", "and"),

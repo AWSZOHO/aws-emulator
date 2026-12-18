@@ -5,17 +5,23 @@
 //! "Updates an existing catalog's properties in the Glue Data Catalog": the request's
 //! `CatalogInput` STATES the catalog's whole client-settable definition, exactly as the
 //! create submitted it, so what this write leaves is the definition the request carries and
-//! a later `GetCatalog` reports it member for member.
+//! a later `GetCatalog` reports it member for member. The properties the Data Catalog is the
+//! RECORD of — a catalog's description, its parameters, its property map and the Lake
+//! Formation default permissions of its databases — are written whatever source that catalog's
+//! databases live in, so an update of a catalog pointing OUTSIDE the Data Catalog is served
+//! exactly as an update of a native one is.
 //!
 //! What the write is refused by is read off the catalog the id addresses and the input it
 //! states: the account's own Data Catalog is no catalog a `CatalogInput` describes, an id this
-//! account holds no catalog under is the same miss a read of it answers, a catalog whose
-//! databases live in a source OUTSIDE the Data Catalog
-//! ([`crate::state::CatalogDefinition::is_federated`]) holds a definition no write of this
-//! surface states, and an input that leaves the Lake Formation default-permission setting of
-//! the catalog's databases holding neither of the two values it admits states no decision the
-//! catalog can hold
-//! ([`crate::state::create_database_default_permissions_outside_the_setting`]).
+//! account holds no catalog under is the same miss a read of it answers, an input that leaves
+//! the Lake Formation default-permission setting of the catalog's databases holding neither of
+//! the two values it admits states no decision the catalog can hold
+//! ([`crate::state::create_database_default_permissions_outside_the_setting`]), and an input
+//! that states the FEDERATION (`CatalogInput$FederatedCatalog`) asks this surface to write a
+//! definition that is the federation's rather than the Data Catalog's own
+//! ([`crate::state::messages::UPDATE_FEDERATED_CATALOG_NOT_ALLOWED`]). The default-permission
+//! verdict precedes the federation one, because it is a verdict on a value the input itself
+//! carries and holds whatever else that input states.
 //!
 //! A `CatalogId` whose catalog-name part carries a character no catalog name may
 //! ([`crate::state::malformed_catalog_path_segment`]) addresses no catalog at all, so it is
@@ -231,7 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The lookup and the write are ONE step over the store, so the definition this call
-        // reads the catalog's kind off is the definition it writes.
+        // resolved is the definition it writes.
         let Some(definition) = store.catalog_definition_mut(&reference) else {
             return Err(UpdateCatalogErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
@@ -241,24 +247,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // A catalog whose databases live in a source OUTSIDE the Glue Data Catalog holds a
-        // definition that is the FEDERATION's and not this Data Catalog's to state, so the
-        // Data Catalog serves no write of such a catalog at all. Read off the STORED
-        // definition — what kind of catalog the id resolved to — rather than off the input, so
-        // the restriction holds whatever the request states, and decided after the catalog is
-        // resolved (an id holding no catalog is still the miss above) and before anything is
-        // written, so the stored definition is exactly what it was.
-        if definition.is_federated() {
-            return Err(UpdateCatalogErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(
-                        crate::state::messages::UPDATE_FEDERATED_CATALOG_NOT_ALLOWED.to_string(),
-                    ),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        }
         // The Lake Formation default permissions the input states for the catalog's DATABASES
         // are a SETTING with two admitted values, so a write that states a list outside them
         // states no governance decision the catalog can hold
@@ -267,6 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // input. An input carrying no list states nothing about the setting, which is not a
         // value outside it. Refused with nothing written, so the stored definition is exactly
         // what it was.
+        //
+        // Decided BEFORE the federation verdict below: this is a verdict on a value the input
+        // itself carries, which holds whatever else that input states, while the federation
+        // verdict is about which part of a catalog's definition this surface writes at all.
         if crate::state::create_database_default_permissions_outside_the_setting(
             input
                 .catalog_input
@@ -283,11 +275,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The catalog this write states the definition of holds its databases in the Glue Data
-        // Catalog itself: the properties a `CatalogInput` states — its description, its
-        // parameters, its property map, its default permissions — are the Data Catalog's own
-        // record of that catalog, which this write states. A catalog pointing at a source
-        // outside the Data Catalog never reaches here (`CatalogDefinition::is_federated`).
+        // A `CatalogInput` that STATES the federation is asking the Data Catalog to write a
+        // definition that is the FEDERATION's and not its own, which the Data Catalog serves
+        // for no catalog at all. Read off the INPUT — what this write states — rather than off
+        // the stored definition: the properties the Data Catalog keeps of a catalog (its
+        // description, its parameters, its property map, its default permissions) are its own
+        // record whatever source that catalog's databases live in, so an update that states
+        // none of the federation is served for a federated catalog exactly as it is for a
+        // native one. Decided after the catalog is resolved (an id holding no catalog is still
+        // the miss above) and before anything is written, so the stored definition is exactly
+        // what it was.
+        if input.catalog_input.federated_catalog.is_some() {
+            return Err(UpdateCatalogErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::UPDATE_FEDERATED_CATALOG_NOT_ALLOWED.to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // The catalog this write states the definition of keeps its Data Catalog record here:
+        // the properties a `CatalogInput` states — its description, its parameters, its
+        // property map, its default permissions — are the Data Catalog's own record of that
+        // catalog, which this write states. A write that states the FEDERATION itself never
+        // reaches here (`CatalogInput$FederatedCatalog` above).
         definition.apply_input(&input.catalog_input, now);
         ::tracing::info!(
             operation = "UpdateCatalog",

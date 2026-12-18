@@ -13,15 +13,15 @@
 //! rather than by whoever is starting the container.
 //!
 //! TWO kinds of host address this gallery, and both have to be read, because a client
-//! composes a reference on whichever of them it was given: an authority that names a public
+//! composes a reference on whichever of them it was given: an address this emulator answers on
+//! ([`registry_address::names_this_emulator`]) — the endpoint a client pointed straight at this
+//! emulator reaches it by, which is the authority every URI this registry PUBLISHES leads with
+//! ([`registry_address::published_gallery_authority`]); and an authority that names a public
 //! registry ([`registry_address::names_the_public_gallery`]) — the fixed `public`.`ecr` labels
-//! over a zone, which covers both the universal prefix every URI this registry PUBLISHES is
-//! built on ([`registry_address::published_gallery_authority`], the name AWS serves its own
-//! gallery at, [`GALLERY_HOST`]) and such a name as a reference written BY HAND carries it;
-//! and an address this emulator answers on ([`registry_address::names_this_emulator`]), the
-//! endpoint a client pointed straight at this emulator reaches it by. So the reference a
-//! client builds from the URI the API handed it resolves to the very repository that URI
-//! names, and so does one a container definition spells in AWS's own form.
+//! over a zone, the name AWS serves its own gallery at ([`GALLERY_HOST`]) among them — as a
+//! reference written BY HAND carries it. So the reference a client builds from the URI the API
+//! handed it resolves to the very repository that URI names, and so does one a container
+//! definition spells in AWS's own form.
 //!
 //! This registry's own STORE answers its own alias: an alias this registry was not assigned
 //! names some other public registry ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::is_this_registry`]

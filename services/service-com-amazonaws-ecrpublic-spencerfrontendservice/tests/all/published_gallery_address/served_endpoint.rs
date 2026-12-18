@@ -3,15 +3,15 @@
 //! Two rules about what a READER of this registry is handed, driven end to end over the wire.
 //!
 //! The ADDRESS rule, the parent suite's rule taken to what a request CLAIMS: the authority
-//! `Registry$registryUri` and `Repository$repositoryUri` carry is the ECR Public UNIVERSAL
-//! PREFIX — the fixed `public`.`ecr` labels over the domain THIS EMULATOR is served in, with no
-//! port. A `Host` field, an absolute-form target and the `X-Forwarded-*` fields a front end
-//! writes are the caller's own claim about where it dialled, and a public registry's prefix is
-//! not the caller's to choose: no claim reaches the value, however it is made, because the value
+//! `Registry$registryUri` and `Repository$repositoryUri` carry is the address THIS EMULATOR is
+//! served at — the `host[:port]` of the endpoint this process reports for itself. A `Host`
+//! field, an absolute-form target and the `X-Forwarded-*` fields a front end writes are the
+//! caller's own claim about where it dialled, and the address a registry publishes is not the
+//! caller's to choose: no claim reaches the value, however it is made, because the value
 //! is read back by later readers of the same repository. So the rows below span those claims —
 //! a port and a host this emulator is not served on, the gallery host AWS serves, the fixed
 //! public-registry labels written over another zone, and a host whose first label names a
-//! service — and every one of them is published the same prefix.
+//! service — and every one of them is published the same address.
 //!
 //! The ORDER rule: `DescribeRepositories` reports "a list of repository objects" in the order
 //! the repositories were CREATED, oldest first, filtered or paged alike — `RepositoryList`
@@ -39,15 +39,14 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 const SERVED_BASE: &str = "https://127.0.0.1:41125";
 
 /// The `host[:port]` half of [`SERVED_BASE`] — the socket every call below is answered at, and
-/// the `Host` a caller that dialled it states. It is not what a published URI names: that is
-/// the universal prefix over the DOMAIN this address is served in ([`PUBLISHED_AUTHORITY`]).
+/// the `Host` a caller that dialled it states. It is what a published URI leads with
+/// ([`PUBLISHED_AUTHORITY`]), that being the one address a client of this process can reach.
 const SERVED_AUTHORITY: &str = "127.0.0.1:41125";
 
-/// The authority every URI this suite's emulator publishes leads with: the two fixed
-/// `public`.`ecr` labels over the zone RFC 6761 reserves for the loopback interface
-/// [`SERVED_BASE`] names, and no port. Spelled out rather than composed from the crate, so what
-/// is asserted is the value itself.
-const PUBLISHED_AUTHORITY: &str = "public.ecr.localhost";
+/// The authority every URI this suite's emulator publishes leads with: the `host[:port]` of
+/// [`SERVED_BASE`] itself. Spelled out rather than composed from the crate, so what is asserted
+/// is the value itself.
+const PUBLISHED_AUTHORITY: &str = "127.0.0.1:41125";
 
 /// One emulator carrying only this service, served at [`SERVED_BASE`].
 fn emulator() -> MultiServiceRouter {
@@ -141,10 +140,10 @@ struct Stated {
 
 /// The claims the table drives, spanning where a request states an endpoint and what it names.
 ///
-/// Every one of them is published [`PUBLISHED_AUTHORITY`]: a public registry's universal prefix
-/// is a property of the service and of where this emulator is served, so a claim about the
-/// endpoint a caller reached — including one naming a host this process really does answer on,
-/// on a port it is not served at — reaches neither the labels nor the domain behind them.
+/// Every one of them is published [`PUBLISHED_AUTHORITY`]: the address a registry publishes is a
+/// property of where this emulator is served, so a claim about the endpoint a caller reached —
+/// including one naming a host this process really does answer on, on a port it is not served at
+/// — reaches none of it.
 fn stated_endpoints() -> Vec<Stated> {
     vec![
         Stated {
@@ -235,9 +234,9 @@ fn listed_names(case: &str, answered: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
-    // RULE: every URI this registry publishes is built on the ECR Public universal prefix over
-    // the domain this emulator is SERVED in — whatever the request claims about the endpoint it
-    // reached, and wherever it makes that claim.
+    // RULE: every URI this registry publishes is built on the address this emulator is SERVED
+    // at — whatever the request claims about the endpoint it reached, and wherever it makes that
+    // claim.
     for stated in stated_endpoints() {
         let router = emulator();
         let case = stated.case;
@@ -255,8 +254,8 @@ async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
         let published = string_at(case, &registries, &["registries", "0", "registryUri"]);
         assert_eq!(
             published, registry_uri,
-            "case {case:?}: expected the registry URI on the universal prefix of this gallery, \
-             got {published:?}"
+            "case {case:?}: expected the registry URI on the address this emulator is served \
+             at, got {published:?}"
         );
 
         for name in CREATED_IN_ORDER {
@@ -313,8 +312,8 @@ async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
                     .unwrap_or_else(|| panic!("case {case:?}: {published:?} names no path"));
                 assert_eq!(
                     authority, stated.published,
-                    "case {case:?}: expected {operation} to publish the universal prefix of this \
-                     gallery, got {authority:?}"
+                    "case {case:?}: expected {operation} to publish the address this emulator is \
+                     served at, got {authority:?}"
                 );
                 // A claim about the endpoint a caller reached does not survive into the value:
                 // the next reader of the record would be sent there.

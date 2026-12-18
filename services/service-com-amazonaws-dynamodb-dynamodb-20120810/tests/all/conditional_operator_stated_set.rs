@@ -4,17 +4,17 @@
 //! that member ACCEPTS.
 //!
 //! One rule, pinned over every operation that carries the member rather than over one
-//! recorded request: the clause that check words states the member's set with the combining
-//! value spelled `ALL` — the legacy spelling of the operator — and that spelling is FIXED
-//! TEXT of the clause rather than a value the API takes. So the same spelling the clause
-//! names is itself refused by it, while every value the member's own enum declares is
-//! served, whichever of the five surfaces carried it and whichever form that surface states
-//! its clause in (`legacy_conditional_operator_refusals.rs` reads the forms back).
+//! recorded request: the clause that check words states the values the member's own enum
+//! DECLARES, in that declaration order, so what the clause publishes and what the member
+//! accepts are the same set — and a legacy spelling of the combining operator (`ALL`, as the
+//! condition's own prose writes it) is outside it and refused like any other value of no enum,
+//! whichever of the five surfaces carried it and whichever form that surface states its clause
+//! in (`legacy_conditional_operator_refusals.rs` reads the forms back).
 //!
-//! It is the shape the service's other self-checked enumerated member already has — a
-//! single-item write's report member, whose clause names `UPDATE_NEW` where the model
-//! declares `UPDATED_NEW` — so what the clause publishes is read here as the service's own
-//! rendering and never as the admissible set.
+//! That is NOT the shape of the service's other self-checked enumerated member — a single-item
+//! write's report member, whose clause names `UPDATE_NEW` where the model declares
+//! `UPDATED_NEW` — so the two are pinned apart rather than derived from one another: what a
+//! clause publishes is read off that member's own recorded refusal.
 //!
 //! Everything is driven over the wire, so nothing is asserted that a client could not
 //! observe.
@@ -27,16 +27,17 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// condition, and the non-key attributes the legacy maps name.
 const TABLE: &str = "StatedOperatorSet";
 
-/// The set the service's own check of the member names, as that clause spells it.
-const STATED_SET: &str = "[ALL, OR]";
+/// The set the service's own check of the member names, as that clause spells it: the values
+/// the member's enum declares, in declaration order.
+const STATED_SET: &str = "[AND, OR]";
 
 /// The values the member's enum DECLARES — the ones the API accepts
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
 /// `AND OR`).
 const DECLARED: [&str; 2] = ["AND", "OR"];
 
-/// The spellings [`STATED_SET`] names that [`DECLARED`] does not: the clause's own rendering
-/// of the combining value, which no request may carry.
+/// A spelling of the combining operator the condition's own prose uses and the member's enum
+/// does not declare, which no request may carry.
 const STATED_ONLY: [&str; 1] = ["ALL"];
 
 /// The clause's fixed requirement, which every refusal of the member below ends with.
@@ -157,14 +158,14 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 }
 
 #[tokio::test]
-async fn the_set_the_clause_names_is_not_the_set_the_member_accepts() {
+async fn the_set_the_clause_names_is_the_set_the_member_accepts() {
     let router = seeded().await;
 
     for (operation, request) in CARRIERS {
-        // The spelling the clause itself names is a value of no enum, so the clause refuses
-        // it — naming the same set it named the spelling in.
+        // A legacy spelling of the combining operator is a value of no enum, so the clause
+        // refuses it — naming the set the member really accepts.
         for value in STATED_ONLY {
-            let case = format!("{operation} carrying {value:?}, a spelling only the clause names");
+            let case = format!("{operation} carrying {value:?}, a spelling of no enum");
             let (status, answered) = call(&router, operation, request(value, REFUSED_SUFFIX)).await;
             let stated = message(&answered);
             assert_eq!(
@@ -177,8 +178,8 @@ async fn the_set_the_clause_names_is_not_the_set_the_member_accepts() {
                 "case {case:?}: expected a clause naming {STATED_SET}, got {stated:?}"
             );
         }
-        // Every value the member's enum declares is served, however the clause spells the
-        // set — the rendering above is the message's and not the admission rule's.
+        // Every value the member's enum declares is served, and the clause names exactly
+        // those: the rendering above is the set the API accepts.
         for (index, value) in DECLARED.iter().enumerate() {
             let case = format!("{operation} carrying the declared {value:?}");
             let suffix = index.to_string();

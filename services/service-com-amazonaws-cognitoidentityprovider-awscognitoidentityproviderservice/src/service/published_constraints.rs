@@ -10,10 +10,10 @@
 //! layer holds for the member it refused, which is not always the expression this model
 //! declares for the shape that member targets. The SAME member name carries different
 //! grammars on different operations — an app client id's refusal quotes the modelled
-//! `[\w+]+` on the reads of a client and the hyphen-admitting `[\w+-]+` on the
-//! administrative sign-in — so a row here is keyed by the operation AND the member, never by
-//! either alone, and every member of every other operation keeps the renderings
-//! [`super::pattern_as_stated`] applies to the modelled text.
+//! `[\w+]+` on the reads of a client and on the self-service password reset, and the
+//! hyphen-admitting `[\w+-]+` on the administrative sign-in — so a row here is keyed by the
+//! operation AND the member, never by either alone, and every member of every other operation
+//! keeps the renderings [`super::pattern_as_stated`] applies to the modelled text.
 //!
 //! Two things follow from a published expression, and nothing else does:
 //!
@@ -94,12 +94,12 @@ const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// (`smithy_query(query="shape",shape="ClientIdType")`) and the HYPHEN beside them.
 ///
 /// Recorded both ways on those operations: the administrative sign-in's refusal of an empty
-/// client id quotes this class, the self-service password reset's refusal of a client id
-/// carrying a full stop quotes it too, and a HYPHEN-bearing client id is admissible on each of
-/// them — answered by the client lookup each performs rather than refused as malformed. The
-/// operations that hold the member to the modelled class instead have no row, and a read of
-/// one app client is one of those: its refusal of a hyphen-bearing client id quotes
-/// `[\w+]+`.
+/// client id quotes this class, and a HYPHEN-bearing client id is admissible on each of them —
+/// answered by the client lookup each performs rather than refused as malformed. The operations
+/// that hold the member to the modelled class instead have no row, and both a read of one app
+/// client and the self-service password reset are among those: each refuses a client id outside
+/// the modelled class quoting `[\w+]+`, the reset for a value carrying the HYPHEN a user pool id
+/// is issued with included.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// One member of one operation whose grammar this API publishes itself, with what that
@@ -168,15 +168,13 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         expression: CLIENT_ID_CLASS_PUBLISHED,
         value_withheld: true,
     },
-    // The self-service password reset, whose recorded refusal of a client id carrying a full
-    // stop quotes the hyphen-admitting class, and which carries a hyphen-bearing client id
-    // through to the lookup of the username and the client id together.
-    PublishedExpression {
-        operation: "ForgotPassword",
-        member: "clientId",
-        expression: CLIENT_ID_CLASS_PUBLISHED,
-        value_withheld: true,
-    },
+    // The self-service password reset holds its client id to the MODELLED class instead, and so
+    // has no row: its recorded refusal of a user pool id sent in the member's place quotes
+    // `[\w+]+`, the hyphens such an id carries taking it outside the class rather than through
+    // to the lookup of the username and the client id together. That recording supersedes the
+    // row this table used to carry for the operation, which published the hyphen-admitting class
+    // for it; the two cannot both hold, and it is the recorded refusal of a hyphen-bearing value
+    // that decides which does.
     // The operations that resolve an app client of a NAMED pool and are recorded answering a
     // hyphen-bearing client id with that lookup: the update and the delete of an app client,
     // the branding create and the branding read that address one, and the two operations that

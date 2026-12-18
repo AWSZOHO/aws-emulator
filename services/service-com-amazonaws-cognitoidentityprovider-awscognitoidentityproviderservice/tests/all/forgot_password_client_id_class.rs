@@ -6,8 +6,8 @@
 //!
 //! RULE under test: `ForgotPassword` holds its `ClientId` to the class this API PUBLISHES for
 //! that member of that operation — the word characters and the plus sign `ClientIdType`
-//! declares (`smithy_query(query="operation",operation="ForgotPassword")`) and the HYPHEN
-//! beside them — in both directions: a value outside that class is refused as an invalid
+//! declares (`smithy_query(query="operation",operation="ForgotPassword")`), and nothing
+//! else — in both directions: a value outside that class is refused as an invalid
 //! parameter (HTTP 400, `__type` `InvalidParameterException`, and the constraint report this
 //! endpoint words a refused member with, quoting the submitted value and the PUBLISHED
 //! expression), and a value the class admits is carried through to the lookup instead. This
@@ -16,12 +16,12 @@
 //! pair failed.
 //!
 //! The rows span what the rule generalises over — WHICH character takes a value outside the
-//! published class (a full stop, a space, an equals sign, a slash and a percent sign), and the
-//! ways a value the class admits can resolve to nothing (a hyphenated name, the
-//! hyphen-and-underscore form a user pool id is issued in, which a caller sends when it
-//! mistakes a pool for an app client, an app client nothing minted, and a username the
-//! client's own pool holds no user for) — plus the boundaries the class draws: the plus sign
-//! and the hyphen it admits are served, not refused.
+//! published class (a full stop, a space, an equals sign, a slash, a percent sign, the hyphen a
+//! hyphenated name carries, and the hyphen-and-underscore form a user pool id is issued in,
+//! which a caller sends when it mistakes a pool for an app client), and the ways a value the
+//! class admits can resolve to nothing (an app client nothing minted, and a username the
+//! client's own pool holds no user for) — plus the boundary the class draws: the plus sign it
+//! admits is served, not refused.
 //!
 //! The harness is the one `error_wire.rs` builds for this service, reached through the test
 //! crate root rather than copied.
@@ -42,9 +42,9 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 const USER_NOT_FOUND: &str = "UserNotFoundException";
 
 /// The expression this API publishes for this operation's `ClientId`, as a clause of this
-/// service quotes one: `ClientIdType`'s word characters and plus sign with the hyphen beside
-/// them, written without whole-value anchors.
-const CLIENT_ID_PATTERN: &str = r"[\w+-]+";
+/// service quotes one: `ClientIdType`'s word characters and plus sign, written without
+/// whole-value anchors.
+const CLIENT_ID_PATTERN: &str = r"[\w+]+";
 
 /// The one sentence this operation words for a `Username`/`ClientId` pair that resolves to
 /// nothing, written out here rather than read off the service so the WORDING is what the
@@ -117,6 +117,15 @@ async fn a_client_id_outside_the_published_class_is_refused_for_its_form() {
             "a value carrying a percent sign at the member's declared maximum width",
             format!("%{}", "c".repeat(127)),
         ),
+        ("a hyphenated name", "not-a-client-id".to_string()),
+        (
+            "a well-formed client id with one hyphen in it",
+            "1h57kf5cpq17m0-EXAMPLE".to_string(),
+        ),
+        (
+            "a user pool id, as a caller that mistook a pool for an app client sends",
+            "us-west-2_a1b2c3d4e".to_string(),
+        ),
     ];
 
     for (case, client_id) in &rows {
@@ -139,23 +148,13 @@ async fn a_client_id_outside_the_published_class_is_refused_for_its_form() {
 async fn a_client_id_the_published_class_admits_reaches_the_lookup() {
     let router = router();
 
-    // Admitted by `[\w+-]+`: word characters, the plus sign the modelled expression names
-    // beside them, and the hyphen this operation publishes. None names an app client, so each
-    // fails the pair lookup.
+    // Admitted by `[\w+]+`: word characters and the plus sign the modelled expression names
+    // beside them. Neither names an app client, so each fails the pair lookup.
     for (case, client_id) in [
         ("an app client nothing minted", "1h57kf5cpq17m0eml12EXAMPLE"),
         (
             "the same value carrying the plus sign the modelled class admits",
             "1h57kf5cpq17m0+EXAMPLE",
-        ),
-        (
-            "a well-formed client id with one hyphen in it",
-            "1h57kf5cpq17m0-EXAMPLE",
-        ),
-        ("a hyphenated name", "not-a-client-id"),
-        (
-            "a user pool id, as a caller that mistook a pool for an app client sends",
-            "us-west-2_a1b2c3d4e",
         ),
         ("a single word character", "c"),
     ] {

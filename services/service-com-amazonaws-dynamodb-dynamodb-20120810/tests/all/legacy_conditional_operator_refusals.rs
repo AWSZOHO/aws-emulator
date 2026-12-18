@@ -8,8 +8,8 @@
 //! rather than one recorded request:
 //!
 //! * a value outside `ConditionalOperator`'s set is refused with the clause this service's
-//!   own check states for that member, over the set the service publishes for it — which is
-//!   its own and not the model's. The rows vary the rejected value's
+//!   own check states for that member, over the set the service publishes for it — the values
+//!   the member's enum declares, in declaration order. The rows vary the rejected value's
 //!   form and the operation that carried it, and one row sends a second defect in the
 //!   same request to show which one is reported;
 //! * `ConditionalOperator` combines the ENTRIES of the legacy map beside it, so the
@@ -46,11 +46,11 @@ const ENVELOPE: &str = "1 validation error detected: ";
 /// The set the service's own check states for `ConditionalOperator`: the values the model
 /// declares for the member's own enum
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")` gives
-/// `AND OR`), in that order, with the combining value spelled `ALL` — the service's own
-/// rendering of this member's set rather than the model's member names, which is why a
-/// request carrying `ALL` is refused by it like any other value outside the enum
-/// (`tests/all/conditional_operator_stated_set.rs` reads that back on every carrier).
-const CONDITIONAL_OPERATOR_SET: &str = "[ALL, OR]";
+/// `AND OR`), in that declaration order — which is not the order the generic request validator
+/// states them in (`[OR, AND]`, its own), so the two readers of one member are told apart by the
+/// order as well as by the clause's form
+/// (`tests/all/conditional_operator_stated_set.rs` reads the set back on every carrier).
+const CONDITIONAL_OPERATOR_SET: &str = "[AND, OR]";
 
 /// The clause the single-item DELETE's and the KEYED read's refusals of that member state:
 /// the member path and the value the request carried, so a caller can read out of the message
