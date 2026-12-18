@@ -330,12 +330,19 @@ pub const MAX_CLIENT_TOKENS: usize = 10_000;
 
 /// The recognised agent-space preference keys.
 ///
-/// Source: the value set of the model's `AgentSpacePreferenceKey` enum —
-/// `smithy_query(query="shape", shape="AgentSpacePreferenceKey")`. The
-/// `AgentSpacePreferences` map documents that "each key must be a recognized
-/// preference key; unrecognized keys are rejected", and the framework's
-/// constraint walk does not validate map KEYS, so the handler enforces it.
-pub const AGENT_SPACE_PREFERENCE_KEYS: &[&str] = &["elevatedActionsEnabled"];
+/// Source: the value set of the model's `AgentSpacePreferenceKey` enum, as the
+/// generated type module renders it —
+/// [`crate::ops::types::shared_types::AGENT_SPACE_PREFERENCE_KEY_VALUES`]. Read
+/// from there rather than transcribed beside it, because that module is re-rendered
+/// from the model snapshot: a refresh that adds or renames a key is then recognised
+/// by every operation that accepts a preference map, instead of leaving the service
+/// refusing a key its own model declares.
+///
+/// The `AgentSpacePreferences` map documents that "each key must be a recognized
+/// preference key; unrecognized keys are rejected", and the framework's constraint
+/// walk does not validate map KEYS, so the handler enforces it.
+pub const AGENT_SPACE_PREFERENCE_KEYS: &[&str] =
+    crate::ops::types::shared_types::AGENT_SPACE_PREFERENCE_KEY_VALUES;
 
 /// The keys of `preferences` this service does not recognise, in a stable order.
 ///
