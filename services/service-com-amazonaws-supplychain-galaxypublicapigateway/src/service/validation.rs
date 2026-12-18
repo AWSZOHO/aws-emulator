@@ -95,6 +95,10 @@ fn published_minimum(path: &str) -> Option<i32> {
 /// whose own shape's `@range` lets through the boundary walk — is a refusal rather than a
 /// page holding nothing, which would tell a client the store is empty and hand it no token to
 /// continue with.
+///
+/// This is a rule the HANDLER states and not one the model expresses, so an instance-scoped
+/// listing asks it where it asks its other own rules: once the call's address has resolved
+/// (see [`super::instance_authorization`]).
 pub(crate) fn page_size(max_results: i32) -> Result<usize, String> {
     if max_results < PUBLISHED_MIN_MAX_RESULTS {
         return Err(one_violation_message(

@@ -18,7 +18,9 @@
 //! every listing starts at one ([`crate::service::validation::page_size`]): a request asking
 //! for fewer is refused as the modelled `ValidationException` rather than answered a page
 //! holding nothing, which would report an instance with no flows and hand the client no token
-//! to continue with.
+//! to continue with. That refusal is a rule of this handler rather than of the model, so it
+//! is asked where every such rule is — after the addressed instance is authorized
+//! ([`crate::service::instance_authorization`]).
 //!
 //! ## Shape of an operation
 //!
@@ -174,24 +176,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // How large a page this listing serves, held to the bounds the SERVICE publishes for
-        // every listing's `maxResults` and not to the ones this operation's own page-size
-        // shape declares, whose minimum understates the published one as zero
-        // ([`crate::service::validation::page_size`]). A request asking for fewer than the
-        // published minimum is refused with this service's own constraint wording rather
-        // than answered a page holding nothing, which would tell a client the instance has
-        // no flows and hand it no token to continue with.
-        let page_size =
-            crate::service::validation::page_size(input.max_results).map_err(|message| {
-                ListDataIntegrationFlowsError::from(
-                    ListDataIntegrationFlowsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(message),
-                        },
-                    ),
-                )
-            })?;
-
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The only write a read performs: the instance transition the clock owed at `now`,
@@ -211,6 +195,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // How large a page this listing serves, held to the bounds the SERVICE publishes for
+        // every listing's `maxResults` and not to the ones this operation's own page-size
+        // shape declares, whose minimum understates the published one as zero
+        // ([`crate::service::validation::page_size`]). A request asking for fewer than the
+        // published minimum is refused with this service's own constraint wording rather
+        // than answered a page holding nothing, which would tell a client the instance has
+        // no flows and hand it no token to continue with. Asked AFTER the authorization step
+        // for the same reason the token below is: a rule this handler states about a value of
+        // the request is asked only once the call's ADDRESS has resolved, so an unknown
+        // instance is answered as the authorization failure it is rather than as a page size
+        // to correct in a request that could not have been served either way (see
+        // [`crate::service::instance_authorization`]).
+        let page_size =
+            crate::service::validation::page_size(input.max_results).map_err(|message| {
+                ListDataIntegrationFlowsError::from(
+                    ListDataIntegrationFlowsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
+                        },
+                    ),
+                )
+            })?;
 
         // Where this page resumes, read AFTER the authorization step so an unknown instance
         // is answered as the authorization failure it is rather than as a bad token. A token

@@ -168,22 +168,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // How large a page this listing serves, held to the bounds the SERVICE publishes for
-        // every listing's `maxResults` ([`crate::service::validation::page_size`]), which for
-        // this operation's page-size shape are the modelled ones. A value outside them is
-        // refused with this service's own constraint wording rather than read as a page of
-        // nothing.
-        let page_size =
-            crate::service::validation::page_size(input.max_results).map_err(|message| {
-                ListDataIntegrationEventsError::from(
-                    ListDataIntegrationEventsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(message),
-                        },
-                    ),
-                )
-            })?;
-
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The only write a read performs: the instance transition the clock owed at
@@ -203,6 +187,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // How large a page this listing serves, held to the bounds the SERVICE publishes for
+        // every listing's `maxResults` ([`crate::service::validation::page_size`]), which for
+        // this operation's page-size shape are the modelled ones. A value outside them is
+        // refused with this service's own constraint wording rather than read as a page of
+        // nothing. Asked AFTER the authorization step for the same reason the token below is:
+        // a rule this handler states about a value of the request is asked only once the
+        // call's ADDRESS has resolved, so an unknown instance is answered as the authorization
+        // failure it is rather than as a page size to correct in a request that could not have
+        // been served either way (see [`crate::service::instance_authorization`]).
+        let page_size =
+            crate::service::validation::page_size(input.max_results).map_err(|message| {
+                ListDataIntegrationEventsError::from(
+                    ListDataIntegrationEventsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
+                        },
+                    ),
+                )
+            })?;
 
         // Where this page resumes, read AFTER the authorization step so an unknown
         // instance is answered as the authorization failure it is rather than as a bad

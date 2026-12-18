@@ -22,8 +22,9 @@
 //!    either way;
 //! 4. LAST come the rules a handler itself states about the request — the ones the model
 //!    does not express, so no boundary walk can have applied them (a required member the
-//!    model declares optional, a configuration a declared type needs, a resume key an
-//!    opaque token carries). Each of them is asked only once the call's ADDRESS has
+//!    model declares optional, a configuration a declared type needs, a page size the model's
+//!    `@range` understates, a resume key an opaque token carries). Each of them is asked only
+//!    once the call's ADDRESS has
 //!    resolved: after step 2, and after whichever container the URI addresses the resource
 //!    inside of (an instance's namespace, an instance's flow) is known to be one this data
 //!    lake holds. A caller whose address names nothing is told THAT, not told to correct a
