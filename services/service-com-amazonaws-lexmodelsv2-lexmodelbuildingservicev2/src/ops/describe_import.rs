@@ -8,10 +8,12 @@
 //! failed — the reasons it did.
 //!
 //! The status is read SETTLED, so a job whose terminal status the clock has already made due
-//! reports that status here ([`crate::state::IMPORT_SETTLES_AFTER`]); an `importId` the
-//! store holds no job under — one nothing was started under, or one whose retention window
-//! has closed — is reported as the import this service cannot find, in this read's own
-//! sentence for it ([`crate::state::IMPORT_NOT_FOUND_MESSAGE`]).
+//! reports that status here ([`crate::state::IMPORT_SETTLES_AFTER`]). An `importId` this
+//! service ISSUED a write URL for but holds no job under — one no import was started under,
+//! or one a delete removed — is reported as the import this read cannot find, in this read's
+//! own sentence for it ([`crate::state::IMPORT_NOT_FOUND_MESSAGE`]); an id this service never
+//! issued names nothing of the caller's, and is reported with the sentence this service
+//! states for a resource it does not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
 //!
 //! Reads only, beyond the transitions and the retention drop the clock already owed the
 //! stored jobs.
@@ -177,17 +179,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
+        // An `importId` this service ISSUED a write URL for names a resource of the
+        // caller's whether or not a job was recorded under it — an upload still waiting for
+        // its import, or a job this service removed — and a read of it states the sentence
+        // this read has for an import it cannot find. An id this service never issued names
+        // nothing of the caller's at all, so that read is answered with the sentence the
+        // service states for a resource it does not hold, as its other reads state it.
+        let issued = store.issued_import_upload(&input.import_id).is_some()
+            || store.imports.contains_key(&input.import_id);
         let found = store.settled_import(&input.import_id);
-        // A job this service DELETED is read as the resource this control plane no longer
-        // holds; an `importId` it never recorded one under is read as the import this read
-        // cannot find, which is this read's own sentence rather than the crate-wide one.
         let import = match found {
             Some(import) if !import.deleted() => import,
-            found => {
-                let message = if found.is_some() {
-                    crate::state::RESOURCE_NOT_FOUND_MESSAGE
-                } else {
+            _ => {
+                let message = if issued {
                     crate::state::IMPORT_NOT_FOUND_MESSAGE
+                } else {
+                    crate::state::RESOURCE_NOT_FOUND_MESSAGE
                 };
                 return Err(DescribeImportErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

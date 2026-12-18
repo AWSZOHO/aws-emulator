@@ -288,6 +288,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "A unique identifier for the built-in intent to base this intent on": the
+        // signature has to name an intent Amazon Lex publishes
+        // ([`crate::state::is_built_in_intent_signature`]), since an intent can only be
+        // based on one that exists. A signature naming none is the request parameter that
+        // isn't valid — the modelled `ValidationException` (HTTP 400) — and nothing is
+        // stored, so no intent is left derived from a built-in intent there is none of.
+        if let Some(signature) = input.parent_intent_signature.as_deref() {
+            if !crate::state::is_built_in_intent_signature(signature) {
+                return Err(CreateIntentErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::unknown_parent_intent_signature_message(signature),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
         // The per-bot-locale intent quota bounds the store: past it the service answers
         // its modelled quota error rather than growing forever.
         if store

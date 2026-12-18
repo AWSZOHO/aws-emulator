@@ -2038,9 +2038,9 @@ async fn start_import_refuses_an_import_id_this_service_did_not_issue() {
     }
 }
 
-/// A READ of an import this store holds no job under is refused with the sentence that read
-/// states for an import it cannot find, and that sentence is not the one the bot-scoped
-/// reads state.
+/// A READ of an import this store holds no job under is refused, with the sentence that read
+/// states for the id it was given: its own sentence for an id this service ISSUED, and the
+/// one the service's other reads state for an id it never issued at all.
 ///
 /// The rows differ in the FORM of the well-formed id the read names — the modelled `Id` is
 /// `@length` 10..10 and `@pattern` `^[0-9a-zA-Z]+$`
@@ -2053,28 +2053,54 @@ async fn start_import_refuses_an_import_id_this_service_did_not_issue() {
 #[tokio::test]
 async fn describe_import_refuses_an_import_id_no_job_is_recorded_under() {
     let router = emulator();
-    // The sentence itself, stated here as the wire text a client branches on, so a drift of
-    // the constant away from what the service words this refusal with fails here too.
+    // The sentences themselves, stated here as the wire text a client branches on, so a drift
+    // of either constant away from what the service words these refusals with fails here too.
     assert_eq!(
         state::IMPORT_NOT_FOUND_MESSAGE,
         "Unable to describe the specified Resource because it couldn't be found",
         "the import read's sentence is fixed text, got {:?}",
         state::IMPORT_NOT_FOUND_MESSAGE
     );
+    assert_eq!(
+        state::RESOURCE_NOT_FOUND_MESSAGE,
+        "Failed to retrieve resource since it does not exist",
+        "the service's absent-resource sentence is fixed text, got {:?}",
+        state::RESOURCE_NOT_FOUND_MESSAGE
+    );
     // An id this service DID issue a write URL for. Until an import is started under it, it
     // names an upload rather than a job, so a read of it is a read of an import that is not
     // there.
     let (issued, _) = issued_upload(&router, "an issued id no import was started under").await;
 
-    let cases: [(&str, String); 5] = [
-        ("ten digits", "0123456789".to_string()),
-        ("ten lower-case letters", "abcdefghij".to_string()),
-        ("ten upper-case letters", "ABCDEFGHIJ".to_string()),
-        ("digits and both cases", "A1b2C3d4E5".to_string()),
-        ("an issued id no import was started under", issued.clone()),
+    let cases: [(&str, String, &str); 5] = [
+        (
+            "ten digits",
+            "0123456789".to_string(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "ten lower-case letters",
+            "abcdefghij".to_string(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "ten upper-case letters",
+            "ABCDEFGHIJ".to_string(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "digits and both cases",
+            "A1b2C3d4E5".to_string(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "an issued id no import was started under",
+            issued.clone(),
+            state::IMPORT_NOT_FOUND_MESSAGE,
+        ),
     ];
 
-    for (case, import_id) in cases {
+    for (case, import_id, expected) in cases {
         let (status, refused) =
             call(&router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
         assert_eq!(
@@ -2084,16 +2110,8 @@ async fn describe_import_refuses_an_import_id_no_job_is_recorded_under() {
         );
         let message = text(&refused, "message");
         assert_eq!(
-            message,
-            state::IMPORT_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected this read's sentence for an import it cannot find, got \
-             {message:?}"
-        );
-        // It is the IMPORT read's own sentence, not the crate-wide one the bot-scoped reads
-        // state.
-        assert_ne!(
-            message, state::RESOURCE_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the import read's own sentence, got {message:?}"
+            message, expected,
+            "case {case:?}: expected the sentence this read states for that id, got {message:?}"
         );
         // Fixed text in its entirety: nothing the request carried reaches it.
         assert!(
@@ -3592,18 +3610,19 @@ async fn the_import_jobs_of_a_bot_are_listed_scoped_filtered_and_paged() {
         "the locale the deleted import created must stay, got {status} {described:?}"
     );
 
-    // A read of the job this service DELETED states the sentence it gives a resource it no
-    // longer holds, while an id it never recorded a job under keeps the import read's own.
+    // A read of the job this service DELETED keeps the import read's own sentence — the id
+    // is still one this service issued — while an id it never issued at all is answered with
+    // the sentence this service states for a resource it does not hold.
     for (row, import_id, expected) in [
         (
             "the import this call deleted",
             locale_job.as_str(),
-            state::RESOURCE_NOT_FOUND_MESSAGE,
+            state::IMPORT_NOT_FOUND_MESSAGE,
         ),
         (
-            "an importId no job was ever recorded under",
+            "an importId this service never issued",
             UNCREATED_ID,
-            state::IMPORT_NOT_FOUND_MESSAGE,
+            state::RESOURCE_NOT_FOUND_MESSAGE,
         ),
     ] {
         let (status, refused) =

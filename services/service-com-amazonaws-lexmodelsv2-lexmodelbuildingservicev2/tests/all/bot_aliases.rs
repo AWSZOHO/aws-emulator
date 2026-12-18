@@ -646,8 +646,8 @@ async fn an_alias_is_created_read_back_and_deleted() {
 }
 
 /// A create outside what the service accepts is refused, each with the error class that
-/// refusal belongs to: a name the bot already carries conflicts, and a bot or a version
-/// nothing backs is a precondition the request does not meet.
+/// refusal belongs to: a name the bot already carries is a request field that is not valid,
+/// and a bot or a version nothing backs is a precondition the request does not meet.
 #[tokio::test]
 async fn creating_an_alias_outside_what_the_service_accepts_is_refused() {
     let router = emulator();
@@ -666,15 +666,15 @@ async fn creating_an_alias_outside_what_the_service_accepts_is_refused() {
             "a name the bot already carries",
             bot_id.clone(),
             json!({ "botAliasName": "Prod" }),
-            409,
-            "ConflictException",
+            412,
+            "PreconditionFailedException",
         ),
         (
             "the name of the alias every bot is created with",
             bot_id.clone(),
             json!({ "botAliasName": state::TEST_BOT_ALIAS_NAME }),
-            409,
-            "ConflictException",
+            412,
+            "PreconditionFailedException",
         ),
         (
             "a bot the store does not hold",

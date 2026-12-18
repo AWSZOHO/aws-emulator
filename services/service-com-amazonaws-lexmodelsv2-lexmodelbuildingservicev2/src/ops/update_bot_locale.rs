@@ -222,18 +222,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // A locale is updated where it is defined: the triple in the URI has to
-        // name one. This operation models no not-found error, so a parent that
-        // does not resolve is the modelled precondition failure — the same answer
-        // the sibling updates of this service give.
+        // name one. This operation models no not-found error, so an absence is
+        // the modelled precondition failure — and it is stated as the resource it
+        // is: the bot version the locale hangs off is the PARENT, while the locale
+        // is the resource this update ADDRESSES.
+        if !store.bot_version_exists(&input.bot_id, &input.bot_version) {
+            return Err(UpdateBotLocaleErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         let Some(locale) =
             store.settled_bot_locale_mut(&input.bot_id, &input.bot_version, &input.locale_id)
         else {
             return Err(UpdateBotLocaleErrorModeled::PreconditionFailedException(
                 PreconditionFailedException {
-                    // The sentence this service states when a parent the request
-                    // names does not resolve, whatever the parent and whatever
-                    // identified it.
-                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // The sentence this service states for the resource the request
+                    // ADDRESSES when it does not resolve, whatever identified it —
+                    // the locale is gone, its bot is not.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

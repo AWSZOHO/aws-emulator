@@ -237,9 +237,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // An intent is updated where it is defined: the id has to name an intent of the
-        // locale of the bot version the URI carries. This operation models no not-found
-        // error, so a parent that does not resolve is the modelled precondition failure.
+        // An intent is updated where it is defined: the locale of the bot version the URI
+        // carries is the PARENT the intent hangs off, and the intent the id names is the
+        // resource this update ADDRESSES. This operation models no not-found error, so
+        // either absence is the modelled precondition failure — stated as the resource it
+        // is, so the refusal says which one is missing.
+        if !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id) {
+            return Err(UpdateIntentErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         if store
             .intent(
                 &input.bot_id,
@@ -251,12 +261,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(UpdateIntentErrorModeled::PreconditionFailedException(
                 PreconditionFailedException {
-                    // The sentence this service states when a parent the request names
-                    // does not resolve, whatever the parent and whatever identified it.
-                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // The sentence this service states for the resource the request
+                    // ADDRESSES when it does not resolve, whatever identified it.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());
+        }
+
+        // "A unique identifier for the built-in intent to base this intent on": the
+        // signature has to name an intent Amazon Lex publishes, exactly as the create
+        // requires of the one it bases an intent on.
+        if let Some(signature) = input.parent_intent_signature.as_deref() {
+            if !crate::state::is_built_in_intent_signature(signature) {
+                return Err(UpdateIntentErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::unknown_parent_intent_signature_message(signature),
+                        ),
+                    },
+                )
+                .into());
+            }
         }
 
         // The new name has to stay unique in the locale that contains the intent, so a
@@ -287,7 +313,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(UpdateIntentErrorModeled::PreconditionFailedException(
                 PreconditionFailedException {
-                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

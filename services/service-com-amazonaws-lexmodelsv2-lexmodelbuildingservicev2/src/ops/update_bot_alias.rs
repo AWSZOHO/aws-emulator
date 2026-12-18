@@ -192,14 +192,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // An alias is an alias OF a bot, and the one this call updates has to be there to
-        // update: both are the sentence this service states when a resource the request
-        // names does not resolve.
-        if store.settled_bot(&input.bot_id).is_none()
-            || store
-                .settled_bot_alias(&input.bot_id, &input.bot_alias_id)
-                .is_none()
-        {
+        // update. Each absence is stated as the resource it is: the bot is the PARENT the
+        // alias hangs off, while the alias is the resource this update ADDRESSES.
+        if store.settled_bot(&input.bot_id).is_none() {
             return Err(parent_not_found());
+        }
+        if store
+            .settled_bot_alias(&input.bot_id, &input.bot_alias_id)
+            .is_none()
+        {
+            return Err(not_found());
         }
 
         // "The new bot version to assign to the bot alias" has to be a version the bot
@@ -237,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .bot_aliases
             .get_mut(&crate::state::bot_alias_key(&input.bot_id, &input.bot_alias_id))
         else {
-            return Err(parent_not_found());
+            return Err(not_found());
         };
 
         // An update REPLACES the alias's configuration — every member is "the new …" or
@@ -279,8 +281,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The refusal for a bot, an alias or a bot version the request names that does not
-/// resolve.
+/// The refusal for a PARENT the request names that does not resolve — the bot the alias
+/// hangs off, or the bot version it is to point at.
 ///
 /// `PreconditionFailedException` (HTTP 412) and not `ResourceNotFoundException`: this
 /// operation does not declare the latter
@@ -290,6 +292,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn parent_not_found() -> UpdateBotAliasError {
     UpdateBotAliasErrorModeled::PreconditionFailedException(PreconditionFailedException {
         message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The refusal for the alias this update ADDRESSES when it does not resolve.
+///
+/// The same modelled `PreconditionFailedException` (HTTP 412) as [`parent_not_found`], with
+/// the sentence this service states for the resource a request addresses rather than the one
+/// it states for a parent: the alias is the resource that is gone, and its bot is not.
+fn not_found() -> UpdateBotAliasError {
+    UpdateBotAliasErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
     })
     .into()
 }

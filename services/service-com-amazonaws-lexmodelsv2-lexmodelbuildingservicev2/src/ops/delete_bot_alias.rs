@@ -4,7 +4,10 @@
 //!
 //! Removes the alias the pair names from [`crate::state`], so `DescribeBotAlias` can no
 //! longer find it and `ListBotAliases` can no longer report it. The status reported back
-//! is the one the delete itself puts the alias into.
+//! is the one the delete itself puts the alias into. The alias Amazon Lex keeps for
+//! testing a bot ([`crate::state::TEST_BOT_ALIAS_ID`]) is not the caller's to remove, so a
+//! delete addressing it is refused
+//! ([`crate::state::CANNOT_DELETE_TEST_BOT_ALIAS_MESSAGE`]) before any state is touched.
 //!
 //! ## Shape of an operation
 //!
@@ -168,19 +171,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The alias Amazon Lex keeps for testing a bot is the service's own, not the
+        // caller's: it exists from the moment the bot does, nothing can recreate it, and
+        // the modelled `BotAliasId` singles its id out in its own pattern. A delete
+        // addressing it is refused as the request field that isn't valid — the modelled
+        // `ValidationException` (HTTP 400) — before any state is read or written, so the
+        // alias is still there, still Available on the working copy, for every later read.
+        if input.bot_alias_id == crate::state::TEST_BOT_ALIAS_ID {
+            return Err(DeleteBotAliasErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::CANNOT_DELETE_TEST_BOT_ALIAS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // Nothing is deleted for a pair the store holds no alias under: the alias has to
-        // be there to delete.
+        // be there to delete. The resources of the request are resolved outside in, and
+        // each absence is stated as its own: the bot the alias hangs off is the PARENT,
+        // while the alias is the resource this delete addresses.
+        if store.settled_bot(&input.bot_id).is_none() {
+            return Err(DeleteBotAliasErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         if !store.bot_aliases.contains_key(&crate::state::bot_alias_key(
             &input.bot_id,
             &input.bot_alias_id,
         )) {
             return Err(DeleteBotAliasErrorModeled::PreconditionFailedException(
                 PreconditionFailedException {
-                    // The sentence this service states when a resource the request names
-                    // does not resolve, whatever the resource and whatever identified it.
-                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // The sentence this service states for the resource the request
+                    // ADDRESSES when it does not resolve, whatever identified it.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

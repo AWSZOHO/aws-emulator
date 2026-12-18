@@ -188,12 +188,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // The name has to identify one test set, so a name another set already carries is a
+        // The test set the update addresses is resolved FIRST: whether the new name is free
+        // says nothing about a set that is not there, so an id this service holds no test
+        // set under is refused as the resource it cannot retrieve, whatever name the
+        // request asked for. `PreconditionFailedException` (HTTP 412), since this operation
+        // declares no `ResourceNotFoundException`.
+        if store.settled_test_set(&input.test_set_id).is_none() {
+            return Err(no_such_test_set());
+        }
+        // The name has to identify one test set, so a name ANOTHER set already carries is a
         // request field that is not valid: the recorded refusal is the modelled
         // `PreconditionFailedException` (HTTP 412) — "your request couldn't be completed
         // because one or more request fields aren't valid" — rather than the conflicting
-        // STATE this operation's `ConflictException` reports. It is resolved before anything
-        // is written, so a refused rename leaves the stored set exactly as it was.
+        // STATE this operation's `ConflictException` reports. The set being updated does not
+        // collide with itself, and the check is resolved before anything is written, so a
+        // refused rename leaves the stored set exactly as it was.
         if store
             .test_set_named(&input.test_set_name, Some(&input.test_set_id))
             .is_some()

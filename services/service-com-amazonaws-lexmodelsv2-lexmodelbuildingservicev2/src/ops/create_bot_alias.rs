@@ -229,14 +229,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The name must be unique for the bot", so a second alias under a name the bot
-        // already has conflicts with the alias that is there.
+        // already has is a request field that isn't valid rather than a conflicting
+        // resource STATE: the refusal is the modelled `PreconditionFailedException`
+        // (HTTP 412) — "your request couldn't be completed because one or more request
+        // fields aren't valid" — and not the `ConflictException` a transient state
+        // conflict (a bot still being created, say) is reported under, which a client
+        // would retry unchanged.
         if store.bot_alias_name_taken(&input.bot_id, &input.bot_alias_name) {
-            return Err(CreateBotAliasErrorModeled::ConflictException(ConflictException {
-                message: Some(crate::state::name_already_exists(
-                    crate::state::BOT_ALIAS_RESOURCE_LABEL,
-                    &input.bot_alias_name,
-                )),
-            })
+            return Err(CreateBotAliasErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    message: Some(crate::state::name_already_exists(
+                        crate::state::BOT_ALIAS_RESOURCE_LABEL,
+                        &input.bot_alias_name,
+                    )),
+                },
+            )
             .into());
         }
 

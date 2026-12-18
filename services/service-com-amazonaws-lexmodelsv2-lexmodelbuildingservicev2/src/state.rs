@@ -102,6 +102,8 @@ mod bot_analyzers;
 mod bot_recommendation_transcripts;
 mod bot_recommendations;
 mod bot_resource_generations;
+mod built_in_intents;
+mod built_in_slot_types;
 mod built_locale;
 mod custom_vocabularies;
 mod export_archive;
@@ -121,6 +123,8 @@ pub use bot_analyzers::*;
 pub use bot_recommendation_transcripts::*;
 pub use bot_recommendations::*;
 pub use bot_resource_generations::*;
+pub use built_in_intents::*;
+pub use built_in_slot_types::*;
 pub use built_locale::*;
 pub use custom_vocabularies::*;
 pub use export_archive::*;
@@ -666,6 +670,17 @@ pub const TEST_BOT_ALIAS_ID: &str = "TSTALIASID";
 /// The `botAliasName` of that alias, as Amazon Lex V2 publishes it.
 pub const TEST_BOT_ALIAS_NAME: &str = "TestBotAlias";
 
+/// What `DeleteBotAlias` states when the delete addresses that alias
+/// ([`TEST_BOT_ALIAS_ID`]).
+///
+/// The alias is Amazon Lex's own: it is created with the bot, it is the only way to
+/// converse with the bot's working copy, and its id is service-assigned, so nothing a
+/// caller can do recreates it once it is gone. A delete of it is refused under the
+/// modelled `ValidationException` ("One of the input parameters in your request isn't
+/// valid", HTTP 400) with this sentence, which is fixed text in its entirety: no part of
+/// it is taken from the request or from state.
+pub const CANNOT_DELETE_TEST_BOT_ALIAS_MESSAGE: &str = "Cannot delete TestBotAlias";
+
 /// The `description` Amazon Lex V2 gives that alias when it creates it with the bot: the
 /// alias is there for testing the bot, and that is how the service describes it. A
 /// caller supplies no description for an alias it did not create, so this one is the
@@ -1182,8 +1197,10 @@ pub const BOT_ALIAS_TARGET_MEMBER_LABEL: &str = "BotAliasTarget";
 /// type the locale has to hold.
 pub const BUILT_IN_SLOT_TYPE_PREFIX: &str = "AMAZON.";
 
-/// Is this `slotTypeId` a reference to a built-in slot type Amazon Lex supplies?
-/// See [`BUILT_IN_SLOT_TYPE_PREFIX`].
+/// Is this `slotTypeId` in the FORM the model gives a reference to a slot type Amazon Lex
+/// supplies, rather than an id of the locale's own? See [`BUILT_IN_SLOT_TYPE_PREFIX`]; whether
+/// Amazon Lex publishes a slot type under that signature is
+/// [`is_published_built_in_slot_type`].
 pub fn is_built_in_slot_type(slot_type_id: &str) -> bool {
     slot_type_id.starts_with(BUILT_IN_SLOT_TYPE_PREFIX)
 }
@@ -2514,9 +2531,10 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     }
 
     /// Does `slot_type_id` resolve to a slot type a slot of that locale may elicit values
-    /// for? A reference to a built-in slot type Amazon Lex supplies resolves on its own
-    /// form ([`is_built_in_slot_type`]); any other id has to name a custom slot type
-    /// stored in the very locale the slot is being defined in.
+    /// for? A reference in the form the model gives a built-in
+    /// ([`is_built_in_slot_type`]) resolves only when Amazon Lex publishes a slot type
+    /// under that signature ([`is_published_built_in_slot_type`]); any other id has to name
+    /// a custom slot type stored in the very locale the slot is being defined in.
     pub fn slot_type_resolves(
         &self,
         bot_id: &str,
@@ -2524,10 +2542,11 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         locale_id: &str,
         slot_type_id: &str,
     ) -> bool {
-        is_built_in_slot_type(slot_type_id)
-            || self
-                .slot_type(bot_id, bot_version, locale_id, slot_type_id)
-                .is_some()
+        if is_built_in_slot_type(slot_type_id) {
+            return is_published_built_in_slot_type(slot_type_id);
+        }
+        self.slot_type(bot_id, bot_version, locale_id, slot_type_id)
+            .is_some()
     }
 
     /// Why a build of that locale cannot succeed, as the `failureReasons` the failed

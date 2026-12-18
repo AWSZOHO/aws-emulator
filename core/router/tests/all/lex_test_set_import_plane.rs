@@ -25,9 +25,10 @@
 //!   by `UpdateTestSet` and what `DescribeTestSet` and `ListTestSets` serve afterwards is
 //!   the new name, a rename onto a name another set carries is refused, and a `DeleteTestSet`
 //!   leaves nothing to read;
-//! * a read of an IMPORT that does not exist states the sentence AWS words for that read
-//!   (`Unable to describe the specified Resource because it couldn't be found`), while the
-//!   bot-scoped reads keep this service's own crate-wide sentence — one read's wording is
+//! * a read of an IMPORT that does not exist states the sentence AWS words for that read,
+//!   given the id it was handed (`Unable to describe the specified Resource because it
+//!   couldn't be found` for an id this service issued), while an id it never issued and the
+//!   bot-scoped reads state this service's own crate-wide sentence — one read's wording is
 //!   not every read's.
 
 use std::sync::Arc;
@@ -875,31 +876,41 @@ async fn an_imported_test_set_is_renamed_paged_and_deleted() {
 /// What a read of an IMPORT that does not exist says, and what the bot-scoped reads keep
 /// saying.
 ///
-/// RULE: the sentence a 404 states is the one AWS words for THAT read — an import that
-/// cannot be found is `Unable to describe the specified Resource because it couldn't be
-/// found`, fixed text in its entirety with the `importId` not interpolated — and one read's
-/// wording is not every read's, so the bot-scoped reads keep this service's crate-wide
-/// sentence.
+/// RULE: the sentence a 404 states is the one AWS words for THAT read, given the id it was
+/// handed — an `importId` this service ISSUED but holds no describable job under is
+/// `Unable to describe the specified Resource because it couldn't be found`, fixed text in
+/// its entirety with the `importId` not interpolated, while an id this service never issued
+/// names nothing of the caller's and is answered with the sentence this service states for a
+/// resource it does not hold, the one its bot-scoped reads state.
 ///
 /// The rows differ along what the rule generalises over: the ID the read names (one nothing
-/// ever issued, one `CreateUploadUrl` issued but no `StartImport` recorded a job under, and
-/// one a recorded import was read back under), and the READ itself (the import read against
-/// a bot-scoped one).
+/// ever issued, another one nothing ever issued, and one `CreateUploadUrl` issued that no
+/// `StartImport` recorded a job under), and the READ itself (the import read against a
+/// bot-scoped one).
 #[tokio::test]
 async fn an_absent_import_states_the_sentence_for_that_read() {
     let router = emulator();
     // An id `CreateUploadUrl` issued, which no import was ever started under: a well-formed
     // id that reaches the lookup rather than the boundary.
     let issued = issued_import_id(&router, "the issued id").await;
-    let cases: [(&str, String); 3] = [
-        ("an importId nothing ever issued", "0123456789".to_string()),
+    let cases: [(&str, String, &str); 3] = [
+        (
+            "an importId nothing ever issued",
+            "0123456789".to_string(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+        ),
         (
             "another importId nothing ever issued",
             "zzzzzzzzzz".to_string(),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
         ),
-        ("an issued id no import was started under", issued),
+        (
+            "an issued id no import was started under",
+            issued,
+            state::IMPORT_NOT_FOUND_MESSAGE,
+        ),
     ];
-    for (case, import_id) in cases {
+    for (case, import_id, expected) in cases {
         let (status, refused) =
             lex(&router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
         assert_eq!(
@@ -911,10 +922,10 @@ async fn an_absent_import_states_the_sentence_for_that_read() {
             (
                 404,
                 "ResourceNotFoundException".to_string(),
-                state::IMPORT_NOT_FOUND_MESSAGE.to_string()
+                expected.to_string()
             ),
-            "case {case:?}: the import read must state its own not-found sentence, got \
-             {status} {refused:?}"
+            "case {case:?}: the import read must state the sentence for the id it was given, \
+             got {status} {refused:?}"
         );
     }
 
