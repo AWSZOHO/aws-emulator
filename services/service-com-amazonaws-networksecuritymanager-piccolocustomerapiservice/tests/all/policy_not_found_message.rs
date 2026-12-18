@@ -163,14 +163,16 @@ impl Emulator {
 
     /// A published SHIELD_ADVANCED policy — the firewall type whose policies carry no
     /// template or rule associations, so one create is all the setup a read needs.
-    async fn create_policy(&self, name: &str) -> Reply {
+    /// `priority` orders the account's policies and belongs to one policy at a time, so
+    /// each policy of one emulator asks for its own number.
+    async fn create_policy(&self, name: &str, priority: u32) -> Reply {
         let reply = self
             .call(
                 "POST",
                 "/policies",
                 Some(serde_json::json!({
                     "policyName": name,
-                    "priority": 1,
+                    "priority": priority,
                     "firewallType": "SHIELD_ADVANCED",
                     "policyConfiguration": {
                         "remediationEnabled": true,
@@ -364,9 +366,9 @@ async fn an_identifier_past_the_modelled_maximum_is_a_validation_failure() {
 async fn a_removed_policy_is_named_by_the_identifier_the_request_sent() {
     let emulator = Emulator::new();
 
-    let kept = emulator.create_policy("message-kept-policy").await;
+    let kept = emulator.create_policy("message-kept-policy", 1).await;
     let kept_id = kept.string_at("policyId");
-    let removed = emulator.create_policy("message-removed-policy").await;
+    let removed = emulator.create_policy("message-removed-policy", 2).await;
     let removed_id = removed.string_at("policyId");
     let removed_arn = removed.string_at("policyArn");
 
@@ -461,7 +463,7 @@ async fn a_removed_policy_is_named_by_the_identifier_the_request_sent() {
 async fn every_call_that_resolves_a_policy_identifier_states_the_same_sentence() {
     let emulator = Emulator::new();
 
-    let stored = emulator.create_policy("message-sibling-policy").await;
+    let stored = emulator.create_policy("message-sibling-policy", 1).await;
     let update_token = stored.string_at("updateToken");
 
     let missing = "nevermintedsibling1";

@@ -297,6 +297,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `priority` is the number that ORDERS the account's policies ("A lower number
+        // indicates a higher priority"), so one number belongs to one policy at a time: an
+        // update that moves this policy onto a priority another policy of the account
+        // already holds is refused exactly as a create at that priority is, and changes
+        // nothing. The policy being updated is excluded, so an update that repeats the
+        // priority it already carries is not a collision with itself. Read before the
+        // record is borrowed mutably, and reported after the `updateToken` check, so a
+        // caller holding a stale view of the resource still hears about that first.
+        let priority_held_by = input.priority.and_then(|priority| {
+            store
+                .policy_holding_priority(priority, Some(policy_id.as_str()))
+                .map(|holder| (priority, holder.policy_id.clone()))
+        });
+
         let Some(policy) = store.policies.get_mut(&policy_id) else {
             return Err(UpdatePolicyErrorModeled::InternalServerException(
                 InternalServerException {
@@ -314,6 +328,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdatePolicyErrorModeled::ConflictException(ConflictException {
                 message: crate::state::UPDATE_TOKEN_CONFLICT_MESSAGE.to_string(),
                 resource_id: Some(policy.policy_id.clone()),
+                resource_type: Some(crate::state::RESOURCE_TYPE_POLICY.to_string()),
+            })
+            .into());
+        }
+
+        if let Some((priority, holder)) = priority_held_by {
+            return Err(UpdatePolicyErrorModeled::ConflictException(ConflictException {
+                message: crate::state::priority_conflict_message(priority),
+                resource_id: Some(holder),
                 resource_type: Some(crate::state::RESOURCE_TYPE_POLICY.to_string()),
             })
             .into());

@@ -178,15 +178,16 @@ impl Emulator {
     }
 
     /// A published policy, so a deployment can reference an ARN this emulator really
-    /// minted.
-    async fn create_policy(&self, name: &str) -> Reply {
+    /// minted. `priority` orders the account's policies and belongs to one policy at a
+    /// time, so each policy of one emulator asks for its own number.
+    async fn create_policy(&self, name: &str, priority: u32) -> Reply {
         let reply = self
             .call(
                 "POST",
                 "/policies",
                 Some(serde_json::json!({
                     "policyName": name,
-                    "priority": 1,
+                    "priority": priority,
                     "firewallType": "WAF",
                     // "For AWS WAF policies, specify 1 to 100 templates or rules."
                     "associatedTemplateAndRuleList": [{
@@ -355,8 +356,8 @@ fn create_cases() -> Vec<CreateCase> {
 #[tokio::test]
 async fn a_created_deployment_is_read_back_by_arn_and_by_id() {
     let emulator = Emulator::new();
-    let first = emulator.create_policy("deployment-policy-one").await;
-    let second = emulator.create_policy("deployment-policy-two").await;
+    let first = emulator.create_policy("deployment-policy-one", 1).await;
+    let second = emulator.create_policy("deployment-policy-two", 2).await;
     let policy_arns = vec![first.string_at("policyArn"), second.string_at("policyArn")];
     let scope_arn = resource_arn("scope", "deploymentscope1");
 
@@ -509,7 +510,7 @@ async fn a_created_deployment_is_read_back_by_arn_and_by_id() {
 #[tokio::test]
 async fn an_unknown_deployment_identifier_is_refused_as_not_found() {
     let emulator = Emulator::new();
-    let policy = emulator.create_policy("not-found-probe-policy").await;
+    let policy = emulator.create_policy("not-found-probe-policy", 1).await;
     let policy_arn = policy.string_at("policyArn");
     let policy_id = policy.string_at("policyId");
     let scope_arn = resource_arn("scope", "notfoundscope1");
@@ -605,7 +606,7 @@ async fn an_unknown_deployment_identifier_is_refused_as_not_found() {
 async fn a_replayed_client_token_mints_one_deployment() {
     let emulator = Emulator::new();
     let policy_arn = emulator
-        .create_policy("idempotent-deployment-policy")
+        .create_policy("idempotent-deployment-policy", 1)
         .await
         .string_at("policyArn");
     let body = serde_json::json!({
@@ -646,7 +647,7 @@ async fn a_replayed_client_token_mints_one_deployment() {
 async fn a_reference_that_is_not_an_arn_is_refused() {
     let emulator = Emulator::new();
     let policy_arn = emulator
-        .create_policy("reference-check-policy")
+        .create_policy("reference-check-policy", 1)
         .await
         .string_at("policyArn");
     let scope_arn = resource_arn("scope", "referencescope1");

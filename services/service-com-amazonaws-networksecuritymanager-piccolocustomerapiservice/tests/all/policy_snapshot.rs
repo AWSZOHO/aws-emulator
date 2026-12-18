@@ -602,10 +602,12 @@ async fn a_policy_with_no_published_version_cannot_be_snapshotted() {
         ),
     ];
 
-    for (name, firewall_type, configuration) in rows {
+    for (index, (name, firewall_type, configuration)) in rows.into_iter().enumerate() {
         let mut body = serde_json::json!({
             "policyName": name,
-            "priority": 10,
+            // `priority` orders the account's policies and belongs to one policy at a
+            // time, so each row asks for its own number.
+            "priority": 10 + index,
             "firewallType": firewall_type,
             "policyConfiguration": configuration,
             "isPublished": false,

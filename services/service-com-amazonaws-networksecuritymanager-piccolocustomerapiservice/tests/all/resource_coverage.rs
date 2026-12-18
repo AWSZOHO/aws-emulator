@@ -701,7 +701,9 @@ async fn coverage_status_follows_the_firewall_types_rule() {
             .await
             .string_at("scopeArn");
         // The lower-priority policy is created FIRST, so the status cannot be following
-        // creation order.
+        // creation order. `priority` orders the whole account's policies and belongs to one
+        // policy at a time, so each row's pair asks for numbers of its own, keeping the
+        // higher-priority policy's number the lower one.
         let lower = emulator
             .create(
                 "policies",
@@ -709,7 +711,7 @@ async fn coverage_status_follows_the_firewall_types_rule() {
                 policy_body(
                     &format!("contest-low-{index}"),
                     row.firewall_type,
-                    30,
+                    30 + index as u32,
                     true,
                 ),
             )
@@ -719,7 +721,12 @@ async fn coverage_status_follows_the_firewall_types_rule() {
             .create(
                 "policies",
                 label,
-                policy_body(&format!("contest-high-{index}"), row.firewall_type, 2, true),
+                policy_body(
+                    &format!("contest-high-{index}"),
+                    row.firewall_type,
+                    2 + index as u32,
+                    true,
+                ),
             )
             .await
             .string_at("policyArn");
@@ -834,7 +841,7 @@ async fn an_unpublished_entity_or_an_unnamed_selection_covers_nothing() {
         .create(
             "policies",
             "the draft policy",
-            policy_body("draft-probe-draft", "WAF", 1, false),
+            policy_body("draft-probe-draft", "WAF", 2, false),
         )
         .await
         .string_at("policyArn");

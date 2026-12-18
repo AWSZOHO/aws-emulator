@@ -286,6 +286,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `priority` is the number that ORDERS the account's policies ("A lower number
+        // indicates a higher priority"), so one number belongs to one policy at a time: a
+        // create that asks for a priority another policy of this account already holds is
+        // the same `ConflictException` — the resource is "in a state that does not allow
+        // the requested operation" — and mints nothing, so the policy that holds the
+        // number keeps it.
+        if let Some(existing) = store.policy_holding_priority(input.priority, None) {
+            return Err(CreatePolicyErrorModeled::ConflictException(ConflictException {
+                message: crate::state::priority_conflict_message(input.priority),
+                resource_id: Some(existing.policy_id.clone()),
+                resource_type: Some(crate::state::RESOURCE_TYPE_POLICY.to_string()),
+            })
+            .into());
+        }
+
         // The store is bounded: past its capacity a create is REFUSED with the modelled
         // quota error rather than growing the process for as long as callers keep asking.
         if store.policies.len() >= crate::state::MAX_POLICIES {

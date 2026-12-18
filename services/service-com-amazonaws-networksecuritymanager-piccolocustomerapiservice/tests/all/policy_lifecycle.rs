@@ -1028,11 +1028,11 @@ async fn delete_removes_the_record_and_is_idempotent() {
 #[tokio::test]
 async fn a_replayed_client_token_returns_the_same_policy() {
     let emulator = Emulator::new();
-    let body_with = |token: &str, name: &str| {
+    let body_with = |token: &str, name: &str, priority: usize| {
         serde_json::json!({
             "clientToken": token,
             "policyName": name,
-            "priority": 1,
+            "priority": priority,
             "firewallType": "WAF",
             "policyConfiguration": waf_configuration_with(false, true, "RETROFIT"),
             "associatedTemplateAndRuleList": waf_associations("r1"),
@@ -1041,16 +1041,17 @@ async fn a_replayed_client_token_returns_the_same_policy() {
 
     // Tokens spanning `IdempotencyToken`'s modelled `^[\x21-\x7E]+$` character set; the
     // policy name is kept independent of the token, which has a wider character set than
-    // `PolicyName` allows.
+    // `PolicyName` allows. Each distinct token mints its own policy, so each asks for its
+    // own `priority`, the number that orders the account's policies.
     for (index, token) in ["tok-1", "A!~token", "0"].into_iter().enumerate() {
         let name = format!("named-{index}");
-        let first = emulator.create(body_with(token, &name)).await;
+        let first = emulator.create(body_with(token, &name, index + 1)).await;
         assert_eq!(
             first.status, 201,
             "case {token:?}: expected 201, got {} {:?}",
             first.status, first.json
         );
-        let replay = emulator.create(body_with(token, &name)).await;
+        let replay = emulator.create(body_with(token, &name, index + 1)).await;
         assert_eq!(
             replay.status, 201,
             "case {token:?}: a replay expected 201, got {} {:?}",
@@ -1217,10 +1218,12 @@ async fn documented_association_rules_are_refused_as_validation_errors() {
 #[tokio::test]
 async fn creating_past_the_store_bound_is_refused() {
     let emulator = Emulator::new();
-    let filler = |name: &str| {
+    // `priority` orders the account's policies and belongs to one policy at a time, so each
+    // filler asks for its own number.
+    let filler = |name: &str, priority: usize| {
         serde_json::json!({
             "policyName": name,
-            "priority": 1,
+            "priority": priority,
             "firewallType": "WAF",
             "policyConfiguration": waf_configuration_with(false, true, "RETROFIT"),
             "associatedTemplateAndRuleList": waf_associations("r1"),
@@ -1229,7 +1232,7 @@ async fn creating_past_the_store_bound_is_refused() {
 
     for index in 0..MAX_POLICIES {
         let name = format!("filler-{index:04}");
-        let reply = emulator.create(filler(&name)).await;
+        let reply = emulator.create(filler(&name, index + 1)).await;
         assert_eq!(
             reply.status, 201,
             "case {name:?}: a create inside the bound expected 201, got {} {:?}",
@@ -1239,15 +1242,16 @@ async fn creating_past_the_store_bound_is_refused() {
 
     // Rows past the bound differ in the shape of the request, so the refusal is the
     // store's capacity and not something about one body: a plain create, one carrying an
-    // idempotency token, and one carrying associations and tags.
+    // idempotency token, and one carrying associations and tags. Each asks for a priority
+    // the fillers left free, so what refuses them is the capacity.
     let past_bound: Vec<(&str, serde_json::Value)> = vec![
-        ("plain", filler("over-plain")),
+        ("plain", filler("over-plain", MAX_POLICIES + 1)),
         (
             "with a clientToken",
             serde_json::json!({
                 "clientToken": "over-token",
                 "policyName": "over-token",
-                "priority": 7,
+                "priority": MAX_POLICIES + 7,
                 "firewallType": "WAF",
                 "policyConfiguration": waf_configuration_with(true, true, "RETROFIT"),
                 "associatedTemplateAndRuleList": waf_associations("r1"),
@@ -1257,7 +1261,7 @@ async fn creating_past_the_store_bound_is_refused() {
             "with associations and tags",
             serde_json::json!({
                 "policyName": "over-associated",
-                "priority": 42,
+                "priority": MAX_POLICIES + 42,
                 "firewallType": "WAF",
                 "policyConfiguration": waf_configuration("RETROFIT"),
                 "associatedTemplateAndRuleList": [
@@ -1299,7 +1303,9 @@ async fn creating_past_the_store_bound_is_refused() {
         "case {released:?}: the delete freeing capacity expected 204, got {} {:?}",
         deleted.status, deleted.json
     );
-    let admitted = emulator.create(filler("admitted-after-delete")).await;
+    let admitted = emulator
+        .create(filler("admitted-after-delete", MAX_POLICIES + 1))
+        .await;
     assert_eq!(
         admitted.status, 201,
         "a create after freeing capacity expected 201, got {} {:?}",

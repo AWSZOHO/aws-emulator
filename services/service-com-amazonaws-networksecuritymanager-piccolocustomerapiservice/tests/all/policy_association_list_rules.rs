@@ -482,9 +482,11 @@ async fn a_list_the_firewall_type_prescribes_is_accepted() {
 
     for (index, (label, firewall_type, associations)) in rows.into_iter().enumerate() {
         let name = format!("accepted-{index}");
-        let reply = emulator
-            .create(create_body(&name, firewall_type, Some(associations.clone())))
-            .await;
+        let mut body = create_body(&name, firewall_type, Some(associations.clone()));
+        // `priority` orders the account's policies and belongs to one policy at a time, so
+        // every row that is expected to be CREATED asks for its own number.
+        body["priority"] = serde_json::json!(index + 1);
+        let reply = emulator.create(body).await;
         assert_eq!(
             reply.status, 201,
             "case {label}: expected 201, got {} {:?}",

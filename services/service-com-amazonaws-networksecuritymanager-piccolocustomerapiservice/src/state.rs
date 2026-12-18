@@ -180,6 +180,23 @@ pub fn entity_resource_in(identifier: &str) -> &str {
 pub const UPDATE_TOKEN_CONFLICT_MESSAGE: &str =
     "Invalid update token - entity was modified by another process";
 
+/// The `message` this service states when a write would leave two policies of one account
+/// at the same `priority` — the modelled `ConflictException`'s "it is in a state that does
+/// not allow the requested operation" case.
+///
+/// A policy's `priority` is the number that ORDERS the account's policies ("A lower number
+/// indicates a higher priority"), so one number belongs to one policy at a time. The
+/// sentence is fixed text for the error class with two variable parts: the number the
+/// request asked for, and the account the emulator attributes its callers to
+/// ([`::engine::emulator_account_id`]) — never a number or an account read out of any one
+/// run. One home for the sentence, so a create and an update refuse the collision alike.
+pub fn priority_conflict_message(priority: i32) -> String {
+    format!(
+        "Priority {priority} is already used by another policy in account {}",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// The largest page `ListPolicies` can answer with, and so the page size used when the
 /// caller sends no `maxResults`: `PolicySummaryList` is modelled `@length(max: 100)`, so
 /// a larger page could not be serialized at all.
@@ -856,6 +873,21 @@ impl ComAmazonawsNetworksecuritymanagerPiccolocustomerapiserviceState {
     pub fn policy_by_identifier(&self, identifier: &str) -> Option<&Policy> {
         let id = self.resolve_policy_id(identifier)?;
         self.policies.get(&id)
+    }
+
+    /// The policy of this account that already holds `priority`, ignoring the policy
+    /// `except` names — the one a write is moving, which may of course keep the priority
+    /// it already has.
+    ///
+    /// `priority` orders the whole account's policies, so one number belongs to one policy
+    /// at a time; this is the lookup a create or an update consults before placing a
+    /// policy at a number. It reads [`Self::policies`] itself, bounded by [`MAX_POLICIES`],
+    /// so there is no second copy of the mapping to fall out of step with the records —
+    /// a deleted policy frees its priority by being gone.
+    pub fn policy_holding_priority(&self, priority: i32, except: Option<&str>) -> Option<&Policy> {
+        self.policies
+            .values()
+            .find(|policy| policy.priority == priority && Some(policy.policy_id.as_str()) != except)
     }
 
     /// What the `@idempotencyToken` behind `key` already did, if this store still

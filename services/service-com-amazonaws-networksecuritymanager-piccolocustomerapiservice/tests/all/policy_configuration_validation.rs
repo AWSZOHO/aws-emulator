@@ -333,13 +333,11 @@ async fn a_create_whose_waf_config_is_complete_is_accepted() {
 
     for (index, (label, firewall_type, submitted)) in rows.into_iter().enumerate() {
         let name = format!("waf-config-accepted-{index}");
-        let reply = emulator
-            .call(
-                "POST",
-                "/policies",
-                Some(create_body(&name, firewall_type, submitted.clone())),
-            )
-            .await;
+        let mut body = create_body(&name, firewall_type, submitted.clone());
+        // `priority` orders the account's policies and belongs to one policy at a time, so
+        // every row that is expected to be CREATED asks for its own number.
+        body["priority"] = serde_json::json!(index + 1);
+        let reply = emulator.call("POST", "/policies", Some(body)).await;
         assert_eq!(
             reply.status, 201,
             "case {label}: expected 201, got {} {:?}",
@@ -448,13 +446,11 @@ async fn a_configuration_that_disables_resource_cleanup_is_refused() {
     for (index, row) in rows.into_iter().enumerate() {
         let label = row.label;
         let name = format!("clean-up-probe-{index}");
-        let reply = emulator
-            .call(
-                "POST",
-                "/policies",
-                Some(create_body(&name, row.firewall_type, row.configuration)),
-            )
-            .await;
+        let mut body = create_body(&name, row.firewall_type, row.configuration);
+        // `priority` orders the account's policies and belongs to one policy at a time, so
+        // every row that is expected to be CREATED asks for its own number.
+        body["priority"] = serde_json::json!(index + 1);
+        let reply = emulator.call("POST", "/policies", Some(body)).await;
         if row.accepted {
             assert_eq!(
                 reply.status, 201,
@@ -472,11 +468,16 @@ async fn a_configuration_that_disables_resource_cleanup_is_refused() {
         .call(
             "POST",
             "/policies",
-            Some(create_body(
-                "clean-up-update",
-                "WAF",
-                configuration(Some(complete_waf_config())),
-            )),
+            Some({
+                let mut body = create_body(
+                    "clean-up-update",
+                    "WAF",
+                    configuration(Some(complete_waf_config())),
+                );
+                // A number no row above took.
+                body["priority"] = serde_json::json!(1_000);
+                body
+            }),
         )
         .await;
     assert_eq!(
