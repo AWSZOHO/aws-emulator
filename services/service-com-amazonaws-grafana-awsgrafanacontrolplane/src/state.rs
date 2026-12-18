@@ -160,6 +160,13 @@ pub const ACCOUNT_RESOURCE_TYPE: &str = "Account";
 /// type `organizationRoleName` may be used with, whichever call writes the record.
 pub const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED";
 
+/// `AccountAccessType$ORGANIZATION`: the account access type of a workspace that may also
+/// reach resources in other accounts of the same organization, one of the two values the
+/// enum carries (`smithy_query(query="shape",shape="AccountAccessType")`, mirrored by
+/// [`crate::ops::types::ACCOUNT_ACCESS_TYPE_VALUES`]). It is the only access type that
+/// requires `workspaceOrganizationalUnits`, whichever call writes the record.
+pub const ACCOUNT_ACCESS_TYPE_ORGANIZATION: &str = "ORGANIZATION";
+
 /// `WorkspaceStatus$ACTIVE`: the status a workspace carries once it is up. Its
 /// native Grafana HTTP API serves requests only from then on.
 pub const WORKSPACE_ACTIVE: &str = "ACTIVE";
@@ -1891,6 +1898,42 @@ pub fn description_outside_pattern(
     let description = description?;
     (!is_workspace_description(description))
         .then(|| value_outside_pattern(member, WORKSPACE_DESCRIPTION_PATTERN))
+}
+
+/// The modelled `ValidationException` for a request that would leave a workspace whose
+/// `accountAccessType` is `ORGANIZATION` naming NO organizational unit, or `None` when the
+/// record the request leaves behind satisfies the pair.
+///
+/// `accountAccessType` states the condition on the pair of members — "If you specify
+/// `ORGANIZATION`, you must specify which organizational units the workspace can access in
+/// the `workspaceOrganizationalUnits` parameter" — so every writer of a workspace judges
+/// the pair against the access type and the units its own request leaves behind, the ones
+/// it sets or the ones already stored, and a combination one writer refuses cannot reach
+/// the store through another for `DescribeWorkspace` to report. `reason` is
+/// `FIELD_VALIDATION_FAILED` and the field list names the member at fault, exactly as this
+/// service's other member refusals do.
+pub fn organizational_units_required(
+    account_access_type_after: &str,
+    organizational_units_after: &[String],
+) -> Option<ValidationException> {
+    if account_access_type_after != ACCOUNT_ACCESS_TYPE_ORGANIZATION
+        || !organizational_units_after.is_empty()
+    {
+        return None;
+    }
+    Some(ValidationException {
+        message: format!(
+            "workspaceOrganizationalUnits must name at least one organizational unit \
+             when accountAccessType is {ACCOUNT_ACCESS_TYPE_ORGANIZATION}"
+        ),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "workspaceOrganizationalUnits".to_string(),
+            message: format!(
+                "required when accountAccessType is {ACCOUNT_ACCESS_TYPE_ORGANIZATION}"
+            ),
+        }]),
+    })
 }
 
 /// The modelled `ValidationException` for a request that would leave

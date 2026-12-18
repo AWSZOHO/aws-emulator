@@ -239,26 +239,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `accountAccessType` documents the one cross-member rule the model
         // cannot express: "If you specify ORGANIZATION, you must specify which
         // organizational units the workspace can access in the
-        // workspaceOrganizationalUnits parameter."
-        if input.account_access_type == "ORGANIZATION"
-            && input
+        // workspaceOrganizationalUnits parameter." What it is judged against is the
+        // pair the record this create leaves behind carries, which is the same
+        // judgement `UpdateWorkspace`, the other writer of this record, makes on the
+        // record its own patch leaves behind, through the same construction.
+        if let Some(refusal) = crate::state::organizational_units_required(
+            &input.account_access_type,
+            input
                 .workspace_organizational_units
-                .as_ref()
-                .is_none_or(Vec::is_empty)
-        {
-            return Err(CreateWorkspaceErrorModeled::ValidationException(
-                ValidationException {
-                    message: "workspaceOrganizationalUnits must name at least one \
-                              organizational unit when accountAccessType is ORGANIZATION"
-                        .to_string(),
-                    reason: "FIELD_VALIDATION_FAILED".to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "workspaceOrganizationalUnits".to_string(),
-                        message: "required when accountAccessType is ORGANIZATION".to_string(),
-                    }]),
-                },
-            )
-            .into());
+                .as_deref()
+                .unwrap_or_default(),
+        ) {
+            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
         // `organizationRoleName` documents a cross-member rule of the same shape from

@@ -327,6 +327,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // workspaceOrganizationalUnits parameter". It is judged on the POST-patch
         // values, so an update may supply either member, or both, and may rely on
         // what the create already stored — and nothing is mutated when it fails.
+        // The judgement is the one `CreateWorkspace`, the other writer of this
+        // record, makes on the record its own call leaves behind, so both make it
+        // through one construction.
         let access_after = input
             .account_access_type
             .as_deref()
@@ -335,20 +338,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .workspace_organizational_units
             .as_ref()
             .unwrap_or(&workspace.organizational_units);
-        if access_after == "ORGANIZATION" && units_after.is_empty() {
-            return Err(UpdateWorkspaceErrorModeled::ValidationException(
-                ValidationException {
-                    message: "workspaceOrganizationalUnits must name at least one \
-                              organizational unit when accountAccessType is ORGANIZATION"
-                        .to_string(),
-                    reason: FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "workspaceOrganizationalUnits".to_string(),
-                        message: "required when accountAccessType is ORGANIZATION".to_string(),
-                    }]),
-                },
-            )
-            .into());
+        if let Some(refusal) = crate::state::organizational_units_required(access_after, units_after)
+        {
+            return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
         // `permissionType` states the same kind of rule about `workspaceRoleArn`:
