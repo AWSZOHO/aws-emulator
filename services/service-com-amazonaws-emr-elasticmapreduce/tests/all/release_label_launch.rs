@@ -237,9 +237,11 @@ const PUBLISHED_LABELS: &[&str] = &[
     // The 7.x series, the one Amazon EMR still publishes to, at its newest lines.
     "emr-7.9.0",
     "emr-7.14.0",
-    // The Spark release family, whose labels carry their own prefix.
+    // The Spark release family, whose labels carry their own prefix: its first line and the
+    // newest line it publishes.
     "emr-spark-8.0.0",
     "emr-spark-8.1.0",
+    "emr-spark-8.2.0",
 ];
 
 /// Labels naming no release the catalog publishes, each refused.
@@ -267,7 +269,8 @@ const NO_PUBLISHED_RELEASE: &[&str] = &[
     "emr-6.15.1",
     "emr-5.0.1",
     "emr-5.36.3",
-    "emr-spark-8.2.0",
+    "emr-spark-8.3.0",
+    "emr-spark-8.2.1",
     "emr-spark-9.0.0",
     "emr-6.0.0-beta3",
     "5.20.0",

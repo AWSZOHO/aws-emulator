@@ -31,7 +31,12 @@ pub const SPARK_RELEASE_APPLICATION: &str = "Spark";
 /// Recorded behavior for the labels: a cluster launched with `emr-spark-8.0.0` is served,
 /// and that is the release `StartSession` names as the first one with the session surface
 /// ("supported in Amazon EMR Spark 8.0.0 and later"); the listing of the family publishes
-/// that release and the line published after it.
+/// that release and every line published after it.
+///
+/// Like [`RELEASE_LINES`], this is a table of a family's RELEASES and not a snapshot of one
+/// moment: Amazon EMR goes on publishing lines to the family, and each line it publishes is
+/// one more entry here — a line missing from the table is a release `ListReleaseLabels`
+/// never reports, so no client can discover it and no launch may name it.
 pub const SPARK_RELEASE_LINES: &[ReleaseLine] = &[
     ReleaseLine {
         major: 8,
@@ -41,6 +46,13 @@ pub const SPARK_RELEASE_LINES: &[ReleaseLine] = &[
     ReleaseLine {
         major: 8,
         minor: 1,
+        patches: &[0],
+    },
+    // The line published since, read from the family's release listing the same way as
+    // every line above it.
+    ReleaseLine {
+        major: 8,
+        minor: 2,
         patches: &[0],
     },
 ];

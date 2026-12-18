@@ -101,8 +101,13 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         // A family whose labels are NOT of the `emr-<major>.<minor>.<patch>` form: it
         // carries a prefix of its own, so a client filtering for it must find it.
         prefix: "emr-spark",
-        published: &["emr-spark-8.1.0", "emr-spark-8.0.0"],
-        unpublished: &["emr-spark-8.2.0", "emr-spark-8.0.1", "emr-spark-7.0.0"],
+        published: &["emr-spark-8.2.0", "emr-spark-8.1.0", "emr-spark-8.0.0"],
+        unpublished: &[
+            "emr-spark-8.3.0",
+            "emr-spark-8.2.1",
+            "emr-spark-8.0.1",
+            "emr-spark-7.0.0",
+        ],
     },
 ];
 
@@ -135,7 +140,7 @@ async fn page(emr: &Emr, case: &str, request: Value) -> (Vec<String>, Option<Str
 
 /// Every label a request reports, following its tokens to the end of the listing, and how
 /// many pages it took.
-async fn walk(emr: &Emr, case: &str, request: Value) -> (Vec<String>, usize) {
+pub(crate) async fn walk(emr: &Emr, case: &str, request: Value) -> (Vec<String>, usize) {
     let mut labels: Vec<String> = Vec::new();
     let mut pages = 0usize;
     let mut token: Option<String> = None;
@@ -356,16 +361,21 @@ async fn a_label_of_another_form_keeps_its_place_in_the_listing() {
         .iter()
         .rposition(|label| series_version(label).is_some())
         .expect("the catalog publishes the emr-x.x.x series");
-    for label in ["emr-spark-8.1.0", "emr-spark-8.0.0"] {
+    // The family's own releases, newest release first, named here as the Release Guide's
+    // listing of the family spells them.
+    let family = ["emr-spark-8.2.0", "emr-spark-8.1.0", "emr-spark-8.0.0"];
+    for label in family {
         assert!(
             position(label) > last_of_series,
             "case {label:?}: a family with its own prefix follows the series, got {catalog:?}"
         );
     }
-    assert!(
-        position("emr-spark-8.1.0") < position("emr-spark-8.0.0"),
-        "case \"emr-spark\": the family is published newest release first, got {catalog:?}"
-    );
+    for pair in family.windows(2) {
+        assert!(
+            position(pair[0]) < position(pair[1]),
+            "case \"emr-spark\": the family is published newest release first, got {catalog:?}"
+        );
+    }
 }
 
 /// The catalog is larger than one page, so the listing hands it over in pages that rejoin
@@ -413,7 +423,7 @@ async fn the_catalog_is_paged_and_the_pages_rejoin_into_it() {
 async fn a_release_of_the_spark_family_bundles_spark() {
     let emr = Emr::new();
 
-    for label in ["emr-spark-8.0.0", "emr-spark-8.1.0"] {
+    for label in ["emr-spark-8.0.0", "emr-spark-8.1.0", "emr-spark-8.2.0"] {
         let described = emr
             .ok("DescribeReleaseLabel", json!({ "ReleaseLabel": label }))
             .await;
@@ -449,7 +459,7 @@ async fn a_release_of_the_spark_family_bundles_spark() {
         json!({ "Filters": { "Application": "hadoop" } }),
     )
     .await;
-    for label in ["emr-spark-8.0.0", "emr-spark-8.1.0"] {
+    for label in ["emr-spark-8.0.0", "emr-spark-8.1.0", "emr-spark-8.2.0"] {
         assert!(
             ships_spark.contains(&label.to_string()),
             "case {label:?}: the Spark filter keeps the Spark family, got {ships_spark:?}"

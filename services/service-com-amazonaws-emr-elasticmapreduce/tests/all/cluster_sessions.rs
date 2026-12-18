@@ -551,15 +551,21 @@ async fn a_cluster_launches_on_an_amazon_emr_spark_release() {
     let offered = spark_release_labels();
     assert_eq!(
         offered,
-        vec!["emr-spark-8.1.0".to_string(), SPARK_RELEASE.to_string()],
+        vec![
+            "emr-spark-8.2.0".to_string(),
+            "emr-spark-8.1.0".to_string(),
+            SPARK_RELEASE.to_string(),
+        ],
         "the Spark family publishes its releases newest first, including the one the \
          session surface needs, got {offered:?}"
     );
     let rows: Vec<(&str, bool)> = vec![
         (SPARK_RELEASE, true),
         ("emr-spark-8.1.0", true),
+        ("emr-spark-8.2.0", true),
         ("emr-spark-8.0.1", false),
-        ("emr-spark-8.2.0", false),
+        ("emr-spark-8.2.1", false),
+        ("emr-spark-8.3.0", false),
         ("emr-spark-7.0.0", false),
         ("emr-spark-8.0", false),
         ("emr-SPARK-8.0.0", false),
