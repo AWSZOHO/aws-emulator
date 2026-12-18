@@ -176,10 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A route response belongs to the WebSocket two-way communication model
         // (`RouteResponse$ModelSelectionExpression` is "Supported only for WebSocket
         // APIs"), so an api of another protocol type has no route-response resource to
-        // patch — the same whole-resource gate `CreateRouteResponse` applies.
+        // patch — the same whole-resource gate `CreateRouteResponse` applies, with the same
+        // sentence, which states why that api has none.
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            crate::state::ProtocolRestrictedResource::websocket_only("Route responses"),
+            crate::state::ProtocolRestrictedResource::websocket_only_non_proxy(
+                "RouteResponses",
+            ),
         ) {
             return Err(bad_request(&message));
         }

@@ -140,7 +140,8 @@ const PROFILE_TYPE: &str = "Type";
 const KMS_KEY_IDENTIFIER: &str = "KmsKeyIdentifier";
 
 /// The ARN of that key (`KmsKeyArn`), which the schema declares read-only and the owning
-/// service computes — reported by nothing here, because the owning record holds no ARN for it.
+/// service resolves from the identifier when it is written ([`profile_key_arn`]); a model
+/// supplying it is a model supplying a read-only property.
 const KMS_KEY_ARN: &str = "KmsKeyArn";
 
 /// EVERY property `AWS::AppConfig::ConfigurationProfile`'s registry schema declares; see
@@ -280,6 +281,9 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         let _ = (region, at);
         let [application_id, profile_id] = segments(identifier).ok_or(NativeRefusal::NotFound)?;
         let desired = DesiredProfile::read(&profile_id, properties)?;
+        // The ARN of the key the model named, resolved where the identifier is written, as
+        // the owning service's own create resolves it.
+        let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
         let mut store = self.state.lock();
         let application = store
             .application_mut(&application_id)
@@ -301,6 +305,8 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
                 .profile_type
                 .unwrap_or_else(|| appconfig::FREEFORM_PROFILE_TYPE.to_string()),
             kms_key_identifier: desired.kms_key_identifier,
+            // The ARN of what that identifier names, resolved above.
+            kms_key_arn,
             hosted_versions: BTreeMap::new(),
             // AppConfig numbers a profile's hosted configuration versions from 1.
             next_version_number: 1,
@@ -322,6 +328,9 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         let _ = (region, at);
         let [application_id, profile_id] = segments(identifier).ok_or(NativeRefusal::NotFound)?;
         let desired = DesiredProfile::read(&profile_id, properties)?;
+        // The ARN follows the identifier the patch writes, so the two cannot disagree about
+        // which key the profile names.
+        let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
         let mut store = self.state.lock();
         let resolved = store
             .resolve_application_id(&application_id)
@@ -333,6 +342,7 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         profile.description = desired.description;
         profile.retrieval_role_arn = desired.retrieval_role_arn;
         profile.kms_key_identifier = desired.kms_key_identifier;
+        profile.kms_key_arn = kms_key_arn;
         profile.tags = tag_map(desired.tags);
         Ok(profile_model(&resolved, profile))
     }
@@ -829,6 +839,10 @@ impl NativeResourceProvider for HostedVersionProvider {
                 version_label: desired.version_label,
                 // A version created through this API is created under no deployment lock.
                 created_under_lock: None,
+                // And under no data key: drawing one is a call to the key service, which
+                // this handler makes none of, so the version is held as it was written and
+                // every reader of it reports no key rather than one nothing drew.
+                kms_key: None,
             },
         );
         let held = profile
@@ -1047,6 +1061,16 @@ fn profile_model(application_id: &str, profile: &appconfig::ConfigurationProfile
         model.insert(TAGS.to_string(), tag_list(&profile.tags));
     }
     Value::Object(model)
+}
+
+/// The ARN of the key a profile's `KmsKeyIdentifier` names, resolved the way the owning
+/// service resolves it when that identifier is written
+/// ([`appconfig::configuration_key::key_arn`]) — so a profile written through this API
+/// reports the same `KmsKeyArn` as one written through that service's own API, and a model
+/// naming no key leaves the record holding none.
+fn profile_key_arn(region: &str, identifier: Option<&str>) -> Option<String> {
+    appconfig::configuration_key::named_key(identifier)
+        .map(|named| appconfig::configuration_key::key_arn(region, named))
 }
 
 /// What a resource model asks a configuration profile to be; see [`DesiredApplication`].

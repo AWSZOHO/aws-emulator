@@ -156,6 +156,12 @@ impl From<ReimportApiErrorModeled> for ReimportApiError {
     }
 }
 
+/// The work an api definition in a `Body` asks this operation to perform, as the sentence
+/// refusing it on an api of another protocol names it: the service's own prose calls the
+/// application of a definition an import, whichever of the two operations reads it
+/// (`crate::state::ProtocolRefusal::WorkOnlySupportedFor`).
+const IMPORTED_WORK: &str = "import";
+
 /// The `ReimportApi` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -218,10 +224,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The OpenAPI definition. Supported only for HTTP APIs" (`ReimportApi$Body`): a
         // definition describes routes, integrations and a CORS configuration an api of the
         // other protocol type has no behaviour for, so it is refused rather than written.
-        // The gate is the one every writer of a protocol-restricted member shares.
+        // The gate is the one every writer of a protocol-restricted member shares, and the
+        // `Body` is the whole of what this operation applies, so the sentence it answers
+        // with names that work — the import — rather than the member
+        // (`crate::state::ProtocolRefusal::WorkOnlySupportedFor`).
         if let Err(message) = crate::state::validate_protocol_restricted_members(
             &protocol_type,
-            &[crate::state::ProtocolRestrictedMember::http_only("Body", true)],
+            &[crate::state::ProtocolRestrictedMember::http_only_work(
+                "Body",
+                IMPORTED_WORK,
+                true,
+            )],
         ) {
             return Err(bad_request(message));
         }

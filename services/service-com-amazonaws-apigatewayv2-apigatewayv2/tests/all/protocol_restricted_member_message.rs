@@ -17,14 +17,16 @@
 //!
 //! * which sentence the restricted thing takes — the prose "is not necessary" form, the
 //!   member "is not permitted" form, the remedy form that names the resource being
-//!   configured, and the plural resource form;
+//!   configured, the plural resource form (with and without the reason the service states
+//!   for it), and the form that names the WORK a member asks for rather than the member;
 //! * the direction of the restriction — "Supported only for WebSocket APIs" and
 //!   "Supported only for HTTP APIs", so the protocol token in the sentence is read from
 //!   the api rather than fixed;
 //! * the member's type — a flag, a string, a map, a structure;
 //! * the operation that receives it — `CreateRoute`/`UpdateRoute`,
-//!   `CreateIntegration`/`UpdateIntegration`, `CreateStage`/`UpdateStage`, `CreateModel`
-//!   and `CreateRouteResponse`.
+//!   `CreateIntegration`/`UpdateIntegration`, `CreateStage`/`UpdateStage`, `CreateModel`,
+//!   `CreateRouteResponse`/`UpdateRouteResponse`,
+//!   `CreateIntegrationResponse`/`UpdateIntegrationResponse` and `ReimportApi`.
 //!
 //! Every expected sentence is the service's own text for that member; the recorded case
 //! that filed the issue — a route response selection expression on an HTTP api — is ONE
@@ -38,6 +40,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{as_str, call, emulator, error_code};
+use crate::api_reimport::reimport;
 
 /// One restricted member, driven through both the create and the update of its resource.
 struct Row {
@@ -344,16 +347,19 @@ async fn a_protocol_restricted_member_is_refused_with_its_own_sentence() {
 
 /// A whole child resource one protocol has no behaviour for takes the resource form of
 /// the sentence: named in the plural as the service's own messages name it, and — where the
-/// service states WHY the other protocol has no such resource — carrying that reason.
+/// service states WHY the other protocol has no such resource — carrying that reason. The
+/// sentence belongs to the RESOURCE, so the create and the patch of one resource answer the
+/// same words: both legs of each row are driven here.
 #[tokio::test]
 async fn a_protocol_restricted_resource_is_refused_by_its_plural_name() {
     let emulator = emulator();
     let api = create_api(&emulator, "resource form", "resource-message", HTTP_PROTOCOL_TYPE).await;
 
-    // (case, URI under the api, request, the sentence)
-    let rows: Vec<(&str, String, Value, &str)> = vec![
+    // (case, method, URI under the api, request, the sentence)
+    let rows: Vec<(&str, &str, String, Value, &str)> = vec![
         (
             "CreateModel on an HTTP api",
+            "POST",
             format!("/v2/apis/{api}/models"),
             json!({
                 "name": "ProbeModel",
@@ -365,19 +371,41 @@ async fn a_protocol_restricted_resource_is_refused_by_its_plural_name() {
         ),
         (
             "CreateRouteResponse on an HTTP api",
+            "POST",
             // The route id never has to resolve: the protocol gate is weighed first, so
             // an HTTP api refuses the resource before it looks for the route.
             format!("/v2/apis/{api}/routes/norouteid/routeresponses"),
             json!({ "routeResponseKey": "$default" }),
-            "Currently, Route responses are not permitted for APIs with a protocol type \
-             of HTTP",
+            "RouteResponses are currently not supported for this API protocol type. This \
+             is because the API may only be configured with proxy integration at this \
+             time.",
+        ),
+        (
+            // The patch of the same resource: the same sentence, from another operation.
+            "UpdateRouteResponse on an HTTP api",
+            "PATCH",
+            format!("/v2/apis/{api}/routes/norouteid/routeresponses/noresponse"),
+            json!({ "routeResponseKey": "$default" }),
+            "RouteResponses are currently not supported for this API protocol type. This \
+             is because the API may only be configured with proxy integration at this \
+             time.",
         ),
         (
             // The resource whose refusal states the reason: an HTTP api's integrations may
             // only be proxy integrations, which leaves nothing for an integration response
             // to configure. The integration id never has to resolve either.
             "CreateIntegrationResponse on an HTTP api",
+            "POST",
             format!("/v2/apis/{api}/integrations/nointegrat/integrationresponses"),
+            json!({ "integrationResponseKey": "$default" }),
+            "IntegrationResponses are currently not supported for this API protocol type. \
+             This is because the API may only be configured with proxy integration at \
+             this time.",
+        ),
+        (
+            "UpdateIntegrationResponse on an HTTP api",
+            "PATCH",
+            format!("/v2/apis/{api}/integrations/nointegrat/integrationresponses/noresp"),
             json!({ "integrationResponseKey": "$default" }),
             "IntegrationResponses are currently not supported for this API protocol type. \
              This is because the API may only be configured with proxy integration at \
@@ -385,12 +413,87 @@ async fn a_protocol_restricted_resource_is_refused_by_its_plural_name() {
         ),
     ];
 
-    for (case, uri, request, expected) in rows {
-        let (status, body) = call(&emulator, "POST", &uri, Some(request)).await;
+    for (case, method, uri, request, expected) in rows {
+        let (status, body) = call(&emulator, method, &uri, Some(request)).await;
         let message = refusal_message(case, "create", status, &body);
         assert_eq!(
             message, expected,
             "case {case:?}: expected the resource sentence {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// A member that carries the WHOLE of what its operation performs — the api definition an
+/// import applies, where the operation applies nothing else — takes the sentence that names
+/// that WORK and the protocol whose APIs serve it, rather than one naming the member and the
+/// api's own protocol.
+///
+/// The rows vary the definition the `Body` carries (one path, several paths, a body that is
+/// no definition at all) and the query the import is read under, because the protocol is
+/// weighed before the body is read: the sentence is the same for every one of them, and the
+/// api the import was aimed at is left holding nothing.
+#[tokio::test]
+async fn an_import_into_an_api_of_another_protocol_names_the_work_and_the_protocol() {
+    let emulator = emulator();
+    let api = create_api(
+        &emulator,
+        "the import sentence",
+        "import-message",
+        WEBSOCKET_PROTOCOL_TYPE,
+    )
+    .await;
+
+    let one_path = json!({
+        "openapi": "3.0.1",
+        "info": { "title": "one", "version": "1.0" },
+        "paths": { "/items": { "get": {} } }
+    })
+    .to_string();
+    let two_paths = json!({
+        "openapi": "3.0.1",
+        "info": { "title": "two", "version": "1.0" },
+        "paths": { "/items": { "get": {} }, "/orders": { "post": {} } }
+    })
+    .to_string();
+
+    // (case, the query the reimport carries, the Body)
+    let rows: Vec<(&str, &str, String)> = vec![
+        ("a definition declaring one path", "", one_path),
+        ("a definition declaring several paths", "", two_paths.clone()),
+        (
+            "a definition read under a Basepath",
+            "?basepath=prepend",
+            two_paths.clone(),
+        ),
+        (
+            "a definition imported with FailOnWarnings",
+            "?failOnWarnings=true",
+            two_paths,
+        ),
+        (
+            "a body that is no definition at all",
+            "",
+            "not a definition".to_string(),
+        ),
+    ];
+
+    for (case, query, body) in rows {
+        let (status, answer) = reimport(&emulator, &api, query, &body).await;
+        let message = refusal_message(case, "ReimportApi", status, &answer);
+        assert_eq!(
+            message, "Currently import is only supported for HTTP apis",
+            "case {case:?}: expected the import sentence, got {message:?}"
+        );
+        let (status, routes) = call(&emulator, "GET", &format!("/v2/apis/{api}/routes"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetRoutes, got {status} {routes}"
+        );
+        assert_eq!(
+            routes["items"].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: a refused import must leave the api holding no routes, got \
+             {routes}"
         );
     }
 }

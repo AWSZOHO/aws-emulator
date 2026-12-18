@@ -238,27 +238,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Quick create's members (`Target`, `RouteKey`, `CredentialsArn`) are NOT gated by
         // protocol, for the reason `create_api` records: API Gateway accepts them on an
-        // api of either protocol. What refuses them on an api quick create never ran for
-        // is the quick-create precondition below — there is no managed integration or
+        // api of either protocol. What refuses them on an HTTP api quick create never ran
+        // for is the quick-create precondition below — there is no managed integration or
         // route to patch — which is the reason such a request is really refused.
         if let Err(message) = crate::state::validate_cors_protocol(
             &protocol_type,
             input.cors_configuration.is_some(),
         ) {
             return Err(bad_request(&message));
-        }
-        // A `Target` that patches the integration quick create minted names ONE of the two
-        // backends it proxies to, on a patch as on a create
-        // ([`crate::state::target_selects_a_proxy`]). An EMPTY one is no exception: "You
-        // can update a quick-created target, but you can't remove it from an API"
-        // (`UpdateApi$Target`), so it is refused rather than read as a clear.
-        if protocol_type == crate::state::HTTP_PROTOCOL_TYPE
-            && input
-                .target
-                .as_deref()
-                .is_some_and(|target| !crate::state::target_selects_a_proxy(target))
-        {
-            return Err(bad_request(crate::state::TARGET_IS_NOT_A_PROXY));
         }
 
         // The same windows `CreateApi` holds a new api's string members to, over the
@@ -360,6 +347,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // associated with the quick create integration" (`UpdateApi$CredentialsArn`).
         // Those resources are the API-Gateway-managed ones, so an api created without
         // quick create has none of them to replace.
+        //
+        // And quick create itself runs for an HTTP api alone — each of the three members is
+        // documented "Supported only for HTTP APIs" — so on an api of another protocol they
+        // name no resource at all: they are IGNORED there rather than refused, exactly as
+        // `CreateApi`'s are (`crate::ops::create_api`), and such a patch answers with the
+        // api's own representation, having configured nothing.
+        let quick_create_patches_resources = protocol_type == crate::state::HTTP_PROTOCOL_TYPE;
         let quick_create_integration = updated
             .integrations
             .iter()
@@ -371,7 +365,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .find(|(_, route)| route.api_gateway_managed)
             .map(|(route_id, _)| route_id.clone());
 
-        if input.target.is_some() || input.credentials_arn.is_some() {
+        if quick_create_patches_resources
+            && (input.target.is_some() || input.credentials_arn.is_some())
+        {
             let Some(integration_id) = quick_create_integration else {
                 return Err(bad_request(
                     "Target and CredentialsArn are part of quick create, and this API has \
@@ -383,30 +379,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get_mut(&integration_id)
                 .expect("the integration just found is in the api");
             if let Some(target) = input.target {
+                // "You can update a quick-created target, but you can't remove it from an
+                // API" (`UpdateApi$Target`): an EMPTY member asks for exactly that removal,
+                // so it is refused rather than read as a clear — and the sentence states
+                // what cannot be done rather than what a target has to look like.
+                if target.is_empty() {
+                    return Err(bad_request(QUICK_CREATE_TARGET_CANNOT_BE_REMOVED));
+                }
                 // "For HTTP integrations, specify a fully qualified URL. For Lambda
                 // integrations, specify a function ARN. The type of the integration will
                 // be HTTP_PROXY or AWS_PROXY, respectively" (`UpdateApi$Target`) — told
-                // apart by the same rule that admitted the target above, as
-                // `CreateApi$Target`'s two forms are.
-                let is_function_arn = crate::state::target_names_a_function(&target);
-                integration.integration_type = if is_function_arn {
-                    crate::state::AWS_PROXY_INTEGRATION_TYPE
-                } else {
-                    crate::state::HTTP_PROXY_INTEGRATION_TYPE
-                }
-                .to_string();
-                integration.integration_uri = Some(target);
-                // The payload format the new type supports: "Supported values for Lambda
-                // proxy integrations are 1.0 and 2.0. For all other integrations, 1.0 is
-                // the only supported value" (`Integration$PayloadFormatVersion`).
-                integration.payload_format_version = Some(
-                    if is_function_arn {
-                        crate::state::LAMBDA_PROXY_PAYLOAD_FORMAT_VERSION
+                // apart by the same rule that admits a target on a create, as
+                // `CreateApi$Target`'s two forms are
+                // (`crate::state::target_selects_a_proxy`). A value of NEITHER form names
+                // no backend to move the integration to, and a patch holds only the
+                // members it can apply: the api keeps the integration quick create built,
+                // with the type and the fully qualified URI it already carries, rather
+                // than being refused the way the create that had to BUILD one is.
+                if crate::state::target_selects_a_proxy(&target) {
+                    let is_function_arn = crate::state::target_names_a_function(&target);
+                    integration.integration_type = if is_function_arn {
+                        crate::state::AWS_PROXY_INTEGRATION_TYPE
                     } else {
-                        crate::state::ONLY_PAYLOAD_FORMAT_VERSION
+                        crate::state::HTTP_PROXY_INTEGRATION_TYPE
                     }
-                    .to_string(),
-                );
+                    .to_string();
+                    integration.integration_uri = Some(target);
+                    // The payload format the new type supports: "Supported values for
+                    // Lambda proxy integrations are 1.0 and 2.0. For all other
+                    // integrations, 1.0 is the only supported value"
+                    // (`Integration$PayloadFormatVersion`).
+                    integration.payload_format_version = Some(
+                        if is_function_arn {
+                            crate::state::LAMBDA_PROXY_PAYLOAD_FORMAT_VERSION
+                        } else {
+                            crate::state::ONLY_PAYLOAD_FORMAT_VERSION
+                        }
+                        .to_string(),
+                    );
+                }
             }
             if let Some(credentials_arn) = input.credentials_arn {
                 // "To use resource-based permissions on supported AWS services, don't
@@ -416,7 +427,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if let Some(route_key) = input.route_key {
+        if let Some(route_key) = input.route_key.filter(|_| quick_create_patches_resources) {
             let Some(route_id) = quick_create_route else {
                 return Err(bad_request(
                     "RouteKey is part of quick create, and this API has no quick create \
@@ -502,6 +513,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The sentence this service refuses a patch that asks for a quick-created api's `Target`
+/// to be REMOVED with.
+///
+/// "You can update a quick-created target, but you can't remove it from an API"
+/// (`UpdateApi$Target`): the member a patch carries empty asks for no value, which for this
+/// member is the removal the service does not serve. The sentence states that, and not the
+/// form a target has to take ([`crate::state::TARGET_IS_NOT_A_PROXY`]), because the two are
+/// different remedies: one value is unusable, the other is unaskable.
+const QUICK_CREATE_TARGET_CANNOT_BE_REMOVED: &str =
+    "This API was created via quick create. The target cannot be removed.";
 
 /// This operation's refusal of a request it models no more specific error for: the
 /// modelled `BadRequestException` ("The request is not valid, for example, the input is

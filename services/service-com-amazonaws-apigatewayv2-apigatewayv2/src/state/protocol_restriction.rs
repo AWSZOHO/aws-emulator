@@ -39,7 +39,11 @@
 //!   simply turn off is refused with the REMEDY: the member, the protocol's APIs that do not
 //!   support it, and the request to set the member to false on the resource being configured,
 //!   named by kind and identifier ("ApiKeyRequired is not currently supported for HTTP APIs.
-//!   Please set ApiKeyRequired to false for route null").
+//!   Please set ApiKeyRequired to false for route null");
+//! * a member that carries the WHOLE of what its operation performs — the definition an
+//!   import applies, where the operation does nothing else — is refused by naming that WORK
+//!   and the protocol whose APIs it is served for ("Currently import is only supported for
+//!   HTTP apis"), because what the caller asked for is the work and not a setting.
 //!
 //! Which sentence a member takes is therefore a property of the MEMBER, carried on
 //! [`ProtocolRestrictedMember`], not of the operation that happened to receive it.
@@ -91,6 +95,12 @@ pub enum ProtocolRefusal<'a> {
         /// That resource's identifier, or `None` where the request addresses no resource yet.
         identifier: Option<&'a str>,
     },
+    /// The member carries the WHOLE of what its operation performs — an api definition to
+    /// apply, where the operation applies nothing else — so the sentence names that WORK
+    /// rather than the member, and names it the way the service's own prose does ("import").
+    /// The protocol it names is the one whose APIs the work is served for, spelled as the
+    /// sentence spells it: "Currently <work> is only supported for <protocol> apis".
+    WorkOnlySupportedFor(&'static str),
     /// A VALUE the member may carry whose behaviour one protocol's APIs alone implement. The
     /// MEMBER is carried by an api of either protocol, so the sentence names the thing asked
     /// for and the protocol that HAS it rather than the api's own: "Currently, <thing> is
@@ -210,6 +220,16 @@ impl<'a> ProtocolRestrictedMember<'a> {
         }
     }
 
+    /// A member whose documentation reads "Supported only for HTTP APIs" and which carries
+    /// the whole of what its operation performs — `work`, named as the service's prose names
+    /// it (see [`ProtocolRefusal::WorkOnlySupportedFor`]).
+    pub fn http_only_work(member: &'a str, work: &'static str, configured: bool) -> Self {
+        Self {
+            refusal: ProtocolRefusal::WorkOnlySupportedFor(work),
+            ..Self::http_only(member, configured)
+        }
+    }
+
     /// A VALUE whose behaviour only HTTP APIs implement, carried by a member an api of either
     /// protocol carries: the refusal names the thing asked for and the protocol that has it
     /// (see [`ProtocolRefusal::RestrictedTo`]).
@@ -257,6 +277,11 @@ impl<'a> ProtocolRestrictedMember<'a> {
                 identifier.unwrap_or(ABSENT_RESOURCE_IDENTIFIER),
                 member = self.member,
             ),
+            // The protocol this form names is the SUPPORTING one too, and the APIs that
+            // serve the work are named in the service's own lower-case spelling.
+            ProtocolRefusal::WorkOnlySupportedFor(work) => {
+                format!("Currently {work} is only supported for {} apis", self.supported_by)
+            }
             // The protocol this form names is the SUPPORTING one, not the api's: what the
             // sentence states is where the thing asked for is served.
             ProtocolRefusal::RestrictedTo => format!(
@@ -341,9 +366,10 @@ pub enum ResourceProtocolRefusal {
     /// it in the plural and reads "Currently, <Resources> are not permitted for APIs with a
     /// protocol type of <protocol>".
     NotPermitted,
-    /// The resource configures the behaviour of an integration, and the other protocol's
-    /// APIs may only be configured with a PROXY integration — one that hands the call
-    /// through untouched, leaving nothing for such a resource to configure. The sentence
+    /// The resource configures what an api does with a call beyond handing it through — the
+    /// reply an integration or a route shapes — and the other protocol's APIs may only be
+    /// configured with a PROXY integration, which hands the call through untouched and so
+    /// leaves nothing for such a resource to configure. The sentence
     /// states that reason: "<Resources> are currently not supported for this API protocol
     /// type. This is because the API may only be configured with proxy integration at this
     /// time." The api's own protocol is not named, because the reason holds for whichever
@@ -357,7 +383,7 @@ pub enum ResourceProtocolRefusal {
 #[derive(Debug, Clone, Copy)]
 pub struct ProtocolRestrictedResource<'a> {
     /// The resource as the service's own messages name it, in the plural and in the
-    /// spelling the sentence it takes uses (`Models`, `Route responses`,
+    /// spelling the sentence it takes uses (`Models`, `RouteResponses`,
     /// `IntegrationResponses`).
     pub resource_plural: &'a str,
     /// The one `ProtocolType` whose APIs hold the resource, from `PROTOCOL_TYPE_VALUES`.
@@ -385,8 +411,8 @@ impl<'a> ProtocolRestrictedResource<'a> {
         }
     }
 
-    /// A resource only a WebSocket api holds because it configures a NON-PROXY
-    /// integration's behaviour, refused with the sentence that states that reason (see
+    /// A resource only a WebSocket api holds because it configures what the api does with a
+    /// call beyond PROXYING it, refused with the sentence that states that reason (see
     /// [`ResourceProtocolRefusal::NotSupportedProxyIntegrationOnly`]).
     pub fn websocket_only_non_proxy(resource_plural: &'a str) -> Self {
         Self {

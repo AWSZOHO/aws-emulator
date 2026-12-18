@@ -511,18 +511,13 @@ async fn a_cors_configuration_is_refused_on_an_api_of_the_other_protocol() {
     let api_id = create_api(&emulator, "a websocket api", &websocket_api("cors-socket")).await;
     let (_, before) = get_api(&emulator, &api_id).await;
 
-    for (case, patch) in [
-        (
-            "a CorsConfiguration",
-            json!({ "corsConfiguration": { "allowOrigins": ["https://ok.example.com"] } }),
-        ),
-        ("a quick-create Target", json!({ "target": "https://example.com/upstream" })),
-        ("a quick-create RouteKey", json!({ "routeKey": "GET /items" })),
-        (
-            "a quick-create CredentialsArn",
-            json!({ "credentialsArn": "arn:aws:iam::000000000000:role/apigw" }),
-        ),
-    ] {
+    // Quick create's own members are NOT here: they configure the resources quick create
+    // minted, which a WebSocket api has none of, so such a patch is ignored rather than
+    // refused — the rule `quick_create_patch_scope` holds.
+    for (case, patch) in [(
+        "a CorsConfiguration",
+        json!({ "corsConfiguration": { "allowOrigins": ["https://ok.example.com"] } }),
+    )] {
         let (status, body) = update_api(&emulator, &api_id, &patch).await;
         assert_eq!(
             status, 400,
