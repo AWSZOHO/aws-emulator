@@ -1345,11 +1345,12 @@ async fn a_cased_deployment_is_read_the_same_way(
         Some(1),
         "case {case:?}: expected exactly the declared function as the target, got {listed:?}"
     );
+    let expected_target = format!("{function}:{ALIAS}");
     assert_eq!(
         listed["targetIds"][0].as_str(),
-        Some(function.as_str()),
+        Some(expected_target.as_str()),
         "case {case:?}: expected the target to be reported under the function the declaration \
-         names, got {listed:?}"
+         names and the alias it shifts, got {listed:?}"
     );
 
     let reported = lifecycle_events(&emulator, &case, &deployment_id).await;

@@ -145,9 +145,11 @@ async fn stopping_an_in_flight_deployment_makes_it_terminal() {
             complete_time.is_some(),
             "case {case:?}: expected a completeTime on the stopped deployment, got {info:?}"
         );
-        assert!(
-            info["rollbackInfo"].is_null(),
-            "case {case:?}: expected no rollbackInfo without autoRollbackEnabled, got {info:?}"
+        assert_eq!(
+            info["rollbackInfo"],
+            json!({}),
+            "case {case:?}: expected the rollbackInfo of a stop that created no rollback to \
+             carry nothing, got {info:?}"
         );
         // How the deployment ENDED: a caller stopped it, which is what the record
         // attributes itself to.
@@ -275,7 +277,8 @@ async fn stopping_a_completed_deployment_is_refused() {
 /// revision deployed before the stopped deployment, so a rollback DEPLOYMENT of
 /// that revision is created — created by the service, not by a client — and the
 /// stopped deployment reports it; with nothing deployed before it there is
-/// nothing to roll back to, and with no rollback asked for none is created.
+/// nothing to roll back to, and with no rollback asked for none is created, which
+/// the stopped deployment reports as a `rollbackInfo` carrying nothing.
 #[tokio::test]
 async fn a_rollback_is_created_only_when_a_previous_revision_exists() {
     struct Case {
@@ -284,7 +287,8 @@ async fn a_rollback_is_created_only_when_a_previous_revision_exists() {
         previous_deployment: bool,
         /// `autoRollbackEnabled`, absent when `None`.
         auto_rollback: Option<bool>,
-        /// Whether the stop reports a `rollbackInfo` at all.
+        /// Whether the reported `rollbackInfo` carries anything at all: a stop
+        /// that created no rollback reports the member with nothing in it.
         expect_rollback_info: bool,
         /// Whether a rollback deployment is created for it.
         expect_rollback_deployment: bool,
@@ -339,10 +343,16 @@ async fn a_rollback_is_created_only_when_a_previous_revision_exists() {
 
         let info = deployment_info(&emulator, &deployment_id).await;
         let rollback = &info["rollbackInfo"];
+        // A stopped deployment reports the member whatever the stop decided; what
+        // the stop decided is what it CARRIES.
+        assert!(
+            rollback.is_object(),
+            "case {name:?}: expected a rollbackInfo on the stopped deployment, got {info:?}"
+        );
         assert_eq!(
-            !rollback.is_null(),
+            rollback != &json!({}),
             case.expect_rollback_info,
-            "case {name:?}: expected rollbackInfo present={}, got {info:?}",
+            "case {name:?}: expected rollbackInfo to carry the rollback={}, got {info:?}",
             case.expect_rollback_info
         );
         if !case.expect_rollback_info {

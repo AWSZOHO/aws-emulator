@@ -32,6 +32,7 @@
 use crate::ops::types::LifecycleEvent;
 
 use super::lifecycle_hook::{self, HookExecution};
+use super::traffic_shift;
 use super::{
     target_last_updated_at_ms, timestamp, Deployment, LifecycleEventHookExecution,
     DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_STOPPED, DEPLOYMENT_STATUS_SUCCEEDED,
@@ -92,7 +93,7 @@ fn sequence_event(deployment: &Deployment, name: &str) -> LifecycleEvent {
     LifecycleEvent {
         lifecycle_event_name: Some(name.to_string()),
         diagnostics: None,
-        start_time: None,
+        start_time: event_start_time(deployment, status),
         // A step that ENDED ended when the deployment last moved, which is the
         // only instant this service holds for it; one still ahead of the
         // deployment has not ended at all.
@@ -103,6 +104,35 @@ fn sequence_event(deployment: &Deployment, name: &str) -> LifecycleEvent {
         .then(|| timestamp(target_last_updated_at_ms(deployment))),
         status: Some(status.to_string()),
     }
+}
+
+/// The instant a lifecycle event that has BEGUN started, for a step of the
+/// sequence this service runs itself.
+///
+/// A client reads a lifecycle event's window to see what the deployment spent
+/// where, so an event that RAN reports when it started: this service takes every
+/// step of such a deployment's sequence itself, from the instant the deployment
+/// started, which is the only instant it holds for a step beginning. An event
+/// still ahead of the deployment, and one it never ran at all, began at no
+/// instant and reports none — which is what tells a step that was skipped from one
+/// that ran.
+fn event_start_time(
+    deployment: &Deployment,
+    status: &str,
+) -> Option<::aws_smithy_types::DateTime> {
+    matches!(
+        status,
+        LIFECYCLE_EVENT_STATUS_SUCCEEDED
+            | LIFECYCLE_EVENT_STATUS_FAILED
+            | LIFECYCLE_EVENT_STATUS_IN_PROGRESS
+    )
+    .then(|| {
+        timestamp(
+            deployment
+                .start_time_ms
+                .unwrap_or_else(|| target_last_updated_at_ms(deployment)),
+        )
+    })
 }
 
 /// The `LifecycleEventStatus` of a step no result is held for: how far the
@@ -135,7 +165,7 @@ fn phase_status(deployment: &Deployment, runs_after_traffic: bool) -> &'static s
         return LIFECYCLE_EVENT_STATUS_SUCCEEDED;
     }
     if runs_after_traffic {
-        if !traffic_is_complete(deployment) {
+        if !traffic_shift::is_complete(deployment) {
             return match deployment.status.as_str() {
                 DEPLOYMENT_STATUS_FAILED | DEPLOYMENT_STATUS_STOPPED => {
                     LIFECYCLE_EVENT_STATUS_SKIPPED
@@ -143,7 +173,7 @@ fn phase_status(deployment: &Deployment, runs_after_traffic: bool) -> &'static s
                 _ => LIFECYCLE_EVENT_STATUS_PENDING,
             };
         }
-    } else if traffic_has_begun(deployment) {
+    } else if traffic_shift::has_begun(deployment) {
         return LIFECYCLE_EVENT_STATUS_SUCCEEDED;
     }
     match deployment.status.as_str() {
@@ -152,21 +182,6 @@ fn phase_status(deployment: &Deployment, runs_after_traffic: bool) -> &'static s
         _ if deployment.is_started() => LIFECYCLE_EVENT_STATUS_IN_PROGRESS,
         _ => LIFECYCLE_EVENT_STATUS_PENDING,
     }
-}
-
-/// Whether the traffic move this deployment performs has BEGUN: some of the
-/// traffic the revision declared is on the version it deploys, which is what
-/// every step before the move having completed is what allowed.
-fn traffic_has_begun(deployment: &Deployment) -> bool {
-    deployment.traffic_increments_applied > 0
-}
-
-/// Whether that move is carried out in FULL, which is what the steps after it
-/// wait on; see [`lifecycle_hook::allow_traffic_event`], which reports the move
-/// itself from the same progress.
-fn traffic_is_complete(deployment: &Deployment) -> bool {
-    !deployment.traffic_increments.is_empty()
-        && deployment.traffic_increments_applied >= deployment.traffic_increments.len()
 }
 
 /// The events a deployment of a platform whose sequence this service does not run
@@ -184,7 +199,7 @@ fn events_held(deployment: &Deployment) -> Vec<LifecycleEvent> {
                 lifecycle_hook::LIFECYCLE_EVENT_ALLOW_TRAFFIC.to_string(),
             ),
             diagnostics: None,
-            start_time: None,
+            start_time: event_start_time(deployment, status),
             end_time: (status == LIFECYCLE_EVENT_STATUS_SUCCEEDED)
                 .then(|| timestamp(target_last_updated_at_ms(deployment))),
             status: Some(status.to_string()),
@@ -234,12 +249,13 @@ fn reports_outside(
 /// The lifecycle event one DECLARED hook of `deployment` reports: how far its
 /// own execution has got ([`hook_event_status`]).
 fn hook_event(deployment: &Deployment, hook: &HookExecution) -> LifecycleEvent {
+    let status = hook_event_status(deployment, hook);
     LifecycleEvent {
         lifecycle_event_name: Some(hook.lifecycle_event_name.clone()),
         diagnostics: None,
-        start_time: None,
+        start_time: event_start_time(deployment, status),
         end_time: hook.update_time_ms.map(timestamp),
-        status: Some(hook_event_status(deployment, hook).to_string()),
+        status: Some(status.to_string()),
     }
 }
 

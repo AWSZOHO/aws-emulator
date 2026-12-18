@@ -700,10 +700,16 @@ async fn a_stop_on_alarm_rolls_the_deployment_back_when_its_configuration_asks()
         );
 
         let rollback = &stopped["rollbackInfo"];
+        // A stopped deployment reports the member whatever was decided about a
+        // rollback; whether a rollback was CREATED is what it carries.
+        assert!(
+            rollback.is_object(),
+            "case {name:?}: expected a rollbackInfo on the stopped deployment, got {stopped:?}"
+        );
         assert_eq!(
-            !rollback.is_null(),
+            rollback != &json!({}),
             case.expect_rollback,
-            "case {name:?}: expected rollbackInfo present={}, got {stopped:?}",
+            "case {name:?}: expected rollbackInfo to carry the rollback={}, got {stopped:?}",
             case.expect_rollback
         );
         let listed = listed_deployments(&emulator, &application, &group).await;

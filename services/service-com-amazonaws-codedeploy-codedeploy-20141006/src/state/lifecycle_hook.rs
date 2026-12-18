@@ -168,14 +168,15 @@ impl HookExecution {
 ///
 /// The event is as far along as the SHIFT is: every increment carried out
 /// (`Succeeded`), the deployment failed before that (`Failed`), a caller or an
-/// alarm stopped it so the rest of the move never ran (`Skipped`), the first
+/// alarm stopped it part way through the move so the rest of it never ran and
+/// never will (`Failed` too — the move did not complete), a stop that caught it
+/// before any of the traffic moved (`Skipped`, the move never ran), the first
 /// increment under way or already applied (`InProgress`), and otherwise not
 /// reached yet (`Pending`).
 #[must_use]
 pub fn allow_traffic_event(deployment: &Deployment) -> Option<&'static str> {
     deployment.lambda_traffic_shift.as_ref()?;
-    let moved = !deployment.traffic_increments.is_empty()
-        && deployment.traffic_increments_applied >= deployment.traffic_increments.len();
+    let moved = super::traffic_shift::is_complete(deployment);
     if moved {
         return Some(super::LIFECYCLE_EVENT_STATUS_SUCCEEDED);
     }
@@ -187,10 +188,18 @@ pub fn allow_traffic_event(deployment: &Deployment) -> Option<&'static str> {
             super::LIFECYCLE_EVENT_STATUS_SKIPPED
         }
         super::DEPLOYMENT_STATUS_FAILED => super::LIFECYCLE_EVENT_STATUS_FAILED,
+        // A stop ends the deployment where it stood: a move it caught PART WAY
+        // through moved some of the traffic and will never move the rest, which
+        // is the move failing rather than never running (the target of such a
+        // deployment reports the same outcome, see
+        // `super::target_waves::target_status`).
+        super::DEPLOYMENT_STATUS_STOPPED if super::traffic_shift::was_interrupted(deployment) => {
+            super::LIFECYCLE_EVENT_STATUS_FAILED
+        }
         super::DEPLOYMENT_STATUS_STOPPED => super::LIFECYCLE_EVENT_STATUS_SKIPPED,
         // A deployment that reached `Succeeded` moved every increment, so the
         // branch above has already answered for it.
-        _ if deployment.traffic_increments_applied > 0 => {
+        _ if super::traffic_shift::has_begun(deployment) => {
             super::LIFECYCLE_EVENT_STATUS_IN_PROGRESS
         }
         _ if traffic_is_allowed(deployment) && deployment.is_started() => {

@@ -198,9 +198,35 @@ fn hold_millis(minutes: i32) -> i64 {
 
 /// The share of an alias's invocations a percentage stands for, which is the unit
 /// the alias reports it in: `AdditionalVersionWeights` carries the share as a
-/// fraction between 0 and 1.
-fn weight_of(percent: i32) -> f64 {
+/// fraction between 0 and 1, and so does the `targetVersionWeight` a deployment
+/// target reports for the version being shifted to
+/// ([`super::deployment_target::lambda_function_info`]).
+pub fn weight_of(percent: i32) -> f64 {
     f64::from(percent.clamp(0, 100)) / 100.0
+}
+
+/// Whether the traffic move `deployment` performs has BEGUN: some of the traffic
+/// the revision declared is on the version it deploys, which is what every step
+/// before the move having completed is what allowed.
+#[must_use]
+pub fn has_begun(deployment: &Deployment) -> bool {
+    deployment.traffic_increments_applied > 0
+}
+
+/// Whether that move is carried out in FULL, which is what the steps after it
+/// wait on.
+#[must_use]
+pub fn is_complete(deployment: &Deployment) -> bool {
+    !deployment.traffic_increments.is_empty()
+        && deployment.traffic_increments_applied >= deployment.traffic_increments.len()
+}
+
+/// Whether that move was INTERRUPTED: it had begun and was not carried out in
+/// full, so the work the deployment was doing on its targets stopped part way
+/// through rather than never starting.
+#[must_use]
+pub fn was_interrupted(deployment: &Deployment) -> bool {
+    has_begun(deployment) && !is_complete(deployment)
 }
 
 /// The instant a deployment created at `create_time_ms` and started at

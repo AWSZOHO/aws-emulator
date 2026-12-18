@@ -122,7 +122,10 @@ impl Fleet {
     }
 
     /// Call one CodeDeploy `operation`, answering its HTTP status and parsed body.
-    async fn call(&self, operation: &str, body: Value) -> (u16, Value) {
+    ///
+    /// Visible to the crate's other suites for the reason [`LIFECYCLE_EVENTS`] is: a
+    /// suite about what a reader REFUSES needs the status beside the body.
+    pub(crate) async fn call(&self, operation: &str, body: Value) -> (u16, Value) {
         let request = ::http::Request::builder()
             .method("POST")
             .uri("/")

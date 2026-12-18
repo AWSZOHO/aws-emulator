@@ -436,7 +436,7 @@ async fn a_lambda_targets_lifecycle_events_report_the_traffic_move() {
         terminal_deployment(&emulator, &deployment_id, case).await;
 
         // The deployment exposes EXACTLY ONE target, the function its AppSpec
-        // names.
+        // names qualified by the alias that AppSpec shifts traffic on.
         let listed = emulator
             .ok(
                 "ListDeploymentTargets",
@@ -452,9 +452,9 @@ async fn a_lambda_targets_lifecycle_events_report_the_traffic_move() {
             .collect();
         assert_eq!(
             target_ids,
-            vec![(*function).to_string()],
-            "case {case:?}: expected exactly the function as the deployment's target, got \
-             {listed:?}"
+            vec![format!("{function}:{ALIAS}")],
+            "case {case:?}: expected exactly the function and alias as the deployment's target, \
+             got {listed:?}"
         );
 
         let batch = emulator

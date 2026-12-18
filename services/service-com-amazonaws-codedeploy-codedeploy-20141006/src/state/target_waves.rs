@@ -175,8 +175,11 @@ pub fn waves_finished_at(deployment: &Deployment, now_ms: i64) -> usize {
 /// Succeeded | Failed | Skipped | Unknown | Ready).
 ///
 /// A deployment that reached an outcome gives every one of its targets that
-/// outcome — it `Succeeded` or `Failed` with the deployment, and one a caller
-/// STOPPED leaves them `Skipped`, the revision never having been finished on them.
+/// outcome — it `Succeeded` or `Failed` with the deployment — and one a caller or
+/// an alarm STOPPED gives each target the outcome the work on THAT target came
+/// to: work the stop interrupted part way through did not finish, so the target
+/// `Failed`, while a target the deployment had not begun on was never deployed to
+/// at all and is `Skipped` (see [`stopped_target_status`]).
 /// A deployment still in flight is as far through its waves as the clock has taken
 /// it ([`waves_finished_at`], materialised onto the record by
 /// [`super::ComAmazonawsCodedeployCodedeploy20141006State::advance_clock`]): a
@@ -194,7 +197,7 @@ pub fn target_status(
     match deployment.status.as_str() {
         DEPLOYMENT_STATUS_SUCCEEDED => TARGET_STATUS_SUCCEEDED,
         DEPLOYMENT_STATUS_FAILED => TARGET_STATUS_FAILED,
-        DEPLOYMENT_STATUS_STOPPED => TARGET_STATUS_SKIPPED,
+        DEPLOYMENT_STATUS_STOPPED => stopped_target_status(deployment),
         _ if deployment.is_started() => match target.wave.cmp(&deployment.target_waves_finished) {
             ::std::cmp::Ordering::Less => TARGET_STATUS_SUCCEEDED,
             ::std::cmp::Ordering::Equal => TARGET_STATUS_IN_PROGRESS,
@@ -204,13 +207,39 @@ pub fn target_status(
     }
 }
 
+/// The `TargetStatus` a target of a STOPPED deployment carries: whether the work
+/// that deployment performs on it was interrupted, or never begun.
+///
+/// Stopping a deployment ends it where it stood, so each target reports what
+/// became of the work on it rather than one outcome for the whole fleet. Work the
+/// stop caught PART WAY through did not complete and will not be completed — the
+/// deployment is terminal — so that target `Failed`: for a deployment shifting
+/// traffic that is a shift with some of the traffic moved and the rest never
+/// moved ([`super::traffic_shift::was_interrupted`]). A target the deployment had
+/// begun nothing on is one the revision was never deployed to, which is what
+/// `Skipped` describes; a target whose own run this service holds reports that
+/// run instead ([`super::effective_target_status`]).
+///
+/// Which is why this is read off the traffic shift and nothing else: the work a
+/// deployment does ITSELF, on all of its targets at once, is that shift, and the
+/// work it does on an EC2/on-premises host is the agent's run on THAT host — which
+/// is recorded per host ([`super::instance_lifecycle`]) and reported from that
+/// record, so a host the agent went round reports what happened on it and one it
+/// never reached has had nothing begun on it.
+fn stopped_target_status(deployment: &Deployment) -> &'static str {
+    if super::traffic_shift::was_interrupted(deployment) {
+        return TARGET_STATUS_FAILED;
+    }
+    TARGET_STATUS_SKIPPED
+}
+
 #[cfg(test)]
 mod tests {
     //! What the bound means, over the forms a configuration states it in. How a
     //! deployment then paces its targets — the concurrency a client observes, the
     //! partition its summary reports and the window it is held open for — is
     //! asserted end to end, through the operations a client calls, in
-    //! `core/router/tests/all/codedeploy_minimum_healthy_hosts_paces_instance_targets.rs`.
+    //! `tests/all/server_platform_fleet_pacing_and_target_listing.rs`.
 
     use super::*;
 

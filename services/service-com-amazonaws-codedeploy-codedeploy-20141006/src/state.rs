@@ -64,6 +64,12 @@ pub mod lifecycle_hook;
 /// The INVOCATION of one of those validation functions, in AWS Lambda itself.
 pub mod hook_invocation;
 
+/// Which deployment TARGETS a deployment group resolves, and the id each of them
+/// is reported under; how a resolved target is then REPORTED is
+/// [`deployment_target_records`]'s.
+mod deployment_target;
+pub use deployment_target::*;
+
 /// The LIFECYCLE EVENTS a deployment target reports: the one place a deployment's
 /// progression through its compute platform's lifecycle sequence is projected.
 pub mod target_lifecycle;
@@ -1971,18 +1977,19 @@ pub struct LifecycleEventHookExecution {
 /// The id is the one CodeDeploy reports for a target of that compute platform,
 /// which the model states per platform
 /// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`):
-/// an EC2/on-premises instance id, a Lambda function name, or an Amazon ECS
-/// `<clustername>:<servicename>` pair.
+/// an EC2/on-premises instance id, an Amazon ECS `<clustername>:<servicename>`
+/// pair, or — for a Lambda deployment, whose target is the alias traffic is
+/// shifted on — the function and that alias ([`lambda_target_id`]).
 #[derive(Debug, Clone, Default)]
 pub struct DeploymentTargetSnapshot {
     /// The id this target is reported and looked up under.
     ///
     /// `None` for a target this emulator resolves but cannot NAME: a Lambda
-    /// deployment's target is the function its revision's AppSpec names, and
-    /// CodeDeploy's own state holds no revision content for this emulator to
-    /// read it from (the same gap [`deployment_targets`] documents for EC2
-    /// inventory). Such a target still counts towards the deployment's outcome;
-    /// it is simply not one a client can list or fetch by id.
+    /// deployment's target is the function and alias its revision's AppSpec
+    /// names, and CodeDeploy's own state holds no revision content for this
+    /// emulator to read them from (the same gap [`deployment_targets`] documents
+    /// for EC2 inventory). Such a target still counts towards the deployment's
+    /// outcome; it is simply not one a client can list or fetch by id.
     pub target_id: Option<String>,
     /// A `DeploymentTargetType` (`smithy_query(query="shape",shape="DeploymentTargetType")`:
     /// InstanceTarget | LambdaTarget | ECSTarget | CloudFormationTarget).
@@ -3413,150 +3420,6 @@ pub fn malformed_deployment_id_message(deployment_id: &str) -> String {
     )
 }
 
-/// The deployment targets `group` selects, as this emulator can resolve them,
-/// in resolution order.
-///
-/// CodeDeploy resolves a deployment's targets from its deployment group, and a
-/// deployment that resolves none runs to `Failed` rather than reporting success
-/// for a revision that reached nothing (the AWS CodeDeploy User Guide's "Error
-/// codes" gives that failure the [`ERROR_CODE_NO_INSTANCES`] code). What this
-/// emulator can resolve, per compute platform
-/// (`smithy_query(query="shape",shape="ComputePlatform")`), and the id each
-/// target is reported under (the format the model states per platform, see
-/// [`DeploymentTargetSnapshot`]):
-///
-/// * `ECS`: the group's `ecsServices` — one target per cluster/service pair,
-///   reported as `<clustername>:<servicename>`.
-/// * `Lambda`: a Lambda deployment has exactly one target, the function the
-///   revision's AppSpec names — whatever the revision holds, there is one of
-///   them — so a Lambda group never resolves none. That function's NAME lives
-///   inside the revision, so the target is resolved without an id here and NAMED
-///   from the revision's own AppSpec ([`name_lambda_targets`]); a revision that
-///   declares no function leaves it unnamed (see
-///   [`DeploymentTargetSnapshot::target_id`]).
-/// * `Server` (EC2/on-premises): the instances the group selects, reported under
-///   their instance ids. Two selectors resolve, each against the records that
-///   hold the instances it names: the on-premises registry this service keeps,
-///   through the group's `onPremisesInstanceTagFilters` and `onPremisesTagSet`
-///   (see [`group_selects_instance`]), and the account's Amazon EC2 fleet,
-///   through the group's `ec2TagFilters` and `ec2TagSet` — those instances
-///   belong to Amazon EC2, so they are RESOLVED from that service before this is
-///   called and handed in as `ec2_fleet` ([`ec2_fleet`]). An Auto Scaling group
-///   names Amazon EC2 Auto Scaling's own membership, which this emulator reads
-///   from no service, so that selector resolves nothing. What a deployment then
-///   DOES on each of those instances is the agent's work on that host
-///   ([`instance_lifecycle`], driven by [`agent_deployment`]).
-///
-/// A target of a blue/green deployment group carries the `TargetLabel` of the
-/// environment it belongs to: the instances the group selects are the ORIGINAL
-/// environment, which the model's `InstanceTarget$instanceLabel` calls `BLUE`
-/// ("whether the instance is an original target (BLUE) or a replacement target
-/// (GREEN)"). The replacement environment is provisioned from EC2 inventory this
-/// emulator does not keep, so it resolves no `GREEN` target; an in-place
-/// deployment has no two environments, so its targets carry no label at all.
-///
-/// Every target comes back in wave zero; which wave actually deploys to it is
-/// the resolved deployment configuration's to decide
-/// ([`target_waves::assign_waves`]).
-pub fn deployment_targets(
-    state: &ComAmazonawsCodedeployCodedeploy20141006State,
-    group: &DeploymentGroup,
-    ec2_fleet: &[ec2_fleet::Ec2Instance],
-) -> Vec<DeploymentTargetSnapshot> {
-    match group.compute_platform.as_str() {
-        "ECS" => group
-            .ecs_services
-            .iter()
-            .map(|service| DeploymentTargetSnapshot {
-                target_id: Some(format!(
-                    "{}:{}",
-                    service.cluster_name.clone().unwrap_or_default(),
-                    service.service_name.clone().unwrap_or_default()
-                )),
-                target_type: DEPLOYMENT_TARGET_TYPE_ECS.to_string(),
-                ..DeploymentTargetSnapshot::default()
-            })
-            .collect(),
-        // Lambda: one target per deployment, named inside the revision; see the
-        // note above.
-        "Lambda" => vec![DeploymentTargetSnapshot {
-            target_type: DEPLOYMENT_TARGET_TYPE_LAMBDA.to_string(),
-            ..DeploymentTargetSnapshot::default()
-        }],
-        // Server (EC2/on-premises), which is what `computePlatform` holds here
-        // when it is neither of the two above — the member is the modelled enum
-        // Server | Lambda | ECS. A value outside that enum could not reach the
-        // store, and would resolve nothing either: a platform this emulator
-        // cannot target has no targets to report.
-        _ => {
-            let instance_label = group_is_blue_green(group).then(|| TARGET_LABEL_BLUE.to_string());
-            let on_premises = state
-                .on_premises_instance_order
-                .iter()
-                .filter_map(|name| state.on_premises_instances.get(name))
-                .filter(|instance| group_selects_instance(group, &instance.tags))
-                .map(|instance| instance.instance_name.clone());
-            let ec2 = ec2_fleet
-                .iter()
-                .map(|instance| instance.instance_id.clone());
-            on_premises
-                .chain(ec2)
-                .map(|instance_id| DeploymentTargetSnapshot {
-                    target_id: Some(instance_id),
-                    target_type: DEPLOYMENT_TARGET_TYPE_INSTANCE.to_string(),
-                    instance_label: instance_label.clone(),
-                    ..DeploymentTargetSnapshot::default()
-                })
-                .collect()
-        }
-    }
-}
-
-/// Name the LAMBDA targets of a deployment from the shift its revision declares.
-///
-/// A Lambda deployment's target is reported under "a Lambda function name"
-/// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`),
-/// and the function a Lambda deployment deploys to is the one its revision's
-/// AppSpec names ([`appspec::declared_shift`]) — so the target is NAMED here,
-/// once, when the deployment is recorded. A revision that declares none leaves it
-/// unnamed: this service holds no other record of which function the deployment
-/// went to, and a target it cannot name is not one a client can fetch by id.
-pub fn name_lambda_targets(
-    targets: &mut [DeploymentTargetSnapshot],
-    declared: Option<&appspec::LambdaTrafficShift>,
-) {
-    let Some(declared) = declared else {
-        return;
-    };
-    for target in targets
-        .iter_mut()
-        .filter(|target| target.target_type == DEPLOYMENT_TARGET_TYPE_LAMBDA)
-    {
-        target.target_id = Some(declared.function_name.clone());
-    }
-}
-
-/// How many deployment targets `group` selects, as this emulator can resolve
-/// them: the targets it resolves ([`deployment_targets`]), counted.
-#[cfg(test)]
-fn deployment_target_count(
-    state: &ComAmazonawsCodedeployCodedeploy20141006State,
-    group: &DeploymentGroup,
-) -> usize {
-    deployment_targets(state, group, &[]).len()
-}
-
-/// Whether `group` deploys blue/green, which is what gives its targets an
-/// environment label (`smithy_query(query="shape",shape="DeploymentType")`:
-/// IN_PLACE | BLUE_GREEN).
-fn group_is_blue_green(group: &DeploymentGroup) -> bool {
-    group
-        .deployment_style
-        .as_ref()
-        .and_then(|style| style.deployment_type.as_deref())
-        == Some(DEPLOYMENT_TYPE_BLUE_GREEN)
-}
-
 /// The `TargetStatus` each target of `deployment` carries: see
 /// [`target_waves::target_status`], where a target's own status is read off the
 /// deployment's progress through the waves of targets it deploys in.
@@ -4225,7 +4088,7 @@ pub fn deployment_info(deployment: &Deployment) -> crate::ops::types::Deployment
         ignore_application_stop_failures: deployment.ignore_application_stop_failures,
         auto_rollback_configuration: deployment.auto_rollback_configuration.clone(),
         update_outdated_instances_only: deployment.update_outdated_instances_only,
-        rollback_info: deployment.rollback_info.clone(),
+        rollback_info: deployment_rollback_info(deployment),
         deployment_style: deployment.deployment_style.clone(),
         target_instances: deployment.target_instances.clone(),
         instance_termination_wait_time_started: deployment
@@ -4264,6 +4127,25 @@ pub fn deployment_info(deployment: &Deployment) -> crate::ops::types::Deployment
         // and nothing at all for a deployment no request created (a rollback).
         priority: deployment.priority.clone(),
     }
+}
+
+/// The `rollbackInfo` a deployment reports.
+///
+/// The rollback a deployment HAS is reported as it was recorded
+/// ([`rollback::record_rollback`] writes it onto both records). A deployment a
+/// STOP ended carries the member whether or not it got a rollback: stopping a
+/// deployment is where CodeDeploy decides about one — `StopDeployment` takes
+/// `autoRollbackEnabled`, "indicating whether to eventually roll back the
+/// deployment"
+/// (`smithy_query(query="doc",shape="StopDeploymentInput",member="autoRollbackEnabled")`)
+/// — so a stopped deployment reports the result of that decision, and a stop that
+/// created no rollback reports it as the structure with nothing in it rather than
+/// as no structure at all. Every other deployment reports the member only when it
+/// has a rollback to report.
+fn deployment_rollback_info(deployment: &Deployment) -> Option<RollbackInfo> {
+    deployment.rollback_info.clone().or_else(|| {
+        (deployment.status == DEPLOYMENT_STATUS_STOPPED).then(RollbackInfo::default)
+    })
 }
 
 /// Why a failed deployment failed, as the modelled `ErrorInformation`.

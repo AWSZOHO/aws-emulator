@@ -116,6 +116,20 @@ pub(crate) type AliasReading = (String, Vec<(String, f64)>);
 /// function, so what the archive holds is immaterial — only the VERSIONS it is
 /// published as are, because those are what an alias and a traffic shift name.
 pub(crate) async fn function_with_versions(emulator: &Emulator, name: &str, versions: usize) {
+    function_with_alias(emulator, name, versions, ALIAS).await;
+}
+
+/// [`function_with_versions`], pointing an alias the CALLER names at version 1.
+///
+/// One function hosts several aliases, and which of them a deployment shifts
+/// traffic on is its AppSpec's to say, so a suite about that identity names the
+/// alias per case.
+pub(crate) async fn function_with_alias(
+    emulator: &Emulator,
+    name: &str,
+    versions: usize,
+    alias: &str,
+) {
     emulator
         .lambda_ok(
             "CreateFunction",
@@ -152,7 +166,7 @@ pub(crate) async fn function_with_versions(emulator: &Emulator, name: &str, vers
             "CreateAlias",
             "POST",
             &format!("/2015-03-31/functions/{name}/aliases"),
-            json!({"Name": ALIAS, "FunctionVersion": "1"}),
+            json!({"Name": alias, "FunctionVersion": "1"}),
             201,
         )
         .await;

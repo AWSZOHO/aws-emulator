@@ -138,12 +138,16 @@ pub fn target_last_updated_at_ms(deployment: &Deployment) -> i64 {
 ///
 /// `None` for a deployment whose revision declares none — there is then no
 /// function, alias or version this service holds for the target. The weight is
-/// "the percentage of production traffic that the target version of a Lambda
-/// function receives"
+/// "the … production traffic that the target version of a Lambda function
+/// receives"
 /// (`smithy_query(query="doc",shape="LambdaFunctionInfo",member="targetVersionWeight")`),
-/// which is the percentage the last increment carried out put there: nothing of
-/// it is on the target version before the first increment, and all of it once the
-/// move is complete.
+/// reported as the SHARE of that traffic the last increment carried out put
+/// there — the same unit, between 0 and 1, the alias itself carries that share in
+/// ([`traffic_shift::weight_of`], which the weighted routing of the alias move is
+/// built with), so the weight a target reports and the weight the alias holds are
+/// one number: none of the traffic is on the target version before the first
+/// increment, a fraction of it while the shift is walking its increments, and all
+/// of it (1) once the move is complete.
 pub(super) fn lambda_function_info(
     deployment: &Deployment,
 ) -> Option<crate::ops::types::LambdaFunctionInfo> {
@@ -158,7 +162,7 @@ pub(super) fn lambda_function_info(
         function_alias: Some(declared.alias_name.clone()),
         current_version: declared.current_version.clone(),
         target_version: Some(declared.target_version.clone()),
-        target_version_weight: f64::from(applied),
+        target_version_weight: traffic_shift::weight_of(applied),
     })
 }
 
@@ -173,11 +177,9 @@ pub(super) fn lambda_function_info(
 /// progress gives the target ([`target_status`]), and the instant that status
 /// last changed ([`target_last_updated_at_ms`]).
 ///
-/// What this emulator does NOT hold, it does not report: a Lambda target's
-/// `lambdaFunctionInfo` names the function and the versions inside the
-/// revision's AppSpec, which CodeDeploy's state holds no content of, and an ECS
-/// target's `taskSetsInfo` and ARN are Amazon ECS's own records, which this
-/// emulator reads from no other service.
+/// What this emulator does NOT hold, it does not report: an ECS target's
+/// `taskSetsInfo` and ARN are Amazon ECS's own records, which this emulator reads
+/// from no other service.
 pub fn deployment_target_view(
     state: &ComAmazonawsCodedeployCodedeploy20141006State,
     deployment: &Deployment,
@@ -210,8 +212,8 @@ pub fn deployment_target_view(
         DEPLOYMENT_TARGET_TYPE_LAMBDA => {
             view.lambda_target = Some(crate::ops::types::LambdaTarget {
                 deployment_id,
+                target_arn: target_resource_arn(state, deployment, target),
                 target_id,
-                target_arn: None,
                 status,
                 last_updated_at,
                 lifecycle_events,
@@ -223,7 +225,7 @@ pub fn deployment_target_view(
         _ => {
             view.instance_target = Some(crate::ops::types::InstanceTarget {
                 deployment_id,
-                target_arn: instance_target_arn(state, deployment, target),
+                target_arn: target_resource_arn(state, deployment, target),
                 target_id,
                 status,
                 last_updated_at,
@@ -308,19 +310,22 @@ pub fn effective_target_updated_at_ms(
         .unwrap_or_else(|| target_last_updated_at_ms(deployment))
 }
 
-/// The `targetArn` of an instance target: the ARN of the instance itself.
+/// The `targetArn` of one resolved target: the ARN of the RESOURCE it names.
 ///
-/// The instance a target names is a resource of the service that owns instances,
-/// so its ARN is the one that service's resource carries: an on-premises instance
-/// keeps the ARN the registry MINTED at registration ([`instance_arn`]) rather
-/// than one rebuilt here, so a target's ARN and the `instanceArn` the on-premises
-/// readers answer are the same string, and an Amazon EC2 instance — which a
-/// deployment only ever targets because Amazon EC2 itself reported it running
-/// ([`ec2_fleet`]) — carries EC2's own documented instance ARN. Both come from the
-/// one place an ARN follows from a target id ([`deployment_target_arn`]), in the
-/// Region the deployment ran in. An on-premises host name the registry no longer
-/// holds has no ARN to report.
-pub(super) fn instance_target_arn(
+/// A target names a resource of another service, so its ARN is the one that
+/// service's resource carries: an on-premises instance keeps the ARN the registry
+/// MINTED at registration ([`instance_arn`]) rather than one rebuilt here, so a
+/// target's ARN and the `instanceArn` the on-premises readers answer are the same
+/// string; an Amazon EC2 instance — which a deployment only ever targets because
+/// Amazon EC2 itself reported it running ([`ec2_fleet`]) — carries EC2's own
+/// documented instance ARN; and a Lambda target carries the function ARN
+/// qualified by the alias its id names ([`name_lambda_targets`]), which is the ARN
+/// of the thing traffic is shifted on. All of them come from the one place an ARN
+/// follows from a target id ([`deployment_target_arn`]), in the Region the
+/// deployment ran in, so what a refusal names a target by and what a reader
+/// reports as its `targetArn` are one string. An on-premises host name the
+/// registry no longer holds has no ARN to report.
+pub(super) fn target_resource_arn(
     state: &ComAmazonawsCodedeployCodedeploy20141006State,
     deployment: &Deployment,
     target: &DeploymentTargetSnapshot,
@@ -377,13 +382,11 @@ pub(super) fn on_premises_instance_arn(
 ///   `arn:<partition>:ecs:<region>:<account>:service/<clustername>/<servicename>`.
 ///
 /// This is a rendering of the identifier the CALLER sent rather than a claim that
-/// the resource exists, which is why it needs no record. A target of an
-/// EC2/on-premises deployment is reported under the SAME rendering
-/// ([`instance_target_arn`], which calls this): an Amazon EC2 instance id resolves
-/// to that instance's own ARN, and an on-premises host name to the ARN its
-/// registration minted — so what a refusal names a target by and what a reader
-/// reports as its `targetArn` are one string. A target of a platform whose
-/// resources this service holds no record of is left without one.
+/// the resource exists, which is why it needs no record. A resolved target is
+/// reported under the SAME rendering ([`target_resource_arn`], which calls this),
+/// so what a refusal names a target by and what a reader reports as its
+/// `targetArn` are one string. A target of a platform whose resources this
+/// service holds no record of is left without one.
 ///
 /// `None` where no ARN follows from the id alone: an on-premises host name no
 /// registration exists for, because that ARN names a REGISTRATION (see

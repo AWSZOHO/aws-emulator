@@ -240,7 +240,7 @@ pub fn record_rollback(
         // back from a shift that never happened.
         deployment.awaits_alias_restore = rollback_deployment_id.is_none()
             && deployment.lambda_traffic_shift.is_some()
-            && deployment.traffic_increments_applied > 0;
+            && traffic_shift::has_begun(deployment);
     }
 
     // The rollback is a DEPLOYMENT of its own, created by the service rather than
