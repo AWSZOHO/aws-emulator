@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             data_privacy: input.data_privacy,
             idle_session_ttl_in_seconds: input.idle_session_ttl_in_seconds,
             bot_status: crate::state::BOT_STATUS_CREATING.to_string(),
-            bot_type: input.bot_type,
+            bot_type: crate::state::effective_bot_type(input.bot_type),
             bot_members: input.bot_members,
             error_log_settings: input.error_log_settings,
             creation_date_time: now,
@@ -280,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_date_time: Some(crate::state::to_date_time(stored.creation_date_time)),
             bot_tags: stored.bot_tags.clone(),
             test_bot_alias_tags: stored.test_bot_alias_tags.clone(),
-            bot_type: stored.bot_type.clone(),
+            bot_type: Some(stored.bot_type.clone()),
             bot_members: stored.bot_members.clone(),
             error_log_settings: stored.error_log_settings.clone(),
         };

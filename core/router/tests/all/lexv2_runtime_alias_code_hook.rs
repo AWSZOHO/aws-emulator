@@ -32,12 +32,12 @@
 //! row reading the session back so what the response reports is what the hook left on it.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::lex_signing_name_routing::{dispatch, Answer, ROLE_ARN};
+use crate::lex_signing_name_routing::{dispatch, ROLE_ARN};
+use crate::lexv2_runtime_wire::lex_ok;
 
 /// The working copy every locale is authored in, which the published versions are taken
 /// from (`CreateIntent`'s `botVersion` label is `@pattern(^DRAFT$)`).
@@ -68,13 +68,6 @@ const PLAIN_ALIAS_NAME: &str = "plain";
 
 /// The event format version Amazon Lex V2 hands a code hook, which the handler echoes back.
 const MESSAGE_VERSION: &str = "1.0";
-
-/// How long a wait for something another service's CLOCK owes keeps looking, and how often it
-/// looks again. Generous: every transition waited for here is due in well under a second, and
-/// each loop ends as soon as the condition holds.
-const BUDGET: Duration = Duration::from_secs(120);
-/// See [`BUDGET`].
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The handler both functions run, with its own `marker` written into it.
 ///
@@ -120,24 +113,6 @@ fn build_router() -> MultiServiceRouter {
     // which is where a service reads the caller's access key id and Region from.
     router.set_request_authentication(false);
     router
-}
-
-/// One Lex call that must be served, with the body it answered.
-async fn lex_ok(
-    router: &MultiServiceRouter,
-    case: &str,
-    method: &str,
-    path: &str,
-    body: &str,
-    expected: u16,
-) -> Value {
-    let answer: Answer = dispatch(router, method, path, body).await;
-    assert_eq!(
-        answer.status, expected,
-        "setup {case}: expected HTTP {expected}, got {} {:?}: {}",
-        answer.status, answer.error_code, answer.raw_body
-    );
-    answer.body
 }
 
 /// A bot with one built `en_US` locale declaring both intents, two published versions of it,
@@ -220,34 +195,7 @@ impl Fixture {
         )
         .await;
 
-        lex_ok(
-            router,
-            "BuildBotLocale",
-            "POST",
-            &format!("{locales}/{LOCALE}"),
-            "",
-            202,
-        )
-        .await;
-        // The build's outcome is owed by the control plane's clock, so this LOOKS until the
-        // locale reports the status a turn can be served against rather than sleeping a span
-        // on that service's behalf.
-        let deadline = Instant::now() + BUDGET;
-        let described = loop {
-            let answer = dispatch(router, "GET", &format!("{locales}/{LOCALE}"), "").await;
-            if answer.body["botLocaleStatus"].as_str() == Some("Built")
-                || Instant::now() >= deadline
-            {
-                break answer.body;
-            }
-            tokio::time::sleep(LOOK_AGAIN).await;
-        };
-        assert_eq!(
-            described["botLocaleStatus"].as_str(),
-            Some("Built"),
-            "setup: the locale must reach Built before a turn can be served, last saw \
-             {described}"
-        );
+        crate::lexv2_runtime_wire::built_locale(router, &locales, LOCALE).await;
 
         // Two publishes of that one locale: each alias below points at its own version, so
         // the version a turn reports cannot have come from the bot or from the other alias.

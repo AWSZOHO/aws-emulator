@@ -123,7 +123,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
                 .or_else(|| bot_definition.integer("idleSessionTTLInSeconds"))
                 .unwrap_or(DEFAULT_IDLE_SESSION_TTL_SECONDS),
             bot_status: BOT_STATUS_IMPORTING.to_string(),
-            bot_type: bot_definition.text("botType"),
+            bot_type: effective_bot_type(bot_definition.text("botType")),
             bot_members: bot_definition.shape_list("botMembers"),
             error_log_settings: specification.error_log_settings.clone(),
             creation_date_time: now,

@@ -205,15 +205,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The new bot version to assign to the bot alias" has to be a version the bot
         // really has, exactly as `CreateBotAlias` requires of the version it points at: an
         // alias routing to a version nothing holds would route nowhere. The member is
-        // optional, and an update naming none leaves the alias on the bot's working copy,
-        // which every bot has — the version a create naming none points at.
-        let bot_version = input
-            .bot_version
-            .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string());
-        if bot_version != crate::state::DRAFT_BOT_VERSION
-            && !store.bot_version_exists(&input.bot_id, &bot_version)
-        {
-            return Err(parent_not_found());
+        // optional, and an update naming none assigns the alias no version at all — the
+        // same thing a create naming none does — rather than substituting one.
+        let bot_version = input.bot_version;
+        if let Some(bot_version) = bot_version.as_deref() {
+            if bot_version != crate::state::DRAFT_BOT_VERSION
+                && !store.bot_version_exists(&input.bot_id, bot_version)
+            {
+                return Err(parent_not_found());
+            }
         }
 
         // "The name must be unique for the bot" (`CreateBotAlias$botAliasName`), so a
@@ -255,14 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // episode in force and opens one on the new version — and a call naming the version
         // already in force leaves the history exactly as it is
         // ([`crate::state::BotAlias::point_at_version`]).
-        alias.point_at_version(&bot_version, now);
+        alias.point_at_version(bot_version.as_deref(), now);
         alias.last_updated_date_time = now;
 
         Ok(UpdateBotAliasOutput {
             bot_alias_id: Some(alias.bot_alias_id.clone()),
             bot_alias_name: Some(alias.bot_alias_name.clone()),
             description: alias.description.clone(),
-            bot_version: Some(alias.bot_version.clone()),
+            bot_version: alias.bot_version.clone(),
             bot_alias_locale_settings: alias.bot_alias_locale_settings.clone(),
             conversation_log_settings: alias.conversation_log_settings.clone(),
             sentiment_analysis_settings: alias.sentiment_analysis_settings.clone(),

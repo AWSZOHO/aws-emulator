@@ -31,14 +31,14 @@
 //! a voice against one without.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_polly_parrot_v1::ops::synthesize_speech as polly;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::lex_signing_name_routing::{authorization, dispatch, Answer, ROLE_ARN};
+use crate::lex_signing_name_routing::{authorization, dispatch, ROLE_ARN};
+use crate::lexv2_runtime_wire::lex_ok;
 
 /// The CANONICAL spelling of a media type, as the code-hook event reports the
 /// content type the caller asked for: the type, then each parameter after a
@@ -94,13 +94,6 @@ const SPEECH_WITHOUT_VOICE: &str =
 /// with (`LambdaCodeHook$codeHookInterfaceVersion`).
 const CODE_HOOK_INTERFACE_VERSION: &str = "1.0";
 
-/// How long a wait for something another service's CLOCK owes keeps looking, and
-/// how often it looks again. Generous: every transition waited for here is due in
-/// well under a second, and each loop ends as soon as the condition holds.
-const BUDGET: Duration = Duration::from_secs(120);
-/// See [`BUDGET`].
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
-
 /// The code hook the turn invokes: it answers from the EVENT alone, writing what
 /// the turn was handed into the one message it returns, so what a row asserts is
 /// what the runtime built for it.
@@ -140,24 +133,6 @@ fn build_router() -> MultiServiceRouter {
     // credential scope, which is where a service reads the Region from.
     router.set_request_authentication(false);
     router
-}
-
-/// One Lex call that must be served, with the body it answered.
-async fn lex_ok(
-    router: &MultiServiceRouter,
-    case: &str,
-    method: &str,
-    path: &str,
-    body: &str,
-    expected: u16,
-) -> Value {
-    let answer: Answer = dispatch(router, method, path, body).await;
-    assert_eq!(
-        answer.status, expected,
-        "setup {case}: expected HTTP {expected}, got {} {:?}: {}",
-        answer.status, answer.error_code, answer.raw_body
-    );
-    answer.body
 }
 
 /// What one `RecognizeUtterance` answered: its status, the content type it
@@ -380,34 +355,7 @@ impl Fixture {
         )
         .await;
 
-        lex_ok(
-            router,
-            "BuildBotLocale",
-            "POST",
-            &format!("{locales}/{LOCALE}"),
-            "",
-            202,
-        )
-        .await;
-        // The build's outcome is owed by the control plane's clock, so this LOOKS
-        // until the locale reports the status a turn can be served against rather
-        // than sleeping a span on that service's behalf.
-        let deadline = Instant::now() + BUDGET;
-        let described = loop {
-            let answer = dispatch(router, "GET", &format!("{locales}/{LOCALE}"), "").await;
-            if answer.body["botLocaleStatus"].as_str() == Some("Built")
-                || Instant::now() >= deadline
-            {
-                break answer.body;
-            }
-            tokio::time::sleep(LOOK_AGAIN).await;
-        };
-        assert_eq!(
-            described["botLocaleStatus"].as_str(),
-            Some("Built"),
-            "setup: the locale must reach Built before a turn can be served, last saw \
-             {described}"
-        );
+        crate::lexv2_runtime_wire::built_locale(router, &locales, LOCALE).await;
 
         // An alias points at a PUBLISHED version ("botVersion" is numeric on an
         // alias), so the built working copy is published and the alias addresses

@@ -31,17 +31,17 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::bot_lifecycle::{call, create_bot, create_body, emulator, error_code, member, seconds, text};
 
 /// `ListBotAliases`'s URI: `POST /bots/{botId}/botaliases`.
-fn aliases_uri(bot_id: &str) -> String {
+pub(crate) fn aliases_uri(bot_id: &str) -> String {
     format!("/bots/{bot_id}/botaliases")
 }
 
 /// List one bot's aliases; `body` carries the paging members.
-async fn list(router: &MultiServiceRouter, bot_id: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn list(router: &MultiServiceRouter, bot_id: &str, body: Value) -> (u16, Value) {
     call(router, "POST", &aliases_uri(bot_id), Some(body)).await
 }
 
 /// The summaries of a listing, in the order the response put them.
-fn summaries(response: &Value) -> Vec<Value> {
+pub(crate) fn summaries(response: &Value) -> Vec<Value> {
     member(response, "botAliasSummaries")
         .as_array()
         .cloned()
@@ -362,17 +362,21 @@ async fn a_listing_request_outside_what_the_model_accepts_is_refused() {
 
 /// `CreateBotAlias`'s URI: `PUT /bots/{botId}/botaliases`, which is [`aliases_uri`] under
 /// another method; one alias is addressed under it by its own id.
-fn alias_uri(bot_id: &str, bot_alias_id: &str) -> String {
+pub(crate) fn alias_uri(bot_id: &str, bot_alias_id: &str) -> String {
     format!("{}/{bot_alias_id}", aliases_uri(bot_id))
 }
 
 /// Create an alias of a bot; the body carries every member but the bot, which the URI names.
-async fn create_alias(router: &MultiServiceRouter, bot_id: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn create_alias(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    body: Value,
+) -> (u16, Value) {
     call(router, "PUT", &aliases_uri(bot_id), Some(body)).await
 }
 
 /// Read one alias back: `DescribeBotAlias` is `GET /bots/{botId}/botaliases/{botAliasId}`.
-async fn describe_alias(
+pub(crate) async fn describe_alias(
     router: &MultiServiceRouter,
     bot_id: &str,
     bot_alias_id: &str,
@@ -426,7 +430,10 @@ async fn create_bot_version(router: &MultiServiceRouter, bot_id: &str) -> String
 /// Answers the minted `botId` and the number `CreateBotVersion` assigned, so a row that
 /// points an alias at a version uses the number that service really handed out rather than
 /// one written into the test.
-async fn bot_with_a_version(router: &MultiServiceRouter, bot_name: &str) -> (String, String) {
+pub(crate) async fn bot_with_a_version(
+    router: &MultiServiceRouter,
+    bot_name: &str,
+) -> (String, String) {
     let bot_id = create_bot(router, &create_body(bot_name, 300, json!({}))).await;
     let (status, created) = call(
         router,
@@ -533,9 +540,10 @@ async fn an_alias_is_created_read_back_and_deleted() {
             object.insert("botVersion".to_string(), json!(bot_version));
             bot_version.clone()
         } else {
-            // An alias created without a version points at the bot's working copy, which the
-            // modelled `BotVersion` admits beside a number.
-            state::DRAFT_BOT_VERSION.to_string()
+            // An alias created without a version points at NO version of the bot: the
+            // member stays absent from the create's answer and from every later read of
+            // the alias, which `text` reads back as the empty string.
+            String::new()
         };
 
         let (status, created) = create_alias(&router, &bot_id, body.clone()).await;
@@ -714,15 +722,15 @@ enum Pointer {
     Numbered,
     /// A LATER number, cut as the row runs: the version value differs, the rule does not.
     LaterNumbered,
-    /// Nothing: the create leaves `botVersion` out, which points the alias at the bot's
-    /// working copy — the only way to name it, since `CreateBotAlias` constrains the
-    /// member it is given to `^[0-9]+$`.
+    /// Nothing: the create leaves `botVersion` out, which points the alias at NO version
+    /// of the bot — `CreateBotAlias` constrains the member it is given to `^[0-9]+$`, so a
+    /// create cannot name the working copy and one that names nothing assigns nothing.
     Omitted,
 }
 
 /// `DescribeBotAlias` reports one history event per episode of the alias pointing at a
 /// version: the version pointed at, the instant the pointer was set, and no end while that
-/// episode is still in force.
+/// episode is still in force — and no member at all for an alias no call has pointed.
 ///
 /// The rows differ along what the rule generalises over — which version the alias points
 /// at, and whether the create names one at all — and in the other members the create
@@ -758,7 +766,7 @@ async fn an_alias_reports_the_version_episode_it_was_created_in() {
         let expected_version = match pointer {
             Pointer::Numbered => {
                 object.insert("botVersion".to_string(), json!(numbered_version));
-                numbered_version.clone()
+                Some(numbered_version.clone())
             }
             Pointer::LaterNumbered => {
                 let later = create_bot_version(&router, &bot_id).await;
@@ -767,9 +775,11 @@ async fn an_alias_reports_the_version_episode_it_was_created_in() {
                     "case {case:?}: expected a version number beside {numbered_version:?}"
                 );
                 object.insert("botVersion".to_string(), json!(later));
-                later
+                Some(later)
             }
-            Pointer::Omitted => state::DRAFT_BOT_VERSION.to_string(),
+            // A create that names no version pointed the alias at nothing, so there is no
+            // episode for a history event to record.
+            Pointer::Omitted => None,
         };
 
         let (status, created) = create_alias(&router, &bot_id, body).await;
@@ -781,40 +791,50 @@ async fn an_alias_reports_the_version_episode_it_was_created_in() {
         let alias = settled_alias(&router, &bot_id, &bot_alias_id).await;
 
         let events = member(&alias, "botAliasHistoryEvents");
-        let events = events.as_array().unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected botAliasHistoryEvents to be a list, got {alias:?}"
-            )
-        });
-        assert_eq!(
-            events.len(),
-            1,
-            "case {case:?}: an alias pointed at one version and not re-pointed reports one \
-             episode, got {events:?}"
-        );
-        let event = &events[0];
-        assert_eq!(
-            text(event, "botVersion"),
-            expected_version,
-            "case {case:?}: expected the episode to name the version the alias points at, \
-             got {event:?}"
-        );
-        assert_eq!(
-            text(&alias, "botVersion"),
-            expected_version,
-            "case {case:?}: expected the alias itself to point at that version, got {alias:?}"
-        );
-        assert_eq!(
-            seconds(event, "startDate"),
-            seconds(&alias, "creationDateTime"),
-            "case {case:?}: the episode begins when the call that set the pointer ran, \
-             which is when this alias was created, got {event:?} for {alias:?}"
-        );
-        assert_eq!(
-            member(event, "endDate"),
-            Value::Null,
-            "case {case:?}: the episode in force has not ended, got {event:?}"
-        );
+        if let Some(expected_version) = expected_version {
+            let events = events.as_array().unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected botAliasHistoryEvents to be a list, got {alias:?}"
+                )
+            });
+            assert_eq!(
+                events.len(),
+                1,
+                "case {case:?}: an alias pointed at one version and not re-pointed reports one \
+                 episode, got {events:?}"
+            );
+            let event = &events[0];
+            assert_eq!(
+                text(event, "botVersion"),
+                expected_version,
+                "case {case:?}: expected the episode to name the version the alias points at, \
+                 got {event:?}"
+            );
+            assert_eq!(
+                text(&alias, "botVersion"),
+                expected_version,
+                "case {case:?}: expected the alias itself to point at that version, got \
+                 {alias:?}"
+            );
+            assert_eq!(
+                seconds(event, "startDate"),
+                seconds(&alias, "creationDateTime"),
+                "case {case:?}: the episode begins when the call that set the pointer ran, \
+                 which is when this alias was created, got {event:?} for {alias:?}"
+            );
+            assert_eq!(
+                member(event, "endDate"),
+                Value::Null,
+                "case {case:?}: the episode in force has not ended, got {event:?}"
+            );
+        } else {
+            assert_eq!(
+                (events, member(&alias, "botVersion")),
+                (Value::Null, Value::Null),
+                "case {case:?}: an alias no call pointed at a version serves none and has no \
+                 episode to report, got {alias:?}"
+            );
+        }
 
         // A read does not change what a later reader sees: the same episode, unchanged.
         let (status, again) = describe_alias(&router, &bot_id, &bot_alias_id).await;
@@ -893,7 +913,7 @@ fn re_pointing_an_alias_closes_the_episode_in_force_and_opens_the_next() {
         let mut expected: Vec<(&str, std::time::SystemTime)> = Vec::new();
         for (step, bot_version) in pointers.iter().enumerate() {
             let at = base + std::time::Duration::from_secs(step as u64 + 1);
-            alias.point_at_version(bot_version, at);
+            alias.point_at_version(Some(bot_version), at);
             if expected
                 .last()
                 .is_none_or(|(version, _)| version != bot_version)
@@ -937,7 +957,8 @@ fn re_pointing_an_alias_closes_the_episode_in_force_and_opens_the_next() {
             .last()
             .expect("every row points the alias at a version at least once");
         assert_eq!(
-            alias.bot_version, *current,
+            alias.bot_version.as_deref(),
+            Some(*current),
             "case {case:?}: the alias points at the version of its open episode, got {alias:?}"
         );
     }
@@ -1021,7 +1042,7 @@ async fn a_version_an_alias_points_at_is_in_use_until_the_check_is_skipped() {
 
 /// Update one alias: `UpdateBotAlias` is `PUT /bots/{botId}/botaliases/{botAliasId}`, the
 /// same URI `DescribeBotAlias` reads under `GET`.
-async fn update_alias(
+pub(crate) async fn update_alias(
     router: &MultiServiceRouter,
     bot_id: &str,
     bot_alias_id: &str,
@@ -1130,9 +1151,9 @@ async fn an_update_replaces_the_aliass_configuration() {
             "",
         ),
         (
-            "an update carrying nothing but the name, which points it at the working copy",
+            "an update carrying nothing but the name, which assigns it no version",
             json!({}),
-            state::DRAFT_BOT_VERSION.to_string(),
+            String::new(),
             String::new(),
             "",
         ),
@@ -1212,8 +1233,10 @@ async fn an_update_replaces_the_aliass_configuration() {
     }
 
     // The version history records one episode per RUN of pointers: the create pointed the
-    // alias at the numbered version, and the rows above moved it to the working copy and
-    // back, so the episodes are those three and the open one is the last.
+    // alias at the numbered version, the row carrying nothing but the name took it off that
+    // version without assigning another — closing the episode and opening none — and the
+    // last row pointed it back, so the episodes are the two runs on that version and the
+    // second one is open.
     let (_, described) = describe_alias(&router, &bot_id, &bot_alias_id).await;
     let episodes: Vec<(String, bool)> = member(&described, "botAliasHistoryEvents")
         .as_array()
@@ -1226,7 +1249,6 @@ async fn an_update_replaces_the_aliass_configuration() {
         episodes,
         vec![
             (bot_version.clone(), true),
-            (state::DRAFT_BOT_VERSION.to_string(), true),
             (bot_version.clone(), false),
         ],
         "expected one closed episode per repointing and the last one open, got {described:?}"

@@ -151,6 +151,11 @@ enum Resolution {
 /// Create an alias of `bot_id` with `settings` as its `botAliasLocaleSettings`,
 /// through the control plane as a client drives it, and answer the `botAliasId`
 /// it minted.
+///
+/// The create is followed by an update naming the bot's working copy, because that
+/// is how a client points an alias at the draft: `CreateBotAlias` constrains the
+/// version it accepts to a number, and an alias no call has pointed at a version
+/// serves none — the locales these rows address live on the working copy.
 async fn alias_with_settings(
     emulator: &Emulator,
     bot_id: &str,
@@ -180,6 +185,24 @@ async fn alias_with_settings(
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {alias_name:?}: CreateBotAlias reports the botAliasId it minted, got {:?}", reply.json()))
         .to_string();
+    let pointed = emulator
+        .send_control_plane(
+            "PUT",
+            &format!("/bots/{bot_id}/botaliases/{alias_id}"),
+            Some(json!({
+                "botAliasName": alias_name,
+                "botAliasLocaleSettings": settings,
+                "botVersion": "DRAFT",
+            })),
+        )
+        .await;
+    assert_eq!(
+        pointed.status,
+        202,
+        "case {alias_name:?}: UpdateBotAlias expected 202, got {} {:?}",
+        pointed.status,
+        String::from_utf8_lossy(&pointed.body)
+    );
     // The alias leaves `Creating` for `Available` once the clock the control
     // plane runs on has moved, which is what a client would wait for.
     emulator.settle_control_plane();

@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A bot network is joined by adding the bot to another bot's members, which
             // nothing in this slice does, so this version belongs to no network.
             parent_bot_networks: None,
-            bot_type: version.bot_type.clone(),
+            bot_type: Some(version.bot_type.clone()),
             bot_members: version.bot_members.clone(),
         })
     }

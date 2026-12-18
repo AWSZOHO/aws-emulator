@@ -257,17 +257,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let bot_alias_id = store.mint_bot_alias_id();
-        // An alias created without a version points at the bot's working copy, which is
-        // the version the modelled `BotVersion` admits beside a number.
-        let bot_version = input
-            .bot_version
-            .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string());
+        // "The version of the bot that this alias points to" is the one the request named,
+        // and an alias created without one points at no version of the bot at all: nothing
+        // is substituted for a member the caller left out.
+        let bot_version = input.bot_version;
         let mut alias = crate::state::BotAlias {
             bot_id: input.bot_id.clone(),
             bot_alias_id: bot_alias_id.clone(),
             bot_alias_name: input.bot_alias_name,
             description: input.description,
-            bot_version: bot_version.clone(),
+            bot_version: None,
             bot_alias_status: crate::state::BOT_ALIAS_STATUS_CREATING.to_string(),
             creation_date_time: now,
             last_updated_date_time: now,
@@ -279,8 +278,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             version_history: Vec::new(),
         };
         // This create is the call that pointed the alias at that version, so it opens the
-        // alias's first episode on it — the history `DescribeBotAlias` reports.
-        alias.point_at_version(&bot_version, now);
+        // alias's first episode on it — the history `DescribeBotAlias` reports. A create
+        // that named no version pointed the alias at nothing, so it opens no episode.
+        alias.point_at_version(bot_version.as_deref(), now);
         // "When the alias is ready to be used, it is put into the Available state", which
         // is where an alias Amazon Lex has finished creating settles.
         alias.schedule_status(
@@ -296,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bot_alias_id: Some(stored.bot_alias_id.clone()),
             bot_alias_name: Some(stored.bot_alias_name.clone()),
             description: stored.description.clone(),
-            bot_version: Some(stored.bot_version.clone()),
+            bot_version: stored.bot_version.clone(),
             bot_alias_locale_settings: stored.bot_alias_locale_settings.clone(),
             conversation_log_settings: stored.conversation_log_settings.clone(),
             sentiment_analysis_settings: stored.sentiment_analysis_settings.clone(),

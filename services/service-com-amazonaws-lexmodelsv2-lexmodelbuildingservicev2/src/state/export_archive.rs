@@ -537,7 +537,7 @@ fn bot_definition(bot: &Bot, bot_version: &str) -> Value {
         "idleSessionTTLInSeconds".to_string(),
         json!(bot.idle_session_ttl_in_seconds),
     );
-    insert_text(&mut definition, "botType", bot.bot_type.as_ref());
+    insert_text(&mut definition, "botType", Some(&bot.bot_type));
     insert_list(
         &mut definition,
         "botMembers",

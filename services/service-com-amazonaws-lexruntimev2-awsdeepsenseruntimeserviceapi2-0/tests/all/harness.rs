@@ -206,7 +206,7 @@ impl Emulator {
                 bot_alias_id: bot_alias_id.to_string(),
                 bot_alias_name: lexmodels::state::TEST_BOT_ALIAS_NAME.to_string(),
                 description: None,
-                bot_version: lexmodels::state::DRAFT_BOT_VERSION.to_string(),
+                bot_version: Some(lexmodels::state::DRAFT_BOT_VERSION.to_string()),
                 bot_alias_status: lexmodels::state::BOT_ALIAS_STATUS_AVAILABLE.to_string(),
                 creation_date_time: now,
                 last_updated_date_time: now,
@@ -673,7 +673,7 @@ impl Emulator {
         let mut alias = lexmodels::state::BotAlias::test_alias(&bot.bot_id, SystemTime::now());
         alias.bot_alias_id = alias_id.to_string();
         alias.bot_alias_name = format!("{alias_id}Name");
-        alias.bot_version = bot_version.to_string();
+        alias.bot_version = Some(bot_version.to_string());
         state
             .lock()
             .bot_aliases

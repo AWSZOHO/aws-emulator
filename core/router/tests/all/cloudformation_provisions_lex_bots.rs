@@ -1196,16 +1196,18 @@ struct AliasRow {
     alias_name: &'static str,
     description: Option<&'static str>,
     detect_sentiment: Option<bool>,
-    /// The version the created alias must then point at.
-    points_at: &'static str,
+    /// The version the created alias must then point at, `None` where no call assigned it
+    /// one — a declaration that states no version assigns none, and the member stays absent.
+    points_at: Option<&'static str>,
 }
 
 /// The rows differ along what the rule generalises over: whether the version the alias points at
 /// is read off the sibling version resource with `Fn::GetAtt`, stated as the number Amazon Lex
 /// assigns the first version of a bot ("When you create the first version of a bot, Amazon Lex
 /// sets the version number to 1") with the dependency stated as `DependsOn` instead, or not
-/// stated at all — in which case the alias points at the bot's working copy, the version every
-/// bot has — and whether the declaration carries a description and a sentiment setting beside it.
+/// stated at all — in which case the alias is created pointing at no version, since nothing
+/// assigned it one — and whether the declaration carries a description and a sentiment setting
+/// beside it.
 fn alias_rows() -> Vec<AliasRow> {
     vec![
         AliasRow {
@@ -1216,7 +1218,7 @@ fn alias_rows() -> Vec<AliasRow> {
             alias_name: "live",
             description: None,
             detect_sentiment: Some(true),
-            points_at: "1",
+            points_at: Some("1"),
         },
         AliasRow {
             case: "the first version stated as a number, ordered by DependsOn, described",
@@ -1226,17 +1228,17 @@ fn alias_rows() -> Vec<AliasRow> {
             alias_name: "prod_1-blue",
             description: Some("the alias the stack publishes"),
             detect_sentiment: None,
-            points_at: "1",
+            points_at: Some("1"),
         },
         AliasRow {
-            case: "no version stated: the alias points at the bot's working copy, sentiment off",
+            case: "no version stated: the alias points at no version, sentiment off",
             stack_name: "lex-alias-without-a-version",
             version_property: None,
             depends_on_version: false,
             alias_name: "Beta",
             description: Some("the alias on the working copy"),
             detect_sentiment: Some(false),
-            points_at: DRAFT,
+            points_at: None,
         },
     ]
 }
@@ -1403,7 +1405,7 @@ async fn an_alias_declaration_is_created_however_its_version_is_stated() {
             ),
             (
                 Some(row.alias_name),
-                Some(row.points_at),
+                row.points_at,
                 row.description,
                 row.detect_sentiment,
                 Some(ALIAS_AVAILABLE),

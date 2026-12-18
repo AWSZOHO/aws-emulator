@@ -1211,7 +1211,12 @@ fn servable_version(
         .bot_aliases
         .get(&lexmodels::state::bot_alias_key(bot_id, bot_alias_id))
         .ok_or(LocaleUnavailable::UnknownBotAlias)?;
-    let bot_version = alias.bot_version.clone();
+    // An alias serves the one version it points at, so an alias that points at no
+    // version serves nothing: there is no locale behind it to speak to.
+    let bot_version = alias
+        .bot_version
+        .clone()
+        .ok_or(LocaleUnavailable::LocaleNotServable)?;
     if !alias_enables_locale(alias, locale_id) {
         return Err(LocaleUnavailable::LocaleNotServable);
     }

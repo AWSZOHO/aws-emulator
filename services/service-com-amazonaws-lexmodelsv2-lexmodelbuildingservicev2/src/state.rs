@@ -280,9 +280,26 @@ pub fn unsupported_locale_message(locale_id: &str) -> String {
     )
 }
 
+/// The ordinary kind of bot, as the modelled `BotType` enum names it: the type a bot is
+/// recorded under when the write that defined it named none, which is what every later
+/// read of that bot reports.
+pub const BOT_TYPE_BOT: &str = "Bot";
+
+/// The other member of that enum: a bot that is a network of bots rather than a bot of
+/// its own.
+pub const BOT_TYPE_NETWORK: &str = "BotNetwork";
+
 /// Every member of the modelled `BotType` enum
 /// (`smithy_query(query="shape",shape="BotType")`).
-pub const BOT_TYPES: [&str; 2] = ["Bot", "BotNetwork"];
+pub const BOT_TYPES: [&str; 2] = [BOT_TYPE_BOT, BOT_TYPE_NETWORK];
+
+/// The bot type a write that named none records: an ordinary bot
+/// ([`BOT_TYPE_BOT`]), which is what a request that leaves the optional `botType` out
+/// asks for. Every bot this store holds carries an effective type, so every read of a
+/// bot, of one of its versions and of its listing summary reports one.
+pub fn effective_bot_type(requested: Option<String>) -> String {
+    requested.unwrap_or_else(|| BOT_TYPE_BOT.to_string())
+}
 
 /// Every member of the modelled `BotSortAttribute` enum
 /// (`smithy_query(query="shape",shape="BotSortAttribute")`).
@@ -526,7 +543,9 @@ pub struct Bot {
     pub data_privacy: DataPrivacy,
     pub idle_session_ttl_in_seconds: i32,
     pub bot_status: String,
-    pub bot_type: Option<String>,
+    /// The type this bot is recorded under — what the write that defined it named, or
+    /// [`BOT_TYPE_BOT`] where it named none ([`effective_bot_type`]).
+    pub bot_type: String,
     /// The members of the bot network, as the request that last wrote this bot supplied
     /// them — `None` where it supplied none, which is not the same as an empty list.
     pub bot_members: Option<Vec<BotMember>>,
@@ -577,7 +596,7 @@ impl Bot {
             bot_status: Some(self.bot_status.clone()),
             latest_bot_version,
             last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
-            bot_type: self.bot_type.clone(),
+            bot_type: Some(self.bot_type.clone()),
         }
     }
 
@@ -647,6 +666,12 @@ pub const TEST_BOT_ALIAS_ID: &str = "TSTALIASID";
 /// The `botAliasName` of that alias, as Amazon Lex V2 publishes it.
 pub const TEST_BOT_ALIAS_NAME: &str = "TestBotAlias";
 
+/// The `description` Amazon Lex V2 gives that alias when it creates it with the bot: the
+/// alias is there for testing the bot, and that is how the service describes it. A
+/// caller supplies no description for an alias it did not create, so this one is the
+/// service's own.
+pub const TEST_BOT_ALIAS_DESCRIPTION: &str = "test bot alias";
+
 /// How a bot alias is keyed: the bot it belongs to and its own id, which is the pair
 /// every alias operation's URI carries.
 pub type BotAliasKey = (String, String);
@@ -691,10 +716,12 @@ pub struct BotAlias {
     pub bot_alias_name: String,
     pub description: Option<String>,
     /// The version of the bot this alias points at: a number, or
-    /// [`DRAFT_BOT_VERSION`] for the working copy. Set it through
+    /// [`DRAFT_BOT_VERSION`] for the working copy. `None` for an alias no call has
+    /// pointed at a version, which is not the same as pointing at the working copy: the
+    /// alias serves no version at all until one is assigned. Set it through
     /// [`BotAlias::point_at_version`], which keeps [`BotAlias::version_history`] in step
     /// with it.
-    pub bot_version: String,
+    pub bot_version: Option<String>,
     pub bot_alias_status: String,
     pub creation_date_time: SystemTime,
     pub last_updated_date_time: SystemTime,
@@ -731,8 +758,8 @@ impl BotAlias {
             bot_id: bot_id.to_string(),
             bot_alias_id: TEST_BOT_ALIAS_ID.to_string(),
             bot_alias_name: TEST_BOT_ALIAS_NAME.to_string(),
-            description: None,
-            bot_version: DRAFT_BOT_VERSION.to_string(),
+            description: Some(TEST_BOT_ALIAS_DESCRIPTION.to_string()),
+            bot_version: Some(DRAFT_BOT_VERSION.to_string()),
             bot_alias_status: BOT_ALIAS_STATUS_AVAILABLE.to_string(),
             creation_date_time: now,
             last_updated_date_time: now,
@@ -748,7 +775,8 @@ impl BotAlias {
         }
     }
 
-    /// Point this alias at `bot_version` as of `at`, which is what sets its `botVersion`.
+    /// Point this alias at `bot_version` as of `at`, which is what sets its `botVersion`
+    /// — or at no version at all, where the call named none.
     ///
     /// The episode in force ends at that same instant and a new one opens for the version
     /// now pointed at, so the history reads as one entry per episode with only the newest
@@ -756,22 +784,28 @@ impl BotAlias {
     /// and opens nothing: it left the alias on the version that episode records. An alias
     /// with no episode in force — one just built, or the alias Amazon Lex created with the
     /// bot — opens its first one here, since this call is the first to have pointed it.
-    pub fn point_at_version(&mut self, bot_version: &str, at: SystemTime) {
+    ///
+    /// A call that names NO version points the alias at nothing: it closes any episode in
+    /// force and opens none, since no version of the bot was put in front of the alias and
+    /// nothing happened to it that a history event records.
+    pub fn point_at_version(&mut self, bot_version: Option<&str>, at: SystemTime) {
         let open = self
             .version_history
             .last_mut()
             .filter(|episode| episode.end_date.is_none());
         match open {
-            Some(episode) if episode.bot_version == bot_version => return,
+            Some(episode) if Some(episode.bot_version.as_str()) == bot_version => return,
             Some(episode) => episode.end_date = Some(at),
             None => {}
         }
-        self.bot_version = bot_version.to_string();
-        self.version_history.push(BotAliasVersionEpisode {
-            bot_version: bot_version.to_string(),
-            start_date: at,
-            end_date: None,
-        });
+        self.bot_version = bot_version.map(str::to_string);
+        if let Some(bot_version) = bot_version {
+            self.version_history.push(BotAliasVersionEpisode {
+                bot_version: bot_version.to_string(),
+                start_date: at,
+                end_date: None,
+            });
+        }
     }
 
     /// This alias's episodes as the modelled `botAliasHistoryEvents` list, oldest first.
@@ -812,7 +846,7 @@ impl BotAlias {
             bot_alias_id: Some(self.bot_alias_id.clone()),
             bot_alias_name: Some(self.bot_alias_name.clone()),
             description: self.description.clone(),
-            bot_version: Some(self.bot_version.clone()),
+            bot_version: self.bot_version.clone(),
             bot_alias_status: Some(self.bot_alias_status.clone()),
             creation_date_time: Some(to_date_time(self.creation_date_time)),
             last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
@@ -868,7 +902,9 @@ pub struct BotVersion {
     pub role_arn: String,
     pub data_privacy: DataPrivacy,
     pub idle_session_ttl_in_seconds: i32,
-    pub bot_type: Option<String>,
+    /// The type the bot carried when this version was taken, held the way the bot holds
+    /// it: see [`Bot::bot_type`].
+    pub bot_type: String,
     /// The bot's network members as they stood when the version was created, held the
     /// way the bot holds them: see [`Bot::bot_members`].
     pub bot_members: Option<Vec<BotMember>>,
@@ -1917,7 +1953,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     pub fn bot_aliases_using_version(&self, bot_id: &str, bot_version: &str) -> Vec<String> {
         let mut using: Vec<String> = self
             .bot_aliases_of_bot(bot_id)
-            .filter(|alias| alias.bot_version == bot_version)
+            .filter(|alias| alias.bot_version.as_deref() == Some(bot_version))
             .map(|alias| alias.bot_alias_id.clone())
             .collect();
         using.sort();

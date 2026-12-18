@@ -181,7 +181,9 @@ pub fn alias_code_hook<Eng: Send + Sync + 'static>(
         bot_name,
         bot_alias_id: bot_alias_id.to_string(),
         bot_alias_name: alias.bot_alias_name.clone(),
-        bot_version: alias.bot_version.clone(),
+        // The version the code hook runs against is the one the alias points at; an
+        // alias pointing at no version serves no turn, so it names no code hook.
+        bot_version: alias.bot_version.clone()?,
         locale_id: locale_id.to_string(),
     })
 }

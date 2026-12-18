@@ -28,6 +28,7 @@
 //! masked in the LOGGED copy while the turn, its response and the event handed to
 //! a code hook carry the value in clear.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
@@ -62,6 +63,20 @@ const MAX_LOG_DESTINATIONS: usize = 4;
 /// is not logged at all. Far beyond the nesting a bot's dialog holds, since a
 /// composite slot's constituents are slots of the one intent.
 const MAX_MASK_DEPTH: usize = 32;
+
+/// How many DISTINCT spoken values one turn's dialog may carry for the masking to
+/// rewrite out of the transcript.
+///
+/// The depth bound above holds how deep the caller-supplied document is walked; this
+/// one holds how WIDE it is, since every value found under an obfuscated slot is a
+/// value the transcript has to be scanned for. The two bounds together make the
+/// masking's cost this service's rather than a request's: the values are collected
+/// into a set, so repeated ones cost nothing, and a turn carrying more distinct ones
+/// than this is not logged at all — the same conservative answer an over-deep
+/// document gets, because a part-masked record would report a value the setting
+/// obscures. Far beyond the values a bot's own dialog holds: a slot of an intent
+/// reports one value, or one per entry of a list slot.
+const MAX_MASKED_VALUES: usize = 64;
 
 /// Where one turn's log record goes, and the Region of the service that holds it.
 #[derive(Debug, Clone)]
@@ -122,7 +137,9 @@ pub fn text_logging<Eng: Send + Sync + 'static>(
     Some(TextLogging {
         bot_name,
         bot_alias_name: alias.bot_alias_name.clone(),
-        bot_version: alias.bot_version.clone(),
+        // A conversation log entry records the version the turn was served by, which is
+        // the version the alias points at; an alias pointing at none serves no turn.
+        bot_version: alias.bot_version.clone()?,
         destinations,
     })
 }
@@ -220,9 +237,10 @@ fn log_stream_name(destination: &LogDestination, key: &SessionKey) -> String {
 /// reports it ([`INPUT_MODE_TEXT`]).
 ///
 /// A turn whose dialog state is nested deeper than the masking walk goes
-/// ([`MAX_MASK_DEPTH`]) is not written at all: the setting promises the logged
-/// copy carries no obfuscated value, so a document this cannot walk to the bottom
-/// of loses its record rather than being logged part-masked.
+/// ([`MAX_MASK_DEPTH`]) or that carries more distinct spoken values than the
+/// masking rewrites ([`MAX_MASKED_VALUES`]) is not written at all: the setting
+/// promises the logged copy carries no obfuscated value, so a document this cannot
+/// mask to the bottom of loses its record rather than being logged part-masked.
 fn record(
     key: &SessionKey,
     model: &BotLocaleModel,
@@ -238,11 +256,18 @@ fn record(
     {
         return None;
     }
-    let mut transcript = transcript.to_string();
+    let mut said: BTreeMap<String, String> = BTreeMap::new();
     for slot in obfuscated_slots(model, turn) {
-        mask_slot(&mut session_state, &slot, &mut transcript);
-        mask_slot(&mut interpretations, &slot, &mut transcript);
+        if !mask_slot(&mut session_state, &slot, &mut said)
+            || !mask_slot(&mut interpretations, &slot, &mut said)
+        {
+            return None;
+        }
     }
+    // ONE rewrite of the transcript for every value every obfuscated slot of the
+    // turn holds, so the words the user said are masked once and no mask this put
+    // in is scanned for again.
+    let transcript = masked_transcript(transcript, &said);
     Some(json!({
         "messageVersion": MESSAGE_VERSION,
         "bot": {
@@ -338,32 +363,67 @@ fn deeper_than(document: &Value, limit: usize) -> bool {
     }
 }
 
-/// Mask every value `slot` holds anywhere in `document`, and in `transcript` the
-/// words the user said for it.
+/// Mask every value `slot` holds anywhere in `document`, and record what the user
+/// said for it, so the transcript can be masked of those words.
 ///
 /// A slot's value travels under the one modelled shape wherever it is reported —
 /// the dialog state's intent and every interpretation's — so the masking walks
 /// for the slot by NAME and replaces what it holds: a scalar value, each entry of
 /// a list of values, and the values of the constituent sub slots below it. The
-/// words that produced it are masked in the transcript too, since logging the
-/// utterance in clear would report the value the setting obscures.
-fn mask_slot(document: &mut Value, slot: &str, transcript: &mut String) {
+/// words that produced it go into `said` against this slot's mask, since logging
+/// the utterance in clear would report the value the setting obscures.
+///
+/// `false` where the turn carries more distinct spoken values than
+/// [`MAX_MASKED_VALUES`]: the caller writes no record for such a turn.
+fn mask_slot(document: &mut Value, slot: &str, said: &mut BTreeMap<String, String>) -> bool {
     let mask = mask_of(slot);
-    let mut said: Vec<String> = Vec::new();
-    mask_entries(document, slot, &mask, &mut said);
-    for words in said {
-        if !words.is_empty() && words != mask {
-            *transcript = transcript.replace(&words, &mask);
+    mask_entries(document, slot, &mask, said)
+}
+
+/// `transcript` with every value of `said` replaced by the mask recorded for it.
+///
+/// ONE left-to-right scan, longest value first so a value another contains is
+/// masked whole: the text a mask puts in is appended to the answer rather than
+/// scanned again, so no value can match what the masking itself wrote and the
+/// answer cannot grow past one mask per matched value. The work is the
+/// transcript's length times the values the turn carries, which
+/// [`MAX_MASKED_VALUES`] bounds.
+fn masked_transcript(transcript: &str, said: &BTreeMap<String, String>) -> String {
+    let mut values: Vec<(&str, &str)> = said
+        .iter()
+        .map(|(words, mask)| (words.as_str(), mask.as_str()))
+        .collect();
+    values.sort_by_key(|(words, _)| std::cmp::Reverse(words.len()));
+    let mut masked = String::with_capacity(transcript.len());
+    let mut rest = transcript;
+    'scan: while !rest.is_empty() {
+        for (words, mask) in &values {
+            if let Some(after) = rest.strip_prefix(words) {
+                masked.push_str(mask);
+                rest = after;
+                continue 'scan;
+            }
         }
+        let character = rest.chars().next().expect("the remainder is not empty");
+        masked.push(character);
+        rest = &rest[character.len_utf8()..];
     }
+    masked
 }
 
 /// Walk `document` for the `slots` maps it carries, mask what each holds for
 /// `slot`, and collect the words the user said for it.
 ///
 /// The walk is one frame per level of the document, which [`record`] has already
-/// held to [`MAX_MASK_DEPTH`].
-fn mask_entries(document: &mut Value, slot: &str, mask: &str, said: &mut Vec<String>) {
+/// held to [`MAX_MASK_DEPTH`]. `false` where the collected values would pass
+/// [`MAX_MASKED_VALUES`]; the document is left part-masked, which is why the
+/// caller writes no record at all for that turn.
+fn mask_entries(
+    document: &mut Value,
+    slot: &str,
+    mask: &str,
+    said: &mut BTreeMap<String, String>,
+) -> bool {
     match document {
         Value::Object(members) => {
             for (name, member) in members.iter_mut() {
@@ -371,50 +431,67 @@ fn mask_entries(document: &mut Value, slot: &str, mask: &str, said: &mut Vec<Str
                     if let Some(entries) = member.as_object_mut() {
                         for (slot_name, entry) in entries.iter_mut() {
                             if slot_name.eq_ignore_ascii_case(slot) && !entry.is_null() {
-                                collect_said(entry, said);
+                                if !collect_said(entry, mask, said) {
+                                    return false;
+                                }
                                 mask_value(entry, mask);
                             }
                         }
                     }
                     continue;
                 }
-                mask_entries(member, slot, mask, said);
+                if !mask_entries(member, slot, mask, said) {
+                    return false;
+                }
             }
         }
         Value::Array(elements) => {
             for element in elements.iter_mut() {
-                mask_entries(element, slot, mask, said);
+                if !mask_entries(element, slot, mask, said) {
+                    return false;
+                }
             }
         }
         _ => {}
     }
+    true
 }
 
 /// The words the user said for the value `entry` holds, which are what the
-/// transcript has to be masked of.
+/// transcript has to be masked of, against the mask that replaces them.
 ///
 /// Bounded as [`mask_entries`] is: the entry is part of the document [`record`]
-/// held to [`MAX_MASK_DEPTH`].
-fn collect_said(entry: &Value, said: &mut Vec<String>) {
+/// held to [`MAX_MASK_DEPTH`], and the distinct values collected are held to
+/// [`MAX_MASKED_VALUES`] — `false` once a turn would pass that. The empty string
+/// is no value to scan a transcript for, so it is not collected.
+fn collect_said(entry: &Value, mask: &str, said: &mut BTreeMap<String, String>) -> bool {
     match entry {
         Value::Object(members) => {
             for (name, member) in members {
                 if name == "originalValue" {
-                    if let Some(words) = member.as_str() {
-                        said.push(words.to_string());
+                    if let Some(words) = member.as_str().filter(|words| !words.is_empty()) {
+                        if !said.contains_key(words) && said.len() >= MAX_MASKED_VALUES {
+                            return false;
+                        }
+                        said.insert(words.to_string(), mask.to_string());
                     }
                     continue;
                 }
-                collect_said(member, said);
+                if !collect_said(member, mask, said) {
+                    return false;
+                }
             }
         }
         Value::Array(elements) => {
             for element in elements {
-                collect_said(element, said);
+                if !collect_said(element, mask, said) {
+                    return false;
+                }
             }
         }
         _ => {}
     }
+    true
 }
 
 /// Replace every value nested under a slot entry with `mask`.
@@ -480,8 +557,12 @@ mod tests {
                 },
             },
         });
-        let mut transcript = "enrol 12345 on gold".to_string();
-        mask_slot(&mut document, "Member", &mut transcript);
+        let mut said = BTreeMap::new();
+        assert!(
+            mask_slot(&mut document, "Member", &mut said),
+            "a turn carrying one value per slot is well inside the bound"
+        );
+        let transcript = masked_transcript("enrol 12345 on gold", &said);
 
         let masked = &document["intent"]["slots"]["Member"]["value"];
         assert_eq!(
@@ -530,9 +611,13 @@ mod tests {
                 },
             },
         });
-        let mut transcript = "ana and bo at 15:30".to_string();
-        mask_slot(&mut document, "Guests", &mut transcript);
-        mask_slot(&mut document, "Pickup", &mut transcript);
+        let mut said = BTreeMap::new();
+        assert!(
+            mask_slot(&mut document, "Guests", &mut said)
+                && mask_slot(&mut document, "Pickup", &mut said),
+            "a turn carrying one value per slot entry is well inside the bound"
+        );
+        let _ = masked_transcript("ana and bo at 15:30", &said);
 
         let guests = &document["intent"]["slots"]["Guests"]["values"];
         assert_eq!(
@@ -590,12 +675,109 @@ mod tests {
             "intent": {"slots": {"Plan": {"value": {"interpretedValue": "gold"}}}},
         });
         let mut document = before.clone();
-        let mut transcript = "gold".to_string();
-        mask_slot(&mut document, "Member", &mut transcript);
+        let mut said = BTreeMap::new();
+        assert!(
+            mask_slot(&mut document, "Member", &mut said),
+            "a turn with nothing to mask is inside every bound"
+        );
+        let transcript = masked_transcript("gold", &said);
         assert_eq!(
             (document, transcript.as_str()),
             (before, "gold"),
             "a slot the turn does not carry masks nothing"
+        );
+    }
+
+    /// The masking's cost is this service's, not a request's: the values collected
+    /// out of a caller-supplied dialog are deduplicated and bounded, the transcript
+    /// is rewritten once, and a turn past the bound is not logged at all.
+    ///
+    /// The rows span what the bound generalises over: how many distinct values the
+    /// dialog carries (one, the bound itself, one past it) and whether they repeat.
+    #[test]
+    fn the_values_one_turn_can_be_masked_of_are_bounded() {
+        // (case, how many distinct values, how often each repeats, inside the bound)
+        let rows: [(&str, usize, usize, bool); 5] = [
+            ("one value", 1, 1, true),
+            ("one value said many times", 1, 50, true),
+            ("as many values as the bound admits", MAX_MASKED_VALUES, 1, true),
+            ("one value past the bound", MAX_MASKED_VALUES + 1, 1, false),
+            ("past the bound, each repeated", MAX_MASKED_VALUES + 1, 3, false),
+        ];
+
+        for (case, distinct, repeats, inside) in rows {
+            let values: Vec<Value> = (0..distinct)
+                .flat_map(|index| {
+                    (0..repeats).map(move |_| {
+                        json!({
+                            "shape": "Scalar",
+                            "value": {"originalValue": format!("said-{index}")},
+                        })
+                    })
+                })
+                .collect();
+            let mut document = json!({
+                "intent": {"slots": {"Member": {"shape": "List", "values": values}}},
+            });
+            let mut said = BTreeMap::new();
+            assert_eq!(
+                mask_slot(&mut document, "Member", &mut said),
+                inside,
+                "case {case:?}: a turn carrying {distinct} distinct value(s) must be \
+                 {} the bound of {MAX_MASKED_VALUES}",
+                if inside { "inside" } else { "outside" }
+            );
+            if !inside {
+                continue;
+            }
+            assert_eq!(
+                said.len(),
+                distinct,
+                "case {case:?}: a value said more than once is collected once, got {said:?}"
+            );
+            // The rewrite replaces every occurrence and puts in one mask for each,
+            // so what it answers cannot grow past the mask's own length per value.
+            let spoken: Vec<String> = (0..distinct).map(|index| format!("said-{index}")).collect();
+            let transcript = spoken.join(" and ");
+            let masked = masked_transcript(&transcript, &said);
+            assert!(
+                !masked.contains("said-"),
+                "case {case:?}: every spoken value must be masked out of the transcript, \
+                 got {masked:?}"
+            );
+            assert_eq!(
+                masked.matches("{Member}").count(),
+                distinct,
+                "case {case:?}: one mask per occurrence and no more, got {masked:?}"
+            );
+        }
+    }
+
+    /// A value that is also part of the mask is not re-matched: the rewrite is one
+    /// pass, so what the masking wrote is never scanned again and the transcript
+    /// cannot grow pass after pass.
+    #[test]
+    fn a_value_inside_the_mask_is_not_masked_again() {
+        let mut document = json!({
+            "intent": {
+                "slots": {
+                    "Member": {
+                        "shape": "List",
+                        "values": [
+                            {"value": {"originalValue": "{"}},
+                            {"value": {"originalValue": "Member"}},
+                        ],
+                    },
+                },
+            },
+        });
+        let mut said = BTreeMap::new();
+        assert!(mask_slot(&mut document, "Member", &mut said));
+        let masked = masked_transcript("{ Member", &said);
+        assert_eq!(
+            masked, "{Member} {Member}",
+            "each occurrence is replaced once and the replacement is not scanned again, \
+             got {masked:?}"
         );
     }
 }

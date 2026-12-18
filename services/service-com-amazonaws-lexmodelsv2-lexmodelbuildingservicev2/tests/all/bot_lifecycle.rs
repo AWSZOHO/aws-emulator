@@ -327,9 +327,19 @@ async fn a_created_bot_is_stored_updated_and_deleted_through_its_own_id() {
             "case {case:?}: DescribeBot must report the id it was asked about"
         );
         for name in ECHOED_BY_DESCRIBE {
+            // Every member but one reads back exactly as the create sent it. `botType` is
+            // the member a create that left it out still records: an untyped bot is an
+            // ordinary bot, and that is the type every read of it reports.
+            let expected = if name == "botType" {
+                json!(state::effective_bot_type(
+                    member(&request, name).as_str().map(str::to_string)
+                ))
+            } else {
+                member(&request, name)
+            };
             assert_eq!(
                 member(&described, name),
-                member(&request, name),
+                expected,
                 "case {case:?}: DescribeBot must report the stored {name}"
             );
         }

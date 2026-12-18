@@ -37,7 +37,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_metric_stream_exports_to_s3::send;
-use crate::lex_signing_name_routing::{dispatch, Answer, ROLE_ARN};
+use crate::lex_signing_name_routing::{dispatch, ROLE_ARN};
+use crate::lexv2_runtime_wire::lex_ok;
 
 /// The working copy the locale is authored in.
 const DRAFT: &str = "DRAFT";
@@ -91,24 +92,6 @@ fn build_router() -> MultiServiceRouter {
     let mut router = aws_emulator_router::build_router(engine);
     router.set_request_authentication(false);
     router
-}
-
-/// One Lex call that must be served, with the body it answered.
-async fn lex_ok(
-    router: &MultiServiceRouter,
-    case: &str,
-    method: &str,
-    path: &str,
-    body: &str,
-    expected: u16,
-) -> Value {
-    let answer: Answer = dispatch(router, method, path, body).await;
-    assert_eq!(
-        answer.status, expected,
-        "setup {case}: expected HTTP {expected}, got {} {:?}: {}",
-        answer.status, answer.error_code, answer.raw_body
-    );
-    answer.body
 }
 
 /// One `awsJson1_1` operation of CloudWatch Logs, answering its status and parsed
@@ -258,33 +241,7 @@ impl Fixture {
         )
         .await;
 
-        lex_ok(
-            router,
-            "BuildBotLocale",
-            "POST",
-            &format!("{locales}/{LOCALE}"),
-            "",
-            202,
-        )
-        .await;
-        // The build's outcome is owed by the control plane's clock, so this LOOKS
-        // until the locale reports the status a turn can be served against.
-        let deadline = Instant::now() + BUDGET;
-        let described = loop {
-            let answer = dispatch(router, "GET", &format!("{locales}/{LOCALE}"), "").await;
-            if answer.body["botLocaleStatus"].as_str() == Some("Built")
-                || Instant::now() >= deadline
-            {
-                break answer.body;
-            }
-            tokio::time::sleep(LOOK_AGAIN).await;
-        };
-        assert_eq!(
-            described["botLocaleStatus"].as_str(),
-            Some("Built"),
-            "setup: the locale must reach Built before a turn can be served, last saw \
-             {described}"
-        );
+        crate::lexv2_runtime_wire::built_locale(router, &locales, LOCALE).await;
 
         let published = lex_ok(
             router,

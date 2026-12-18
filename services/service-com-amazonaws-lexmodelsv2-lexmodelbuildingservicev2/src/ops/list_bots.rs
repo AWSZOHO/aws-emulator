@@ -237,7 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let field = match filter.name.as_str() {
                         "BotName" => Some(bot.bot_name.as_str()),
                         // "BotType" — the only other modelled filter name.
-                        _ => bot.bot_type.as_deref(),
+                        _ => Some(bot.bot_type.as_str()),
                     };
                     matches_filter(field, filter)
                 })

@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bot_alias_id: Some(alias.bot_alias_id.clone()),
             bot_alias_name: Some(alias.bot_alias_name.clone()),
             description: alias.description.clone(),
-            bot_version: Some(alias.bot_version.clone()),
+            bot_version: alias.bot_version.clone(),
             bot_alias_locale_settings: alias.bot_alias_locale_settings.clone(),
             conversation_log_settings: alias.conversation_log_settings.clone(),
             sentiment_analysis_settings: alias.sentiment_analysis_settings.clone(),

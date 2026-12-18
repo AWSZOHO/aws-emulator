@@ -275,7 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 return Err(target_not_valid(&target));
             };
-            if !store.bot_locale_exists(&target.bot_id, &alias.bot_version, &target.locale_id) {
+            // A test-set execution runs against the version the target alias points at, so
+            // an alias pointing at no version has no locale for the target to resolve to.
+            let Some(alias_bot_version) = alias.bot_version.as_deref() else {
+                return Err(target_not_valid(&target));
+            };
+            if !store.bot_locale_exists(&target.bot_id, alias_bot_version, &target.locale_id) {
                 return Err(target_not_valid(&target));
             }
 
