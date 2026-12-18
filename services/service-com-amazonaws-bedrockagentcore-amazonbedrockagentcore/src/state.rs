@@ -272,6 +272,12 @@ pub use browser::*;
 mod browser_actions;
 pub use browser_actions::*;
 
+/// The recording a terminated browser session leaves behind, delivered into the Amazon S3
+/// destination the browser is configured with, under the permissions in force on its
+/// execution role.
+mod browser_recording;
+pub use browser_recording::*;
+
 /// The long-term memory extraction plane: [`ExtractionJobUnit`], the units of extraction
 /// work a memory container holds, derived from the messages its events carry.
 mod extraction_jobs;

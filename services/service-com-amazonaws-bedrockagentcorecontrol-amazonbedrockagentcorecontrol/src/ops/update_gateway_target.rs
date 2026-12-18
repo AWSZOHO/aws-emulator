@@ -348,6 +348,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The resolution `CreateGatewayTarget` makes of the Amazon S3 objects a target
+        // configuration names, for the same reason: this call writes the target's whole
+        // configuration, so the schema the gateway reads its tools from — and the private
+        // CA certificate its TLS verification stands on — is resolved again, and an object
+        // the store answers it holds nothing at is refused rather than stored
+        // (`crate::state::unresolved_target_s3_objects`).
+        if let Some(refusal) = crate::state::unresolved_target_s3_objects(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &input.target_configuration,
+            input.certificate_configurations.as_deref(),
+        )
+        .await
+        {
+            return Err(UpdateGatewayTargetErrorModeled::ValidationException(refusal).into());
+        }
+
         // The fetch `CreateGatewayTarget` makes, for the same reason: this call
         // writes the target's whole configuration, so the endpoint a target whose
         // tools are DISCOVERED names is read again and the reconfigured target

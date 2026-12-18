@@ -1801,6 +1801,15 @@ pub mod agent_runtime_compute;
 /// network is stored. Re-exported, so a handler names `crate::state::…` for it
 /// exactly as it does for the record it is about.
 pub mod ec2_vpc_placement;
+/// The Amazon S3 locations a create of this control plane is CONFIGURED WITH,
+/// resolved against the object store that owns them before anything is persisted.
+/// Re-exported, so a handler names `crate::state::…` for it exactly as it does
+/// for the records they are about.
+pub mod s3_input_locations;
+/// The recording destination a browser is configured with, as the plane that
+/// RUNS its sessions reads it. Re-exported, so the data plane and this one name
+/// one reading of it.
+pub mod browser_recording_destination;
 mod harnesses;
 /// The tags a resource of this service carries: where the tag plane reads and
 /// writes them — the `tags` map on the resource's own record — and the
@@ -1850,6 +1859,8 @@ pub use gateway_lifecycle::*;
 pub use wire_timestamps::*;
 pub use delete_idempotency::*;
 pub use ec2_vpc_placement::*;
+pub use s3_input_locations::*;
+pub use browser_recording_destination::*;
 pub use harnesses::*;
 pub use name_conflicts::*;
 pub use agent_runtime_default_endpoint::*;

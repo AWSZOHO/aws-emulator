@@ -185,10 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata is not read by this operation: every member it needs is
-        // bound into `input` by the centralized request walk. `traceId` / `traceParent`
-        // are carried for distributed tracing and are part of no response.
-        let _ = ctx;
+        // `traceId` / `traceParent` are carried for distributed tracing and are part of no
+        // response; what IS read off the request is the Region it was signed for, which is
+        // the Region of the object store this session's recording is delivered into.
+        let region = crate::state::request_region(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StopBrowserSessionErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the shared engine does not carry this service's state".to_string()),
@@ -222,60 +222,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        let session = store
-            .browser_session_mut(&input.browser_identifier, &input.session_id)
-            .ok_or_else(|| {
-                StopBrowserSessionErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        // The session is the resource addressed and the only one named:
-                        // the browser it was looked for on is not part of this message.
-                        message: Some(crate::state::resource_not_found_message(
-                            crate::state::NotFoundResource::Session,
-                            &input.session_id,
-                        )),
+        // Everything the stop decides and writes happens under the guard, which is RELEASED
+        // with the block: the delivery below awaits, and a lock is not held across an await.
+        let (output, session) = {
+            let mut store = state.lock();
+            let session = store
+                .browser_session_mut(&input.browser_identifier, &input.session_id)
+                .ok_or_else(|| {
+                    StopBrowserSessionErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            // The session is the resource addressed and the only one named:
+                            // the browser it was looked for on is not part of this message.
+                            message: Some(crate::state::resource_not_found_message(
+                                crate::state::NotFoundResource::Session,
+                                &input.session_id,
+                            )),
+                        },
+                    )
+                })?;
+
+            // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
+            // the model documents that a token matching an earlier request is ignored
+            // rather than refused: answer with the stop that token already performed, so a
+            // retried stop is not a conflict with itself. The recording that stop left
+            // behind was delivered then, so a replay delivers nothing again.
+            if let Some(already) = input.client_token.as_deref().and_then(|token| {
+                session.replayed_call(crate::state::BrowserSessionCall::Stop, token)
+            }) {
+                return Ok(StopBrowserSessionOutput {
+                    browser_identifier: session.browser_identifier.clone(),
+                    session_id: session.session_id.clone(),
+                    last_updated_at: crate::state::reported_instant(already),
+                });
+            }
+
+            // A session that is no longer running cannot be stopped again:
+            // `BrowserSessionStatus` models READY and TERMINATED only, a stopped session is
+            // documented as not restartable, and `ConflictException` is the modelled answer
+            // for a request that conflicts with the current state of the resource.
+            if session.status_as_of(now) == crate::state::BROWSER_SESSION_TERMINATED {
+                return Err(StopBrowserSessionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::session_already_terminated(&input.session_id)),
                     },
                 )
-            })?;
+                .into());
+            }
 
-        // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
-        // the model documents that a token matching an earlier request is ignored
-        // rather than refused: answer with the stop that token already performed, so a
-        // retried stop is not a conflict with itself.
-        if let Some(already) = input
-            .client_token
-            .as_deref()
-            .and_then(|token| session.replayed_call(crate::state::BrowserSessionCall::Stop, token))
-        {
-            return Ok(StopBrowserSessionOutput {
+            session.stop(now, input.client_token.as_deref());
+            let output = StopBrowserSessionOutput {
                 browser_identifier: session.browser_identifier.clone(),
                 session_id: session.session_id.clone(),
-                last_updated_at: crate::state::reported_instant(already),
-            });
-        }
-
-        // A session that is no longer running cannot be stopped again:
-        // `BrowserSessionStatus` models READY and TERMINATED only, a stopped session is
-        // documented as not restartable, and `ConflictException` is the modelled answer
-        // for a request that conflicts with the current state of the resource.
-        if session.status_as_of(now) == crate::state::BROWSER_SESSION_TERMINATED {
-            return Err(StopBrowserSessionErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(crate::state::session_already_terminated(&input.session_id)),
-                },
-            )
-            .into());
-        }
-
-        session.stop(now, input.client_token.as_deref());
-        let output = StopBrowserSessionOutput {
-            browser_identifier: session.browser_identifier.clone(),
-            session_id: session.session_id.clone(),
-            last_updated_at: crate::state::reported_instant(session.last_updated_at),
+                last_updated_at: crate::state::reported_instant(session.last_updated_at),
+            };
+            // The session is over, so its RECORDING is what it leaves behind. The terminated
+            // session is taken as it stands — a pure reading of the stored record — and the
+            // recording itself is rendered outside the guard, only for a browser that has
+            // somewhere to deliver it.
+            (output, session.clone())
         };
+        // A browser that enabled no recording, or named no destination, has nothing to
+        // deliver, and a destination the permissions in force on the browser's execution
+        // role do not admit is not written
+        // (`crate::state::deliver_session_recording`).
+        crate::state::deliver_session_recording(&*self.engine, ctx, &region, &session, now).await;
         // The caller holds one fewer open session, so the gauge that reports its live
         // sessions is sampled off this answer, with no store lock held.
-        drop(store);
         crate::state::report_active_sessions(&self.engine);
         Ok(output)
     }

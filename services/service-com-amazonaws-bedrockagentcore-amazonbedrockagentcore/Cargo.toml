@@ -97,6 +97,11 @@ hex = { workspace = true }
 # this same emulator (src/state/resource_api_keys.rs). Default features only — the SDK's
 # own TLS and DNS stacks are never used, because the transport is the callback's.
 aws-sdk-secretsmanager = { version = "1", default-features = false }
+# `aws-sdk-s3`: a terminated browser session's recording is delivered into the Amazon S3
+# destination the browser is configured with, through the in-process callback into this
+# same emulator (src/state/browser_recording.rs). Default features only, for the reason
+# above.
+aws-sdk-s3 = { version = "1", default-features = false }
 # `x509-cert`: a session installs the certificates its `certificates` members reference, so
 # the material each referenced secret holds has to be READ as X.509 — its PEM framing decoded
 # and its validity window taken off the certificate itself — before a session stands on it
@@ -180,6 +185,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # proxy references stand on, which the suite that drives it creates real secrets for
 # (tests/all/session_secret_material.rs).
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
+# Amazon S3, mounted beside this one in the test harness: a browser session's recording is
+# delivered into a bucket that service really holds, and the suite reads the delivered
+# objects back through its own front door
+# (tests/all/browser_session_recording.rs).
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Percent-encodes an `@httpLabel` / `@httpQuery` value the way an AWS SDK does, so the
 # test harness never hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"

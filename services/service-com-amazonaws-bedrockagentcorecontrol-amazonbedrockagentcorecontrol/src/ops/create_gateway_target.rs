@@ -334,6 +334,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The same resolution, for the Amazon S3 objects this configuration names: the
+        // gateway READS the schema a target exposes its tools from, and the private CA
+        // certificate its TLS verification stands on, so an object the store answers it
+        // holds nothing at describes a target whose tools nothing could ever serve and
+        // the create is refused rather than stored
+        // (`crate::state::unresolved_target_s3_objects`). With no store guard held, like
+        // the resolution above.
+        if let Some(refusal) = crate::state::unresolved_target_s3_objects(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &input.target_configuration,
+            input.certificate_configurations.as_deref(),
+        )
+        .await
+        {
+            return Err(CreateGatewayTargetErrorModeled::ValidationException(refusal).into());
+        }
+
         // The target's tool definitions are fetched by the CREATE itself, for the
         // one target shape whose tools are discovered from the endpoint it names
         // rather than declared in its own configuration: that target is usable only

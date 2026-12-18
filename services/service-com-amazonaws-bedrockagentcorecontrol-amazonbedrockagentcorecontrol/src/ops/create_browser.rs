@@ -227,6 +227,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateBrowserErrorModeled::ValidationException(refusal).into());
         }
 
+        // The Amazon S3 addresses this body configures the browser with are resolved
+        // against the object store that OWNS them before anything is written: the browser
+        // READS each enterprise policy file it installs, and it DELIVERS its session
+        // recordings into the destination the recording configuration names, so each
+        // address is settled by the question its own use asks — the policy object has to
+        // be there, and the destination has to be one this service can store at, which it
+        // establishes by writing into it under the permissions in force on the browser's
+        // execution role. A location that answers neither describes a browser that could
+        // never install its policies or deliver a recording, so the create is refused with
+        // the operation's modelled validation error instead of settling one a client would
+        // believe is configured (`crate::state::unresolved_browser_s3_inputs`). Made
+        // before the store guard is taken: a lock is not held across an await.
+        if let Some(refusal) = crate::state::unresolved_browser_s3_inputs(
+            ctx,
+            &region,
+            input.enterprise_policies.as_deref(),
+            input.recording.as_ref(),
+            input.execution_role_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(CreateBrowserErrorModeled::ValidationException(refusal).into());
+        }
+
         let mut store = state.lock();
 
         // A replayed request carrying the same `clientToken` answers with the
