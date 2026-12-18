@@ -602,17 +602,16 @@ fn a_vended_sessions_web_identity_federation_is_audited_on_every_record() {
                 Row {
                     case: "a developer-authenticated session",
                     flow: Flow::Developer,
-                    // An authenticated exchange names `authenticated`, the service that
-                    // minted the token it presented, the provider that authenticated the
-                    // user and — the developer directory being the user's own — that user,
-                    // named `<provider>:<pool>:<user>`: the values the token's own `amr`
-                    // claim carries, in the order the exchange publishes them.
+                    // An authenticated exchange names `authenticated`, the provider that
+                    // authenticated the user and — the developer directory being the user's
+                    // own — that user, named `<provider>:<pool>:<user>`: the values the
+                    // token's own `amr` claim carries, in the order the exchange publishes
+                    // them.
                     federation: expected_federation(
                         &pool_id,
                         &developer_identity_id,
                         &[
                             "authenticated",
-                            COGNITO_PROVIDER,
                             DEVELOPER_PROVIDER,
                             &format!("{DEVELOPER_PROVIDER}:{pool_id}:{DEVELOPER_USER}"),
                         ],
@@ -750,7 +749,6 @@ fn a_vended_sessions_web_identity_federation_is_audited_on_every_record() {
                 &direct_identity,
                 &[
                     "authenticated",
-                    COGNITO_PROVIDER,
                     DEVELOPER_PROVIDER,
                     &format!("{DEVELOPER_PROVIDER}:{pool_id}:{DEVELOPER_USER}"),
                 ],

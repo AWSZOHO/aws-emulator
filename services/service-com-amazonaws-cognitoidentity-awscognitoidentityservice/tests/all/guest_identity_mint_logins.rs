@@ -69,6 +69,10 @@ const COGNITO_PROVIDER: &str = "cognito-identity.amazonaws.com";
 const UNMATCHED_LOGINS_MESSAGE: &str = "Logins don't match. Please include at least one \
                                         valid login for this identity or identity pool.";
 
+/// The fixed sentence AWS words the refusal of a value AMAZON COGNITO ITSELF issued,
+/// presented where a provider's login belongs. It has no variable part either.
+const COGNITO_TOKEN_MESSAGE: &str = "Invalid login token. Can't pass in a Cognito token.";
+
 /// The `GetOpenIdToken` request for one case: the identity, and the one login presented.
 fn mint_request(identity_id: &str, provider: &str, login: &str) -> Value {
     let mut presented = Map::new();
@@ -115,16 +119,18 @@ async fn pool(emulator: &Emulator) -> String {
 }
 
 /// RULE: a mint for an identity no login has ever been linked to is refused
-/// `NotAuthorizedException` with AWS's login-mismatch sentence when every login it presents
-/// is of a provider the pool does not declare, and the identity is left exactly as it was.
+/// `NotAuthorizedException` when every login it presents is one the pool cannot link — AWS's
+/// login-mismatch sentence for a login of a provider the pool does not declare, and its
+/// Cognito-token sentence for a value this service itself issued, which is no provider's
+/// login at all — and the identity is left exactly as it was.
 #[tokio::test]
 async fn a_guest_identity_is_not_minted_a_token_by_a_login_its_pool_cannot_link() {
     let emulator = Emulator::new();
     let pool_id = pool(&emulator).await;
 
     // A token this service minted for ANOTHER identity of the same pool: a value presented
-    // under this service's own provider name is a login of the identity its issuance names
-    // and of nobody else.
+    // under this service's own provider name is no login of a user an identity provider
+    // authenticated, whichever identity its issuance names.
     let other_guest = emulator.identity(&pool_id, None).await;
     let other_token = emulator
         .ok(OPERATION, &json!({ "IdentityId": &other_guest }))
@@ -133,26 +139,29 @@ async fn a_guest_identity_is_not_minted_a_token_by_a_login_its_pool_cannot_link(
         .expect("the guest mint answers a Token")
         .to_string();
 
-    // (case, provider name, the value presented under it)
-    let rows: Vec<(&str, &str, String)> = vec![
+    // (case, provider name, the value presented under it, the sentence owed)
+    let rows: Vec<(&str, &str, String, &str)> = vec![
         (
             "a domain naming no provider this pool declares",
             UNDECLARED_PROVIDER,
             "an-opaque-credential".to_string(),
+            UNMATCHED_LOGINS_MESSAGE,
         ),
         (
             "a public provider the pool is not configured with",
             UNDECLARED_PUBLIC_PROVIDER,
             "a-public-providers-access-token".to_string(),
+            UNMATCHED_LOGINS_MESSAGE,
         ),
         (
             "this service's own token, minted for another identity",
             COGNITO_PROVIDER,
             other_token,
+            COGNITO_TOKEN_MESSAGE,
         ),
     ];
 
-    for (case, provider, login) in rows {
+    for (case, provider, login, owed) in rows {
         // A FRESH guest per row: a served mint links a provider to the identity, after
         // which it is no longer an identity no login reaches.
         let guest = emulator.identity(&pool_id, None).await;
@@ -167,8 +176,8 @@ async fn a_guest_identity_is_not_minted_a_token_by_a_login_its_pool_cannot_link(
         );
         assert_eq!(
             error_message(case, &refused),
-            UNMATCHED_LOGINS_MESSAGE,
-            "case {case:?}: expected the login-mismatch message, got {refused}"
+            owed,
+            "case {case:?}: expected the sentence {owed:?}, got {refused}"
         );
         assert_eq!(
             linked_providers(&emulator, &guest).await,

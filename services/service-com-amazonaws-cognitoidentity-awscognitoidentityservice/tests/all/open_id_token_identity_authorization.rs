@@ -76,6 +76,10 @@ fn forbidden_identity_message(identity_id: &str) -> String {
 const UNMATCHED_LOGINS_MESSAGE: &str = "Logins don't match. Please include at least one \
                                         valid login for this identity or identity pool.";
 
+/// The fixed sentence a call presenting a value AMAZON COGNITO ITSELF issued, where a
+/// provider's login belongs, is refused with.
+const COGNITO_TOKEN_MESSAGE: &str = "Invalid login token. Can't pass in a Cognito token.";
+
 /// The fixed sentence an UNAUTHENTICATED call to a pool that admits no unauthenticated
 /// identity is refused with.
 const UNAUTHENTICATED_ACCESS_MESSAGE: &str =
@@ -230,8 +234,8 @@ async fn an_identity_a_login_reaches_is_not_minted_a_token_by_its_id_alone() {
     let rows = vec![
         AuthorizationCase {
             case: "an identity of the pool's own developer provider",
-            identity_id: developer_identity_id,
-            proof: Some((COGNITO_PROVIDER.to_string(), developer_token)),
+            identity_id: developer_identity_id.clone(),
+            proof: None,
         },
         AuthorizationCase {
             case: "an identity of a public provider",
@@ -245,8 +249,8 @@ async fn an_identity_a_login_reaches_is_not_minted_a_token_by_its_id_alone() {
         },
         AuthorizationCase {
             case: "the identity a merge left surviving",
-            identity_id: survivor,
-            proof: Some((COGNITO_PROVIDER.to_string(), survivor_token)),
+            identity_id: survivor.clone(),
+            proof: None,
         },
         AuthorizationCase {
             case: "the identity a merge merged away",
@@ -354,6 +358,43 @@ async fn an_identity_a_login_reaches_is_not_minted_a_token_by_its_id_alone() {
                 && !methods.contains(&UNAUTHENTICATED.to_string()),
             "case {:?}: a mint that presented a login is an authenticated one, got {methods:?}",
             row.case
+        );
+    }
+
+    // A value AMAZON COGNITO ITSELF issued is no login of a user an identity provider
+    // authenticated — it is what THIS mint hands back — so presenting one under this service's
+    // own provider name proves nothing here and the mint is refused for what the value is,
+    // whichever identity that token names: the backend-authenticated user's own token, and the
+    // one minted after a merge for the identity that survived it.
+    for (case, identity_id, token) in [
+        (
+            "the developer identity's own token",
+            developer_identity_id,
+            developer_token,
+        ),
+        (
+            "the token minted for the identity a merge left surviving",
+            survivor,
+            survivor_token,
+        ),
+    ] {
+        let presented: Login = (COGNITO_PROVIDER.to_string(), token);
+        let (status, refused) = emulator
+            .call(
+                OPERATION,
+                &open_id_token_request(&identity_id, std::slice::from_ref(&presented)),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (CLIENT_ERROR_STATUS, NOT_AUTHORIZED),
+            "case {case:?}: a mint presenting a Cognito token must be refused, got {status} \
+             with {refused}"
+        );
+        assert_eq!(
+            error_message(case, &refused),
+            COGNITO_TOKEN_MESSAGE,
+            "case {case:?}: expected the Cognito-token sentence, got {refused}"
         );
     }
 }

@@ -385,9 +385,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response it signed (`crate::state::saml`).
         let account = ::engine::emulator_account_id().to_string();
         let principals = saml::principals(&provider);
-        let context = saml::condition_context(&assertion, &provider, &account);
+        let mut context = saml::condition_context(&assertion, &provider, &account);
+        // ... and what the CONNECTION this request arrived on answers for, so a trust policy
+        // that confines the exchange to a network decides rather than leaving the clause
+        // undecided (`crate::state::request_network`).
+        context.extend(crate::state::request_network::network_conditions(
+            ctx.parts(),
+        ));
         let published = saml::published_condition_keys(&assertion, &provider, &account);
-        let published: Vec<&str> = published.iter().map(String::as_str).collect();
+        let mut published: Vec<&str> = published.iter().map(String::as_str).collect();
+        published.extend(
+            crate::state::request_network::PUBLISHED_NETWORK_CONDITION_KEYS
+                .iter()
+                .copied(),
+        );
         let admitted = role.as_ref().is_some_and(|role| {
             role.trust_policy_admits(
                 crate::state::ASSUME_ROLE_WITH_SAML_ACTION,

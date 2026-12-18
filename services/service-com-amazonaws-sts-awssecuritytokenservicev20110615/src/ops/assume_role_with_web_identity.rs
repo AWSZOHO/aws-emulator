@@ -71,9 +71,11 @@
 //! principal must have the `sts:TagSession` permission" (`AssumeRole$Tags`, this service's
 //! model), so a role whose trust policy admits only the web-identity assume is NOT assumed
 //! with tags and the exchange is refused — the same decision `AssumeRole` takes for the
-//! tags a request passes it. The tags also publish `aws:RequestTag/<key>` and `aws:TagKeys`
-//! to that decision, so a trust policy that bounds WHICH tags may be passed decides this
-//! exchange on the pairs the token carries.
+//! tags a request passes it. The refusal names the operation the caller INVOKED, as every
+//! refusal of this exchange does (`not_authorized_message`): the extra grant is a statement
+//! the role's administrator writes, not a call the holder of the token made. The tags also
+//! publish `aws:RequestTag/<key>` and `aws:TagKeys` to that decision, so a trust policy that
+//! bounds WHICH tags may be passed decides this exchange on the pairs the token carries.
 //!
 //! `ProviderId` names "the fully qualified host component of the domain name of the OAuth
 //! 2.0 identity provider" and is read NOWHERE here: it describes an OAuth 2.0 access
@@ -536,9 +538,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identities whose tag value satisfies it and refuses the others.
         let mut decision_context = context.clone();
         decision_context.extend(crate::state::attached_tag_condition_context(&session_tags));
+        // ... and over what the CONNECTION this request arrived on answers for, so a trust
+        // policy that confines the exchange to a network admits a client calling from inside
+        // it and refuses one outside, rather than leaving the clause undecided and withholding
+        // the grant from everybody (`crate::state::request_network`). The address is this
+        // request's own, so a flow where another service makes the exchange on a caller's
+        // behalf answers that service's connection and not the caller's.
+        decision_context.extend(crate::state::request_network::network_conditions(
+            ctx.parts(),
+        ));
         let published = crate::state::web_identity::published_condition_keys(&web_identity);
         let mut published: Vec<&str> = published.iter().map(String::as_str).collect();
         published.extend(ATTACHED_TAG_PUBLISHED_CONDITION_KEYS.iter().copied());
+        published.extend(
+            crate::state::request_network::PUBLISHED_NETWORK_CONDITION_KEYS
+                .iter()
+                .copied(),
+        );
         let admitted = role.as_ref().is_some_and(|role| {
             role.trust_policy_admits(
                 crate::state::ASSUME_ROLE_WITH_WEB_IDENTITY_ACTION,
@@ -551,7 +567,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no record of and a role whose trust policy withholds the grant are worded alike.
         let Some(role) = role.filter(|_| admitted) else {
             return Err(crate::scaffolded::Scaffolded::access_denied(
-                not_authorized_message(crate::state::ASSUME_ROLE_WITH_WEB_IDENTITY_ACTION),
+                not_authorized_message(),
             ));
         };
 
@@ -570,7 +586,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         {
             return Err(crate::scaffolded::Scaffolded::access_denied(
-                not_authorized_message(TAG_SESSION_ACTION),
+                not_authorized_message(),
             ));
         }
 
@@ -712,11 +728,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// How AWS words the refusal of a web identity exchange the role's trust policy does not
 /// admit — which is also the answer for a role the account does not hold, because STS does
-/// not disclose whether the resource exists. A web identity presents no Amazon Web Services
-/// principal, so the sentence names the action alone: the assume itself, or the
-/// `sts:TagSession` the tags the token carries need beside it.
-fn not_authorized_message(action: &str) -> String {
-    format!("Not authorized to perform {action}")
+/// not disclose whether the resource exists.
+///
+/// A web identity presents no Amazon Web Services principal, so the sentence names an action
+/// alone, and the action it names is the OPERATION THE CALLER INVOKED. That is the whole of
+/// what such a caller asked to do: the additional grant a tag-carrying exchange needs beside
+/// the assume (`sts:TagSession`) is a permission the role's administrator adds to the trust
+/// policy, not an operation the client called, so naming it would send the holder of the
+/// token looking for a call it never made.
+fn not_authorized_message() -> String {
+    format!(
+        "Not authorized to perform {}",
+        crate::state::ASSUME_ROLE_WITH_WEB_IDENTITY_ACTION
+    )
 }
 
 /// The modelled failure AWS answers for a token that stands for no web identity, and the

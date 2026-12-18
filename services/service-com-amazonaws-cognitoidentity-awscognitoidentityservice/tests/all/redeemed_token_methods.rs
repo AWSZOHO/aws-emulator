@@ -217,20 +217,20 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a developer-provider login",
             login: Login::Developer,
-            token_methods: &[AUTHENTICATED, COGNITO_PROVIDER, DEVELOPER_PROVIDER],
-            published_methods: &[AUTHENTICATED, COGNITO_PROVIDER, DEVELOPER_PROVIDER],
+            token_methods: &[AUTHENTICATED, DEVELOPER_PROVIDER],
+            published_methods: &[AUTHENTICATED, DEVELOPER_PROVIDER],
         },
         Row {
             case: "the pool's own user-pool login",
             login: Login::Federated(USER_POOL_PROVIDER),
-            token_methods: &[AUTHENTICATED, COGNITO_PROVIDER, USER_POOL_PROVIDER],
-            published_methods: &[AUTHENTICATED, COGNITO_PROVIDER, USER_POOL_PROVIDER],
+            token_methods: &[AUTHENTICATED, USER_POOL_PROVIDER],
+            published_methods: &[AUTHENTICATED, USER_POOL_PROVIDER],
         },
         Row {
             case: "a public-provider login",
             login: Login::Federated(PUBLIC_PROVIDER),
-            token_methods: &[AUTHENTICATED, COGNITO_PROVIDER, PUBLIC_PROVIDER],
-            published_methods: &[AUTHENTICATED, COGNITO_PROVIDER, PUBLIC_PROVIDER],
+            token_methods: &[AUTHENTICATED, PUBLIC_PROVIDER],
+            published_methods: &[AUTHENTICATED, PUBLIC_PROVIDER],
         },
         Row {
             case: "no login at all",
@@ -269,6 +269,12 @@ async fn a_vend_is_decided_on_the_methods_the_redeemed_token_was_issued_with() {
         // `<developerProviderName>:<identityPoolId>:<developerUserIdentifier>`.
         if matches!(row.login, Login::Developer) {
             expected.insert(format!("{DEVELOPER_PROVIDER}:{pool_id}:user-{index}"));
+        }
+        // A PROVIDER's login names the sign-in it proved the same way: the provider's name
+        // joined to the user it authenticated, which for a provider whose logins are identity
+        // tokens is the subject that token names.
+        if let Login::Federated(provider) = row.login {
+            expected.insert(format!("{provider}:CognitoSignIn:user-{index}"));
         }
         assert_eq!(
             carried, expected,

@@ -204,19 +204,20 @@ async fn a_vended_sessions_records_name_the_web_identity_it_was_federated_from()
             methods: vec![UNAUTHENTICATED.to_string()],
         },
         Row {
-            // An authenticated exchange names `authenticated`, the service that performed the
-            // exchange, and the provider that authenticated the user.
+            // An authenticated exchange names `authenticated`, the provider that authenticated
+            // the user, and the sign-in that provider proved — its name joined to the user it
+            // authenticated.
             case: "one public provider authenticated the identity",
             logins: Some(json!({FACEBOOK: "facebook-user-of-one-provider"})),
             methods: vec![
                 AUTHENTICATED.to_string(),
-                COGNITO_PROVIDER.to_string(),
                 FACEBOOK.to_string(),
+                format!("{FACEBOOK}:CognitoSignIn:facebook-user-of-one-provider"),
             ],
         },
         Row {
-            // Two providers authenticated the identity, so both are among the methods: the
-            // claim states every one of them, not just the first.
+            // Two providers authenticated the identity, so both are among the methods, each
+            // beside its own sign-in: the claim states every one of them, not just the first.
             case: "two public providers authenticated the identity",
             logins: Some(json!({
                 FACEBOOK: "facebook-user-of-two-providers",
@@ -224,9 +225,10 @@ async fn a_vended_sessions_records_name_the_web_identity_it_was_federated_from()
             })),
             methods: vec![
                 AUTHENTICATED.to_string(),
-                COGNITO_PROVIDER.to_string(),
                 FACEBOOK.to_string(),
+                format!("{FACEBOOK}:CognitoSignIn:facebook-user-of-two-providers"),
                 GOOGLE.to_string(),
+                format!("{GOOGLE}:CognitoSignIn:google-user-of-two-providers"),
             ],
         },
     ];

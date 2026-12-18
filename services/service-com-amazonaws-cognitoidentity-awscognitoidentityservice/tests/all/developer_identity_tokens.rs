@@ -383,8 +383,8 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
             "case {case:?}: expected a {expected_window}s window, got {claims}"
         );
 
-        // The authentication methods name the identity as authenticated, by this service
-        // and by every provider the call presented.
+        // The authentication methods name the identity as authenticated, and name every
+        // provider the call presented beside the user that provider authenticated.
         let methods: Vec<String> = claims["amr"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case:?}: amr is a list: {claims}"))
@@ -393,7 +393,6 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
             .collect();
         for expected in [
             "authenticated".to_string(),
-            PRINCIPAL.to_string(),
             developer_provider.to_string(),
         ]
         .into_iter()
@@ -404,6 +403,11 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
                 "case {case:?}: expected amr to name {expected:?}, got {methods:?}"
             );
         }
+        assert!(
+            !methods.contains(&PRINCIPAL.to_string()),
+            "case {case:?}: amr names the providers that authenticated the user and not this \
+             service, got {methods:?}"
+        );
         assert!(
             minted_tokens.insert(token.clone()),
             "case {case:?}: token {token:?} was issued twice"

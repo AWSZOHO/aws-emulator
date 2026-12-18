@@ -74,6 +74,12 @@ pub mod identity_propagation;
 mod input_members;
 pub use input_members::*;
 
+/// What the NETWORK a request arrived over answers in a trust-policy decision: the address it
+/// was made from, under the global condition key a clause about the requester's network is
+/// decided against. One concern, one file — every mint of this service is decided against the
+/// same reading of the connection its request arrived on.
+pub mod request_network;
+
 /// What a `GetScopedCredentials` scope-down of the CALLING session is decided by: how many
 /// layers a session may carry, how long a scoped credential may last, and the sentences a
 /// refused scope-down is stated with. One concern, one file.

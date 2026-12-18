@@ -31,6 +31,13 @@
 //! a map of logins the pool federates nobody of has nothing to link and proves nothing
 //! ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`]).
 //!
+//! A value AMAZON COGNITO ITSELF issued is no such credential at all: it is what THIS mint
+//! hands back, and the one surface that reads it is the credential exchange ("if the token is
+//! for cognito-identity.amazonaws.com, it will be passed through to Security Token Service",
+//! `GetCredentialsForIdentity$Logins`), so a `Logins` entry carrying one authorizes nothing
+//! here and is refused for what it is
+//! ([`crate::state::IdentityPool::refuse_cognito_token_login`]).
+//!
 //! Which authentication methods the token names is decided by the logins THIS call
 //! presented ([`crate::state::authentication_methods`]), exactly as the flow of a vend is:
 //! a call presenting a login is an authenticated one, a call presenting none is an
@@ -336,12 +343,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             )
             .into());
         }
+        // A value AMAZON COGNITO ITSELF issued is no login of a user an identity provider
+        // authenticated: it is the credential THIS mint hands back, and the one surface that
+        // reads it is the credential exchange — "if the token is for
+        // cognito-identity.amazonaws.com, it will be passed through to Security Token Service
+        // with the appropriate role for the token"
+        // (`smithy_query(query="doc",shape="GetCredentialsForIdentityInput",member="Logins")`),
+        // the only `Logins` documentation in this service that names it at all. The logins THIS
+        // operation takes are a provider's: "when using graph.facebook.com and www.amazon.com,
+        // supply the access_token returned from the provider's authflow[;] for
+        // accounts.google.com, an Amazon Cognito user pool provider, or any other OpenID
+        // Connect provider, always include the id_token"
+        // (`smithy_query(query="doc",shape="GetOpenIdTokenInput",member="Logins")`), so an entry
+        // carrying a token this service issued is refused for what it is
+        // ([`crate::state::IdentityPool::refuse_cognito_token_login`]) rather than read as one
+        // more login of the identity named — whichever identity that token was minted for.
+        // Decided on the map alone, before anything is linked and before a token is issued.
+        if let Some(refusal) = pool.refuse_cognito_token_login(&logins) {
+            return Err(GetOpenIdTokenErrorModeled::NotAuthorizedException(
+                NotAuthorizedException {
+                    message: Some(refusal.message(&identity_pool_id).into_owned()),
+                },
+            )
+            .into());
+        }
 
         // An identity is reached by a LOGIN OF IT: the logins this call presents are
         // "additional logins for the identity" it already names, so one of them has to be a
-        // login of that identity — one the pool has indexed against it, or a token THIS
-        // service minted for it, which is what still reaches an identity an unlink left
-        // linked to no provider. A call presenting only logins of some other user, or logins
+        // login of that identity — one the pool has indexed against it, a PROVIDER's login,
+        // since a value this service issued is none and was refused above. A call presenting
+        // only logins of some other user, or logins
         // of no user of this pool at all, has proven nothing about the identity it named; and
         // a call presenting NO login at all has proven nothing either, so an identity a login
         // has ever been linked to — a federated or a developer-authenticated user's — is not
@@ -466,12 +497,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         store.link_presented_logins(&identity_pool_id, &input.identity_id, &logins, now);
 
         let expiration = now + TOKEN_VALIDITY;
+        // What AUTHENTICATED this identity, as the token's `amr` claim names it
+        // ([`crate::state::login_methods`]): each provider the call presented, and the user
+        // that provider signed in.
+        let mut presented_logins: Vec<(String, String)> = logins
+            .iter()
+            .map(|(provider, login)| (provider.clone(), login.clone()))
+            .collect();
+        presented_logins.sort();
+        let authenticated_by = crate::state::login_methods(&presented_logins);
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
         // failure of this service, not a token.
         let Some(token) = crate::state::open_id_token(
             &identity_pool_id,
             &input.identity_id,
-            &providers,
+            &authenticated_by,
             now,
             expiration,
         ) else {
@@ -499,7 +539,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             identity_pool_id,
             issued_at: now,
             expiration,
-            authenticated_by: providers.clone(),
+            authenticated_by: authenticated_by.clone(),
             principal_tags: (!mapped_tags.is_empty()).then(|| mapped_tags.into_iter().collect()),
         };
         store.record_open_id_token(token.clone(), issued.clone(), now);

@@ -285,6 +285,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
             .into());
         }
 
+        // THIS SERVICE's own provider name is not a public provider's either, and the value
+        // under it is a token Amazon Cognito Identity issued for an identity of a pool — the
+        // credential the basic flow hands back and the credential exchange redeems, not a login
+        // of a user some provider authenticated. A call that RESOLVES OR MINTS an identity from
+        // the logins presented has nothing to read in it, so it is refused for what it is
+        // ([`crate::state::IdentityPool::refuse_cognito_token_login`]) and mints no identity.
+        if let Some(refusal) = pool.refuse_cognito_token_login(&logins) {
+            return Err(GetIdErrorModeled::NotAuthorizedException(NotAuthorizedException {
+                message: Some(refusal.message(&pool.identity_pool_id).into_owned()),
+            })
+            .into());
+        }
+
         // "Any provided logins will be validated against supported login providers"
         // (`GetCredentialsForIdentity` in this service's model): the TOKEN each entry
         // presents is decided first — a value that is not the kind of token its provider

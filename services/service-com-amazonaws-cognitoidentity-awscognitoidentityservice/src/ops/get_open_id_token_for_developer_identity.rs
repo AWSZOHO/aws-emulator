@@ -900,18 +900,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             .and_then(|seconds| u64::try_from(seconds).ok())
             .map_or(DEFAULT_TOKEN_DURATION, ::std::time::Duration::from_secs);
         let expiration = now + validity;
-        // What AUTHENTICATED this identity, as the token's `amr` claim names it: each provider
-        // the call presented, and — for the developer one — the user that provider
-        // authenticated, named as `<developerProviderName>:<identityPoolId>:
-        // <developerUserIdentifier>`. A developer-authenticated identity is the user of the
-        // developer's OWN directory, so the method that stands for it has to name that user:
-        // the provider name alone says only that the directory authenticated somebody, which
-        // is why a redeemed token publishes both.
-        let mut authenticated_by = providers.clone();
-        authenticated_by.push(format!(
-            "{developer_provider}:{}:{developer_user_identifier}",
-            input.identity_pool_id
-        ));
+        // What AUTHENTICATED this identity, as the token's `amr` claim names it
+        // ([`crate::state::authentication_methods`]): each provider the call presented,
+        // followed by the user that provider authenticated. A developer-authenticated identity
+        // is the user of the developer's OWN directory, so the method that stands for it names
+        // that user as the back end registered it — `<developerProviderName>:<identityPoolId>:
+        // <developerUserIdentifier>` — while a public provider's login names the sign-in it
+        // proved for this identity ([`crate::state::sign_in_method`]). The provider name alone
+        // says only that the directory authenticated somebody, which is why a redeemed token
+        // publishes both.
+        let mut authenticated_by: Vec<String> = Vec::new();
+        for (provider, login) in &presented {
+            authenticated_by.push(provider.clone());
+            if *provider == developer_provider {
+                authenticated_by.push(format!(
+                    "{developer_provider}:{}:{developer_user_identifier}",
+                    input.identity_pool_id
+                ));
+            } else {
+                authenticated_by.push(crate::state::sign_in_method(
+                    provider,
+                    &crate::state::login_user_identifier(login),
+                ));
+            }
+        }
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
         // failure of this service, not a token.
         let Some(token) = crate::state::open_id_token(

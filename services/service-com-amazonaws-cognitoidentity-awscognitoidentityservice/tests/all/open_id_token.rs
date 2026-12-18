@@ -43,10 +43,6 @@ const OPERATION: &str = "GetOpenIdToken";
 /// wire-visible value is pinned by the test, not by the code under test.
 const ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
-/// The Cognito Identity service principal, which an authenticated exchange names among its
-/// authentication methods.
-const PRINCIPAL: &str = "cognito-identity.amazonaws.com";
-
 /// The method an exchange that presented NO login is performed under.
 const UNAUTHENTICATED: &str = "unauthenticated";
 
@@ -162,16 +158,35 @@ fn authentication_methods(case: &str, claims: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// The methods an exchange presenting `providers` is performed under: `unauthenticated`
-/// alone when it presented none, else `authenticated`, this service and every provider it
-/// presented.
-fn expected_methods(providers: &[String]) -> BTreeSet<String> {
-    if providers.is_empty() {
+/// The methods an exchange presenting `logins` is performed under: `unauthenticated`
+/// alone when it presented none, else `authenticated`, every provider it presented and, for
+/// each, the sign-in that provider proved — the provider's name joined to the user it
+/// authenticated, which is what a trust policy pins a role to one signed-in user with.
+fn expected_methods(logins: &[Login<'_>]) -> BTreeSet<String> {
+    if logins.is_empty() {
         return BTreeSet::from([UNAUTHENTICATED.to_string()]);
     }
-    let mut methods = BTreeSet::from([AUTHENTICATED.to_string(), PRINCIPAL.to_string()]);
-    methods.extend(providers.iter().cloned());
+    let mut methods = BTreeSet::from([AUTHENTICATED.to_string()]);
+    for (provider, login) in logins {
+        methods.insert((*provider).to_string());
+        methods.insert(format!(
+            "{provider}:CognitoSignIn:{}",
+            login_user(provider, login)
+        ));
+    }
     methods
+}
+
+/// The user identifier a presented login names, which is what the sign-in method above is
+/// built over: the `sub` claim for a provider whose logins ARE identity tokens — the ones
+/// [`id_token_of`] writes `subject-of-<issuer>` into — and the value itself for the opaque
+/// credential a public provider issues, which carries no other identifier.
+fn login_user(provider: &str, login: &str) -> String {
+    if provider.starts_with("cognito-idp.") || provider == OIDC_PROVIDER_NAME {
+        format!("subject-of-{provider}")
+    } else {
+        login.to_string()
+    }
 }
 
 /// RULE: the token is minted from the stored identity the request names — that identity's
@@ -302,7 +317,7 @@ async fn a_token_is_minted_from_the_stored_identity_it_names() {
             .map(|(provider, _)| (*provider).to_string())
             .collect();
         providers.sort();
-        let expected = expected_methods(&providers);
+        let expected = expected_methods(&logins);
         let methods = authentication_methods(case, &claims);
         assert_eq!(
             methods, expected,
@@ -524,14 +539,9 @@ async fn the_methods_a_token_names_are_the_ones_a_trust_policy_decides_on() {
             .to_string();
         let (_, claims) = jws_header_and_claims(case, &token);
         let methods = authentication_methods(case, &claims);
-        let mut providers: Vec<String> = logins
-            .iter()
-            .map(|(provider, _)| (*provider).to_string())
-            .collect();
-        providers.sort();
         assert_eq!(
             methods,
-            expected_methods(&providers),
+            expected_methods(&logins),
             "case {case:?}: expected the methods of this exchange, got {methods:?}"
         );
 

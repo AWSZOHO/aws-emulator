@@ -20,7 +20,10 @@
 //! RULE: attaching them needs one grant more than the assume — "To pass session tags, the
 //! principal must have the `sts:TagSession` permission" (`AssumeRole$Tags`, the STS model) —
 //! so a role whose trust policy admits only the web-identity assume refuses an exchange of a
-//! TAGGED token, naming that action, while an untagged token is still exchanged.
+//! TAGGED token, while an untagged token is still exchanged. The refusal names the OPERATION
+//! THE CALLER INVOKED (`sts:AssumeRoleWithWebIdentity`): a web identity presents no Amazon Web
+//! Services principal, and the extra grant is a statement the role's administrator writes
+//! rather than a call the holder of the token made.
 //!
 //! Only a cross-service suite can pin this: the role, its trust policy and its ABAC document
 //! are written by `iam:CreateRole`/`iam:PutRolePolicy`, the tagged token is minted by Amazon
@@ -84,6 +87,13 @@ const POLICY_NAME: &str = "tenant-scoped-read";
 /// The IAM actions this suite is about.
 const GET_OBJECT_ACTION: &str = "s3:GetObject";
 const TAG_SESSION_ACTION: &str = "sts:TagSession";
+
+/// The action a refused web identity exchange NAMES: a web identity presents no Amazon Web
+/// Services principal, so the refusal names the operation the caller invoked — including the
+/// refusal of a tagged token at a role whose trust policy withholds [`TAG_SESSION_ACTION`],
+/// which is a statement the role's administrator writes rather than a call the holder of the
+/// token made.
+const ASSUME_ROLE_WITH_WEB_IDENTITY_ACTION: &str = "sts:AssumeRoleWithWebIdentity";
 
 /// The code AWS refuses an unauthorized call with, in both services' protocols.
 const ACCESS_DENIED: &str = "AccessDenied";
@@ -767,9 +777,9 @@ fn a_tagged_web_identity_exchange_needs_the_tag_session_grant() {
                     );
                     let stated = exchanged.element("Message").unwrap_or_default();
                     assert!(
-                        stated.contains(TAG_SESSION_ACTION),
-                        "case {case:?}: the refusal must name {TAG_SESSION_ACTION}, got \
-                         {stated:?}"
+                        stated.contains(ASSUME_ROLE_WITH_WEB_IDENTITY_ACTION),
+                        "case {case:?}: the refusal must name \
+                         {ASSUME_ROLE_WITH_WEB_IDENTITY_ACTION}, got {stated:?}"
                     );
                     assert!(
                         exchanged.element("AccessKeyId").is_none(),

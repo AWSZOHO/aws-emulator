@@ -654,6 +654,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         published.extend(
             crate::state::identity_propagation::published_condition_keys(propagated.as_ref()),
         );
+        // ... and what the CONNECTION this request arrived on answers for, so a trust policy
+        // that confines the assume to a network admits a caller inside it and refuses one
+        // outside rather than leaving the clause undecided
+        // (`crate::state::request_network`).
+        condition_context.extend(crate::state::request_network::network_conditions(
+            ctx.parts(),
+        ));
+        published.extend(
+            crate::state::request_network::PUBLISHED_NETWORK_CONDITION_KEYS
+                .iter()
+                .copied(),
+        );
         // How this service words an assume it will not perform for its caller: the sentence
         // naming the principal, the action and the role it was decided about, closed by the
         // pointer at the DETAIL of that decision — the per-request authorization id its

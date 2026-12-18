@@ -45,6 +45,11 @@ pub mod pool_configuration;
 pub mod reported_instants;
 pub use reported_instants::*;
 
+/// The AUTHENTICATION METHODS an exchange was made under: a minted token's `amr` claim and
+/// the `...:amr` condition values, which are one list.
+pub mod authentication_methods;
+pub use authentication_methods::{authentication_methods, login_methods, sign_in_method};
+
 /// The session tags a vend asks its web-identity assume to attach, and the condition keys
 /// that request publishes to the assumed role's trust policy.
 pub mod session_tags;
@@ -528,10 +533,10 @@ impl IdentityPool {
         .then_some(LoginProviderRefusal::UnverifiedSignature)
     }
 
-    /// Why the `Logins` map of a request presented to a pool configured with NO identity
-    /// provider authorizes nothing, if so — everything [`Self::refuse_logins`] decides, and
-    /// then the pool-configuration decision an operation that has no identity to match the
-    /// logins against makes about every remaining entry
+    /// Why the `Logins` map of a request whose logins the POOL's own configuration is the
+    /// whole of what can decide authorizes nothing, if so — everything [`Self::refuse_logins`]
+    /// decides, and then the pool-configuration decision an operation that has no identity to
+    /// match the logins against makes about every remaining entry
     /// ([`PoolLoginTrust::refuse_undeclared`]).
     pub fn refuse_undeclared_logins(
         &self,
@@ -729,6 +734,44 @@ impl IdentityPool {
             return None;
         }
         minted_token_claims(token).map(|_| LoginProviderRefusal::CognitoTokenUnderAnotherProvider)
+    }
+
+    /// Why a `Logins` entry carrying a token AMAZON COGNITO issued authorizes nothing at a call
+    /// that RESOLVES OR MINTS an identity from the logins presented, if so — including the
+    /// entry made under THIS SERVICE's own provider name, which every other operation reads as
+    /// the credential it is.
+    ///
+    /// Such a token already NAMES an identity of a pool — it is what the basic flow hands back,
+    /// redeemed under this service's own provider name ("if the token is for
+    /// cognito-identity.amazonaws.com, it will be passed through to Security Token Service",
+    /// `smithy_query(query="doc",shape="GetCredentialsForIdentityInput",member="Logins")`) — so
+    /// it is no login of a user some identity provider authenticated, which is the only thing a
+    /// call that has to resolve or mint the identity from the map could read. `GetId` is that
+    /// call, and its `Logins` are the PUBLIC providers' ("the available provider names for
+    /// `Logins` are as follows: Facebook […] Amazon Cognito user pool […] Google […] Amazon […]
+    /// Twitter […] Digits", `smithy_query(query="doc",shape="GetIdInput",member="Logins")`), so
+    /// a Cognito token presented to it is refused for what it is
+    /// ([`COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER_MESSAGE`], the one sentence this service states
+    /// for such a token wherever a provider's credential belongs) and nothing is minted.
+    ///
+    /// Decided from the VALUE alone, through the same reading every other judgement of a
+    /// presented token here makes ([`minted_token_claims`]): a value claiming this service as
+    /// its issuer is one this service minted or a forgery of one, and neither is a login of a
+    /// provider's user. A value that claims no such issuance is left to the readings that judge
+    /// its form, its issuer and the pool's trust.
+    pub fn refuse_cognito_token_login(
+        &self,
+        logins: &HashMap<String, String>,
+    ) -> Option<LoginProviderRefusal> {
+        let mut presented: Vec<(&String, &String)> = logins.iter().collect();
+        presented.sort();
+        presented
+            .into_iter()
+            .find(|(provider_name, token)| {
+                provider_name.as_str() == COGNITO_IDENTITY_LOGIN_PROVIDER
+                    && minted_token_claims(token).is_some()
+            })
+            .map(|_| LoginProviderRefusal::CognitoTokenUnderAnotherProvider)
     }
 }
 
@@ -3342,7 +3385,8 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
     /// ([`open_id_token`]) — which is what tells a developer-authenticated login apart from
     /// a user-pool one at the exchange. An entry of any other provider is itself the
     /// provider that authenticated the user, and a token this service cannot resolve adds no
-    /// method beyond the name it was presented under.
+    /// method beyond the name it was presented under and the sign-in that login names
+    /// ([`login_methods`]).
     pub fn exchange_authentication_methods(
         &self,
         logins: &HashMap<String, String>,
@@ -3358,7 +3402,7 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
                 .map(|issued| issued.authenticated_by.clone())
                 .unwrap_or_default();
             if recorded.is_empty() {
-                providers.push(provider.clone());
+                providers.extend(login_methods(&[(provider.clone(), login.clone())]));
             } else {
                 providers.extend(recorded);
             }
@@ -4068,29 +4112,6 @@ pub fn vended_web_identity(
             attributes,
         },
     }
-}
-
-/// The authentication methods an exchange made with `providers` — the `Logins` provider
-/// names the call presented — was performed under.
-///
-/// A call that presented at least one login is an AUTHENTICATED one, and names
-/// `authenticated`, this service (every token is minted by it, whatever provider
-/// authenticated the user) and each of those providers; a call that presented none is
-/// UNAUTHENTICATED and names that alone. One function, because these are the values a
-/// minted token carries in its `amr` claim ([`open_id_token`]) AND the ones the
-/// `...:amr` condition key publishes to a trust policy
-/// ([`web_identity_condition_context`]): a policy clause written against the token a
-/// caller holds has to decide the same way as the exchange that token is made with.
-pub fn authentication_methods(providers: &[String]) -> Vec<String> {
-    if providers.is_empty() {
-        return vec![UNAUTHENTICATED_ROLE_TYPE.to_string()];
-    }
-    let mut methods = vec![
-        AUTHENTICATED_ROLE_TYPE.to_string(),
-        COGNITO_IDENTITY_PRINCIPAL.to_string(),
-    ];
-    methods.extend(providers.iter().cloned());
-    methods
 }
 
 /// The IAM action a role's trust policy has to grant BESIDE the assume for an exchange
