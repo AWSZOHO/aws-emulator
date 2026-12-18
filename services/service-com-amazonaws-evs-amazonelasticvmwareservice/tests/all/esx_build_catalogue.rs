@@ -5,7 +5,9 @@
 //! RULE: every ESX version Amazon EVS reports — each `instanceTypeEsxVersions[].esxVersions`
 //! entry and each `vcfVersions[].defaultEsxVersion` — is an ESXi BUILD identifier,
 //! `ESXi-<vSphere release>-<build number>`, and each EC2 instance type the service provides
-//! is offered the whole set of builds it offers rather than a single value; a provided VCF
+//! is offered the builds published for THAT hardware rather than a single value — the builds
+//! of the vSphere release lines its own hardware is qualified for, in one catalogue order,
+//! so newer hardware carries the newer line's builds alone; a provided VCF
 //! version's default build is one of the builds every instance type that version lists is
 //! offered, and a host of that version may be installed from the builds of that version's
 //! own release line and from no others.
@@ -28,7 +30,7 @@
 //! types the catalogue reports; this suite owns the form and the span of the ESX versions
 //! in it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -76,6 +78,8 @@ fn is_build_identifier(esx_version: &str) -> bool {
 struct Catalogue {
     /// `vcfVersion -> defaultEsxVersion`.
     versions: Vec<(String, String)>,
+    /// `vcfVersion -> the instance types that version is provided on`.
+    provided: BTreeMap<String, Vec<String>>,
     /// `instanceType -> esxVersions`, in the order the response reported them.
     instance_types: Vec<(String, Vec<String>)>,
 }
@@ -99,6 +103,27 @@ async fn catalogue(router: &Emulator) -> Catalogue {
             )
         })
         .collect();
+    let provided = body["vcfVersions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("GetVersions: no vcfVersions in {body}"))
+        .iter()
+        .map(|entry| {
+            let instance_types = entry["instanceTypes"]
+                .as_array()
+                .unwrap_or_else(|| panic!("GetVersions: no instanceTypes in {entry}"))
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!("GetVersions: an instanceType that is not a string in {entry}")
+                        })
+                        .to_string()
+                })
+                .collect();
+            (string_at(&body, entry, "vcfVersion"), instance_types)
+        })
+        .collect();
     let instance_types = body["instanceTypeEsxVersions"]
         .as_array()
         .unwrap_or_else(|| panic!("GetVersions: no instanceTypeEsxVersions in {body}"))
@@ -120,6 +145,7 @@ async fn catalogue(router: &Emulator) -> Catalogue {
         .collect();
     Catalogue {
         versions,
+        provided,
         instance_types,
     }
 }
@@ -170,22 +196,27 @@ async fn every_esx_version_the_catalogue_reports_is_an_esxi_build_identifier() {
 }
 
 #[tokio::test]
-async fn every_instance_type_is_offered_the_whole_set_of_builds_the_service_offers() {
+async fn every_instance_type_is_offered_the_builds_published_for_its_hardware() {
     let router = emulator();
     let catalogue = catalogue(&router).await;
 
     // "The list of ESX versions offered for this instance type" is a CHOICE, not one
-    // value: each instance type carries the builds the service offers, so the lists
-    // agree with each other and none of them collapses to a single entry.
-    let (first_type, first_offered) = catalogue
+    // value, and it is stated PER type: each instance type carries the builds published for
+    // its own hardware, so none of the lists collapses to a single entry and none of them
+    // carries a build the hardware was never published for. The widest list is the
+    // catalogue's own build order, and every other list is a subsequence of it.
+    let widest = catalogue
         .instance_types
-        .first()
+        .iter()
+        .max_by_key(|(_, offered)| offered.len())
+        .map(|(instance_type, offered)| (instance_type.clone(), offered.clone()))
         .expect("the catalogue reports at least one instance type");
+    let (widest_type, widest_offered) = &widest;
     for (instance_type, offered) in &catalogue.instance_types {
         assert!(
             offered.len() > 1,
-            "case {instance_type:?}: an instance type is offered the builds the service \
-             offers rather than a single value, got {offered:?}"
+            "case {instance_type:?}: an instance type is offered the builds published for \
+             its hardware rather than a single value, got {offered:?}"
         );
         let distinct: BTreeSet<&str> = offered.iter().map(String::as_str).collect();
         assert_eq!(
@@ -193,17 +224,52 @@ async fn every_instance_type_is_offered_the_whole_set_of_builds_the_service_offe
             offered.len(),
             "case {instance_type:?}: no build may be reported twice, got {offered:?}"
         );
-        assert_eq!(
-            offered, first_offered,
-            "case {instance_type:?}: every instance type Amazon EVS provides is offered the \
-             same set of builds as {first_type:?}, expected {first_offered:?}, got {offered:?}"
-        );
+        // A subsequence of the widest list: every build it offers is one the service
+        // offers, and the lists state them in ONE catalogue order.
+        let mut widest_builds = widest_offered.iter();
+        for build in offered {
+            assert!(
+                widest_builds.any(|candidate| candidate == build),
+                "case {instance_type:?}: the builds offered for a type are the builds the \
+                 service offers, in the order {widest_type:?} states them — expected \
+                 {offered:?} within {widest_offered:?}"
+            );
+        }
     }
 
+    // And every build the service offers is offered on some hardware: the widest list is
+    // the union, so no build is published for nothing.
+    let union: BTreeSet<&str> = catalogue
+        .instance_types
+        .iter()
+        .flat_map(|(_, offered)| offered.iter().map(String::as_str))
+        .collect();
+    let widest_set: BTreeSet<&str> = widest_offered.iter().map(String::as_str).collect();
+    assert_eq!(
+        union, widest_set,
+        "case \"the builds the service offers\": every offered build must appear in the \
+         widest list {widest_type:?}, expected {widest_set:?}, got {union:?}"
+    );
+
     // And the consistency the model implies: a provided version's default build is one of
-    // the builds every instance type that version lists is offered.
+    // the builds every instance type THAT VERSION LISTS is offered — the two halves of one
+    // response describe hardware a host of that version can actually be installed on.
     for (vcf_version, default) in &catalogue.versions {
+        let listed = catalogue
+            .provided
+            .get(vcf_version)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        assert!(
+            !listed.is_empty(),
+            "case {vcf_version:?}: a provided VCF version is offered on at least one \
+             instance type, got {:?}",
+            catalogue.provided
+        );
         for (instance_type, offered) in &catalogue.instance_types {
+            if !listed.iter().any(|name| name == instance_type) {
+                continue;
+            }
             assert!(
                 offered.contains(default),
                 "case {vcf_version:?} on {instance_type:?}: the default build must be among \
@@ -220,7 +286,8 @@ async fn a_host_is_installed_from_the_builds_of_its_environments_release_line() 
     let catalogue = catalogue(&router).await;
     let offered = catalogue
         .instance_types
-        .first()
+        .iter()
+        .max_by_key(|(_, offered)| offered.len())
         .map(|(_, offered)| offered.clone())
         .expect("the catalogue reports at least one instance type");
 
@@ -340,7 +407,11 @@ async fn deployed_environment(router: &Emulator, vcf_version: &str) -> String {
 
 /// The ESX version a stored host RUNS, which the modelled `Host` shape carries no member
 /// for, read out of this service's own store.
-fn stored_esx_version(router: &Emulator, environment_id: &str, host_name: &str) -> Option<String> {
+pub(crate) fn stored_esx_version(
+    router: &Emulator,
+    environment_id: &str,
+    host_name: &str,
+) -> Option<String> {
     let state = ::service_com_amazonaws_evs_amazonelasticvmwareservice::state::service_state(
         &*router.engine,
     )

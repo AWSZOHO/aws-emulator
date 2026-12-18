@@ -6,10 +6,12 @@
 //! The rule under test: the `instanceType` a `HostInfoForCreate` asks a host for is one of
 //! the EC2 instance types Amazon EVS provides for that environment's VCF version, and for a
 //! VCF 5.2.x release that is only the hardware the member's own note names — `i4i.metal`,
-//! `i7i.metal-24xl` and `i7i.metal-48xl` — so a request asking for a modelled
+//! `i7i.metal-24xl` and `i7i.metal-48xl` — so a request asking such a version for a modelled
 //! `InstanceType` outside it is refused with the aggregated `ValidationException` naming the
 //! member that asked for it and stores nothing, whichever of the two operations that take a
-//! `HostInfoForCreate` carried it.
+//! `HostInfoForCreate` carried it. The note restricts the VCF 5.2.x releases; the hardware
+//! the self-deployed mode may use it states a floor for and no ceiling, so what that mode
+//! takes is what the published catalogue provides for it, which the wire-driven suites own.
 //!
 //! This suite judges the APPLIED restriction against the DOCUMENTED offering, which the
 //! sibling suites cannot do: `tests/all/host_instance_type_catalogue.rs` and
@@ -54,7 +56,8 @@ use service_com_amazonaws_evs_amazonelasticvmwareservice::ops::types as evs_type
 use service_com_amazonaws_evs_amazonelasticvmwareservice::state as evs;
 
 use crate::documented_provided_hardware::{
-    is_documented_version, undocumented_modelled_types, DOCUMENTED_INSTANCE_TYPES,
+    hardware_is_restricted_to_the_documented_types, is_documented_version,
+    undocumented_modelled_types, DOCUMENTED_INSTANCE_TYPES,
 };
 use crate::environment_lifecycle::{
     call, emulator, error_type, settle, vlans_with_prefix, Emulator, HOST_KEY_PAIR_NAME,
@@ -137,6 +140,12 @@ async fn create_environment_host_refuses_hardware_outside_the_documented_offerin
         .await;
 
         for (ordinal, instance_type) in undocumented.iter().enumerate() {
+            // The note restricts the hardware of a VCF 5.2.x release only; what the
+            // self-deployed mode takes is what the catalogue publishes for it, which
+            // `tests/all/host_instance_type_catalogue.rs` holds it to.
+            if !hardware_is_restricted_to_the_documented_types(vcf_version) {
+                continue;
+            }
             let case = format!("{vcf_version} on {instance_type}");
             let request = json!({
                 "environmentId": environment,

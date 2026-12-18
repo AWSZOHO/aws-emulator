@@ -4,13 +4,16 @@
 //! documented to provide, over awsJson1_0.
 //!
 //! The rule under test: `GetVersions` publishes, for each VCF version, only the EC2
-//! instance types Amazon EVS provides that version on, and for a VCF 5.2.x release or the
-//! self-deployed mode that is the hardware the model's own note names — `i4i.metal`,
-//! `i7i.metal-24xl` and `i7i.metal-48xl` — so a modelled `InstanceType` the note does not
-//! name is published by NEITHER half of the response: no per-version `instanceTypes` entry
-//! and no `instanceTypeEsxVersions` entry. The `InstanceType` enum is what a request may
-//! SPELL; the catalogue is what the service OFFERS, and only the second is what the
-//! discovery call reports.
+//! instance types Amazon EVS provides that version on, and for a VCF 5.2.x release that is
+//! only the hardware the model's own note names — `i4i.metal`, `i7i.metal-24xl` and
+//! `i7i.metal-48xl` — so a modelled `InstanceType` the note does not name is published for
+//! no such release by EITHER half of the response: no per-version `instanceTypes` entry and
+//! no `instanceTypeEsxVersions` entry it is the only provider of. The note restricts the
+//! VCF 5.2.x releases and states that all three of those types are supported in the
+//! self-deployed mode as well, which it does NOT restrict, so hardware beyond the three is
+//! published for that mode when the catalogue provides it. The `InstanceType` enum is what
+//! a request may SPELL; the catalogue is what the service OFFERS, and only the second is
+//! what the discovery call reports.
 //!
 //! This suite judges the published catalogue against the DOCUMENTED offering, which is what
 //! the sibling suites cannot do: `tests/all/provided_instance_types.rs`,
@@ -44,9 +47,10 @@
 //! judged (each one the response reports, whether it is `RESTRICTED` or `AVAILABLE`, and
 //! whether Amazon EVS or the caller installs VCF), which half of the response publishes the
 //! hardware, and which modelled instance type outside the documented offering is looked for.
-//! A published version the note does not speak about — a release line Amazon EVS has yet to
-//! publish — is the one row left to the suites that read the catalogue's own lists, and only
-//! that row: every version the note does cover is judged whatever else the catalogue carries.
+//! A published version whose hardware the note does not restrict — the self-deployed mode,
+//! and a release line Amazon EVS has yet to publish — is the row left to the suites that read
+//! the catalogue's own lists, and only that row: every version the note restricts is judged
+//! whatever else the catalogue carries.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,6 +86,15 @@ pub(crate) const SELF_DEPLOYED: &str = "SELF_DEPLOYED";
 /// no row of this suite.
 pub(crate) fn is_documented_version(vcf_version: &str) -> bool {
     vcf_version.starts_with(VCF_5_2_PREFIX) || vcf_version == SELF_DEPLOYED
+}
+
+/// Whether the note RESTRICTS the hardware `vcf_version` may be used on: "With VCF 5.2.x,
+/// you can use ONLY the `i4i.metal`, `i7i.metal-24xl`, and `i7i.metal-48xl` instance
+/// types". Its second sentence states that all three are supported in the self-deployed
+/// mode too, which is a floor and not a ceiling — it names no type that mode may NOT use —
+/// so only a VCF 5.2.x release is held to the three.
+pub(crate) fn hardware_is_restricted_to_the_documented_types(vcf_version: &str) -> bool {
+    vcf_version.starts_with(VCF_5_2_PREFIX)
 }
 
 /// The modelled `InstanceType` values the documented offering does NOT name: hardware the
@@ -136,18 +149,21 @@ async fn every_published_version_is_offered_only_on_the_documented_hardware() {
 
     // One row per published VCF version: the note says a VCF 5.2.x release can use ONLY the
     // documented types, so a published list is a subset of them, and that all of them are
-    // supported in the self-deployed mode, so that row carries every one. A version the note
+    // supported in the self-deployed mode, so that row carries every one — and, the note
+    // restricting that mode to nothing, may carry hardware beyond them. A version the note
     // does not speak about is skipped — and only it.
     for (vcf_version, published) in &per_version {
         if !is_documented_version(vcf_version) {
             continue;
         }
         let published: BTreeSet<&str> = published.iter().map(String::as_str).collect();
-        assert!(
-            published.is_subset(&documented),
-            "case {vcf_version:?}: only the documented hardware {documented:?} may be offered, \
-             got {published:?}"
-        );
+        if hardware_is_restricted_to_the_documented_types(vcf_version) {
+            assert!(
+                published.is_subset(&documented),
+                "case {vcf_version:?}: only the documented hardware {documented:?} may be \
+                 offered, got {published:?}"
+            );
+        }
         if vcf_version == SELF_DEPLOYED {
             assert!(
                 documented.is_subset(&published),
@@ -164,24 +180,26 @@ async fn hardware_outside_the_documented_offering_is_published_by_neither_half()
     let (per_version, reported) = offered_hardware(&router).await;
 
     // One row per modelled instance type the note does not name. The per-version half: no
-    // version the note speaks about may be offered on it.
+    // VCF 5.2.x release — the versions the note restricts to the three documented types — may
+    // be offered on it.
     for instance_type in undocumented_modelled_types() {
         let offered_on: Vec<&str> = per_version
             .iter()
             .filter(|(vcf_version, published)| {
-                is_documented_version(vcf_version) && published.contains(instance_type)
+                hardware_is_restricted_to_the_documented_types(vcf_version)
+                    && published.contains(instance_type)
             })
             .map(|(vcf_version, _)| vcf_version.as_str())
             .collect();
         assert!(
             offered_on.is_empty(),
-            "case {instance_type:?}: hardware the service does not provide must be published \
-             for no version the documented offering covers, got {offered_on:?}"
+            "case {instance_type:?}: hardware the documented offering leaves out must be \
+             published for no version it restricts to the documented types, got {offered_on:?}"
         );
 
-        // And the ESX-version half: a type no such version is offered on carries no
+        // And the ESX-version half: a type no published VCF version is offered on carries no
         // `instanceTypeEsxVersions` entry either, since the builds of an entry are offered ON
-        // that hardware. A version outside the note's scope could provide it, so the row is
+        // that hardware. A version the note does not restrict may provide it, so the row is
         // judged against the versions that actually do.
         if reported.iter().any(|listed| listed == instance_type) {
             let provided_by: Vec<&str> = per_version
