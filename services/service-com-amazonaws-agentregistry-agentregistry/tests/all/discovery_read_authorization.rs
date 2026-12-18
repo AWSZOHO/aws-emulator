@@ -51,6 +51,13 @@ use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::discovery_read_path::{encode_label, list_path, seed_record, Seeded};
+// The two `ValidationExceptionReason` members a refused resumption token is reported under,
+// the sentence a read refuses a token it never issued with, and the rule a token it DID issue
+// for another registry broke: all four owned by the suite that pins which modelled shape each
+// class of refused token takes, so the two suites cannot drift.
+use crate::registry_read_refusals::{
+    REASON_CANNOT_PARSE, REASON_FIELD_VALIDATION_FAILED, TOKEN_NOT_ISSUED, TOKEN_OTHER_REGISTRY,
+};
 
 /// The Region every call below is signed for, and so the Region of the registry ARN each
 /// decision is made against.
@@ -942,19 +949,8 @@ const SECOND_REGISTRY: &str = "othrreg000002";
 /// A second discoverable record per registry: a page of one is truncated only while a
 /// record it has not served remains, and a truncated page is what carries a token.
 const SECOND_RECORD_ID: &str = "rec000000002";
-
 /// 2026-01-01T00:00:00Z, the instant the records seeded below were created.
 const SEEDED_AT_SECS: i64 = 1_767_225_600;
-
-/// `ValidationExceptionReason$CannotParse`, the reason this service states for a request
-/// value it cannot parse at all (`smithy_query(query="shape",
-/// shape="ValidationExceptionReason")`).
-const REASON_CANNOT_PARSE: &str = "CannotParse";
-
-/// The whole sentence the list read refuses a resumption token it did not issue for the
-/// registry the request names with.
-const TOKEN_NOT_ISSUED: &str =
-    "nextToken is not a pagination token this service issued for this registry.";
 
 /// A router over the identity stores and a store holding TWO registries, each with two
 /// discoverable records — so a page of one truncates in either and carries a token of its
@@ -1015,10 +1011,12 @@ async fn issued_token(router: &MultiServiceRouter, registry: &str) -> String {
 /// RULE: whether a request is well formed is a property of the REQUEST, so the list read's
 /// resumption token — which must be one this service issued for the registry the request
 /// NAMES, a comparison of the token's own payload with the identifier the request carries
-/// — is settled before the caller is authorized and before the registry is resolved: one
-/// token this service did not issue meets one answer, `400 ValidationException` with reason
-/// `CannotParse`, whoever asked and whatever the store holds, and is never pre-empted by
-/// the 403 of a caller no policy allows or the 404 of a registry the store does not hold.
+/// — is settled before the caller is authorized and before the registry is resolved: a token
+/// that names no page of the records asked for meets one answer, `400 ValidationException`,
+/// whoever asked and whatever the store holds, and is never pre-empted by the 403 of a caller
+/// no policy allows or the 404 of a registry the store does not hold. Which modelled shape
+/// that refusal takes follows from the CLASS of the token, which
+/// `tests/all/registry_read_refusals.rs` pins.
 ///
 /// The rows span what the rule generalises over: the form of the unissued token (a value
 /// that is no token at all, a record id, hex carrying no token payload, a token in another
@@ -1150,15 +1148,26 @@ async fn a_resumption_token_is_refused_before_the_caller_is_authorized_or_the_re
                     "ValidationException",
                     "case {case:?}: expected ValidationException, got {answer}"
                 );
+                // Which modelled shape the refusal takes follows from the class of the
+                // token: a value this service never issued is no position at all, while one
+                // it DID issue, replayed against another registry, is a well-formed value of
+                // the member it arrived in that broke a rule on it.
+                let (expected_reason, expected_message) = match issued_for {
+                    None => (REASON_CANNOT_PARSE, TOKEN_NOT_ISSUED.to_string()),
+                    Some(_) => (
+                        REASON_FIELD_VALIDATION_FAILED,
+                        format!("nextToken: {TOKEN_OTHER_REGISTRY}"),
+                    ),
+                };
                 assert_eq!(
                     answer["reason"].as_str().unwrap_or_default(),
-                    REASON_CANNOT_PARSE,
-                    "case {case:?}: expected the CannotParse reason, got {answer}"
+                    expected_reason,
+                    "case {case:?}: expected the {expected_reason} reason, got {answer}"
                 );
                 assert_eq!(
                     stated(&answer),
-                    TOKEN_NOT_ISSUED,
-                    "case {case:?}: expected the token refusal's own sentence, got {answer}"
+                    expected_message,
+                    "case {case:?}: expected {expected_message:?}, got {answer}"
                 );
                 // The refusal reports no page and nothing of the registry's existence.
                 assert!(

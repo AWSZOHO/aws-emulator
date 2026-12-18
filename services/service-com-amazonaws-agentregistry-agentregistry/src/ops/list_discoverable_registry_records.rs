@@ -213,7 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Resume exactly after the record the previous page stopped on, so no record
         // is repeated or skipped. A token this read did not issue — and one it issued for
-        // another registry — is refused.
+        // another registry — is refused, each in the modelled shape its own class gets
+        // ([`refused_token`]).
         //
         // Whether the request carries a resumption token this service ISSUED for the
         // registry it NAMES is settled before any record is read: the token carries an
@@ -227,26 +228,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // well formed never depends on who asked or on what the store holds, so this
         // refusal is not pre-empted by the authorization gate or by the registry lookup.
         let token_key = crate::state::page_tokens::token_key::<_, Self::Error>(&*self.engine)?;
-        let start_after = match input.next_token.as_deref() {
-            Some(token) => match decode_next_token(
-                &token_key,
-                token,
-                crate::state::registry_id_from_identifier(&input.registry_id),
-            ) {
-                Some(after) => Some(after),
-                None => {
-                    return Err(
-                        ListDiscoverableRegistryRecordsErrorModeled::ValidationException(
-                            crate::state::cannot_parse(
-                                "nextToken is not a pagination token this service issued for this registry.",
-                            ),
-                        )
-                        .into(),
-                    )
-                }
-            },
-            None => None,
-        };
+        let start_after = input
+            .next_token
+            .as_deref()
+            .map(|token| {
+                decode_next_token(
+                    &token_key,
+                    token,
+                    crate::state::registry_id_from_identifier(&input.registry_id),
+                )
+            })
+            .transpose()
+            .map_err(refused_token)?;
 
         // Whether IAM lets this caller list this registry's discoverable records is
         // decided BEFORE the registry is resolved, so an unauthorized caller is told
@@ -352,22 +345,88 @@ fn encode_next_token(
     crate::state::page_tokens::mint(key, &format!("{TOKEN_PREFIX}{registry_id}:{last_record_id}"))
 }
 
-/// The record id a `nextToken` resumes after, or `None` when the token was not
-/// issued by [`encode_next_token`] under this store's key for `registry_id`.
+/// The record id a `nextToken` resumes after, or WHY it names no page of this registry's
+/// records.
 ///
 /// The authenticator is checked first ([`crate::state::page_tokens::payload`]), so what is
-/// parsed below is a payload this read itself wrote: a string a caller assembled in the
-/// same shape carries no authenticator this store's key accepts and names no position.
+/// parsed below is a payload this store wrote: a string a caller assembled in the same shape
+/// carries no authenticator this store's key accepts and names no position, so it is no token
+/// this service issued ([`TokenRefusal::NotIssued`]). A payload THIS READ wrote names the
+/// registry it was issued for, and a request naming another registry may not resume with it
+/// ([`TokenRefusal::OtherRegistry`]): the token is a well-formed position, just not one of
+/// this walk.
+///
+/// A payload the store wrote for the sibling search read is neither: both reads mint under
+/// the same version tag, so what tells this read's position from that one is its SHAPE — a
+/// registry id and one record of it ([`is_registry_id`], and no further field) — and a payload
+/// of any other shape names no position of this walk at all.
+///
 /// Splitting the payload at its first `:` is unambiguous because a registry id is
 /// modelled `^[a-zA-Z0-9]{12,16}$` (`RegistryIdentifier`), so it can carry no `:`.
 fn decode_next_token(
     key: &crate::state::page_tokens::PageTokenKey,
     token: &str,
     registry_id: &str,
-) -> Option<String> {
-    let decoded = crate::state::page_tokens::payload(key, token)?;
-    let (named_registry, record_id) = decoded.strip_prefix(TOKEN_PREFIX)?.split_once(':')?;
-    (named_registry == registry_id).then(|| record_id.to_string())
+) -> Result<String, TokenRefusal> {
+    let decoded = crate::state::page_tokens::payload(key, token).ok_or(TokenRefusal::NotIssued)?;
+    let (named_registry, record_id) = decoded
+        .strip_prefix(TOKEN_PREFIX)
+        .and_then(|position| position.split_once(':'))
+        .ok_or(TokenRefusal::NotIssued)?;
+    if !is_registry_id(named_registry) || record_id.contains(':') {
+        return Err(TokenRefusal::NotIssued);
+    }
+    if named_registry != registry_id {
+        return Err(TokenRefusal::OtherRegistry);
+    }
+    Ok(record_id.to_string())
+}
+
+/// The fewest and the most characters a registry id has: `RegistryIdentifier` is modelled
+/// `^(arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$`,
+/// so the id inside either admitted form is 12 to 16 alphanumerics.
+const MIN_REGISTRY_ID_CHARS: usize = 12;
+const MAX_REGISTRY_ID_CHARS: usize = 16;
+
+/// Whether `value` has the shape of a registry id, which is what a position this read wrote
+/// opens with: the same bound the model puts on `RegistryIdentifier` itself.
+fn is_registry_id(value: &str) -> bool {
+    (MIN_REGISTRY_ID_CHARS..=MAX_REGISTRY_ID_CHARS).contains(&value.len())
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// Why a `nextToken` names no page of the records this read was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenRefusal {
+    /// The string is no token this store issued — it is in no shape this read mints, or it
+    /// carries no authenticator this store's key accepts — so it names no position at all.
+    NotIssued,
+    /// The token was issued, for a walk over another registry's records: the resuming request
+    /// names a registry other than the one the token's position belongs to.
+    OtherRegistry,
+}
+
+/// The rule a request replaying a token this read issued for another registry broke: the
+/// registry a token was issued for is part of the position it names, so a walk is resumed
+/// only by a request naming that registry.
+const REGISTRY_MUST_MATCH: &str = "the request must name the registryId of the request this \
+                                   pagination token was returned for.";
+
+/// The modelled 400 `ValidationException` for a `nextToken` that names no page of this
+/// registry's records, worded — and shaped — by WHY it names none.
+///
+/// Which modelled reason each class draws, and whether the refusal names the member, is the
+/// service-wide reading both its paginated reads answer by
+/// ([`crate::state::page_tokens::not_issued`] / [`crate::state::page_tokens::not_resumable`]);
+/// what this read states is its own rule and the variant it carries the exception in.
+fn refused_token(refusal: TokenRefusal) -> ListDiscoverableRegistryRecordsError {
+    let exception = match refusal {
+        TokenRefusal::NotIssued => crate::state::page_tokens::not_issued(),
+        TokenRefusal::OtherRegistry => {
+            crate::state::page_tokens::not_resumable(REGISTRY_MUST_MATCH)
+        }
+    };
+    ListDiscoverableRegistryRecordsErrorModeled::ValidationException(exception).into()
 }
 
 /// Whether a record's own value in ONE dimension is the value a filter narrows that

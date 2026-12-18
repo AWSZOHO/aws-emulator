@@ -22,11 +22,51 @@
 //! How the authenticated bytes are SPELLED on the wire stays this service's own, and both
 //! its reads spell an opaque token hexadecimal, so [`mint`] and [`payload`] are that one
 //! rendering of them.
+//!
+//! The same distinction decides which modelled refusal a `nextToken` that names no page
+//! draws, so both reads answer one class of mistake in one shape ([`not_issued`],
+//! [`not_resumable`]): a string this service never issued is no position at all and cannot be
+//! parsed as one, while a token it DID issue is a well-formed value of the member it arrived
+//! in that the request may not resume with — a validation failure of that field, naming the
+//! member and the rule the request broke.
 
 use super::owner::{RegistryResolution, STORE_UNAVAILABLE_MESSAGE};
-use crate::ops::types::InternalServerException;
+use crate::ops::types::{InternalServerException, ValidationException};
 
 pub use ::service_common::page_tokens::PageTokenKey;
+
+/// The input member every paginated read of this service carries a resumption token in,
+/// named by the field-validation refusal below.
+pub const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The whole sentence a paginated read refuses a string it never issued with: such a value
+/// is no position of this service at all, whichever read it was sent to, so both reads word
+/// that one class one way.
+pub const NOT_ISSUED_MESSAGE: &str = "nextToken is not a pagination token this service issued.";
+
+/// The modelled `ValidationException` for a string that is no resumption token this store
+/// issued — one in no shape this service mints, or one carrying no authenticator this
+/// store's key accepts ([`payload`]).
+///
+/// Such a value names no position at all, so it cannot be PARSED as one: that is the modelled
+/// `CannotParse` reason, and it names no input field that failed validation because the value
+/// is not a field's value gone wrong — it is not a token.
+pub fn not_issued() -> ValidationException {
+    super::cannot_parse(NOT_ISSUED_MESSAGE)
+}
+
+/// The modelled `ValidationException` for a resumption token this store DID issue that the
+/// request sending it may not resume with: it names the position of another request, or of
+/// one whose tokens no longer name a page.
+///
+/// Such a token is a well-formed value of its member that broke a rule on it, which is the
+/// modelled `FieldValidationFailed` reason, so the refusal names the member it arrived in and
+/// states `rule` — the rule the request broke — against it. Both paginated reads answer this
+/// class alike, each stating its own rule, so a caller telling "not a token at all" from "not
+/// a token for this request" reads the same members from either.
+pub fn not_resumable(rule: &str) -> ValidationException {
+    super::field_validation(NEXT_TOKEN_MEMBER, rule)
+}
 
 /// The `nextToken` a paginated read hands back for `payload`: the authenticator this store
 /// computes over it and the payload itself, hexadecimal.

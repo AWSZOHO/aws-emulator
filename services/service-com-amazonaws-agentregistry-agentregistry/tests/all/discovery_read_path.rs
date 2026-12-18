@@ -43,6 +43,10 @@ use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::ops::types:
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::state as owner;
 use smithy_server_runtime::MultiServiceRouter;
 
+// The whole sentence a paginated read answers a `nextToken` it did not issue with, taken
+// from the suite that owns which modelled shape each class of refused token takes.
+use crate::registry_read_refusals::TOKEN_NOT_ISSUED;
+
 /// The registry the single-registry cases read.
 pub(crate) const REGISTRY: &str = "abc123def456";
 /// A second registry, holding more records than a default page, so the documented
@@ -61,7 +65,7 @@ const UPDATED_AT_SECS: i64 = 1_769_990_400;
 
 /// The discoverable (`APPROVED`) records of [`REGISTRY`], in the record-id order
 /// every read reports them in.
-const DISCOVERABLE: [&str; 3] = ["rec000000001", "rec000000002", "rec000000004"];
+pub(crate) const DISCOVERABLE: [&str; 3] = ["rec000000001", "rec000000002", "rec000000004"];
 
 /// A router serving this service over a freshly seeded store.
 pub(crate) fn seeded_router() -> MultiServiceRouter {
@@ -1824,17 +1828,13 @@ const HEX_CHARS_PER_BYTE: usize = 2;
 /// The version tag at the head of the position both reads write into a token. It is a
 /// constant of the crate, so it is public knowledge: the rows below assemble a position
 /// exactly as a caller that had read this service's token shape would.
-const TOKEN_PREFIX: &str = "v1:";
-
-/// The whole sentence the list read answers a `nextToken` it did not issue with.
-const LIST_TOKEN_NOT_ISSUED: &str =
-    "nextToken is not a pagination token this service issued for this registry.";
+pub(crate) const TOKEN_PREFIX: &str = "v1:";
 
 /// `position`, rendered every way a caller can render it: the hexadecimal position alone,
 /// the position behind an authenticator the caller made up, and the position authenticated
 /// under a key of the caller's own (another store's key — another emulator process, or a
 /// restarted one).
-fn caller_assembled(position: &str) -> Vec<(String, String)> {
+pub(crate) fn caller_assembled(position: &str) -> Vec<(String, String)> {
     let mut assembled = vec![(
         format!("the position {position:?} with no authenticator"),
         hex::encode(position),
@@ -1888,7 +1888,7 @@ fn tampered(token: &str) -> Vec<(String, String)> {
 
 /// The `nextToken` the list read of `registry` hands back for a page of one record: a token
 /// this service itself issued.
-async fn list_token(router: &MultiServiceRouter, registry: &str) -> String {
+pub(crate) async fn list_token(router: &MultiServiceRouter, registry: &str) -> String {
     let (status, body) = post(router, &list_path(registry), &json!({ "maxResults": 1 })).await;
     assert_eq!(
         status, 200,
@@ -1924,15 +1924,9 @@ async fn a_list_pagination_token_the_caller_assembled_names_no_page() {
     }
     let issued = list_token(&router, REGISTRY).await;
     cases.extend(tampered(&issued));
-    // A position this store's own key DOES authenticate, naming another registry: the
-    // registry a token was issued for is part of the position, so it is refused too.
-    cases.push((
-        "a position in another registry, authenticated under this store's key".to_string(),
-        page_tokens::mint(
-            &store_token_key(&engine),
-            &format!("{TOKEN_PREFIX}{BULK_REGISTRY}:{}", DISCOVERABLE[0]),
-        ),
-    ));
+    // A position this store's own key DOES authenticate is a token this service ISSUED, so it
+    // is no row of this rule however the request that replays it may not resume with it: that
+    // is the sibling class, pinned in `tests/all/registry_read_refusals.rs`.
 
     for (case, token) in &cases {
         let (status, body) = post(
@@ -1952,7 +1946,7 @@ async fn a_list_pagination_token_the_caller_assembled_names_no_page() {
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(LIST_TOKEN_NOT_ISSUED),
+            Some(TOKEN_NOT_ISSUED),
             "case {case:?}: expected the token refusal's own sentence, got {body}"
         );
     }
@@ -2341,7 +2335,7 @@ async fn search_matches_every_term_of_a_phrase_in_any_order() {
 // ---------------------------------------------------------------------------
 
 /// The search read's route.
-const SEARCH_PATH: &str = "/discoverable-records-search";
+pub(crate) const SEARCH_PATH: &str = "/discoverable-records-search";
 
 /// The method a request naming no `searchType` is ranked by, and the one its answer
 /// reports: `searchType`'s own doc — "the service uses `HYBRID` in Amazon Web Services
@@ -2350,13 +2344,13 @@ const SEARCH_PATH: &str = "/discoverable-records-search";
 const DEFAULT_SEARCH_TYPE: &str = "HYBRID";
 
 /// The members `SearchType` declares, which a case names one of.
-const KEYWORD: &str = "KEYWORD";
+pub(crate) const KEYWORD: &str = "KEYWORD";
 const SEMANTIC: &str = "SEMANTIC";
 const HYBRID: &str = "HYBRID";
 
 /// A search request over `registry` for `query`, carrying `searchType` only when the case
 /// names one — so an absent member really is absent on the wire.
-fn search_body(registry: &str, query: &str, search_type: Option<&str>) -> Value {
+pub(crate) fn search_body(registry: &str, query: &str, search_type: Option<&str>) -> Value {
     let mut body = json!({ "searchQuery": query, "registryIds": [registry] });
     if let Some(search_type) = search_type {
         body["searchType"] = json!(search_type);
@@ -2811,7 +2805,11 @@ async fn a_semantic_search_ranks_records_whose_text_no_term_of_the_query_matches
 }
 
 /// The token the first page of `body` carries.
-async fn first_page_token(router: &MultiServiceRouter, case: &str, body: &Value) -> String {
+pub(crate) async fn first_page_token(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: &Value,
+) -> String {
     let (status, response) = post(router, SEARCH_PATH, body).await;
     assert_eq!(
         status, 200,

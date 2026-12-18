@@ -45,7 +45,14 @@
 //!    served and narrows the page, a name the enumerated type does not declare is answered
 //!    by that type's own clause, and the only filter refusal a caller reads back is about a
 //!    filter's `values` — over both members, the first and last value each admits, values
-//!    outside those sets, five forms of undeclared name and requests carrying two filters.
+//!    outside those sets, five forms of undeclared name and requests carrying two filters;
+//! 9. a `nextToken` this service never ISSUED and one it DID issue that the request may not
+//!    resume with are two classes of mistake, answered in the two modelled shapes those
+//!    classes get: `reason` `CannotParse` naming no field for a value that is no position at
+//!    all, and `reason` `FieldValidationFailed` with a `fieldList` entry naming `nextToken`
+//!    and stating the rule the request broke for a token this service minted — over both
+//!    paginated reads, every form of a value no read issued, and every rule either read
+//!    states about a token it did.
 //!
 //! Two tests pin the other direction: a value AT each published bound is served, and a
 //! registry that DOES resolve is served by every read — so the refusals above are about
@@ -62,8 +69,11 @@ use serde_json::{json, Value};
 use service_com_amazonaws_agentregistry_agentregistry::ops::types::{
     RECORD_TYPE_VALUES, REGISTRY_RECORD_FILTER_NAME_VALUES,
 };
+use service_com_amazonaws_agentregistry_agentregistry::state::search_page::{
+    self, Page, SearchFingerprint,
+};
 use service_com_amazonaws_agentregistry_agentregistry::state::{
-    DESCRIPTOR_TYPE_KEYS, STATUS_APPROVED,
+    page_tokens, DESCRIPTOR_TYPE_KEYS, STATUS_APPROVED,
 };
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::ops::types::{
     A2aAgentCardDescriptor, AgUiDescriptor, AgentSkillsDefinitionDescriptor, CustomDescriptor,
@@ -73,8 +83,10 @@ use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::state as ow
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::discovery_read_path::{
-    encode_label, list_path, post, post_response, record_ids, seed_record, seeded_router,
-    seeded_router_with_engine, Seeded, BULK_REGISTRY, EMPTY_REGISTRY, REGION, REGISTRY,
+    caller_assembled, encode_label, first_page_token, list_path, list_token, post, post_response,
+    record_ids, search_body, seed_record, seeded_router, seeded_router_with_engine,
+    store_token_key, Seeded, BULK_REGISTRY, DISCOVERABLE, EMPTY_REGISTRY, KEYWORD, REGION,
+    REGISTRY, SEARCH_PATH, TOKEN_PREFIX,
 };
 
 /// The fixed text every discovery read states for a registry it does not hold; the
@@ -631,7 +643,7 @@ async fn a_value_at_a_published_bound_is_served() {
 /// `ValidationExceptionReason`'s modelled default, which every `ValidationException` of
 /// this service carries unless it states another
 /// (`smithy_query(query="shape", shape="ValidationException")`).
-const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
+pub(crate) const REASON_FIELD_VALIDATION_FAILED: &str = "FieldValidationFailed";
 
 /// `DiscoverableFilterValues` is modelled `@length{min:1,max:10}`
 /// (`smithy_query(query="shape", shape="DiscoverableFilterValues")`), so ten values is
@@ -1837,4 +1849,400 @@ async fn the_names_a_filter_may_carry_are_the_dimensions_whose_values_it_narrows
         ids, expected,
         "case {case:?}: expected {expected:?}, got {ids:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// RULE 9: which modelled shape a refused `nextToken` is answered in.
+//
+// `reason` is a modelled enum member of `ValidationException` and `fieldList` a modelled
+// list member of it (`smithy_query(query="shape", shape="ValidationException")`), so those
+// are the members a client tells one class of refused token from the other by. This service
+// has two paginated reads and they answer those classes alike: a string this service never
+// issued is no position at all and so cannot be PARSED as one (`CannotParse`, naming no
+// field, because the value is no field's value gone wrong), while a token it DID issue that
+// the request may not resume with is a well-formed value of the member it arrived in that
+// broke a rule on it (`FieldValidationFailed`, with a `fieldList` entry naming `nextToken`
+// and stating that rule).
+// ---------------------------------------------------------------------------
+
+/// The whole sentence a paginated read answers a string it never issued with. Spelled here
+/// rather than read off the crate, so the wording this suite pins is the wording a client
+/// reads.
+pub(crate) const TOKEN_NOT_ISSUED: &str =
+    "nextToken is not a pagination token this service issued.";
+
+/// The rule a request replaying a LIST token issued for another registry broke: the registry
+/// a token was issued for is part of the position it names.
+pub(crate) const TOKEN_OTHER_REGISTRY: &str =
+    "the request must name the registryId of the request this pagination token was returned \
+     for.";
+
+/// The rule a request replaying a SEARCH token for another search broke — `nextToken`'s own
+/// doc: "send the same `searchQuery`, `registryIds`, `filters`, and `searchType` that you
+/// used for the first page".
+const TOKEN_OTHER_SEARCH: &str =
+    "the request must repeat the searchQuery, registryIds, filters and searchType of the \
+     request this pagination token was returned for.";
+
+/// The rule a request replaying a SEARCH token past its documented lifetime broke, in the
+/// unit `nextToken`'s doc states it in: "A pagination token expires 15 minutes after the
+/// service returns the first page."
+const TOKEN_EXPIRED: &str =
+    "the pagination token expired: a token expires 15 minutes after the first page is \
+     returned.";
+
+/// `ValidationExceptionReason$CannotParse`, one of the model's own members of that enum.
+pub(crate) const REASON_CANNOT_PARSE: &str = "CannotParse";
+
+/// The query the bulk registry is searched for below, and the page size that truncates that
+/// search — so a first page carries a token at all.
+const BULK_QUERY: &str = "bulk";
+const BULK_PAGE: usize = 5;
+
+/// What a refused `nextToken` IS, which is what decides the modelled shape of the refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenClass {
+    /// No token this service issued: it names no position at all.
+    NotIssued,
+    /// A token this service issued that the request may not resume with, carrying the rule
+    /// the request broke.
+    NotResumable(&'static str),
+}
+
+/// A registry's ARN, the other form a `RegistryIdentifier` may name one in.
+fn registry_arn_of(registry_id: &str) -> String {
+    format!("arn:aws:agent-registry:{REGION}:000000000000:registry/{registry_id}")
+}
+
+/// The modelled shape `class` is answered in: the status, the error code, the `reason`, the
+/// whole sentence, and the `fieldList` — naming `nextToken` for a token this service issued,
+/// absent for a value it did not.
+fn assert_token_refused(case: &str, class: TokenClass, status: u16, body: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected 400, got {status}: {body}"
+    );
+    assert!(
+        error_code(body).contains("ValidationException"),
+        "case {case:?}: expected a ValidationException, got {body}"
+    );
+    let (expected_reason, expected_message, expected_field_list) = match class {
+        TokenClass::NotIssued => (REASON_CANNOT_PARSE, TOKEN_NOT_ISSUED.to_string(), None),
+        TokenClass::NotResumable(rule) => (
+            REASON_FIELD_VALIDATION_FAILED,
+            format!("nextToken: {rule}"),
+            Some(json!([{ "name": "nextToken", "message": rule }])),
+        ),
+    };
+    assert_eq!(
+        body["reason"].as_str(),
+        Some(expected_reason),
+        "case {case:?}: expected reason {expected_reason:?}, got {body}"
+    );
+    assert_eq!(
+        stated(body),
+        expected_message,
+        "case {case:?}: expected {expected_message:?}, got {body}"
+    );
+    assert_eq!(
+        body.get("fieldList"),
+        expected_field_list.as_ref(),
+        "case {case:?}: expected fieldList {expected_field_list:?}, got {body}"
+    );
+    assert!(
+        body.get("registryRecords").is_none(),
+        "case {case:?}: a refused read must report no page, got {body}"
+    );
+}
+
+/// Values no paginated read of this service ever issued, in the forms a caller can send
+/// them: (case, the value).
+///
+/// `position` is the payload the read under test writes INSIDE a token, so the assembled rows
+/// name a position of exactly the right shape and are refused for carrying no authenticator
+/// this store accepts rather than for how they are spelled.
+fn never_issued(position: &str) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = [
+        ("a value that is no token at all", "not-a-token"),
+        ("a record id sent as a token", WELL_FORMED_RECORD_ID),
+        ("hexadecimal carrying no token payload", "ffff"),
+        // `nextToken` is modelled a string of 1..4096 characters with no pattern
+        // (`smithy_query(query="operation", operation="ListDiscoverableRegistryRecords")`),
+        // so a caller may send a value in any encoding inside that length; one this service
+        // does not mint tokens in is one it did not mint.
+        ("a token in another encoding", "cGFnZQ"),
+    ]
+    .iter()
+    .map(|(case, token)| ((*case).to_string(), (*token).to_string()))
+    .collect();
+    rows.extend(caller_assembled(position));
+    rows
+}
+
+/// The LIST read answers the two classes of refused `nextToken` in the two modelled shapes
+/// they get, and serves the token the registry the request names was issued for.
+///
+/// The rows span the form of a value no read issued (a plain string, a record id,
+/// hexadecimal carrying no payload, another encoding, a position the caller assembled —
+/// alone, behind an authenticator it made up, and under another store's key — and a token
+/// the sibling search read issued, whose position is of another shape) and, for a token this
+/// read DID issue, the registry it is replayed against: another registry the store holds, one
+/// holding no discoverable record, one the store does not hold, and another registry named by
+/// its ARN.
+#[tokio::test]
+async fn the_list_read_answers_each_class_of_refused_token_in_its_own_shape() {
+    let router = seeded_router();
+
+    for (case, token) in never_issued(&format!("{TOKEN_PREFIX}{REGISTRY}:{}", DISCOVERABLE[0])) {
+        let (status, body) = post(
+            &router,
+            &list_path(REGISTRY),
+            &json!({ "nextToken": token }),
+        )
+        .await;
+        assert_token_refused(&case, TokenClass::NotIssued, status, &body);
+    }
+
+    // The sibling SEARCH read mints its position under the same version tag, so a token IT
+    // issued is no position of this walk — the payload is of another shape — rather than one
+    // naming another registry: the class is "no token this read issued".
+    let mut search = search_body(BULK_REGISTRY, BULK_QUERY, Some(KEYWORD));
+    search["maxResults"] = json!(BULK_PAGE);
+    let search_token =
+        first_page_token(&router, "the first page of a keyword search", &search).await;
+    let (status, body) = post(
+        &router,
+        &list_path(BULK_REGISTRY),
+        &json!({ "nextToken": search_token }),
+    )
+    .await;
+    assert_token_refused(
+        "a token the sibling search read issued",
+        TokenClass::NotIssued,
+        status,
+        &body,
+    );
+
+    // A token this read really issued, replayed against a registry it was not issued for.
+    // The refusal is about the REQUEST, so it does not wait for the registry to resolve.
+    let issued_for_bulk = list_token(&router, BULK_REGISTRY).await;
+    let issued_for_registry = list_token(&router, REGISTRY).await;
+    let other_arn = registry_arn_of(BULK_REGISTRY);
+    let replays: [(&str, &str, &str); 5] = [
+        (
+            "a token issued for another registry the store holds",
+            &issued_for_bulk,
+            REGISTRY,
+        ),
+        (
+            "a token issued for the first registry, replayed against the bulk one",
+            &issued_for_registry,
+            BULK_REGISTRY,
+        ),
+        (
+            "a token replayed against a registry holding no discoverable record",
+            &issued_for_registry,
+            EMPTY_REGISTRY,
+        ),
+        (
+            "a token replayed against a registry the store does not hold",
+            &issued_for_registry,
+            "zzz999999999",
+        ),
+        (
+            "a token replayed against another registry named by its ARN",
+            &issued_for_registry,
+            &other_arn,
+        ),
+    ];
+    for (case, token, registry) in replays {
+        let (status, body) = post(
+            &router,
+            &list_path(registry),
+            &json!({ "nextToken": token, "maxResults": 1 }),
+        )
+        .await;
+        assert_token_refused(
+            case,
+            TokenClass::NotResumable(TOKEN_OTHER_REGISTRY),
+            status,
+            &body,
+        );
+    }
+
+    // The contrast: the same token replayed by the request it WAS issued for resumes the
+    // walk, in either form that request may name its registry in.
+    for (case, identifier) in [
+        ("the registry the token was issued for", REGISTRY.to_string()),
+        ("that registry named by its ARN", registry_arn_of(REGISTRY)),
+    ] {
+        let (status, body) = post(
+            &router,
+            &list_path(&identifier),
+            &json!({ "nextToken": issued_for_registry.clone(), "maxResults": 1 }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a token issued for this registry must resume it, got {status}: {body}"
+        );
+        assert_eq!(
+            record_ids(case, &body),
+            vec![DISCOVERABLE[1].to_string()],
+            "case {case:?}: the walk must resume after the record its page stopped on, got {body}"
+        );
+    }
+}
+
+/// The SEARCH read answers those same two classes in those same two shapes: one class of
+/// mistake cannot read one way from one paginated read and another way from its sibling.
+///
+/// The rows span the same forms of a value no read issued — the sibling list read's own token
+/// among them — and every rule this read states about a token it DID issue: each of the four
+/// members `nextToken`'s doc names changed in turn, and a token whose documented lifetime has
+/// passed.
+#[tokio::test]
+async fn the_search_read_answers_each_class_of_refused_token_in_its_own_shape() {
+    let (router, engine) = seeded_router_with_engine();
+    let mut request = search_body(BULK_REGISTRY, BULK_QUERY, Some(KEYWORD));
+    request["maxResults"] = json!(BULK_PAGE);
+    let fingerprint =
+        SearchFingerprint::of(BULK_QUERY, &[BULK_REGISTRY.to_string()], None, KEYWORD);
+    // Inside the documented lifetime, so an assembled row is refused for its authenticator
+    // and not for the expiry it carries.
+    let expires_at = search_page::now_secs() + search_page::TOKEN_LIFETIME.as_secs() / 2;
+
+    for (case, token) in never_issued(&format!(
+        "{TOKEN_PREFIX}{expires_at}:{BULK_PAGE}:{}",
+        fingerprint.as_str()
+    )) {
+        let mut body = request.clone();
+        body["nextToken"] = json!(token);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_token_refused(&case, TokenClass::NotIssued, status, &response);
+    }
+
+    // And the mirror of the list read's row: a token the sibling LIST read issued carries a
+    // position of another shape, so it names no page of this search either.
+    let list_issued = list_token(&router, BULK_REGISTRY).await;
+    let mut body = request.clone();
+    body["nextToken"] = json!(list_issued);
+    let (status, response) = post(&router, SEARCH_PATH, &body).await;
+    assert_token_refused(
+        "a token the sibling list read issued",
+        TokenClass::NotIssued,
+        status,
+        &response,
+    );
+
+    let issued = first_page_token(&router, "the first page of a keyword search", &request).await;
+    // A token this read mints the same way, already past its documented lifetime: read at a
+    // chosen instant rather than by waiting for one to pass.
+    let expired = search_page::token(
+        &store_token_key(&engine),
+        &Page {
+            served: BULK_PAGE,
+            expires_at: search_page::now_secs(),
+        },
+        BULK_PAGE,
+        &fingerprint,
+    );
+    let with = |member: &str, value: Value| {
+        let mut body = request.clone();
+        body[member] = value;
+        body
+    };
+    let replays: [(&str, Value, &str, &str); 5] = [
+        (
+            "another searchQuery",
+            with("searchQuery", json!("bulk-service-01")),
+            &issued,
+            TOKEN_OTHER_SEARCH,
+        ),
+        (
+            "another registry",
+            with("registryIds", json!([REGISTRY])),
+            &issued,
+            TOKEN_OTHER_SEARCH,
+        ),
+        (
+            "another searchType",
+            with("searchType", json!("HYBRID")),
+            &issued,
+            TOKEN_OTHER_SEARCH,
+        ),
+        (
+            "a metadata filter the first page did not carry",
+            with("filters", json!({ "recordType": { "$eq": "CUSTOM" } })),
+            &issued,
+            TOKEN_OTHER_SEARCH,
+        ),
+        (
+            "a token past its documented lifetime",
+            request.clone(),
+            &expired,
+            TOKEN_EXPIRED,
+        ),
+    ];
+    for (case, mut body, token, rule) in replays {
+        body["nextToken"] = json!(token);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_token_refused(case, TokenClass::NotResumable(rule), status, &response);
+    }
+
+    // The contrast: the token this read handed back resumes the search it was issued for.
+    let mut body = request.clone();
+    body["nextToken"] = json!(issued);
+    let (status, response) = post(&router, SEARCH_PATH, &body).await;
+    assert_eq!(
+        status, 200,
+        "a token issued for this search must resume it, got {status}: {response}"
+    );
+    assert!(
+        !record_ids("the token this read issued", &response).is_empty(),
+        "a resumed page carries the records after the first, got {response}"
+    );
+}
+
+/// Both reads word and shape those two classes alike, whichever rule a read states: driven
+/// through the one place the service decides that shape, so a paginated read added later
+/// cannot word its own token refusals differently.
+#[test]
+fn one_class_of_refused_token_takes_one_shape_whichever_read_answers_it() {
+    let not_issued = page_tokens::not_issued();
+    assert_eq!(
+        (not_issued.reason.as_str(), not_issued.message.as_str()),
+        (REASON_CANNOT_PARSE, TOKEN_NOT_ISSUED),
+        "a string this service never issued cannot be parsed as a position, got {not_issued:?}"
+    );
+    assert!(
+        not_issued.field_list.is_none(),
+        "a value that is no token names no input field that failed validation, got \
+         {not_issued:?}"
+    );
+    for rule in [TOKEN_OTHER_REGISTRY, TOKEN_OTHER_SEARCH, TOKEN_EXPIRED] {
+        let refused = page_tokens::not_resumable(rule);
+        assert_eq!(
+            refused.reason.as_str(),
+            REASON_FIELD_VALIDATION_FAILED,
+            "case {rule:?}: a token this service issued is a field validation failure, got \
+             {refused:?}"
+        );
+        assert_eq!(
+            refused.message,
+            format!("nextToken: {rule}"),
+            "case {rule:?}: the sentence must name the member and the rule, got {refused:?}"
+        );
+        let named: Vec<(&str, &str)> = refused
+            .field_list
+            .iter()
+            .flatten()
+            .map(|field| (field.name.as_str(), field.message.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![("nextToken", rule)],
+            "case {rule:?}: fieldList must name nextToken and state the rule, got {refused:?}"
+        );
+    }
 }

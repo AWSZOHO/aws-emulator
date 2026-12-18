@@ -1043,27 +1043,24 @@ fn filter_validation(message: String) -> SearchDiscoverableRegistryRecordsError 
 /// modelled `CannotParse` reason — the same reading the list read's token gets. A token it
 /// did issue is a well-formed value that this request may not resume with, so it is a
 /// field-validation failure naming the member and the rule it broke: the two rules
-/// `nextToken`'s own doc states, the search's parameters and its lifetime.
+/// `nextToken`'s own doc states, the search's parameters and its lifetime. Which shape each
+/// class takes is the service-wide reading both paginated reads answer by
+/// ([`crate::state::page_tokens::not_issued`] / [`crate::state::page_tokens::not_resumable`]);
+/// what this read states is its own two rules.
 fn refused_token(refusal: TokenRefusal) -> SearchDiscoverableRegistryRecordsError {
-    match refusal {
-        TokenRefusal::NotIssued => SearchDiscoverableRegistryRecordsErrorModeled::ValidationException(
-            crate::state::cannot_parse("nextToken is not a pagination token this service issued."),
-        )
-        .into(),
-        TokenRefusal::OtherSearch => field_validation(
-            "nextToken",
+    let exception = match refusal {
+        TokenRefusal::NotIssued => crate::state::page_tokens::not_issued(),
+        TokenRefusal::OtherSearch => crate::state::page_tokens::not_resumable(
             "the request must repeat the searchQuery, registryIds, filters and searchType \
              of the request this pagination token was returned for.",
         ),
-        TokenRefusal::Expired => field_validation(
-            "nextToken",
-            &format!(
-                "the pagination token expired: a token expires {} minutes after the first \
-                 page is returned.",
-                search_page::TOKEN_LIFETIME.as_secs() / SECONDS_PER_MINUTE
-            ),
-        ),
-    }
+        TokenRefusal::Expired => crate::state::page_tokens::not_resumable(&format!(
+            "the pagination token expired: a token expires {} minutes after the first \
+             page is returned.",
+            search_page::TOKEN_LIFETIME.as_secs() / SECONDS_PER_MINUTE
+        )),
+    };
+    SearchDiscoverableRegistryRecordsErrorModeled::ValidationException(exception).into()
 }
 
 /// Seconds in a minute, for stating the documented token lifetime in the unit its doc
