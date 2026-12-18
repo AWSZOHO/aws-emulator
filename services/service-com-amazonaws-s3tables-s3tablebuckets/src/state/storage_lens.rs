@@ -31,17 +31,26 @@ pub const STORAGE_LENS_CONFIGURATIONS_PER_REGION: usize = 1_000;
 
 /// How this service states a read or a delete of a Storage Lens configuration
 /// this account and Region does not hold: the `NotFoundException` (HTTP 404)
-/// those operations model, worded as every other not-found sentence of this
-/// service is. FIXED text — the id the request named is not echoed.
+/// those operations model, naming the feature as AWS spells it. FIXED text — the
+/// id the request named is not echoed.
 pub const STORAGE_LENS_CONFIGURATION_NOT_FOUND_MESSAGE: &str =
-    "The specified storage lens configuration does not exist.";
+    "The specified Storage Lens configuration does not exist.";
 
 /// How this service states a put whose path and whose body name different
 /// configurations: the put documents that `storageLensId` "must match the `id` in
 /// `storageLensConfiguration`", so a request naming two is the caller's request
 /// error. FIXED text — neither id is echoed.
 pub const STORAGE_LENS_ID_MISMATCH_MESSAGE: &str =
-    "The storageLensId must match the id in the storage lens configuration.";
+    "The storageLensId path parameter does not match the id in the storageLensConfiguration \
+     body.";
+
+/// How this service states a put whose configuration names BOTH scopes:
+/// `StorageLensConfiguration.include` and `.exclude` each document "you can
+/// specify include or exclude, but not both", so a configuration naming the two
+/// scopes names no one set of table buckets to report on. FIXED text — it names
+/// the member pair and echoes nothing from the request.
+pub const STORAGE_LENS_BOTH_SCOPES_MESSAGE: &str =
+    "StorageLensConfiguration cannot have both include and exclude scopes set.";
 
 /// How this service states a put that would take the account past
 /// [`STORAGE_LENS_CONFIGURATIONS_PER_REGION`] configurations in one Region: the
@@ -159,6 +168,17 @@ impl StorageLensOutputSchemaVersion {
     }
 }
 
+/// How this service states a put whose `scope` member names no table bucket and
+/// no Region: both scope members document "if you specify `<the member>`, it must
+/// contain at least one table bucket or Region", so a scope naming neither scopes
+/// nothing. The member the request named is the request's own, which is what the
+/// caller must change.
+pub fn empty_storage_lens_scope_message(scope: &str) -> String {
+    format!(
+        "StorageLensConfiguration {scope} must contain at least one table bucket or Region."
+    )
+}
+
 /// Which table buckets a configuration reports on: the ARNs and the Regions a
 /// scope names. A member the request left out stays `None`, so a read answers
 /// with the scope the put was given rather than an empty list it never named.
@@ -166,6 +186,17 @@ impl StorageLensOutputSchemaVersion {
 pub struct StorageLensScopeRecord {
     pub table_buckets: Option<Vec<String>>,
     pub regions: Option<Vec<String>>,
+}
+
+impl StorageLensScopeRecord {
+    /// Whether this scope names no table bucket and no Region at all — the scope
+    /// the put documents as "at least one table bucket or Region" is not.
+    pub fn is_empty(&self) -> bool {
+        let named = |entries: &Option<Vec<String>>| {
+            entries.as_ref().is_some_and(|entries| !entries.is_empty())
+        };
+        !named(&self.table_buckets) && !named(&self.regions)
+    }
 }
 
 /// Where a configuration's metrics are exported to in an Amazon S3 bucket.

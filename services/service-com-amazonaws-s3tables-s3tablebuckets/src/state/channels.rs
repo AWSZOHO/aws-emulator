@@ -60,7 +60,7 @@ pub const CHANNEL_COMMIT_DELAY: Duration = Duration::from_secs(3);
 /// with the one channel they document. FIXED text — the channel the request
 /// named is not echoed.
 pub fn unsupported_channel_message() -> String {
-    format!("Only the {DEFAULT_CHANNEL_ID} channel is supported.")
+    format!("The requested channel is not supported. Use the '{DEFAULT_CHANNEL_ID}' channel.")
 }
 
 /// How this service states a read of a channel that does not exist yet: "The
@@ -68,7 +68,8 @@ pub fn unsupported_channel_message() -> String {
 /// Until then, `GetChannel` fails with a `NotFoundException` error"
 /// (`smithy_query(query="doc",shape="GetChannel")`). FIXED text, as every other
 /// not-found sentence of this service.
-pub const CHANNEL_NOT_FOUND_MESSAGE: &str = "The specified channel does not exist.";
+pub const CHANNEL_NOT_FOUND_MESSAGE: &str =
+    "The request was rejected because the specified channel could not be found.";
 
 /// How this service states a payload larger than [`MAX_PUT_ROWS_PAYLOAD_BYTES`]:
 /// the `BadRequestException` the write models for it, worded with the published

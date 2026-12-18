@@ -282,6 +282,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let configuration = input.storage_lens_configuration;
+        // A configuration reports on ONE scope: `include` and `exclude` each
+        // document "you can specify include or exclude, but not both", so a
+        // request naming the two names no one set of table buckets and Regions
+        // to report on — and a scope it does name must name "at least one table
+        // bucket or Region". Both are judged BEFORE anything is written, so a
+        // refused put leaves the resident configuration exactly as it was.
+        let include = configuration.include.map(stored_scope);
+        let exclude = configuration.exclude.map(stored_scope);
+        if include.is_some() && exclude.is_some() {
+            return Err(bad_request(crate::state::STORAGE_LENS_BOTH_SCOPES_MESSAGE));
+        }
+        for (member, scope) in [("include", &include), ("exclude", &exclude)] {
+            if scope
+                .as_ref()
+                .is_some_and(crate::state::StorageLensScopeRecord::is_empty)
+            {
+                return Err(bad_request(crate::state::empty_storage_lens_scope_message(
+                    member,
+                )));
+            }
+        }
         let advanced_metrics_categories = configuration
             .advanced_metrics_categories
             .iter()
@@ -368,8 +389,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // request carried for it names nothing and is not stored.
                 arn: arn.clone(),
                 advanced_metrics_categories,
-                include: configuration.include.map(stored_scope),
-                exclude: configuration.exclude.map(stored_scope),
+                include,
+                exclude,
                 data_export,
                 is_enabled: configuration.is_enabled,
                 aws_org_arn: configuration.aws_org.and_then(|org| org.arn),

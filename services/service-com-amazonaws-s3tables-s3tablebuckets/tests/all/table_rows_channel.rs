@@ -245,7 +245,7 @@ async fn a_write_accepts_the_rows_its_payload_holds_and_buffers_them() {
     );
     assert_eq!(
         before.message(),
-        "The specified channel does not exist.",
+        "The request was rejected because the specified channel could not be found.",
         "case \"before any write\": expected the sentence this service states that class with"
     );
 
@@ -425,7 +425,7 @@ async fn a_channel_this_service_does_not_serve_is_refused() {
         );
         assert_eq!(
             written.message(),
-            "Only the default channel is supported.",
+            "The requested channel is not supported. Use the 'default' channel.",
             "case {channel:?}: expected the sentence this service states that class with"
         );
         let read = emulator.get_channel(REGION, &query).await;
@@ -438,7 +438,7 @@ async fn a_channel_this_service_does_not_serve_is_refused() {
         );
         assert_eq!(
             read.message(),
-            "Only the default channel is supported.",
+            "The requested channel is not supported. Use the 'default' channel.",
             "case {channel:?}: expected the sentence this service states that class with"
         );
     }

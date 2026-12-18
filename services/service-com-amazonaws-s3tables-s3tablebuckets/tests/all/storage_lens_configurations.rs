@@ -68,7 +68,7 @@ fn rows(kms_key_arn: &str) -> Vec<Row> {
             }),
         },
         Row {
-            case: "every metrics category and both scopes, under the longest published id",
+            case: "every metrics category and an include scope, under the longest published id",
             id: longest.clone(),
             document: json!({
                 "id": longest,
@@ -84,6 +84,15 @@ fn rows(kms_key_arn: &str) -> Vec<Row> {
                     ],
                     "regions": [REGION],
                 },
+                "isEnabled": true,
+            }),
+        },
+        Row {
+            case: "the other scope member on its own",
+            id: "excluding.lens".to_string(),
+            document: json!({
+                "id": "excluding.lens",
+                "advancedMetricsCategories": ["MaintenanceMetrics"],
                 "exclude": { "regions": [OTHER_REGION] },
                 "isEnabled": true,
             }),
@@ -316,7 +325,7 @@ async fn a_delete_removes_the_configuration_and_repeats_without_effect() {
         );
         assert_eq!(
             read.message(),
-            "The specified storage lens configuration does not exist.",
+            "The specified Storage Lens configuration does not exist.",
             "case {attempt:?}: expected the sentence this service states that class with"
         );
         let listed = listed(&emulator, REGION, attempt).await;
@@ -406,7 +415,8 @@ async fn a_request_this_service_will_not_store_is_refused() {
         );
         assert_eq!(
             refused.message(),
-            "The storageLensId must match the id in the storage lens configuration.",
+            "The storageLensId path parameter does not match the id in the \
+             storageLensConfiguration body.",
             "case {case:?}: expected the sentence this service states that class with"
         );
         let read = emulator
@@ -435,6 +445,194 @@ async fn a_request_this_service_will_not_store_is_refused() {
             body = refused.body
         );
     }
+}
+
+/// RULE: a configuration reports on ONE scope. `StorageLensConfiguration.include`
+/// and `.exclude` each document "you can specify `include` or `exclude`, but not
+/// both. If you specify `<the member>`, it must contain at least one table bucket
+/// or Region" (`smithy_query(query="doc",shape="StorageLensConfiguration",
+/// member="include")`), so a put naming the two scopes, or naming a scope that
+/// names neither a table bucket nor a Region, is refused — and refused before
+/// anything is written, so nothing a later read sees changes.
+#[tokio::test]
+async fn a_configuration_names_one_scope_and_that_scope_names_something() {
+    let emulator = Emulator::new();
+    let bucket = format!("arn:aws:s3tables:{REGION}:{ACCOUNT}:bucket/scoped");
+    let both = "StorageLensConfiguration cannot have both include and exclude scopes set.";
+    let empty = |member: &str| {
+        format!("StorageLensConfiguration {member} must contain at least one table bucket or Region.")
+    };
+
+    // (case, the scope members the put's document carries, the sentence the put
+    // is refused with — None when this service stores the configuration). The
+    // rows span which scope member is named, how many of them, whether it names
+    // table buckets, Regions or both, and whether what it names is empty.
+    let rows: Vec<(&str, Value, Option<String>)> = vec![
+        ("no scope at all", json!({}), None),
+        (
+            "include naming a table bucket",
+            json!({ "include": { "tableBuckets": [bucket.clone()] } }),
+            None,
+        ),
+        (
+            "include naming a Region",
+            json!({ "include": { "regions": [REGION] } }),
+            None,
+        ),
+        (
+            "exclude naming a table bucket and a Region",
+            json!({
+                "exclude": { "tableBuckets": [bucket.clone()], "regions": [OTHER_REGION] },
+            }),
+            None,
+        ),
+        (
+            "both scopes, each naming a Region",
+            json!({
+                "include": { "regions": [REGION] },
+                "exclude": { "regions": [OTHER_REGION] },
+            }),
+            Some(both.to_string()),
+        ),
+        (
+            "both scopes, one of them naming a table bucket",
+            json!({
+                "include": { "tableBuckets": [bucket.clone()] },
+                "exclude": { "regions": [OTHER_REGION] },
+            }),
+            Some(both.to_string()),
+        ),
+        (
+            // Naming the two scopes is refused as such, whatever either of them
+            // holds: there is no one scope to report on either way.
+            "both scopes, one of them naming nothing",
+            json!({ "include": { "regions": [REGION] }, "exclude": {} }),
+            Some(both.to_string()),
+        ),
+        (
+            "include naming neither a table bucket nor a Region",
+            json!({ "include": {} }),
+            Some(empty("include")),
+        ),
+        (
+            "include naming empty lists of both",
+            json!({ "include": { "tableBuckets": [], "regions": [] } }),
+            Some(empty("include")),
+        ),
+        (
+            "exclude naming an empty list of Regions",
+            json!({ "exclude": { "regions": [] } }),
+            Some(empty("exclude")),
+        ),
+    ];
+
+    for (index, (case, scopes, refusal)) in rows.into_iter().enumerate() {
+        let id = format!("scope-{index}");
+        let mut document = Map::new();
+        document.insert("id".to_string(), Value::String(id.clone()));
+        document.insert(
+            "advancedMetricsCategories".to_string(),
+            json!(["StorageMetrics"]),
+        );
+        document.insert("isEnabled".to_string(), Value::Bool(true));
+        for (member, scope) in scopes
+            .as_object()
+            .expect("a row's scope members are an object")
+        {
+            document.insert(member.clone(), scope.clone());
+        }
+        let document = Value::Object(document);
+        let reply = emulator
+            .put_storage_lens_configuration(REGION, &id, &json!({
+                "storageLensConfiguration": document.clone(),
+            }))
+            .await;
+        match &refusal {
+            None => {
+                assert_served(&reply, "PutStorageLensConfiguration", case);
+                let reported = read(&emulator, REGION, &id, case).await;
+                assert_eq!(
+                    reported,
+                    expected_document(&document, &expected_arn(REGION, &id)),
+                    "case {case:?}: expected the configuration that was put, got {reported}"
+                );
+            }
+            Some(message) => {
+                assert_eq!(
+                    reply.status, 400,
+                    "case {case:?}: expected the put to be refused, got {status} {body}",
+                    status = reply.status,
+                    body = reply.body
+                );
+                assert_eq!(
+                    reply.message(),
+                    *message,
+                    "case {case:?}: expected the sentence this service states that class with, got \
+                     {actual:?}",
+                    actual = reply.message()
+                );
+                let read = emulator.get_storage_lens_configuration(REGION, &id).await;
+                assert_eq!(
+                    read.status, 404,
+                    "case {case:?}: a refused put writes nothing, got {status} {body}",
+                    status = read.status,
+                    body = read.body
+                );
+            }
+        }
+    }
+
+    // And a refused put leaves a RESIDENT configuration exactly as it was: the
+    // scope the last accepted put set is what a later read still answers with.
+    let case = "a both-scopes put over a resident configuration";
+    let id = "switched.lens";
+    let accepted = json!({
+        "id": id,
+        "advancedMetricsCategories": ["StorageMetrics"],
+        "include": { "regions": [REGION] },
+        "isEnabled": true,
+    });
+    let arn = served(
+        emulator
+            .put_storage_lens_configuration(REGION, id, &json!({
+                "storageLensConfiguration": accepted.clone(),
+            }))
+            .await,
+        "PutStorageLensConfiguration",
+        case,
+    )
+    .text("arn");
+    let mut contradictory = accepted
+        .as_object()
+        .expect("the configuration document is an object")
+        .clone();
+    contradictory.insert("exclude".to_string(), json!({ "regions": [OTHER_REGION] }));
+    let refused = emulator
+        .put_storage_lens_configuration(REGION, id, &json!({
+            "storageLensConfiguration": Value::Object(contradictory),
+        }))
+        .await;
+    assert_eq!(
+        refused.status, 400,
+        "case {case:?}: expected the put to be refused, got {status} {body}",
+        status = refused.status,
+        body = refused.body
+    );
+    assert_eq!(
+        refused.message(),
+        both,
+        "case {case:?}: expected the sentence this service states that class with"
+    );
+    let reported = read(&emulator, REGION, id, case).await;
+    assert_eq!(
+        reported,
+        expected_document(&accepted, &arn),
+        "case {case:?}: expected the configuration the last accepted put stored, got {reported}"
+    );
+    assert!(
+        reported.get("exclude").is_none(),
+        "case {case:?}: a refused put stores no scope, got {reported}"
+    );
 }
 
 /// RULE: the tags a put carries are the tags `TagResource` applies, so they are
@@ -613,7 +811,7 @@ async fn a_configurations_tags_are_the_set_the_tagging_operations_read_and_write
     );
     assert_eq!(
         read.message(),
-        "The specified storage lens configuration does not exist.",
+        "The specified Storage Lens configuration does not exist.",
         "case {case:?}: expected the sentence this service states that class with"
     );
 }
