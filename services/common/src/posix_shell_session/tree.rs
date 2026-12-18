@@ -280,30 +280,95 @@ impl ShellSession {
     /// Whether `path` is a DIRECTORY of the tree this session works over.    ///
     /// A session's own tree keys a file by its whole path and holds no directory entry, so a
     /// directory of it is a path some file lies under — which is also as long as it exists
-    /// for: removing the last file under it leaves no directory behind.
+    /// for: removing the last file under it leaves no directory behind. Beside those, a
+    /// directory a program MADE is one of them from the moment it was made
+    /// ([`Self::tree_make_directories`]), and the tree's OWN ROOT — with every directory it
+    /// is reached THROUGH — is one whatever the tree holds: it is the directory the program
+    /// starts in, and a program may always name the directory it is in.
     pub(super) fn tree_holds_directory(&self, path: &str) -> bool {
         match &self.volume {
             Some(volume) => volume.is_directory(&self.at(path)),
-            None => file_path(&self.at(path)).is_some_and(|path| {
-                let under = format!("{path}/");
-                !self.files.contains_key(&path)
-                    && self.files.keys().any(|held| held.starts_with(&under))
-            }),
+            None => {
+                let resolved = self.at(path);
+                // `at` answers the EMPTY key for the root of a rooted own tree.
+                if resolved.is_empty() && self.tree_root.is_some() {
+                    return true;
+                }
+                if self.root_is_reached_through(&resolved) {
+                    return true;
+                }
+                file_path(&resolved).is_some_and(|path| {
+                    let under = format!("{path}/");
+                    !self.files.contains_key(&path)
+                        && (self.made_directories.contains(&path)
+                            || self.files.keys().any(|held| held.starts_with(&under)))
+                })
+            }
         }
+    }
+
+    /// Whether the key `resolved` is a directory the tree's own ROOT is reached through — one
+    /// of the absolute directories above it, which exist because the root does.
+    ///
+    /// A key outside the root keeps the absolute form it resolved to ([`Self::at`]), so this
+    /// is what makes the walk up out of the root's own subdirectories land in a directory.
+    fn root_is_reached_through(&self, resolved: &str) -> bool {
+        let Some(root) = self.tree_root.as_deref() else {
+            return false;
+        };
+        let above = resolved.trim_end_matches('/');
+        !above.is_empty()
+            && above.starts_with('/')
+            && (root.trim_end_matches('/') == above
+                || root.starts_with(&format!("{above}/")))
     }
 
     /// Make `path` a directory of the tree this session works over, with every directory
     /// above it, answering whether the tree now has it.
     ///
-    /// In a session's own tree there is nothing to make: a path is a key, so a file may be
-    /// written under `path` whether or not anything made it first, and the only answer that
-    /// is not success is a FILE already holding that path.
+    /// In a session's own tree a path is a KEY, so a file may be written under `path` whether
+    /// or not anything made it first — and the directory itself is RECORDED, so a program that
+    /// makes one and then enters it or asks about it finds the directory it just made, as it
+    /// does on a host. The only answer that is not success is a FILE already holding that
+    /// path, or a tree already holding as many directories as it holds files
+    /// ([`Bounds::files`]), which is the ceiling at that growth site.
     pub(super) fn tree_make_directories(&mut self, path: &str) -> bool {
         let resolved = self.at(path);
-        match self.volume.as_mut() {
-            Some(volume) => volume.make_directories(&resolved),
-            None => !self.tree_holds_file(path),
+        if let Some(volume) = self.volume.as_mut() {
+            return volume.make_directories(&resolved);
         }
+        if self.tree_holds_file(path) {
+            return false;
+        }
+        let Some(key) = file_path(&resolved) else {
+            // The root of the tree itself, which is there already.
+            return true;
+        };
+        // Every directory above it is made too, which is what `mkdir -p` asks for. A key that
+        // resolved outside the tree's root keeps the leading separator it carries, because
+        // that is the key its own files are held under.
+        let absolute = key.starts_with('/');
+        let mut made: Vec<String> = Vec::new();
+        let mut walked = String::new();
+        for segment in key.split('/').filter(|segment| !segment.is_empty()) {
+            if walked.is_empty() {
+                if absolute {
+                    walked.push('/');
+                }
+            } else {
+                walked.push('/');
+            }
+            walked.push_str(segment);
+            if self.files.contains_key(&walked) {
+                return false;
+            }
+            made.push(walked.clone());
+        }
+        if self.made_directories.len().saturating_add(made.len()) > self.config.bounds.files {
+            return false;
+        }
+        self.made_directories.extend(made);
+        true
     }
 
     /// Mount the filesystem `tree` at `path` in the tree this session works over, so every
@@ -411,6 +476,18 @@ impl ShellSession {
         let mut names: Vec<String> = Vec::new();
         for (path, _) in self.tree_files() {
             let Some(relative) = path.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            let relative = relative.strip_prefix('/').unwrap_or(relative);
+            let name = relative.split('/').next().unwrap_or(relative).to_string();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        // A directory a program MADE is an entry of the directory it made it in, even while
+        // nothing has been written into it yet ([`Self::tree_make_directories`]).
+        for made in &self.made_directories {
+            let Some(relative) = made.strip_prefix(prefix.as_str()) else {
                 continue;
             };
             let relative = relative.strip_prefix('/').unwrap_or(relative);

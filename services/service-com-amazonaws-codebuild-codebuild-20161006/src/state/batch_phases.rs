@@ -49,6 +49,36 @@ pub fn in_progress_batch_phases(start_millis: i64) -> Vec<BuildBatchPhase> {
     ]
 }
 
+/// The phase a batch build is in while the builds it fanned out into are RUNNING: the
+/// specification has been fetched and the batch's own builds are in flight.
+pub const BATCH_PHASE_IN_PROGRESS: &str = "IN_PROGRESS";
+
+/// The phases of a batch build whose specification has been fetched and whose builds are
+/// still running: it was submitted, it downloaded its batchspec, and it sits in the phase
+/// those builds run in until the last of them ends.
+///
+/// `batchspec_millis` is the instant the batchspec download finished at, which is where the
+/// batch's own `IN_PROGRESS` phase begins.
+pub fn running_batch_phases(start_millis: i64, batchspec_millis: i64) -> Vec<BuildBatchPhase> {
+    vec![
+        finished_batch_phase(
+            BATCH_PHASE_SUBMITTED,
+            "SUCCEEDED",
+            start_millis,
+            start_millis,
+            None,
+        ),
+        finished_batch_phase(
+            BATCH_PHASE_DOWNLOAD_BATCHSPEC,
+            "SUCCEEDED",
+            start_millis,
+            start_millis,
+            None,
+        ),
+        open_batch_phase(BATCH_PHASE_IN_PROGRESS, batchspec_millis.max(start_millis)),
+    ]
+}
+
 /// The terminal `BuildBatchPhaseType` marker a batch ends in: the phase a batch build
 /// reports last, which is its own outcome.
 pub(super) fn terminal_batch_phase(fan_out: Option<bool>) -> &'static str {

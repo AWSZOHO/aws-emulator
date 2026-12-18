@@ -296,8 +296,9 @@ async fn an_unresolvable_identifier_lands_in_the_not_found_half() {
     }
 }
 
-/// RULE 1, for a resource's tag set: the set is stated as it is held, `[]` when the
-/// create named no tag.
+/// RULE 1, for a resource's tag set: the set is stated as it is HELD — no `tags` member at
+/// all when the create named none, and the list the create named otherwise, the empty one
+/// included.
 ///
 /// The rows span the taggable resources this service creates and the tag lists
 /// `TagList`'s `@length(min: 0, max: 50)` allows at the interesting counts: no `tags`
@@ -306,7 +307,7 @@ async fn an_unresolvable_identifier_lands_in_the_not_found_half() {
 async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
     // (case, what the request carried for tags, what a read must report)
     let tag_cases: Vec<(&str, Option<Value>, Value)> = vec![
-        ("no tags member at all", None, json!([])),
+        ("no tags member at all", None, Value::Null),
         ("an explicitly empty list", Some(json!([])), json!([])),
         (
             "one tag",

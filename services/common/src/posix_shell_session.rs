@@ -374,6 +374,13 @@ pub struct ShellSession {
     /// The files this session's own tree holds, keyed by the path a redirection named — the
     /// tree of a session that was given no machine's.
     files: BTreeMap<String, String>,
+    /// The DIRECTORIES a program MADE in that own tree ([`Self::tree_make_directories`]),
+    /// keyed the same way its files are. A directory of such a tree exists while a file lies
+    /// under it, and one a program made exists from the moment it made it — so a program that
+    /// creates a directory and then enters it or writes into it finds the directory it just
+    /// made, as it does on a host. Never read for a session given a MACHINE's tree, which
+    /// keeps its own directory entries.
+    made_directories: ::std::collections::BTreeSet<String>,
     /// Set for a session whose own tree is the WORKING tree of the environment its program
     /// runs in ([`Self::with_file_utilities`]), which is what makes the file utilities
     /// ([`VOLUME_COMMANDS`]) commands this session performs over that tree.
@@ -735,6 +742,7 @@ impl ShellSession {
             substitutions_left: config.bounds.substitutions,
             nested_programs: 0,
             files: BTreeMap::new(),
+            made_directories: ::std::collections::BTreeSet::new(),
             working_tree: false,
             bash: false,
             tree_root: None,

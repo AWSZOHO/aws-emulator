@@ -665,27 +665,36 @@ async fn perform<Eng: Send + Sync + 'static>(
 
     // The primary destination, and then each secondary one: the same upload, each taking
     // the files the buildspec declared for it.
+    //
+    // The key the output is SEALED under is the build's own `encryptionKey` — the override
+    // applied over the project's value and over the account's managed key for the object
+    // store, resolved when the build was started — and each destination decides for itself
+    // whether it is sealed at all (`artifact_upload::sealing_key`).
+    let build_key = claimed.build.encryption_key.as_deref();
     let mut refusal = None;
     let mut uploaded = None;
-    if let Some(destination) = claimed
-        .artifacts
-        .as_ref()
-        .and_then(|artifacts| artifact_upload::destination_of(artifacts, build_id))
-    {
-        let reported = claimed.build.artifacts.clone().unwrap_or_default();
-        match artifact_upload::upload(
-            callback,
-            region,
-            &destination,
-            &reported,
-            spec.as_ref().and_then(|spec| spec.artifacts.as_ref()),
-            &produced,
-            identity.as_ref(),
-        )
-        .await
-        {
-            artifact_upload::ArtifactUpload::Uploaded(artifacts) => uploaded = Some(artifacts),
-            artifact_upload::ArtifactUpload::Refused(context) => refusal = Some(context),
+    if let Some(artifacts) = claimed.artifacts.as_ref() {
+        if let Some(destination) = artifact_upload::destination_of(artifacts, build_id) {
+            let reported = claimed.build.artifacts.clone().unwrap_or_default();
+            match artifact_upload::upload(
+                callback,
+                region,
+                artifact_upload::UploadTarget {
+                    destination: &destination,
+                    sealed_under: artifact_upload::sealing_key(artifacts, build_key),
+                },
+                &reported,
+                spec.as_ref().and_then(|spec| spec.artifacts.as_ref()),
+                &produced,
+                identity.as_ref(),
+            )
+            .await
+            {
+                artifact_upload::ArtifactUpload::Uploaded(artifacts) => {
+                    uploaded = Some(artifacts);
+                }
+                artifact_upload::ArtifactUpload::Refused(context) => refusal = Some(context),
+            }
         }
     }
     let mut secondary_artifacts = Vec::new();
@@ -709,7 +718,10 @@ async fn perform<Eng: Send + Sync + 'static>(
         match artifact_upload::upload(
             callback,
             region,
-            &destination,
+            artifact_upload::UploadTarget {
+                destination: &destination,
+                sealed_under: artifact_upload::sealing_key(artifacts, build_key),
+            },
             &reported,
             spec.as_ref()
                 .and_then(|spec| spec.secondary_artifacts.get(&identifier)),

@@ -60,7 +60,9 @@ async fn a_build_states_the_destination_it_runs_with() {
             "no override at all: the project's own destination",
             None,
             vec![
-                ("namespaceType", Value::Null),
+                // The project's destination resolved the naming members AWS documents
+                // defaults for, so the run states them in their wire token form.
+                ("namespaceType", json!("none")),
                 ("packaging", json!("none")),
                 ("encryptionDisabled", json!(false)),
                 ("path", Value::Null),

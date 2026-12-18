@@ -15,7 +15,7 @@ use super::{
     in_progress_phases, source_download_declaration, BatchBuildDeclaration, GroupArtifacts,
     BUILD_SETTLE_MILLIS,
 };
-use crate::ops::types::{Build, BuildBatch};
+use crate::ops::types::{Build, BuildBatch, ProjectArtifacts};
 
 /// The builds one batch build is made of, as the plan its pacing is read from.
 #[derive(Debug, Clone, Default)]
@@ -67,6 +67,39 @@ pub fn batch_fan_out(declarations: &[BatchBuildDeclaration]) -> BatchFanOut {
 /// is the next one.
 pub fn batch_group_settle_due_millis(now_millis: i64, level: usize) -> i64 {
     now_millis + BUILD_SETTLE_MILLIS * i64::try_from(level.saturating_add(1)).unwrap_or(1)
+}
+
+/// The `ArtifactsType` of a build that produces no output artifact at all: "NO_ARTIFACTS: The
+/// build project does not produce any build output" (`ProjectArtifacts$type`).
+const ARTIFACTS_TYPE_NO_ARTIFACTS: &str = "NO_ARTIFACTS";
+
+/// The destinations the build of ONE group of a batch runs with: the destination the batch
+/// resolved for every build the batchspec DECLARED, and none at all for the group the batch
+/// runs its SOURCE DOWNLOAD in ([`super::SOURCE_DOWNLOAD_IDENTIFIER`]).
+///
+/// That group's work is fetching the source the declared builds are built from: it runs a
+/// specification that declares no command and no `artifacts` section, so it produces no file
+/// for a destination to take. A build with an output destination whose buildspec declares no
+/// artifact is a build that failed to produce what it declared
+/// ([`super::artifact_upload::upload`] reports that client error), so giving the source
+/// download the batch's own destination would fail every batch of a project that stores its
+/// output in a bucket — on the one build of the batch that was never meant to produce any.
+/// It therefore carries the destination that states exactly what it produces
+/// ([`ARTIFACTS_TYPE_NO_ARTIFACTS`]), which is also what its group reports.
+pub fn group_artifacts(
+    declaration: &BatchBuildDeclaration,
+    batch: &GroupArtifacts,
+) -> GroupArtifacts {
+    if declaration.identifier != super::SOURCE_DOWNLOAD_IDENTIFIER {
+        return batch.clone();
+    }
+    GroupArtifacts {
+        primary: Some(ProjectArtifacts {
+            r#type: ARTIFACTS_TYPE_NO_ARTIFACTS.to_string(),
+            ..ProjectArtifacts::default()
+        }),
+        secondary: None,
+    }
 }
 
 /// The build a batch runs for one declared build group.

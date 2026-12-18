@@ -45,6 +45,20 @@
 //! build ran — and the checksums are stated only for the packaging AWS documents them for
 //! ("This value is available only if the build project's packaging value is set to ZIP").
 //!
+//! # How the objects are SEALED
+//!
+//! A build's output artifacts are encrypted: `ProjectArtifacts$encryptionDisabled` is the
+//! opt-out ("set to true if you do not want your output artifacts encrypted") and
+//! `Project$encryptionKey` names the key they are encrypted with ("if you don't specify a
+//! value, CodeBuild uses the managed CMK for Amazon Simple Storage Service"), with
+//! `StartBuild$encryptionKeyOverride` applied over it — which is what the build's own
+//! `encryptionKey` states. So each object of an upload that did not opt out is written under
+//! server-side encryption with that KMS key ([`sealing_key`]), and an upload that DID opt out
+//! writes its objects naming no encryption at all, which leaves the bucket's own default
+//! encryption in force for them. The key TRAVELS as the build states it — a key id, a key ARN
+//! or an alias are three spellings of one key, and the object store is what resolves the
+//! spelling to the key the object records.
+//!
 //! # As whom the output is put there
 //!
 //! A build RUNS AS its project's service role ("the ARN of the IAM role that enables CodeBuild
@@ -61,7 +75,7 @@
 use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::source_archive;
-use super::{ArtifactDeclaration, ARTIFACTS_TYPE_S3};
+use super::{ArtifactDeclaration, DEFAULT_ENCRYPTION_DISABLED, ARTIFACTS_TYPE_S3};
 use crate::ops::types::{BuildArtifacts, PhaseContext, ProjectArtifacts};
 
 /// The `ArtifactNamespace` value that puts the build's id in the artifact's location:
@@ -210,6 +224,46 @@ pub fn destination_of(artifacts: &ProjectArtifacts, build_id: &str) -> Option<Ar
     })
 }
 
+/// The KMS key the objects of one upload are SEALED under — `None` for a destination that
+/// opted OUT of encryption, whose objects are written naming no encryption and so take the
+/// bucket's own default.
+///
+/// `artifacts` is the destination as the build runs with it, whose `encryptionDisabled` is
+/// the opt-out AWS documents ("set to true if you do not want your output artifacts
+/// encrypted", defaulting to [`DEFAULT_ENCRYPTION_DISABLED`]) — so each destination of a
+/// build decides this for itself, which is what makes a build that overrides the flag for one
+/// destination leave the others as they were. `build_key` is the key that build encrypts its
+/// output with, which is its own `encryptionKey`: the override applied over the project's
+/// value and over the account's managed key for the object store, resolved when the build was
+/// started. A build stating no key at all seals under none, there being no key to name.
+#[must_use]
+pub fn sealing_key<'a>(
+    artifacts: &ProjectArtifacts,
+    build_key: Option<&'a str>,
+) -> Option<&'a str> {
+    if artifacts
+        .encryption_disabled
+        .unwrap_or(DEFAULT_ENCRYPTION_DISABLED)
+    {
+        return None;
+    }
+    build_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+/// WHERE one upload puts its objects and HOW they are sealed there: the destination the
+/// build's artifacts resolved ([`destination_of`]) and the KMS key every object of it is
+/// encrypted with ([`sealing_key`]) — `None` for a destination that opted out of encryption,
+/// whose objects are written naming none and so take the bucket's own default.
+#[derive(Debug, Clone, Copy)]
+pub struct UploadTarget<'a> {
+    /// The bucket and key the objects go to.
+    pub destination: &'a ArtifactDestination,
+    /// The key they are sealed under.
+    pub sealed_under: Option<&'a str>,
+}
+
 /// The parts of a key, joined with the one separator a key has, with every empty part left
 /// out — so a destination that names no path, no namespace and no name is the bucket's own
 /// root rather than a key of empty segments.
@@ -314,15 +368,22 @@ pub enum ArtifactUpload {
 /// archive carrying nothing — rather than failing the build. A buildspec that DOES declare a
 /// section names files it meant to produce, so paths that matched nothing are the client
 /// error they are at any destination.
+///
+/// `target` is where the objects go and the KMS key they are sealed under
+/// ([`UploadTarget`]).
 pub async fn upload(
     callback: &EmbeddedEmulator,
     region: &str,
-    destination: &ArtifactDestination,
+    target: UploadTarget<'_>,
     reported: &BuildArtifacts,
     declared: Option<&ArtifactDeclaration>,
     produced: &[(String, String)],
     identity: Option<&UploadIdentity>,
 ) -> ArtifactUpload {
+    let UploadTarget {
+        destination,
+        sealed_under,
+    } = target;
     let files = declared.map_or_else(Vec::new, |declaration| {
         declared_files(declaration, produced)
     });
@@ -370,13 +431,20 @@ pub async fn upload(
     let mut digested: Vec<u8> = Vec::new();
     for (key, bytes) in &objects {
         digested.extend_from_slice(bytes);
-        let put = client
+        let mut writing = client
             .put_object()
             .bucket(&destination.bucket)
             .key(key)
-            .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.clone()))
-            .send()
-            .await;
+            .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.clone()));
+        // The object is SEALED under the build's own key unless this destination opted out:
+        // the key reference travels as the build states it, and the store is what resolves it
+        // to the key the object records (see this module's header).
+        if let Some(key_reference) = sealed_under {
+            writing = writing
+                .server_side_encryption(::aws_sdk_s3::types::ServerSideEncryption::AwsKms)
+                .ssekms_key_id(key_reference);
+        }
+        let put = writing.send().await;
         if let Err(error) = put {
             ::tracing::warn!(
                 bucket = %destination.bucket,

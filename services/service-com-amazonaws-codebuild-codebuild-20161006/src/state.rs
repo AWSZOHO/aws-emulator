@@ -1266,6 +1266,10 @@ pub struct GroupBuildOutcome {
     pub status: Option<String>,
     /// Whether the build has finished, which is when its artifacts are deployed.
     pub complete: bool,
+    /// Epoch millis the build's own record says it ENDED at — `None` for a build that has
+    /// not. It is where the batch's own finishing work begins, since that work is what the
+    /// batch does once its builds are done.
+    pub end_millis: Option<i64>,
     /// The build's primary output artifacts.
     pub artifacts: Option<BuildArtifacts>,
     /// The build's secondary output artifacts.
@@ -2362,7 +2366,7 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         let summarised = self.settled_group_build_statuses(id, now_millis);
         if let Some(stored) = self.build_batches.get_mut(id) {
             stored.refresh_group_summaries(&summarised);
-            stored.settle(now_millis);
+            stored.settle(&summarised, now_millis);
         }
     }
 
@@ -2405,6 +2409,11 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
                     GroupBuildOutcome {
                         status: stored.build.build_status.clone(),
                         complete: stored.build.build_complete,
+                        end_millis: stored
+                            .build
+                            .end_time
+                            .as_ref()
+                            .and_then(|at| at.to_millis().ok()),
                         artifacts: stored.build.artifacts.clone(),
                         secondary_artifacts: stored.build.secondary_artifacts.clone(),
                     },
@@ -2992,8 +3001,9 @@ impl StoredBuildBatch {
     }
 
     /// Materialise this batch build's terminal state once its due instant has
-    /// passed, under [`StoredBuild::settle`]'s rule: idempotent, and purely a
-    /// function of the stored instants and of the record itself.
+    /// passed AND the builds it fanned out into have ended, under
+    /// [`StoredBuild::settle`]'s rule: idempotent, and purely a function of the stored
+    /// instants and of the records themselves.
     ///
     /// A batch that fanned out takes the status its own builds took, read off the
     /// summaries its groups carry — which is why this is called through
@@ -3002,11 +3012,22 @@ impl StoredBuildBatch {
     /// into nothing never had a specification to act on, which is the batch-system
     /// failure [`BATCH_SPEC_NOT_DOWNLOADED_MESSAGE`] reports.
     ///
+    /// A batch whose builds are STILL RUNNING has not ended, however long ago its own span
+    /// ran out: a batch build is made of those builds, so its `IN_PROGRESS` phase lasts as
+    /// long as they do and the status it ends with is the one they settled on. Reporting a
+    /// batch as finished while a build of it is in flight would declare a failure of builds
+    /// that had not failed — the only status a build that has not ended reports is
+    /// `IN_PROGRESS`.
+    ///
     /// The move out of `SUBMITTED` is owed the same way: a batch is submitted into that
     /// phase and begins fetching its specification a span later
     /// ([`BATCH_SUBMITTED_MILLIS`]), so a batch past that instant reports the phase it is
     /// then in — whether or not anybody called, and without anything sleeping for it.
-    pub fn settle(&mut self, now_millis: i64) {
+    pub fn settle(
+        &mut self,
+        outcomes: &BTreeMap<String, GroupBuildOutcome>,
+        now_millis: i64,
+    ) {
         if self.build_batch.complete {
             return;
         }
@@ -3018,7 +3039,21 @@ impl StoredBuildBatch {
             return;
         }
         let start = self.start_millis;
-        let due = self.settle_due_millis;
+        // Where the batch's own finishing work begins: once its builds have ended, which is
+        // at the latest instant one of them reports — never before the span the batch was
+        // allotted for them.
+        let builds_done = self.builds_ended_millis(outcomes);
+        if builds_done.is_none() {
+            // A build of this batch is still in flight, so the batch is too: it reports the
+            // phase its builds run in and keeps its `IN_PROGRESS` status.
+            self.build_batch.current_phase = Some(BATCH_PHASE_IN_PROGRESS.to_string());
+            self.build_batch.phases =
+                Some(running_batch_phases(self.start_millis, self.settle_due_millis));
+            return;
+        }
+        let due = builds_done
+            .unwrap_or(self.settle_due_millis)
+            .max(self.settle_due_millis);
         let fan_out = self.fanned_out_outcome();
         let status = match fan_out {
             None => "FAULT",
@@ -3030,6 +3065,35 @@ impl StoredBuildBatch {
         self.build_batch.complete = true;
         self.build_batch.end_time = Some(datetime(due));
         self.build_batch.phases = Some(terminal_batch_phases(start, due, fan_out));
+    }
+
+    /// Epoch millis the builds this batch fanned out into had ALL ended at — the latest
+    /// instant one of them reports — and `None` while one of them is still in flight, which
+    /// is what keeps the batch in flight with it.
+    ///
+    /// A batch that fanned out into nothing has no build to wait for, so its own span is the
+    /// whole of its life. A group the outcomes do not cover is one whose build this store no
+    /// longer holds, which can never end: it is not waited for either.
+    fn builds_ended_millis(
+        &self,
+        outcomes: &BTreeMap<String, GroupBuildOutcome>,
+    ) -> Option<i64> {
+        let mut ended = self.settle_due_millis;
+        for group in self.build_batch.build_groups.iter().flatten() {
+            let Some(outcome) = group
+                .current_build_summary
+                .as_ref()
+                .and_then(|summary| summary.arn.as_deref())
+                .and_then(|arn| outcomes.get(arn))
+            else {
+                continue;
+            };
+            if !outcome.complete {
+                return None;
+            }
+            ended = ended.max(outcome.end_millis.unwrap_or(ended));
+        }
+        Some(ended)
     }
 
     /// Whether every build this batch fanned out into answered success — `None` when it

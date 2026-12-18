@@ -78,6 +78,12 @@ pub fn artifacts_bucket_of(artifacts: &ProjectArtifacts) -> Option<&str> {
     (!bucket.is_empty()).then_some(bucket)
 }
 
+/// The `ArtifactNamespace` a build's output is named under when its artifacts name none.
+///
+/// AWS documents the default on the member itself (`ProjectArtifacts$namespaceType`): "NONE:
+/// Do not include the build ID. This is the default if `namespaceType` is not specified."
+pub const DEFAULT_ARTIFACT_NAMESPACE: &str = "NONE";
+
 /// The `ArtifactPackaging` a build's output is packaged as when its artifacts name none.
 ///
 /// AWS documents the default on the member itself (`ProjectArtifacts$packaging`): "NONE:
@@ -98,9 +104,10 @@ pub const DEFAULT_ENCRYPTION_DISABLED: bool = false;
 /// `ProjectArtifacts$name` is "the pattern that CodeBuild uses to name and store the
 /// output artifact" and nothing in the shape makes it `@required`: the project's one
 /// primary output artifact is named after the project itself when the request names no
-/// name, which is the only name the service has for it. `packaging` and
+/// name, which is the only name the service has for it. `namespaceType`, `packaging` and
 /// `encryptionDisabled` resolve to the values their own documentation states for a
-/// destination that leaves them unset ([`DEFAULT_ARTIFACT_PACKAGING`],
+/// destination that leaves them unset ([`DEFAULT_ARTIFACT_NAMESPACE`],
+/// [`DEFAULT_ARTIFACT_PACKAGING`],
 /// [`DEFAULT_ENCRYPTION_DISABLED`]). The resolution is independent of the artifacts TYPE
 /// — a type that manages its own output location still reports the configuration it would
 /// upload with — so the same three members are stated for every `ArtifactsType`. The
@@ -121,6 +128,11 @@ pub fn effective_artifacts(
         artifacts
             .name
             .unwrap_or_else(|| project_name.to_string()),
+    );
+    artifacts.namespace_type = Some(
+        artifacts
+            .namespace_type
+            .unwrap_or_else(|| DEFAULT_ARTIFACT_NAMESPACE.to_string()),
     );
     artifacts.packaging = Some(
         artifacts

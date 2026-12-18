@@ -6,15 +6,16 @@
 //!
 //! The rule under test: a project's `artifacts` are STORED with the members CodeBuild
 //! supplies rather than the client — the output artifact's `name`, which is the project's
-//! own name when the request names none, `packaging` resolved to `NONE` and
-//! `encryptionDisabled` to `false` — so the create's answer and every later read report
-//! the destination a build of the project would upload to, whatever `ArtifactsType` it
-//! is. A member the request DID carry is stored as sent, and an update that replaces the
+//! own name when the request names none, `namespaceType` resolved to `NONE`, `packaging` to
+//! `NONE` and `encryptionDisabled` to `false` — so the create's answer and every later read
+//! report the destination a build of the project would upload to, whatever `ArtifactsType`
+//! it is. A member the request DID carry is stored as sent, and an update that replaces the
 //! artifacts resolves the replacement the same way the create resolved what it replaced.
 //!
 //! The rows span what the rule generalises over: every published `ArtifactsType`
 //! (`smithy_query(query="shape",shape="ArtifactsType")`: CODEPIPELINE | S3 |
-//! NO_ARTIFACTS), both published `ArtifactPackaging` values (NONE | ZIP), both values of
+//! NO_ARTIFACTS), both published `ArtifactNamespace` values (NONE | BUILD_ID), both
+//! published `ArtifactPackaging` values (NONE | ZIP), both values of
 //! the `encryptionDisabled` flag, a named and an unnamed artifact, and the destination
 //! members that travel beside them.
 
@@ -33,6 +34,11 @@ use crate::read_response_shape::at;
 /// not specified."
 const DEFAULT_PACKAGING: &str = "NONE";
 
+/// The `ArtifactNamespace` a destination that names none is stored with, from the default
+/// AWS documents on `ProjectArtifacts$namespaceType`: "NONE: Do not include the build ID.
+/// This is the default if `namespaceType` is not specified."
+const DEFAULT_NAMESPACE_TYPE: &str = "NONE";
+
 /// One row: the case, the `artifacts` the request carries, and the members the stored
 /// artifacts must state — `None` for the artifact name meaning "the project's own name".
 type Row = (&'static str, Value, Vec<(&'static str, Value)>);
@@ -49,6 +55,7 @@ fn rows() -> Vec<Row> {
             json!({"type": "CODEPIPELINE"}),
             vec![
                 ("type", json!("CODEPIPELINE")),
+                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
                 ("packaging", json!(DEFAULT_PACKAGING)),
                 ("encryptionDisabled", json!(false)),
             ],
@@ -58,6 +65,7 @@ fn rows() -> Vec<Row> {
             json!({"type": "NO_ARTIFACTS"}),
             vec![
                 ("type", json!("NO_ARTIFACTS")),
+                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
                 ("packaging", json!(DEFAULT_PACKAGING)),
                 ("encryptionDisabled", json!(false)),
             ],
@@ -68,6 +76,7 @@ fn rows() -> Vec<Row> {
             vec![
                 ("type", json!("S3")),
                 ("location", json!("output-bucket")),
+                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
                 ("packaging", json!(DEFAULT_PACKAGING)),
                 ("encryptionDisabled", json!(false)),
             ],
@@ -77,6 +86,7 @@ fn rows() -> Vec<Row> {
             json!({"type": "S3", "location": "output-bucket", "name": "MyArtifact.zip"}),
             vec![
                 ("name", json!("MyArtifact.zip")),
+                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
                 ("packaging", json!(DEFAULT_PACKAGING)),
                 ("encryptionDisabled", json!(false)),
             ],
@@ -92,6 +102,7 @@ fn rows() -> Vec<Row> {
                 "encryptionDisabled": true,
             }),
             vec![
+                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
                 ("packaging", json!("ZIP")),
                 ("encryptionDisabled", json!(true)),
                 ("location", json!("output-bucket/team")),
@@ -126,6 +137,7 @@ fn rows() -> Vec<Row> {
                 "overrideArtifactName": true,
             }),
             vec![
+                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
                 ("packaging", json!("NONE")),
                 ("encryptionDisabled", json!(false)),
                 ("overrideArtifactName", json!(true)),

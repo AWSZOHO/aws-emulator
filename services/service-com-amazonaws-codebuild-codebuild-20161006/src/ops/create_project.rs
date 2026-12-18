@@ -409,9 +409,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             timeout_in_minutes: input.timeout_in_minutes,
             queued_timeout_in_minutes: input.queued_timeout_in_minutes,
             encryption_key: input.encryption_key,
-            // A resource's tag set is always reported, `[]` when it carries no tag —
-            // the rule `crate::ops::create_report_group` states.
-            tags: Some(input.tags.unwrap_or_default()),
+            // A resource's tag set is reported as held, and no member at all for a create
+            // that named none — the rule `crate::ops::create_report_group` states.
+            tags: input.tags,
             created: Some(created),
             last_modified: Some(created),
             // Written by CreateWebhook / UpdateProjectVisibility, so a freshly

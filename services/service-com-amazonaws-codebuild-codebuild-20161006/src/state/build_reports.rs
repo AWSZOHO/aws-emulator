@@ -771,7 +771,9 @@ fn group_of(
         }),
         created: Some(datetime(created_millis)),
         last_modified: Some(datetime(created_millis)),
-        tags: Some(Vec::new()),
+        // A group the build created carries no tag, so it reports no `tags` member at all —
+        // the rule `crate::ops::create_report_group` states.
+        tags: None,
         status: Some(REPORT_GROUP_ACTIVE_STATUS.to_string()),
     };
     state.report_groups.insert(

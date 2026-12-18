@@ -366,9 +366,18 @@ async fn a_settled_batch_build_reports_its_groups_phases_and_destination() {
             let case = format!("{case}, group {identifier:?}");
             let summary = group["currentBuildSummary"].clone();
             let arn = summary["arn"].as_str().unwrap_or_default().to_string();
+            // The group the batch runs its SOURCE DOWNLOAD in builds nothing of the
+            // project: it fetches the source the declared builds are built from, produces
+            // no file and uploads to no destination, so its build succeeds whatever the
+            // declared builds come to (`crate::state::group_artifacts`).
+            let expected_status = if identifier == state::SOURCE_DOWNLOAD_IDENTIFIER {
+                "SUCCEEDED"
+            } else {
+                row.outcome
+            };
             assert_eq!(
                 summary["buildStatus"],
-                json!(row.outcome),
+                json!(expected_status),
                 "case {case:?}: the group must report the status of the build it named, \
                  got {summary}"
             );

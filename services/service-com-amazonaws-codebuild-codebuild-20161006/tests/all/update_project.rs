@@ -236,6 +236,7 @@ async fn update_project_replaces_the_members_it_was_given_and_keeps_the_rest() {
                 "type": "S3",
                 "location": "artifact-bucket",
                 "name": "out.zip",
+                "namespaceType": "NONE",
                 "packaging": "ZIP",
                 "encryptionDisabled": false,
             }}),

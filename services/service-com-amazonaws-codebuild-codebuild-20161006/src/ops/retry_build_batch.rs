@@ -390,9 +390,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "{project_name}:{}",
                     crate::state::build_uuid(&project_name, build_number, now)
                 );
+                // What THIS group's build uploads to: the batch's destination for a build
+                // the batchspec declared, and none for the group the batch runs its source
+                // download in (`crate::state::group_artifacts`).
+                let retried_artifacts =
+                    crate::state::group_artifacts(declaration, &group_artifacts);
                 let build = crate::state::batch_group_build(
                     &build_batch,
-                    &group_artifacts,
+                    &retried_artifacts,
                     declaration,
                     &build_id,
                     &region,
@@ -427,8 +432,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         settle_due_millis: crate::state::batch_group_settle_due_millis(
                             now, *level,
                         ),
-                        artifacts: configured_artifacts.clone(),
-                        secondary_artifacts: configured_secondary_artifacts.clone(),
+                        artifacts: retried_artifacts.primary.clone(),
+                        secondary_artifacts: retried_artifacts
+                            .secondary
+                            .clone()
+                            .unwrap_or_default(),
                         run_claimed: false,
                         on_fleet_machine: false,
                         executing: None,

@@ -630,9 +630,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.project_name,
                     crate::state::build_uuid(&input.project_name, build_number, now)
                 );
+                // What THIS group's build uploads to: the batch's destination for a build
+                // the batchspec declared, and none for the group the batch runs its source
+                // download in (`crate::state::group_artifacts`).
+                let group_artifacts =
+                    crate::state::group_artifacts(declaration, &build_artifacts);
                 let build = crate::state::batch_group_build(
                     &build_batch,
-                    &build_artifacts,
+                    &group_artifacts,
                     declaration,
                     &build_id,
                     &region,
@@ -670,9 +675,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                         // Every build of the batch uploads to the destination the batch
                         // resolved, which is the one its own group's resolved artifacts are
-                        // then read from.
-                        artifacts: configured_artifacts.clone(),
-                        secondary_artifacts: configured_secondary_artifacts
+                        // then read from — except the source download, which produces none.
+                        artifacts: group_artifacts.primary.clone(),
+                        secondary_artifacts: group_artifacts
+                            .secondary
                             .clone()
                             .unwrap_or_default(),
                         run_claimed: false,

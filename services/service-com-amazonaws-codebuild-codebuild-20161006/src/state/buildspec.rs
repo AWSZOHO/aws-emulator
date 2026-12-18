@@ -759,10 +759,17 @@ impl BuildClock {
     }
 }
 
-/// The buildspec file a build reads when its project names none: "the source code must
-/// contain a buildspec file in its root directory" (`StartBuild$buildspecOverride`), which
-/// is `buildspec.yml` (the buildspec reference's default name).
-const DEFAULT_BUILDSPEC_FILE: &str = "buildspec.yml";
+/// The buildspec files a build reads when its project names none: "the source code must
+/// contain a buildspec file in its root directory" (`StartBuild$buildspecOverride`), whose
+/// name is `buildspec.yml` — the buildspec reference's default name — or the same name with
+/// the other spelling of a YAML suffix, which CodeBuild reads just as well.
+///
+/// Recorded behaviour for the second name and for the ORDER: a source root holding
+/// `buildspec.yml` and a source root holding `buildspec.yaml` both build, and a root whose
+/// file differs from these in CASE is the one CodeBuild refuses — so the names are compared
+/// exactly as written ([`source_file`]), and `buildspec.yml` is the one read where a tree
+/// carries both.
+const DEFAULT_BUILDSPEC_FILES: [&str; 2] = ["buildspec.yml", "buildspec.yaml"];
 
 /// The specification a build RUNS, resolved from what its source declares and what its
 /// source tree holds — or the context the phase that prepares the build reports instead.
@@ -777,7 +784,8 @@ const DEFAULT_BUILDSPEC_FILE: &str = "buildspec.yml";
 /// * a declared value written as one line names a FILE of the source tree, read from
 ///   `files` — the tree the build's own source was unpacked into, where every path is
 ///   relative to the source root;
-/// * a build that declares nothing reads the buildspec file at the source root.
+/// * a build that declares nothing reads the buildspec file at the source root
+///   ([`DEFAULT_BUILDSPEC_FILES`]).
 ///
 /// A declared document that could not be READ keeps the reading's own diagnostic
 /// ([`unreadable_context`]): it is a specification that is there and is not readable, which
@@ -791,7 +799,10 @@ fn resolved_buildspec(
     let Some(declared) = declared else {
         // Nothing was declared, so the specification is the one the source tree carries at
         // its root — and a tree that carries none leaves the build no specification at all.
-        return match source_file(files, DEFAULT_BUILDSPEC_FILE) {
+        return match DEFAULT_BUILDSPEC_FILES
+            .iter()
+            .find_map(|name| source_file(files, name))
+        {
             Some(contents) => {
                 read_buildspec(contents).map_err(|unreadable| unreadable_context(&unreadable))
             }
@@ -1490,6 +1501,96 @@ mod tests {
             "case \"a tree with no buildspec file\": expected the absent-file context, got \
              {resolved:?}"
         );
+    }
+
+    /// RULE, for the file a build that declares NOTHING reads: it is the buildspec file at the
+    /// source root, under either spelling of a YAML suffix — `buildspec.yml` or
+    /// `buildspec.yaml`, whose names are compared EXACTLY, so a root file whose name differs
+    /// only in case is no buildspec file at all and leaves the build without a specification.
+    ///
+    /// The rows differ along what the rule generalises over: which of the two names the tree
+    /// holds, whether it holds both, and the case the name is written in.
+    #[test]
+    fn a_build_that_declares_nothing_reads_either_root_buildspec_name() {
+        /// A buildspec document whose build phase runs `command`.
+        fn document(command: &str) -> String {
+            format!("version: 0.2\nphases:\n  build:\n    commands:\n      - {command}\n")
+        }
+        /// The command the specification resolved from a tree holding `held` runs, or the
+        /// message the phase reports instead.
+        fn resolved_from(held: &[(&str, &str)]) -> Result<Vec<String>, Option<String>> {
+            let tree: Vec<(String, String)> = held
+                .iter()
+                .map(|(path, contents)| ((*path).to_string(), (*contents).to_string()))
+                .collect();
+            match resolved_buildspec(None, &tree) {
+                Ok(read) => Ok(read
+                    .phases
+                    .iter()
+                    .flat_map(|phase| phase.commands.clone())
+                    .collect()),
+                Err(context) => Err(context.message),
+            }
+        }
+
+        // (case, the tree, the command the resolved specification runs)
+        /// One row: the case, the files the tree holds as `(path, contents)`, and the
+        /// command the specification resolved from it runs.
+        type NameRow = (&'static str, Vec<(&'static str, String)>, &'static str);
+        let rows: Vec<NameRow> = vec![
+            (
+                "a root buildspec.yml",
+                vec![("buildspec.yml", document("echo yml"))],
+                "echo yml",
+            ),
+            (
+                "a root buildspec.yaml",
+                vec![("buildspec.yaml", document("echo yaml"))],
+                "echo yaml",
+            ),
+            (
+                "a root holding both names reads the one AWS names first",
+                vec![
+                    ("buildspec.yaml", document("echo yaml")),
+                    ("buildspec.yml", document("echo yml")),
+                ],
+                "echo yml",
+            ),
+            (
+                "a nested file of either name is not the ROOT buildspec",
+                vec![
+                    ("tools/buildspec.yml", document("echo nested")),
+                    ("buildspec.yaml", document("echo yaml")),
+                ],
+                "echo yaml",
+            ),
+        ];
+        for (case, held, expected) in rows {
+            let held: Vec<(&str, &str)> = held
+                .iter()
+                .map(|(path, contents)| (*path, contents.as_str()))
+                .collect();
+            assert_eq!(
+                resolved_from(&held),
+                Ok(vec![expected.to_string()]),
+                "case {case:?}: expected the specification running {expected:?}"
+            );
+        }
+
+        // A name that differs only in CASE is not one of the two: the comparison is exact, so
+        // such a tree leaves the build with no specification.
+        for case in ["Buildspec.yml", "BUILDSPEC.YML", "buildspec.YAML", "buildspec.Yml"] {
+            let held = [(case, document("echo mismatched"))];
+            let held: Vec<(&str, &str)> = held
+                .iter()
+                .map(|(path, contents)| (*path, contents.as_str()))
+                .collect();
+            assert_eq!(
+                resolved_from(&held),
+                Err(Some(super::NO_YAML_FILE_MESSAGE.to_string())),
+                "case {case:?}: a root file whose name differs in case is no buildspec file"
+            );
+        }
     }
 
     /// The instants the store would hand a run: the build was submitted here, and it left the

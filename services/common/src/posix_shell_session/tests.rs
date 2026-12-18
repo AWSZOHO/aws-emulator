@@ -2369,6 +2369,85 @@ fn a_rooted_working_tree_is_a_directory_the_program_is_in() {
     }
 }
 
+/// RULE: a directory a program MAKES in the session's own tree is a directory of that tree
+/// from the moment it was made — one the program may enter, ask about, list and write into by
+/// a relative path — and so is the tree's own root with every directory it is reached
+/// THROUGH, while a path nothing made and nothing lies under is still no directory at all.
+///
+/// The rows differ along what the rule generalises over: whether the directory was made or
+/// only has a file under it, how deep it is, whether its name carries a space, which of the
+/// absolute spellings names it, and the paths that are no directory (a path holding a file,
+/// and one nothing holds).
+#[test]
+fn a_directory_a_program_made_is_one_the_tree_holds() {
+    let statuses = Statuses::default();
+    const ROOT: &str = "/codebuild/output/src/src";
+    let mut held = working_tree_session().rooted_at(ROOT);
+
+    // (case, the line, the status it answers)
+    let rows: &[(&str, &str, i32)] = &[
+        ("a directory the program makes", "mkdir -p out", statuses.success),
+        ("the directory it just made", "test -d out", statuses.success),
+        ("entering the directory it just made", "cd out", statuses.success),
+        ("a relative write from inside it", "echo built > app.txt", statuses.success),
+        ("the file it wrote there", "cat app.txt", statuses.success),
+        ("back out of it", "cd ..", statuses.success),
+        (
+            "a nested directory, made in one call",
+            "mkdir -p deep/er/est",
+            statuses.success,
+        ),
+        ("the deepest of them", "test -d deep/er/est", statuses.success),
+        ("a directory above it", "test -d deep/er", statuses.success),
+        ("entering the deepest of them", "cd deep/er/est", statuses.success),
+        ("the root itself, by its absolute path", "cd /codebuild/output/src/src", statuses.success),
+        ("the directory the root is reached through", "cd /codebuild/output", statuses.success),
+        ("back to the root", "cd /codebuild/output/src/src", statuses.success),
+        (
+            "a directory whose name carries a space",
+            "mkdir -p \"a directory\"",
+            statuses.success,
+        ),
+        ("entering it", "cd \"a directory\"", statuses.success),
+        ("and back", "cd \"$OLDPWD\"", statuses.success),
+        // What is NOT a directory, which the rule has to keep refusing.
+        ("a path the tree holds a file at", "cd out/app.txt", statuses.failure),
+        ("a path nothing holds", "cd nothing-is-here", statuses.failure),
+        ("a path nothing holds, asked about", "test -d nothing-is-here", statuses.failure),
+    ];
+    for (case, line, status) in rows {
+        let answered = held.run(line);
+        assert_eq!(
+            answered, *status,
+            "case {case:?}: expected status {status}, got {answered}"
+        );
+    }
+    // The directories a program made are entries of the directory it made them in, even the
+    // one nothing has been written into yet.
+    let written_before = held.output().len();
+    assert_eq!(
+        held.run("ls"),
+        statuses.success,
+        "case \"what the tree holds\": expected ls to be performed"
+    );
+    let listed: Vec<String> = held.output()[written_before..].to_vec();
+    for name in ["a directory", "deep", "out"] {
+        assert!(
+            listed.iter().any(|entry| entry == name),
+            "case \"what the tree holds\": expected {name:?} among the entries, got {listed:?}"
+        );
+    }
+    // A write from inside a made directory is keyed under it, so what the run produced is the
+    // path the program's own commands named it by.
+    assert_eq!(
+        held.tree_files(),
+        vec![("out/app.txt", "built\n")],
+        "case \"what the run produced\": expected the key under the directory it was written \
+         in, got {:?}",
+        held.tree_files()
+    );
+}
+
 /// RULE: `command -v NAME` writes what the name RESOLVES to and answers success when this
 /// session would run it, and answers the status a shell gives a command it could not run for a
 /// name nothing provides — while `command NAME ARG…` RUNS the name rather than describing it.

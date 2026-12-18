@@ -272,9 +272,9 @@ async fn create_report_group_persists_every_member_it_was_given() {
         );
         assert_eq!(
             created["tags"],
-            // A resource's tag set is always reported: a request that named no tag
-            // reads back as the empty list, not as a missing member.
-            tags.clone().unwrap_or_else(|| json!([])),
+            // A resource's tag set is reported AS HELD: a request that named no tag stored
+            // none, so the read carries no `tags` member at all.
+            tags.clone().unwrap_or(Value::Null),
             "{case}: expected tags {tags:?}, got {created}"
         );
         assert_eq!(

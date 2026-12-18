@@ -511,8 +511,16 @@ pub fn write_key<Eng: Send + Sync + 'static>(
         return WriteKey::Refused(no_endpoint_for(partition));
     }
     let mut store = kms.lock();
-    if kms_store::is_predefined_aws_alias(reference) {
-        return match store.associate_predefined_aws_alias(region, reference) {
+    // The alias a reference NAMES, in either spelling KMS accepts for one — a bare
+    // `alias/<name>` or an alias ARN of this endpoint — which is how KMS's own `DescribeKey`
+    // resolves a predefined alias: the two spellings name one alias, so a service naming the
+    // managed key by its alias ARN asks for the same key a bare name asks for.
+    let aliased = kms_store::alias_named_by(region, reference);
+    if let Some(alias_name) = aliased
+        .as_deref()
+        .filter(|name| kms_store::is_predefined_aws_alias(name))
+    {
+        return match store.associate_predefined_aws_alias(region, alias_name) {
             Some(key) => WriteKey::Resolved(key.arn.clone()),
             None => WriteKey::Refused(not_found(region, reference)),
         };
