@@ -7,7 +7,10 @@
 //! act as a firewall for associated instances, controlling both inbound and outbound traffic
 //! at the instance level" — an inbound rule names a protocol, a port range and a source, an
 //! outbound rule names a protocol, a port range and a destination, and traffic passes when a
-//! rule of ANY group on the interface names it. There is no deny
+//! rule of ANY group on the interface names it. A source is "a CIDR range, security group, or
+//! prefix list" (`RevokeSecurityGroupIngress`), and the last of those is a NAMED SET of ranges
+//! held elsewhere, so it is resolved to the ranges that list holds before the sender's address
+//! is compared against it ([`PrefixListSources`]). There is no deny
 //! rule: "all rules are permissive", so a packet no rule names is simply dropped, which is
 //! why a client whose query is not admitted sees nothing come back rather than a refusal.
 //!
@@ -15,6 +18,8 @@
 //! reached through an interface of this account — a Resolver endpoint's addresses as much as
 //! an instance's, and the agent inside an instance's guest that calls a service endpoint —
 //! asks it here rather than reading the rules a second time.
+
+use ::std::collections::BTreeMap;
 
 use super::{cidr_block_contains_address, ComAmazonawsEc2Amazonec2State};
 use crate::ops::types::{IpPermission, SecurityGroup};
@@ -29,15 +34,79 @@ pub const ALL_PROTOCOLS: &str = "-1";
 /// protocols".
 pub const ALL_PROTOCOLS_WORD: &str = "all";
 
+/// The address ranges the MANAGED PREFIX LISTS a rule may name hold, by `PrefixListId`.
+///
+/// A rule's peer may be "a prefix list" (`RevokeSecurityGroupIngress`), which is a NAMED SET of
+/// address ranges rather than a range of its own: "a managed prefix list is a set of one or more
+/// CIDR blocks" that a rule references by id, so what such a rule admits is exactly what the
+/// list's entries hold at the instant the packet is decided — and an edit to the list changes
+/// every rule that references it without any rule being rewritten. The reference therefore has
+/// to be RESOLVED wherever an address is compared against a rule's peer
+/// ([`source_admits`]), which is what this carries: the entries of the lists, read out of the
+/// store once ([`ComAmazonawsEc2Amazonec2State::prefix_list_sources`]) and then asked per rule.
+///
+/// The lists it holds are the ones the ACCOUNT created, which are the only ones whose entries
+/// can cover an address of this account's own network — a list Amazon Web Services publishes
+/// names the public ranges of one of its services (`com.amazonaws.<region>.s3`), and no
+/// interface of this account answers at one of those.
+#[derive(Debug, Clone, Default)]
+pub struct PrefixListSources {
+    /// The CIDR blocks of each list's CURRENT version, by the id a rule names it with. A list
+    /// whose id is absent resolves to no range at all, so a rule naming it admits nothing —
+    /// the same reading a group id this store holds no group for gets.
+    by_id: BTreeMap<String, Vec<String>>,
+}
+
+impl PrefixListSources {
+    /// Whether the prefix list `prefix_list_id` holds an entry whose block covers `address`.
+    #[must_use]
+    pub fn covers(&self, prefix_list_id: &str, address: &str) -> bool {
+        self.by_id.get(prefix_list_id).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| cidr_block_contains_address(block, address))
+        })
+    }
+}
+
 impl ComAmazonawsEc2Amazonec2State {
+    /// The entries of the managed prefix lists this account holds, as a rule that names one
+    /// resolves it ([`PrefixListSources`]).
+    ///
+    /// A READ: nothing moves. The entries are the CURRENT version's — a revision a client has
+    /// asked for is in force only once the clock has carried it out
+    /// ([`super::prefix_lists_and_dedicated_hosts::ManagedPrefixListRecord::pending_revision`])
+    /// — so a rule referencing the list admits what the list holds now.
+    #[must_use]
+    pub fn prefix_list_sources(&self) -> PrefixListSources {
+        PrefixListSources {
+            by_id: self
+                .managed_prefix_lists
+                .iter()
+                .map(|(prefix_list_id, record)| {
+                    (
+                        prefix_list_id.clone(),
+                        record
+                            .entries
+                            .iter()
+                            .filter_map(|entry| entry.cidr.clone())
+                            .collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
     /// Whether any group of `group_ids` admits a packet of `protocol` arriving at `port` from
     /// `source_ip`, which is a member of the groups `source_groups` names.
     ///
     /// `protocol` is the IANA keyword a rule states (`tcp`, `udp`, `icmp`) and `source_groups`
     /// are the security groups of the interface the packet came FROM, so a rule whose source
     /// is another security group ("the source is the security group itself") admits a packet
-    /// from a member of it. A group id this store holds no group for admits nothing: a filter
-    /// this emulator has no rules of is not a filter that lets everything through.
+    /// from a member of it. A rule whose source is a managed prefix list is resolved to the
+    /// ranges that list holds ([`Self::prefix_list_sources`]). A group id this store holds no
+    /// group for admits nothing: a filter this emulator has no rules of is not a filter that
+    /// lets everything through.
     pub fn security_groups_admit_ingress(
         &self,
         group_ids: &[String],
@@ -46,10 +115,18 @@ impl ComAmazonawsEc2Amazonec2State {
         source_ip: &str,
         source_groups: &[String],
     ) -> bool {
+        let prefix_lists = self.prefix_list_sources();
         group_ids.iter().any(|group_id| {
-            self.security_groups
-                .get(group_id)
-                .is_some_and(|group| group_admits_ingress(group, protocol, port, source_ip, source_groups))
+            self.security_groups.get(group_id).is_some_and(|group| {
+                group_admits_ingress(
+                    group,
+                    protocol,
+                    port,
+                    source_ip,
+                    source_groups,
+                    &prefix_lists,
+                )
+            })
         })
     }
 
@@ -156,6 +233,9 @@ fn names_a_peer(permission: &IpPermission) -> bool {
 }
 
 /// Whether `group`'s own inbound rules admit that packet.
+///
+/// `prefix_lists` resolves a rule whose source is a managed prefix list to the ranges that
+/// list holds ([`PrefixListSources`]).
 #[must_use]
 pub fn group_admits_ingress(
     group: &SecurityGroup,
@@ -163,6 +243,7 @@ pub fn group_admits_ingress(
     port: u16,
     source_ip: &str,
     source_groups: &[String],
+    prefix_lists: &PrefixListSources,
 ) -> bool {
     group
         .ip_permissions
@@ -170,7 +251,14 @@ pub fn group_admits_ingress(
         .unwrap_or_default()
         .iter()
         .any(|permission| {
-            permission_admits(permission, protocol, port, source_ip, source_groups)
+            permission_admits(
+                permission,
+                protocol,
+                port,
+                source_ip,
+                source_groups,
+                prefix_lists,
+            )
         })
 }
 
@@ -207,10 +295,11 @@ pub fn permission_admits(
     port: u16,
     source_ip: &str,
     source_groups: &[String],
+    prefix_lists: &PrefixListSources,
 ) -> bool {
     protocol_admits(permission.ip_protocol.as_deref(), protocol)
         && port_admits(permission, port)
-        && source_admits(permission, source_ip, source_groups)
+        && source_admits(permission, source_ip, source_groups, prefix_lists)
 }
 
 /// Whether a rule written for `stated` applies to a packet of `protocol`: the same protocol,
@@ -244,9 +333,18 @@ fn port_admits(permission: &IpPermission, port: u16) -> bool {
     }
 }
 
-/// Whether the rule's SOURCE names the sender: an address range that holds it, or a security
-/// group the sender is a member of.
-fn source_admits(permission: &IpPermission, source_ip: &str, source_groups: &[String]) -> bool {
+/// Whether the rule's SOURCE names the sender: an address range that holds it, a managed
+/// prefix list one of whose entries holds it, or a security group the sender is a member of.
+///
+/// A prefix list is read through `prefix_lists` rather than compared as a block of its own: the
+/// rule carries the list's ID, and what it admits is the set of ranges that list holds
+/// ([`PrefixListSources`]).
+fn source_admits(
+    permission: &IpPermission,
+    source_ip: &str,
+    source_groups: &[String],
+    prefix_lists: &PrefixListSources,
+) -> bool {
     let in_range = permission
         .ip_ranges
         .as_deref()
@@ -255,6 +353,16 @@ fn source_admits(permission: &IpPermission, source_ip: &str, source_groups: &[St
         .filter_map(|range| range.cidr_ip.as_deref())
         .any(|block| cidr_block_contains_address(block, source_ip));
     if in_range {
+        return true;
+    }
+    let in_prefix_list = permission
+        .prefix_list_ids
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|named| named.prefix_list_id.as_deref())
+        .any(|prefix_list_id| prefix_lists.covers(prefix_list_id, source_ip));
+    if in_prefix_list {
         return true;
     }
     permission
@@ -407,13 +515,20 @@ mod tests {
             ),
         ];
         let source_groups = vec!["sg-00000000000000001".to_string()];
+        let prefix_lists = PrefixListSources::default();
         for (case, rule, protocol, port, source, expected) in rows {
             let group = SecurityGroup {
                 ip_permissions: Some(vec![rule.clone()]),
                 ..SecurityGroup::default()
             };
-            let admitted =
-                group_admits_ingress(&group, protocol, *port, source, &source_groups);
+            let admitted = group_admits_ingress(
+                &group,
+                protocol,
+                *port,
+                source,
+                &source_groups,
+                &prefix_lists,
+            );
             assert_eq!(
                 admitted, *expected,
                 "case {case:?}: expected admitted={expected}, got {admitted}"
@@ -422,8 +537,181 @@ mod tests {
         // A group with no rules at all admits nothing, which is what a new group is.
         let empty = SecurityGroup::default();
         assert!(
-            !group_admits_ingress(&empty, "udp", 53, "10.91.1.7", &source_groups),
+            !group_admits_ingress(
+                &empty,
+                "udp",
+                53,
+                "10.91.1.7",
+                &source_groups,
+                &prefix_lists
+            ),
             "case \"a group carrying no rule\": expected the packet to be dropped"
+        );
+    }
+
+    /// One rule whose only source is the prefix lists `ids` names.
+    fn prefix_list_rule(protocol: &str, ports: Option<(i32, i32)>, ids: &[&str]) -> IpPermission {
+        IpPermission {
+            ip_protocol: Some(protocol.to_string()),
+            from_port: ports.map(|(from, _)| from),
+            to_port: ports.map(|(_, to)| to),
+            prefix_list_ids: Some(
+                ids.iter()
+                    .map(|id| crate::ops::types::PrefixListId {
+                        prefix_list_id: Some((*id).to_string()),
+                        ..crate::ops::types::PrefixListId::default()
+                    })
+                    .collect(),
+            ),
+            ..IpPermission::default()
+        }
+    }
+
+    /// The entries two lists hold, as a rule naming either resolves them.
+    fn sources() -> PrefixListSources {
+        PrefixListSources {
+            by_id: [
+                (
+                    "pl-00000000000000001".to_string(),
+                    vec!["10.72.10.0/24".to_string(), "10.72.12.0/24".to_string()],
+                ),
+                (
+                    "pl-00000000000000002".to_string(),
+                    vec!["192.0.2.0/24".to_string()],
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    /// RULE: a rule whose source is a managed prefix list admits exactly the addresses that
+    /// list's entries hold — the reference is resolved to its entries, the way a range source is
+    /// compared against the address.
+    ///
+    /// The rows span what the rule generalises over: which entry of a multi-entry list holds the
+    /// address (the first, a later one, none of them), how many lists one rule names, a list
+    /// whose entries hold nothing of the sender, an id no list of the account carries, a list
+    /// holding no entry at all, and the port and protocol the same rule states beside it.
+    #[test]
+    fn a_rule_naming_a_prefix_list_admits_the_addresses_its_entries_hold() {
+        // (what the case is, the rule, the protocol, the port, the sender's address, admitted)
+        let rows: &[(&str, IpPermission, &str, u16, &str, bool)] = &[
+            (
+                "the first entry of the list holds the address",
+                prefix_list_rule("tcp", Some((8080, 8080)), &["pl-00000000000000001"]),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                true,
+            ),
+            (
+                "a later entry of the same list holds it",
+                prefix_list_rule("tcp", Some((8080, 8080)), &["pl-00000000000000001"]),
+                "tcp",
+                8080,
+                "10.72.12.9",
+                true,
+            ),
+            (
+                "no entry of the list holds it",
+                prefix_list_rule("tcp", Some((8080, 8080)), &["pl-00000000000000001"]),
+                "tcp",
+                8080,
+                "10.72.11.9",
+                false,
+            ),
+            (
+                "a rule naming two lists, the second of which holds it",
+                prefix_list_rule(
+                    "tcp",
+                    Some((8080, 8080)),
+                    &["pl-00000000000000002", "pl-00000000000000001"],
+                ),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                true,
+            ),
+            (
+                "a list whose entries hold nothing of this network",
+                prefix_list_rule("tcp", Some((8080, 8080)), &["pl-00000000000000002"]),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                false,
+            ),
+            (
+                "an id no list of the account carries",
+                prefix_list_rule("tcp", Some((8080, 8080)), &["pl-00000000000000009"]),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                false,
+            ),
+            (
+                "the list holds the address but the rule is on another port",
+                prefix_list_rule("tcp", Some((443, 443)), &["pl-00000000000000001"]),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                false,
+            ),
+            (
+                "the list holds the address but the rule is on another protocol",
+                prefix_list_rule("udp", Some((8080, 8080)), &["pl-00000000000000001"]),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                false,
+            ),
+            (
+                "a rule on every protocol naming the list",
+                prefix_list_rule("-1", None, &["pl-00000000000000001"]),
+                "tcp",
+                8080,
+                "10.72.10.4",
+                true,
+            ),
+        ];
+        let prefix_lists = sources();
+        let source_groups: Vec<String> = Vec::new();
+        for (case, rule, protocol, port, source, expected) in rows {
+            let group = SecurityGroup {
+                ip_permissions: Some(vec![rule.clone()]),
+                ..SecurityGroup::default()
+            };
+            let admitted = group_admits_ingress(
+                &group,
+                protocol,
+                *port,
+                source,
+                &source_groups,
+                &prefix_lists,
+            );
+            assert_eq!(
+                admitted, *expected,
+                "case {case:?}: expected admitted={expected}, got {admitted} \
+                 (source {source:?} on {protocol} {port})"
+            );
+        }
+        // A list carrying no entry at all holds no address, so a rule naming it admits nothing.
+        let empty_list = PrefixListSources {
+            by_id: [("pl-00000000000000001".to_string(), Vec::new())]
+                .into_iter()
+                .collect(),
+        };
+        let group = SecurityGroup {
+            ip_permissions: Some(vec![prefix_list_rule(
+                "tcp",
+                Some((8080, 8080)),
+                &["pl-00000000000000001"],
+            )]),
+            ..SecurityGroup::default()
+        };
+        assert!(
+            !group_admits_ingress(&group, "tcp", 8080, "10.72.10.4", &source_groups, &empty_list),
+            "case \"a list carrying no entry\": expected the packet to be dropped"
         );
     }
 

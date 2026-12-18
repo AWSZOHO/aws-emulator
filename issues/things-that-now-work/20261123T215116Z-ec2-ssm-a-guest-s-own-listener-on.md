@@ -9,6 +9,32 @@ Issue-Commit: 724276c7155ec07ee34cf1e38d33e217c3831042
 
 > _Note: this issue was identified against the code base at commit `724276c7155ec07ee34cf1e38d33e217c3831042`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+The precondition this issue was filed on holds now: an `AWS-RunShellScript` invocation's
+`StandardOutputContent` carries what the guest's own probe of `127.0.0.1` read, and a listener one
+invocation leaves running answers it whatever the security groups on that machine's interface admit
+(loopback traffic never crosses the VPC). That half is pinned by
+`services/service-com-amazonaws-ssm-amazonssm/tests/all/security_group_resolution_through_run_command.rs`
+and by the suite beside it, `guest_listener_probed_by_a_later_invocation.rs`.
+
+Closing it fixed the arm that followed and was genuinely absent: a security-group rule whose source
+is a MANAGED PREFIX LIST admitted nothing, because `source_admits` never resolved
+`IpPermission$PrefixListIds` to the list's entries — so the client's probe stayed dropped after a
+prefix list naming its subnet was authorized, while Reachability Analyzer, which does resolve the
+same reference, reported the path admitted. The resolution now happens wherever an address is
+compared against a rule's peer (`src/state/security_group_admission.rs`, reached by the guest data
+plane through `GuestNetworkView`), and is tabled in
+`services/service-com-amazonaws-ec2-amazonec2/tests/all/prefix_list_source_admits_its_entries.rs`.
+
+The recorded check still reports "Check timed out after 60.0s": the scenario drives about twenty
+in-guest Run Command invocations and each is owed its transition span, which does not fit that
+check's 60-second budget — the same pacing matter recorded for the sibling check in
+`20261201T164352Z-ec2-4-net-new-causes-updatecapacitymanagerorganizationsaccess-accepts-every.md`.
+The next reader should treat the timeout as pacing rather than as the behaviour being absent; it is
+carried by the open issues `20261127T125407Z-ec2-ssm-7-causes-aws-createtags-aws-runcommand.md`
+(cause 7) and `20261127T125651Z-ec2-ssm-8-net-new-causes-the-aws.md`.
+
 ## Operation
 SendCommand
 

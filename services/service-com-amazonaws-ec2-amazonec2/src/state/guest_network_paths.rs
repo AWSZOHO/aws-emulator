@@ -65,7 +65,9 @@ use ::service_common::firewall_endpoint_packets::{
 use ::service_common::posix_shell_volume::StreamSink;
 
 use super::guest_services::{GuestHttpResponse, GuestServer, served_by};
-use super::security_group_admission::{group_admits_ingress, group_admits_outbound};
+use super::security_group_admission::{
+    group_admits_ingress, group_admits_outbound, PrefixListSources,
+};
 use super::{ComAmazonawsEc2Amazonec2State, InstanceStateName};
 use crate::ops::types::SecurityGroup;
 
@@ -218,6 +220,11 @@ pub struct GuestNetworkView {
     source_group_ids: Vec<String>,
     /// Those groups as this store holds them, which is what decides whether a packet LEAVES.
     source_groups: Vec<SecurityGroup>,
+    /// The entries of the account's managed prefix lists, which is what a rule naming one as its
+    /// source admits ([`PrefixListSources`]): read out of the store with everything else here,
+    /// so a packet this view decides is decided against the lists as they stood when it was
+    /// taken.
+    prefix_lists: PrefixListSources,
     /// The ports the machine's own guest is listening on, for a connection it opens to itself.
     own_listening: Vec<i32>,
     /// Every other machine of the account that is up, by the addresses it answers at.
@@ -552,6 +559,7 @@ impl GuestNetworkView {
                 port,
                 &self.source_address,
                 &self.source_group_ids,
+                &self.prefix_lists,
             )
         });
         PathOutcome {
@@ -880,6 +888,9 @@ impl ComAmazonawsEc2Amazonec2State {
             source_address: source.private_ip.clone(),
             source_groups: self.interface_groups(source),
             source_group_ids,
+            // The ranges a rule whose source is a managed prefix list admits
+            // ([`Self::prefix_list_sources`]).
+            prefix_lists: self.prefix_list_sources(),
             own_listening: self.instance_guest_server_ports(instance_id),
             hosts,
             filters: self.endpoint_packet_filters.clone(),
