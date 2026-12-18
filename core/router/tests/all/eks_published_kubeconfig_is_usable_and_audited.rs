@@ -176,7 +176,12 @@ fn address(case: &str, endpoint: &str) -> (String, u16) {
 /// `request` is `None` for a row that asks nothing but whether the handshake is
 /// accepted. Synchronous: it is run on a blocking thread so the emulator's listener,
 /// which lives on the test runtime, is free to answer it.
-fn tls_exchange(
+///
+/// `pub(crate)` because it is the one TLS client of this test crate for a cluster's
+/// published address: a suite that dials one over the authority `DescribeCluster`
+/// published calls this rather than compiling a second copy of it into the crate's one
+/// test binary (`crate::eks_stack_deployed_nodegroup_pulls_its_cached_image` does).
+pub(crate) fn tls_exchange(
     server_name: String,
     port: u16,
     authority_pem: String,
