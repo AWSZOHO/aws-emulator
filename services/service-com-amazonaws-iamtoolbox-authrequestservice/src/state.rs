@@ -2,9 +2,10 @@
 
 //! Engine state for the com-amazonaws-iamtoolbox-authrequestservice service.
 //!
-//! The service models only `@readonly` reads of one denied request's authorization
-//! details — `GetRequestAuthorizationDetails` and `GetRequestAuthorizationPolicy` — so
-//! the store they read from is the whole of this service's state: one record per
+//! The service models only reads of one denied request's authorization details —
+//! `GetRequestAuthorizationDetails`, `GetRequestAuthorizationPolicy` and the
+//! re-evaluation `TestRequestAuthorizationPolicies` performs over a copy of them — so the
+//! store they read from is the whole of this service's state: one record per
 //! authorization id, written when a request was denied and read back by the principal
 //! that was denied.
 //!
@@ -136,6 +137,34 @@ pub fn captured_policy_document(policy_text: &str) -> Option<::aws_smithy_types:
     ::serde_json::from_str::<::serde_json::Value>(policy_text)
         .ok()
         .map(|value| document_of(&value))
+}
+
+/// The JSON a policy `document` is — the inverse of [`captured_policy_document`], for a
+/// reader that has to work on the document's TEXT rather than on its modelled form.
+///
+/// The one evaluation of a policy document in this tree
+/// (`service_common::iam_authorization`) is asked about the text a policy store holds,
+/// while both a captured and a replacement policy arrive here as a modelled `document`, so
+/// the two forms are converted in this one place rather than in each caller.
+pub fn policy_document_json(document: &::aws_smithy_types::Document) -> ::serde_json::Value {
+    use ::aws_smithy_types::{Document, Number};
+    match document {
+        Document::Null => ::serde_json::Value::Null,
+        Document::Bool(flag) => ::serde_json::Value::Bool(*flag),
+        Document::Number(Number::PosInt(number)) => ::serde_json::json!(number),
+        Document::Number(Number::NegInt(number)) => ::serde_json::json!(number),
+        Document::Number(Number::Float(number)) => ::serde_json::json!(number),
+        Document::String(text) => ::serde_json::Value::String(text.clone()),
+        Document::Array(items) => {
+            ::serde_json::Value::Array(items.iter().map(policy_document_json).collect())
+        }
+        Document::Object(members) => ::serde_json::Value::Object(
+            members
+                .iter()
+                .map(|(name, member)| (name.clone(), policy_document_json(member)))
+                .collect(),
+        ),
+    }
 }
 
 /// The `Document` a parsed JSON value is: one level of recursion per nesting level of the

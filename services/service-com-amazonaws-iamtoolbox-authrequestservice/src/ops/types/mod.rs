@@ -17,6 +17,7 @@
 pub mod get_request_authorization_details_types;
 pub mod get_request_authorization_policy_types;
 pub mod shared_types;
+pub mod test_request_authorization_policies_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_request_authorization_details_types::*;
@@ -24,4 +25,6 @@ pub use get_request_authorization_details_types::*;
 pub use get_request_authorization_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use test_request_authorization_policies_types::*;
 

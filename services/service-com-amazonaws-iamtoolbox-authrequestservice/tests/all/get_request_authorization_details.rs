@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the service's authorization-details reads:
-//! `GetRequestAuthorizationDetails` and `GetRequestAuthorizationPolicy`.
+//! End-to-end tests for the service's authorization-details operations:
+//! `GetRequestAuthorizationDetails`, `GetRequestAuthorizationPolicy` and
+//! `TestRequestAuthorizationPolicies` — the three reads of the one record a denial is
+//! captured as.
 //!
 //! The rule under test: a read answers from the authorization-details record stored for
 //! the requested id — its own request context, its own evaluated policies, its own
 //! evaluation list sliced into pages, and the policy document captured under each policy
 //! URI that list publishes — for as long as that record is inside the retention window,
-//! and answers the modelled error otherwise.
+//! and answers the modelled error otherwise. A test of replacement policies answers the
+//! evaluations the documents in force for the test come to, and changes nothing the
+//! record holds.
 //!
 //! Every assertion is driven over a TABLE of records whose evaluation counts straddle
 //! the page size, so nothing here can pass against a response built for one recorded
@@ -118,6 +122,34 @@ impl Emulator {
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
         (status, response.into_body())
+    }
+
+    /// `POST /authorization-details/{id}/test` with `body` as the request payload,
+    /// returning the status and the body parsed as JSON (restJson1).
+    async fn test_policies(&self, id: &str, body: &Value) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!(
+                "http://iam.amazonaws.com/authorization-details/{id}/test"
+            ))
+            .header("host", "iam.amazonaws.com")
+            .header("content-type", "application/json")
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("build the TestRequestAuthorizationPolicies request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = response.into_body();
+        let parsed = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or_else(|e| {
+                panic!(
+                    "case id={id:?}: response body must be JSON, got {:?} ({e})",
+                    String::from_utf8_lossy(&body)
+                )
+            })
+        };
+        (status, parsed)
     }
 
     /// The same policy read, with the body parsed as JSON (restJson1).
@@ -1152,6 +1184,840 @@ async fn repeated_policy_reads_answer_identically_and_consume_nothing() {
             stored,
             Some(policy_uris(id).len()),
             "case id={id}: reading must not consume a captured policy document"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TestRequestAuthorizationPolicies
+//
+// The rule: every evaluation the record captured is decided again over the SAME action,
+// resource and context it was captured with, against the documents in force for the test —
+// the replacement document for each URI the request replaces, and the captured document
+// for every other policy the record published. Each authorization check the capture
+// recorded is decided over the policies of its own kind, a check is allowed only by a
+// statement in one of them, an explicit deny in any check refuses the evaluation, and an
+// evaluation is allowed only when every check allows it.
+//
+// The record below is written out once, with three policies of three kinds, so that each
+// row of the table differs only in what the test replaces and in what the replacement
+// document says about the captured action, resource and context.
+// ---------------------------------------------------------------------------
+
+/// The authorization id of the record the policy test runs against.
+const TESTED_ID: &str = "a1b2c3d4e5f6";
+
+/// The action the captured request was denied for.
+const TESTED_ACTION: &str = "s3:GetObject";
+
+/// The action of the second captured evaluation, which the capture recorded no checks for.
+const TESTED_SECOND_ACTION: &str = "s3:ListBucket";
+
+/// The effect members the response reports, as the model's `EvaluatedEffect`,
+/// `CheckEffect` and `StatementEffect` enums carry them. They are written out here rather
+/// than indexed out of the generated catalogs so a row states the answer it expects; the
+/// handler's own unit tests pin each one against those catalogs.
+const ALLOW: &str = "ALLOW";
+/// The effect of a check a `Deny` statement matched in, and of an evaluation with one.
+const EXPLICIT_DENY: &str = "EXPLICIT_DENY";
+/// The effect of a check nothing allowed, and of an evaluation with such a check.
+const IMPLICIT_DENY: &str = "IMPLICIT_DENY";
+
+/// The principal the tested request was made by.
+fn tested_principal() -> String {
+    engine::emulator_arn("iam", "", "user/tester")
+}
+
+/// The resource the tested action named.
+fn tested_resource() -> String {
+    engine::emulator_arn("s3", "", "tester-bucket/object")
+}
+
+/// The URI of the identity-based policy a `PRINCIPAL` check is decided from (a managed
+/// policy's URI is its ARN).
+fn tested_identity_uri() -> String {
+    engine::emulator_arn("iam", "", "policy/tester-identity")
+}
+
+/// The URI of the resource-based policy a `RESOURCE` check is decided from (an inline
+/// policy's URI is an identifier generated by AWS, so it is not an ARN).
+fn tested_resource_policy_uri() -> String {
+    "inline-1a2b3c4d5e6f".to_string()
+}
+
+/// The URI of the service control policy the `SERVICE_CONTROL_POLICY` check over the
+/// organization target below is decided from.
+fn tested_scp_uri() -> String {
+    engine::emulator_arn("organizations", "", "policy/o-example/p-servicecontrol")
+}
+
+/// The organization target the service control policy is attached to, which that check
+/// names as the target distinguishing it from other checks of its type.
+fn tested_organization_target() -> String {
+    engine::emulator_arn("organizations", "", "ou/o-example/ou-root-example")
+}
+
+/// One denied request as a record: three policies of three kinds, and two evaluations —
+/// the first with the checks the capture recorded, the second with none.
+///
+/// The captured identity policy states nothing about the captured action, which is why the
+/// request was denied; the captured resource policy and service control policy allow it.
+fn tested_denial() -> AuthorizationDetailsRecord {
+    AuthorizationDetailsRecord::new(
+        TESTED_ID,
+        HashMap::from([
+            (
+                "aws:PrincipalArn".to_string(),
+                Document::String(tested_principal()),
+            ),
+            (
+                "aws:RequestedRegion".to_string(),
+                Document::String("us-east-1".to_string()),
+            ),
+        ]),
+        vec![
+            Evaluation {
+                action: TESTED_ACTION.to_string(),
+                resource: tested_resource(),
+                context: Some(HashMap::from([(
+                    "s3:x-amz-acl".to_string(),
+                    Document::String("private".to_string()),
+                )])),
+                evaluated_effect: Some(IMPLICIT_DENY.to_string()),
+                matched_policies: None,
+                checks: Some(vec![
+                    Check {
+                        check_type: "PRINCIPAL".to_string(),
+                        evaluated_effect: IMPLICIT_DENY.to_string(),
+                        target_arn: None,
+                        relevant_policy_types: Some(vec!["IDENTITY_BASED_POLICY".to_string()]),
+                        matched_policies: Some(Vec::new()),
+                    },
+                    Check {
+                        check_type: "RESOURCE".to_string(),
+                        evaluated_effect: ALLOW.to_string(),
+                        target_arn: None,
+                        relevant_policy_types: Some(vec!["RESOURCE_BASED_POLICY".to_string()]),
+                        matched_policies: Some(Vec::new()),
+                    },
+                    Check {
+                        check_type: "SERVICE_CONTROL_POLICY".to_string(),
+                        evaluated_effect: ALLOW.to_string(),
+                        target_arn: Some(tested_organization_target()),
+                        relevant_policy_types: Some(vec!["SERVICE_CONTROL_POLICY".to_string()]),
+                        matched_policies: Some(Vec::new()),
+                    },
+                ]),
+            },
+            Evaluation {
+                action: TESTED_SECOND_ACTION.to_string(),
+                resource: engine::emulator_arn("s3", "", "tester-bucket"),
+                context: None,
+                evaluated_effect: Some(IMPLICIT_DENY.to_string()),
+                matched_policies: None,
+                checks: None,
+            },
+        ],
+        vec![
+            PolicyInfo {
+                r#type: Some("IDENTITY_BASED_POLICY".to_string()),
+                inline: Some(false),
+                uri: Some(tested_identity_uri()),
+                attached_to: Some(vec![AttachedTo {
+                    arn: Some(tested_principal()),
+                }]),
+                policy_source: None,
+            },
+            PolicyInfo {
+                r#type: Some("RESOURCE_BASED_POLICY".to_string()),
+                inline: Some(true),
+                uri: Some(tested_resource_policy_uri()),
+                attached_to: Some(vec![AttachedTo {
+                    arn: Some(tested_resource()),
+                }]),
+                policy_source: None,
+            },
+            PolicyInfo {
+                r#type: Some("SERVICE_CONTROL_POLICY".to_string()),
+                inline: Some(false),
+                uri: Some(tested_scp_uri()),
+                attached_to: Some(vec![AttachedTo {
+                    arn: Some(tested_organization_target()),
+                }]),
+                policy_source: None,
+            },
+        ],
+    )
+    .with_policy_document(
+        tested_identity_uri(),
+        captured(&json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Sid": "CapturedIdentity",
+                "Effect": "Allow",
+                "Action": "s3:PutObject",
+                "Resource": "*",
+            }],
+        })),
+    )
+    .with_policy_document(
+        tested_resource_policy_uri(),
+        captured(&json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Sid": "CapturedResource",
+                "Effect": "Allow",
+                "Principal": { "AWS": tested_principal() },
+                "Action": "s3:*",
+                "Resource": "*",
+            }],
+        })),
+    )
+    .with_policy_document(
+        tested_scp_uri(),
+        captured(&json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Sid": "CapturedScp",
+                "Effect": "Allow",
+                "Action": "*",
+                "Resource": "*",
+            }],
+        })),
+    )
+}
+
+/// An emulator holding [`tested_denial`].
+fn with_tested_denial() -> Emulator {
+    let emulator = Emulator::new();
+    emulator.record(tested_denial());
+    emulator
+}
+
+/// The request that replaces `policy_uri`'s document with `document`.
+fn one_override(policy_uri: &str, document: &Value) -> Value {
+    json!({ "policyOverrides": [{ "policyUri": policy_uri, "policyDocument": document }] })
+}
+
+/// The check of `evaluation` whose `checkType` is `check_type`.
+fn check_of<'a>(evaluation: &'a Value, check_type: &str) -> &'a Value {
+    evaluation
+        .get("checks")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("the evaluation must carry checks, got {evaluation}"))
+        .iter()
+        .find(|check| check.get("checkType") == Some(&json!(check_type)))
+        .unwrap_or_else(|| panic!("no {check_type} check in {evaluation}"))
+}
+
+/// One row of the table below: the case, the URI the request replaces, the document it
+/// replaces it with, the effect the evaluation then reports, the check the replaced policy
+/// belongs to, that check's effect, and the statement that check matched.
+type ReplacementRow = (
+    &'static str,
+    String,
+    Value,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+/// The rule, over a table whose rows differ in which policy the request replaces and in
+/// what the replacement document says about the captured action, resource and context: the
+/// check the replaced policy belongs to reports what that document comes to, the
+/// evaluation is denied by any check that denies and allowed only when every check allows,
+/// and a statement that matched is reported under the URI it was read from.
+#[tokio::test]
+async fn a_replacement_decides_the_check_its_policy_belongs_to() {
+    let rows: Vec<ReplacementRow> = vec![
+        (
+            "an identity policy allowing the captured action on the captured resource",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowTheCall",
+                    "Effect": "Allow",
+                    "Action": TESTED_ACTION,
+                    "Resource": tested_resource(),
+                }],
+            }),
+            ALLOW,
+            "PRINCIPAL",
+            ALLOW,
+            Some("AllowTheCall"),
+        ),
+        (
+            "an identity policy denying the captured action, stating no Sid",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Deny",
+                    "Action": TESTED_ACTION,
+                    "Resource": "*",
+                }],
+            }),
+            EXPLICIT_DENY,
+            "PRINCIPAL",
+            EXPLICIT_DENY,
+            Some("Statement1"),
+        ),
+        (
+            "an identity policy allowing another action",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowSomethingElse",
+                    "Effect": "Allow",
+                    "Action": "s3:DeleteObject",
+                    "Resource": "*",
+                }],
+            }),
+            IMPLICIT_DENY,
+            "PRINCIPAL",
+            IMPLICIT_DENY,
+            None,
+        ),
+        (
+            "an identity policy allowing the action on another resource",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowAnotherResource",
+                    "Effect": "Allow",
+                    "Action": TESTED_ACTION,
+                    "Resource": engine::emulator_arn("s3", "", "other-bucket/object"),
+                }],
+            }),
+            IMPLICIT_DENY,
+            "PRINCIPAL",
+            IMPLICIT_DENY,
+            None,
+        ),
+        (
+            "an identity policy whose wildcards cover the action and the resource",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowByWildcard",
+                    "Effect": "Allow",
+                    "Action": "s3:Get*",
+                    "Resource": engine::emulator_arn("s3", "", "tester-bucket/*"),
+                }],
+            }),
+            ALLOW,
+            "PRINCIPAL",
+            ALLOW,
+            Some("AllowByWildcard"),
+        ),
+        (
+            "an identity policy whose condition the captured request context satisfies",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowInRegion",
+                    "Effect": "Allow",
+                    "Action": TESTED_ACTION,
+                    "Resource": "*",
+                    "Condition": { "StringEquals": { "aws:RequestedRegion": "us-east-1" } },
+                }],
+            }),
+            ALLOW,
+            "PRINCIPAL",
+            ALLOW,
+            Some("AllowInRegion"),
+        ),
+        (
+            "an identity policy whose condition the captured context does not satisfy",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowInAnotherRegion",
+                    "Effect": "Allow",
+                    "Action": TESTED_ACTION,
+                    "Resource": "*",
+                    "Condition": { "StringEquals": { "aws:RequestedRegion": "eu-west-1" } },
+                }],
+            }),
+            IMPLICIT_DENY,
+            "PRINCIPAL",
+            IMPLICIT_DENY,
+            None,
+        ),
+        (
+            "an identity policy whose condition the evaluation's own context satisfies",
+            tested_identity_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowPrivateAcl",
+                    "Effect": "Allow",
+                    "Action": TESTED_ACTION,
+                    "Resource": "*",
+                    "Condition": { "StringEquals": { "s3:x-amz-acl": "private" } },
+                }],
+            }),
+            ALLOW,
+            "PRINCIPAL",
+            ALLOW,
+            Some("AllowPrivateAcl"),
+        ),
+        (
+            "a service control policy denying the captured action",
+            tested_scp_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "DenyTheCall",
+                    "Effect": "Deny",
+                    "Action": "s3:*",
+                    "Resource": "*",
+                }],
+            }),
+            EXPLICIT_DENY,
+            "SERVICE_CONTROL_POLICY",
+            EXPLICIT_DENY,
+            Some("DenyTheCall"),
+        ),
+        (
+            "a resource policy naming the calling principal",
+            tested_resource_policy_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowTheCaller",
+                    "Effect": "Allow",
+                    "Principal": { "AWS": tested_principal() },
+                    "Action": TESTED_ACTION,
+                    "Resource": "*",
+                }],
+            }),
+            IMPLICIT_DENY,
+            "RESOURCE",
+            ALLOW,
+            Some("AllowTheCaller"),
+        ),
+        (
+            "a resource policy naming another principal",
+            tested_resource_policy_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowSomeoneElse",
+                    "Effect": "Allow",
+                    "Principal": { "AWS": engine::emulator_arn("iam", "", "user/other") },
+                    "Action": TESTED_ACTION,
+                    "Resource": "*",
+                }],
+            }),
+            IMPLICIT_DENY,
+            "RESOURCE",
+            IMPLICIT_DENY,
+            None,
+        ),
+        (
+            "a resource policy denying the calling principal",
+            tested_resource_policy_uri(),
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "DenyTheCaller",
+                    "Effect": "Deny",
+                    "Principal": { "AWS": tested_principal() },
+                    "Action": "s3:*",
+                    "Resource": "*",
+                }],
+            }),
+            EXPLICIT_DENY,
+            "RESOURCE",
+            EXPLICIT_DENY,
+            Some("DenyTheCaller"),
+        ),
+    ];
+
+    for (case, uri, document, evaluation_effect, check_type, check_effect, sid) in rows {
+        let emulator = with_tested_denial();
+        let (status, body) = emulator
+            .test_policies(TESTED_ID, &one_override(&uri, &document))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body}"
+        );
+
+        // The request context is the captured request's own, whatever the test replaced.
+        assert_eq!(
+            body.get("requestContext"),
+            Some(&json!({
+                "aws:PrincipalArn": tested_principal(),
+                "aws:RequestedRegion": "us-east-1",
+            })),
+            "case {case:?}: expected the captured request context, got {body}"
+        );
+
+        let evaluation = &body["evaluations"][0];
+        assert_eq!(
+            evaluation.get("action"),
+            Some(&json!(TESTED_ACTION)),
+            "case {case:?}: expected the captured action, got {evaluation}"
+        );
+        assert_eq!(
+            evaluation.get("resource"),
+            Some(&json!(tested_resource())),
+            "case {case:?}: expected the captured resource, got {evaluation}"
+        );
+        assert_eq!(
+            evaluation.get("context"),
+            Some(&json!({ "s3:x-amz-acl": "private" })),
+            "case {case:?}: expected the evaluation's captured context, got {evaluation}"
+        );
+        assert_eq!(
+            evaluation.get("evaluatedEffect"),
+            Some(&json!(evaluation_effect)),
+            "case {case:?}: expected the evaluation to be {evaluation_effect}, got {evaluation}"
+        );
+
+        let check = check_of(evaluation, check_type);
+        assert_eq!(
+            check.get("evaluatedEffect"),
+            Some(&json!(check_effect)),
+            "case {case:?}: expected the {check_type} check to be {check_effect}, got {check}"
+        );
+        let expected_matched = match sid {
+            Some(sid) => json!([{
+                "uri": uri,
+                "matchedStatements": [{
+                    "sid": sid,
+                    "evaluatedEffect": if check_effect == EXPLICIT_DENY { "DENY" } else { "ALLOW" },
+                }],
+            }]),
+            None => json!([]),
+        };
+        assert_eq!(
+            check.get("matchedPolicies"),
+            Some(&expected_matched),
+            "case {case:?}: expected the statements the {check_type} check was decided from, \
+             got {check}"
+        );
+    }
+}
+
+/// An evaluation the capture recorded no checks for is decided from every policy of the
+/// record as one set, under the same order.
+#[tokio::test]
+async fn an_evaluation_with_no_checks_is_decided_from_every_policy_of_the_record() {
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "an identity policy allowing the action",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowTheList",
+                    "Effect": "Allow",
+                    "Action": TESTED_SECOND_ACTION,
+                    "Resource": "*",
+                }],
+            }),
+            ALLOW,
+        ),
+        (
+            "an identity policy denying the action",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "DenyTheList",
+                    "Effect": "Deny",
+                    "Action": TESTED_SECOND_ACTION,
+                    "Resource": "*",
+                }],
+            }),
+            EXPLICIT_DENY,
+        ),
+        (
+            "an identity policy stating nothing about the action, where the captured \
+             resource policy still allows it",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "AllowSomethingElse",
+                    "Effect": "Allow",
+                    "Action": "s3:DeleteObject",
+                    "Resource": "*",
+                }],
+            }),
+            ALLOW,
+        ),
+    ];
+
+    for (case, document, expected) in rows {
+        let emulator = with_tested_denial();
+        let (status, body) = emulator
+            .test_policies(TESTED_ID, &one_override(&tested_identity_uri(), &document))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body}"
+        );
+        let evaluation = &body["evaluations"][1];
+        assert_eq!(
+            evaluation.get("action"),
+            Some(&json!(TESTED_SECOND_ACTION)),
+            "case {case:?}: expected the second captured evaluation, got {body}"
+        );
+        assert_eq!(
+            evaluation.get("evaluatedEffect"),
+            Some(&json!(expected)),
+            "case {case:?}: expected {expected}, got {evaluation}"
+        );
+        assert!(
+            evaluation.get("checks").is_none(),
+            "case {case:?}: expected no checks for an evaluation captured without them, got \
+             {evaluation}"
+        );
+    }
+}
+
+/// The test changes nothing: the captured record answers the details read exactly as
+/// before, and the same test request answers the same body twice.
+#[tokio::test]
+async fn testing_policies_changes_nothing_the_record_holds() {
+    let emulator = with_tested_denial();
+    let (_, before) = emulator.get(TESTED_ID, None).await;
+
+    let body = one_override(
+        &tested_identity_uri(),
+        &json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Sid": "AllowTheCall",
+                "Effect": "Allow",
+                "Action": TESTED_ACTION,
+                "Resource": "*",
+            }],
+        }),
+    );
+    let (first_status, first) = emulator.test_policies(TESTED_ID, &body).await;
+    let (second_status, second) = emulator.test_policies(TESTED_ID, &body).await;
+    assert_eq!(
+        (first_status, &first),
+        (second_status, &second),
+        "case \"the same test twice\": expected the same answer, got {first} then {second}"
+    );
+    assert_eq!(
+        first["evaluations"][0].get("evaluatedEffect"),
+        Some(&json!(ALLOW)),
+        "case \"the same test twice\": expected the replacement to allow the call, got {first}"
+    );
+
+    let (status, after) = emulator.get(TESTED_ID, None).await;
+    assert_eq!(
+        status, 200,
+        "case \"the read after the test\": expected HTTP 200, got {status} with {after}"
+    );
+    assert_eq!(
+        after, before,
+        "case \"the read after the test\": expected the captured details unchanged"
+    );
+    assert_eq!(
+        after["evaluations"][0].get("evaluatedEffect"),
+        Some(&json!(IMPLICIT_DENY)),
+        "case \"the read after the test\": expected the captured effect, got {after}"
+    );
+
+    // The captured documents are unchanged too: a replacement is used for the test alone.
+    let (status, policy) = emulator
+        .get_policy(TESTED_ID, Some(&tested_identity_uri()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the policy read after the test\": expected HTTP 200, got {status} with {policy}"
+    );
+    assert_eq!(
+        policy,
+        json!({
+            "policyDocument": {
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "CapturedIdentity",
+                    "Effect": "Allow",
+                    "Action": "s3:PutObject",
+                    "Resource": "*",
+                }],
+            },
+        }),
+        "case \"the policy read after the test\": expected the captured document"
+    );
+}
+
+/// What the operation refuses, and with which modelled failure: a request whose
+/// replacements are malformed is a 400 `ValidationException`, and one naming an
+/// authorization id or a policy URI the service has no record of is a 404
+/// `ResourceNotFoundException` — never an empty 200 and never a 501.
+#[tokio::test]
+async fn a_request_the_record_cannot_be_tested_for_is_refused() {
+    let allow_everything = json!({
+        "Statement": [{ "Effect": "Allow", "Action": "*", "Resource": "*" }],
+    });
+    let cases: Vec<(&str, &str, Value, u16, &str)> = vec![
+        (
+            "an authorization id with no record",
+            "ffffffffffff",
+            one_override(&tested_identity_uri(), &allow_everything),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "a record past the retention window",
+            "expiredrecord",
+            one_override(&tested_identity_uri(), &allow_everything),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "a policy URI the record does not publish",
+            TESTED_ID,
+            one_override(
+                &engine::emulator_arn("iam", "", "policy/never-evaluated"),
+                &allow_everything,
+            ),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "a policy URI published by another authorization id's record",
+            TESTED_ID,
+            one_override(&policy_uris("abc123def")[0], &allow_everything),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "the same policy URI replaced twice",
+            TESTED_ID,
+            json!({
+                "policyOverrides": [
+                    { "policyUri": tested_identity_uri(), "policyDocument": allow_everything },
+                    {
+                        "policyUri": tested_identity_uri(),
+                        "policyDocument": {
+                            "Statement": [{ "Effect": "Deny", "Action": "*", "Resource": "*" }],
+                        },
+                    },
+                ],
+            }),
+            400,
+            "ValidationException",
+        ),
+        (
+            "a replacement that is not a policy document",
+            TESTED_ID,
+            one_override(&tested_identity_uri(), &json!({ "Policy": "allow everything" })),
+            400,
+            "ValidationException",
+        ),
+        (
+            "a replacement whose Statement element is empty",
+            TESTED_ID,
+            one_override(&tested_identity_uri(), &json!({ "Statement": [] })),
+            400,
+            "ValidationException",
+        ),
+        (
+            "a replacement that is not a JSON object at all",
+            TESTED_ID,
+            one_override(&tested_identity_uri(), &json!("Allow")),
+            400,
+            "ValidationException",
+        ),
+        (
+            "no replacement at all, one below the modelled minimum",
+            TESTED_ID,
+            json!({ "policyOverrides": [] }),
+            400,
+            "ValidationException",
+        ),
+    ];
+
+    // The live record under test, another id's record (so a URI of ANOTHER record is
+    // reachable), and a record the clock has carried past the retention window. The
+    // expired one is written LAST, because every write prunes what is already expired.
+    let emulator = with_tested_denial();
+    emulator.record(record("abc123def", 2));
+    let mut expired = tested_denial().aged(AUTHORIZATION_DETAILS_RETENTION + Duration::from_secs(1));
+    expired.authorization_id = "expiredrecord".to_string();
+    emulator.record(expired);
+
+    for (case, id, body, expected_status, expected_code) in cases {
+        let (status, answered) = emulator.test_policies(id, &body).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {answered}"
+        );
+        let (code, message) = error_of(&answered, case);
+        assert_eq!(
+            code, expected_code,
+            "case {case:?}: expected {expected_code}, got {answered}"
+        );
+        assert!(
+            !message.is_empty(),
+            "case {case:?}: the error must carry a message, got {answered}"
+        );
+    }
+}
+
+/// The 404 states the sentence the model documents for this error, which is the one
+/// `GetRequestAuthorizationPolicy` answers for the same two cases — a record that is not
+/// there, and a policy URI it does not publish.
+#[tokio::test]
+async fn the_not_found_failure_states_the_sentence_the_policy_read_states() {
+    let emulator = with_tested_denial();
+
+    let (policy_status, from_policy_read) = emulator
+        .get_policy(TESTED_ID, Some(&unevaluated_policy_uri(TESTED_ID)))
+        .await;
+    assert_eq!(
+        policy_status, 404,
+        "setup: a URI the record does not publish must be 404, got {from_policy_read}"
+    );
+    let (_, expected_message) = error_of(&from_policy_read, "the policy read's own 404");
+
+    for (case, id, uri) in [
+        (
+            "an authorization id with no record",
+            "ffffffffffff",
+            tested_identity_uri(),
+        ),
+        (
+            "a policy URI the record does not publish",
+            TESTED_ID,
+            unevaluated_policy_uri(TESTED_ID),
+        ),
+    ] {
+        let (status, body) = emulator
+            .test_policies(
+                id,
+                &one_override(
+                    &uri,
+                    &json!({
+                        "Statement": [{ "Effect": "Allow", "Action": "*", "Resource": "*" }],
+                    }),
+                ),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected HTTP 404, got {status} with {body}"
+        );
+        let (_, message) = error_of(&body, case);
+        assert_eq!(
+            message, expected_message,
+            "case {case:?}: expected the sentence the policy read states for the same failure"
         );
     }
 }

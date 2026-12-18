@@ -206,7 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the two ways to reach it (an authorization id with no live record, and a policy URI the
 /// record never published) are the two the sentence already covers, so both are stated the
 /// one way rather than in wording of this emulator's own.
-const POLICY_NOT_FOUND_MESSAGE: &str =
+///
+/// `TestRequestAuthorizationPolicies` models the same sentence for the same two cases — a
+/// policy URI it is handed either names a policy of the record or does not — so it answers
+/// with this one rather than with a second copy of it.
+pub(crate) const POLICY_NOT_FOUND_MESSAGE: &str =
     "The requested policy or authorization details do not exist in this region or have \
      expired. Verify that the authorization ID from the access denied error message is \
      correct and the call is made in the region where the denial occurred. Ensure that the \

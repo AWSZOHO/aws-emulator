@@ -27,41 +27,6 @@ pub struct GetRequestAuthorizationDetailsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iamtoolbox#Evaluation")]
-#[derive(Debug, Clone, Default)]
-pub struct Evaluation {
-    pub action: String,
-    pub resource: String,
-    pub context: Option<std::collections::HashMap<String, ::aws_smithy_types::Document>>,
-    pub evaluated_effect: Option<String>,
-    pub matched_policies: Option<Vec<MatchedPolicy>>,
-    pub checks: Option<Vec<Check>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.iamtoolbox#MatchedPolicy")]
-#[derive(Debug, Clone, Default)]
-pub struct MatchedPolicy {
-    pub uri: String,
-    pub matched_statements: Option<Vec<MatchedStatement>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.iamtoolbox#MatchedStatement")]
-#[derive(Debug, Clone, Default)]
-pub struct MatchedStatement {
-    pub sid: Option<String>,
-    pub evaluated_effect: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.iamtoolbox#Check")]
-#[derive(Debug, Clone, Default)]
-pub struct Check {
-    pub check_type: String,
-    pub evaluated_effect: String,
-    pub target_arn: Option<String>,
-    pub relevant_policy_types: Option<Vec<String>>,
-    pub matched_policies: Option<Vec<MatchedPolicy>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.iamtoolbox#PolicyInfo")]
 #[derive(Debug, Clone, Default)]
 pub struct PolicyInfo {
