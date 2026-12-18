@@ -49,13 +49,17 @@ fn account() -> String {
 
 /// Percent-encode one `application/x-www-form-urlencoded` component, so a policy document's
 /// braces and quotes survive the round trip to the query-protocol services.
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// One awsQuery call to the account's IAM or token service, signed with `access_key_id`,
 /// answering the response body as text.
-async fn query(
+///
+/// `pub(crate)` and the ONE such exchange of this test target: every suite that arranges a
+/// role of the account, or reads a credential's principal back, drives those query-protocol
+/// services through this one envelope rather than writing a second copy of it.
+pub(crate) async fn query(
     aws: &Emulator,
     access_key_id: &str,
     signing_name: &str,
@@ -142,14 +146,26 @@ async fn logs_ok(aws: &Emulator, operation: &str, body: &Value) -> Value {
 }
 
 /// An IAM role the account holds, carrying one inline policy, answering its ARN.
+///
+/// Its trust admits two principals, because two credentials of it are taken here: Deadline's
+/// own credential-vending principal, which is what lets this service assume the role to vend
+/// the queue credential under test at all, and the account itself, which is what lets the
+/// control session below be minted by `sts:AssumeRole` directly.
 async fn role_with_policy(aws: &Emulator, role_name: &str, policy: &str) -> String {
     let trust = json!({
         "Version": "2012-10-17",
-        "Statement": [{
-            "Effect": "Allow",
-            "Principal": {"AWS": format!("arn:aws:iam::{}:root", account())},
-            "Action": "sts:AssumeRole",
-        }],
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {"Service": "credentials.deadline.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+            },
+            {
+                "Effect": "Allow",
+                "Principal": {"AWS": format!("arn:aws:iam::{}:root", account())},
+                "Action": "sts:AssumeRole",
+            },
+        ],
     })
     .to_string();
     query(

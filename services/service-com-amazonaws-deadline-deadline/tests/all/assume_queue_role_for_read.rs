@@ -108,7 +108,10 @@ fn minted(case: &str, emulator: &Emulator, access_key_id: &str) -> Minted {
 }
 
 /// How many sessions the account's registry holds, so a refusal can be held to minting none.
-fn held_sessions(emulator: &Emulator) -> usize {
+///
+/// `pub(crate)` so every suite about a vend of this service reads the one registry the same
+/// way.
+pub(crate) fn held_sessions(emulator: &Emulator) -> usize {
     let registry = sts_state::service_state(emulator.engine())
         .expect("the account's session registry lives in this emulator's engine");
     let held = registry.lock();

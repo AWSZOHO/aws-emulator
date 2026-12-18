@@ -17,6 +17,10 @@
 //!   case — so such a queue is refused the modelled 400
 //!   ([`crate::state::queue_has_no_role`]) rather than answered 200 carrying nothing.
 //!
+//! Vending a session of the queue's role means ASSUMING that role, so a role whose own trust
+//! policy does not let this service assume it for the queue's FARM is refused the modelled 403
+//! instead ([`crate::state::assume_role_refusal`]), and nothing is minted.
+//!
 //! The queue is reached only through its farm, exactly as the model's path nests it, so each
 //! level the request names and this service does not hold is a 404 naming that level.
 //!
@@ -171,6 +175,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // Vending a session of that role means ASSUMING it, so the role's own trust policy
+        // decides whether this service may: the assume is made for the farm the queue belongs
+        // to ([`crate::state::assume_role_refusal`]), which is the resource a trust policy
+        // scopes its grant to. Read with this service's store guard given up, because it
+        // reaches IAM's store.
+        let farm_arn = crate::state::farm_arn(
+            &crate::state::request_region(ctx.parts()),
+            &input.farm_id,
+        );
+        if let Some(refusal) =
+            crate::state::assume_role_refusal(&*self.engine, &role_arn, &farm_arn)
+        {
+            return Err(AssumeQueueRoleForReadErrorModeled::AccessDeniedException(refusal).into());
+        }
 
         // The session is named after the queue whose role it is — the request names no other
         // holder — and it is capped to reads, which is what "scoped down to have read-only

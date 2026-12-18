@@ -95,6 +95,10 @@ pub use metered_products::*;
 mod queue_role;
 pub use queue_role::*;
 
+/// Whether this service may assume the role a farm's queue or fleet carries at all.
+mod role_trust;
+pub use role_trust::*;
+
 /// The license endpoints this account holds, and the moves the clock owes each one.
 mod license_endpoints;
 pub use license_endpoints::*;

@@ -23,6 +23,10 @@
 //!   case (it is `@required` on the sibling user- and read-role operations) — so such a
 //!   worker is answered 200 carrying no credentials rather than refused.
 //!
+//! Vending a session of the queue's role means ASSUMING that role, so a role whose own trust
+//! policy does not let this service assume it for the queue's FARM is refused the modelled 403
+//! instead ([`crate::state::assume_role_refusal`]), and nothing is minted.
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -215,6 +219,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(role_arn) = role_arn else {
             return Ok(AssumeQueueRoleForWorkerOutput { credentials: None });
         };
+
+        // Vending a session of that role means ASSUMING it, so the role's own trust policy
+        // decides whether this service may: the assume is made for the farm the queue belongs
+        // to ([`crate::state::assume_role_refusal`]), which is the resource a trust policy
+        // scopes its grant to. Read with this service's store guard given up, because it
+        // reaches IAM's store.
+        let farm_arn = crate::state::farm_arn(
+            &crate::state::request_region(ctx.parts()),
+            &input.farm_id,
+        );
+        if let Some(refusal) =
+            crate::state::assume_role_refusal(&*self.engine, &role_arn, &farm_arn)
+        {
+            return Err(
+                AssumeQueueRoleForWorkerErrorModeled::AccessDeniedException(refusal).into(),
+            );
+        }
 
         // The session is named after the worker that holds it, so the principal a call made
         // with these credentials reads as names the worker the queue role was vended to.

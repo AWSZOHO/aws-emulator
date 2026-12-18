@@ -17,6 +17,10 @@
 //!   role everywhere. A fleet's `roleArn` is `@required`, so there is always one to vend and
 //!   this response's `credentials` member is `@required` in turn.
 //!
+//! Vending a session of the fleet's role means ASSUMING that role, so a role whose own trust
+//! policy does not let this service assume it for the fleet's FARM is refused the modelled 403
+//! instead ([`crate::state::assume_role_refusal`]), and nothing is minted.
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -173,6 +177,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // carries: the fleet's `roleArn` is `@required`, so a held fleet always has one.
             fleet.role_arn.clone()
         };
+
+        // Vending a session of that role means ASSUMING it, so the role's own trust policy
+        // decides whether this service may: the assume is made for the farm the fleet belongs
+        // to ([`crate::state::assume_role_refusal`]), which is the resource a trust policy
+        // scopes its grant to. Read with this service's store guard given up, because it
+        // reaches IAM's store.
+        let farm_arn = crate::state::farm_arn(
+            &crate::state::request_region(ctx.parts()),
+            &input.farm_id,
+        );
+        if let Some(refusal) =
+            crate::state::assume_role_refusal(&*self.engine, &role_arn, &farm_arn)
+        {
+            return Err(
+                AssumeFleetRoleForWorkerErrorModeled::AccessDeniedException(refusal).into(),
+            );
+        }
 
         // The session is named after the worker that holds it, so the principal a call made
         // with these credentials reads as names the worker the fleet role was vended to.
