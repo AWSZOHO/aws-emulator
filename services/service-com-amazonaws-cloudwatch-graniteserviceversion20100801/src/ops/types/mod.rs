@@ -64,6 +64,9 @@ pub mod put_metric_alarm_types;
 pub mod put_metric_data_query_definition_types;
 pub mod put_metric_data_types;
 pub mod put_metric_stream_types;
+/// The types every read of a COMPOSITE and of a LOG alarm reports one through, hand-written
+/// beside the rendered modules for the reason `reported_metric_alarm_types` states.
+pub mod reported_alarm_documents_types;
 /// The type the INSIGHT RULE REPORT read answers through, hand-written beside the rendered
 /// modules: AWS carries a series on it that this model does not declare, so the type cannot be
 /// derived from the model and must not live in a file a refresh rewrites.
@@ -183,6 +186,8 @@ pub use put_metric_data_query_definition_types::*;
 pub use put_metric_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_metric_stream_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use reported_alarm_documents_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reported_insight_rule_report_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

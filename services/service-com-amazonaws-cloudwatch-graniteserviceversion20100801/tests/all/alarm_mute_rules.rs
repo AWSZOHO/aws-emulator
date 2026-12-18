@@ -220,11 +220,17 @@ async fn every_mute_rule_configuration_round_trips_through_get_alarm_mute_rule()
             "case {case:?}: expected the stored description {:?}, got {read}",
             request.get("Description")
         );
+        // The targets the rule applies to: the structure is one the rule always reports, its
+        // `AlarmNames` list being `@required` inside it, so a write that named no target reads
+        // back as the list of NONE (`alarm_mute_rule_targets.rs`).
+        let written_targets = request
+            .get("MuteTargets")
+            .cloned()
+            .unwrap_or_else(|| json!({"AlarmNames": []}));
         assert_eq!(
             read.get("MuteTargets"),
-            request.get("MuteTargets"),
-            "case {case:?}: expected the stored targets {:?}, got {read}",
-            request.get("MuteTargets")
+            Some(&written_targets),
+            "case {case:?}: expected the stored targets {written_targets:?}, got {read}"
         );
         for member in ["StartDate", "ExpireDate"] {
             assert_eq!(

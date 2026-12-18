@@ -28,11 +28,15 @@ pub struct DescribeAlarmsInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatch#DescribeAlarmsOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeAlarmsOutput {
-    pub composite_alarms: Option<Vec<CompositeAlarm>>,
+    /// The composite alarms, each as a read of one reports it: the modelled `CompositeAlarm`
+    /// plus the `CreationId` the model does not declare (`ReportedCompositeAlarm`).
+    pub composite_alarms: Option<Vec<ReportedCompositeAlarm>>,
     /// The metric alarms, each as a read of one reports it: the modelled `MetricAlarm` plus
     /// the `CreationId` the model does not declare (`ReportedMetricAlarm`).
     pub metric_alarms: Option<Vec<ReportedMetricAlarm>>,
-    pub log_alarms: Option<Vec<LogAlarm>>,
+    /// The log alarms, each as a read of one reports it: the modelled `LogAlarm` plus the
+    /// `CreationId` the model does not declare (`ReportedLogAlarm`).
+    pub log_alarms: Option<Vec<ReportedLogAlarm>>,
     pub next_token: Option<String>,
 }
 

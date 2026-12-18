@@ -532,6 +532,15 @@ fn write_alarm(
         .and_then(|stored| stored.query_created_secs)
         .unwrap_or(now);
 
+    // The identity of the write that CREATED the alarm: an alarm that was already stored keeps
+    // the one it was created with, exactly as it keeps the state and the managed query a
+    // replacing write leaves in place (`crate::state::alarm_creation_id`).
+    let creation_id = store
+        .log_alarms
+        .get(&input.alarm_name)
+        .map(|stored| stored.creation_id.clone())
+        .unwrap_or_else(|| crate::state::alarm_creation_id(now));
+
     // WHAT this write did to the alarm's CONFIGURATION, which gates both accounts it leaves of
     // itself: the event below and the `ConfigurationUpdate` history item
     // ([`crate::state::alarm_configuration_events::log_write_operation`]).
@@ -554,6 +563,7 @@ fn write_alarm(
         crate::state::StoredLogAlarm {
             alarm,
             tags,
+            creation_id,
             // "the operation creates a service-managed CloudWatch Logs scheduled query that
             // runs the query string you provide on the schedule you configure" — the first
             // run of that query is owed a span after this write, so a caller reading

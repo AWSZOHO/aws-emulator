@@ -295,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let crate::state::ListingPage { items, next_token } =
                 start_at.page_of(LISTING, &related, limit, |name| name.as_str());
             let mut metric_alarms: Vec<ReportedMetricAlarm> = Vec::new();
-            let mut composite_alarms: Vec<CompositeAlarm> = Vec::new();
+            let mut composite_alarms: Vec<ReportedCompositeAlarm> = Vec::new();
             for name in items {
                 // "Only the Alarm Name, ARN, StateValue (OK/ALARM/INSUFFICIENT_DATA), and
                 // StateUpdatedTimestamp information are returned by this operation when you
@@ -332,19 +332,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         creation_id: None,
                     });
                 } else if let Some(stored) = store.composite_alarms.get(name) {
-                    composite_alarms.push(CompositeAlarm {
-                        alarm_name: stored.alarm.alarm_name.clone(),
-                        alarm_arn: stored.alarm.alarm_arn.clone(),
-                        state_value: of_children
-                            .then(|| stored.alarm.state_value.clone())
-                            .flatten(),
-                        state_updated_timestamp: of_children
-                            .then_some(stored.alarm.state_updated_timestamp)
-                            .flatten(),
-                        state_transitioned_timestamp: of_children
-                            .then_some(stored.alarm.state_transitioned_timestamp)
-                            .flatten(),
-                        ..CompositeAlarm::default()
+                    composite_alarms.push(ReportedCompositeAlarm {
+                        alarm: CompositeAlarm {
+                            alarm_name: stored.alarm.alarm_name.clone(),
+                            alarm_arn: stored.alarm.alarm_arn.clone(),
+                            state_value: of_children
+                                .then(|| stored.alarm.state_value.clone())
+                                .flatten(),
+                            state_updated_timestamp: of_children
+                                .then_some(stored.alarm.state_updated_timestamp)
+                                .flatten(),
+                            state_transitioned_timestamp: of_children
+                                .then_some(stored.alarm.state_transitioned_timestamp)
+                                .flatten(),
+                            ..CompositeAlarm::default()
+                        },
+                        // The creation identity is a member of the FULL alarm, which this path
+                        // does not report, exactly as for a metric alarm above.
+                        creation_id: None,
                     });
                 }
             }
@@ -386,7 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store
                     .composite_alarms
                     .iter()
-                    .map(|(name, stored)| (name, Reported::Composite(&stored.alarm))),
+                    .map(|(name, stored)| (name, Reported::Composite(stored))),
             );
         }
         if wants(crate::state::ALARM_TYPE_LOG) {
@@ -394,7 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store
                     .log_alarms
                     .iter()
-                    .map(|(name, stored)| (name, Reported::Log(&stored.alarm))),
+                    .map(|(name, stored)| (name, Reported::Log(stored))),
             );
         }
         // Every selector the request carried narrows the SAME selection: an alarm is reported
@@ -443,16 +448,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             start_at.page_of(LISTING, &matching, limit, |(name, _)| name.as_str());
 
         let mut metric_alarms: Vec<ReportedMetricAlarm> = Vec::new();
-        let mut composite_alarms: Vec<CompositeAlarm> = Vec::new();
-        let mut log_alarms: Vec<LogAlarm> = Vec::new();
+        let mut composite_alarms: Vec<ReportedCompositeAlarm> = Vec::new();
+        let mut log_alarms: Vec<ReportedLogAlarm> = Vec::new();
         for (_, alarm) in items {
             match alarm {
-                // Through the one projection every reader of a metric alarm reports it
+                // Through the one projection every reader of an alarm of that kind reports it
                 // through, so this read and `DescribeAlarmsForMetric` cannot answer with
-                // different member sets for the same alarm.
+                // different member sets for the same alarm, and every kind of alarm carries
+                // the creation identity of the write that created it
+                // (`crate::state::alarm_reads`).
                 Reported::Metric(stored) => metric_alarms.push(stored.reported()),
-                Reported::Composite(alarm) => composite_alarms.push((*alarm).clone()),
-                Reported::Log(alarm) => log_alarms.push((*alarm).clone()),
+                Reported::Composite(stored) => composite_alarms.push(stored.reported()),
+                Reported::Log(stored) => log_alarms.push(stored.reported()),
             }
         }
 
@@ -531,9 +538,9 @@ enum Reported<'a> {
     /// A metric alarm, reported under `MetricAlarms`.
     Metric(&'a crate::state::StoredAlarm),
     /// A composite alarm, reported under `CompositeAlarms`.
-    Composite(&'a CompositeAlarm),
+    Composite(&'a crate::state::StoredCompositeAlarm),
     /// A log alarm, reported under `LogAlarms`.
-    Log(&'a LogAlarm),
+    Log(&'a crate::state::StoredLogAlarm),
 }
 
 impl Reported<'_> {
@@ -541,8 +548,8 @@ impl Reported<'_> {
     fn state_value(&self) -> Option<&str> {
         match self {
             Self::Metric(stored) => stored.alarm.state_value.as_deref(),
-            Self::Composite(alarm) => alarm.state_value.as_deref(),
-            Self::Log(alarm) => alarm.state_value.as_deref(),
+            Self::Composite(stored) => stored.alarm.state_value.as_deref(),
+            Self::Log(stored) => stored.alarm.state_value.as_deref(),
         }
     }
 
@@ -556,15 +563,15 @@ impl Reported<'_> {
                 &stored.alarm.alarm_actions,
                 &stored.alarm.insufficient_data_actions,
             ],
-            Self::Composite(alarm) => [
-                &alarm.ok_actions,
-                &alarm.alarm_actions,
-                &alarm.insufficient_data_actions,
+            Self::Composite(stored) => [
+                &stored.alarm.ok_actions,
+                &stored.alarm.alarm_actions,
+                &stored.alarm.insufficient_data_actions,
             ],
-            Self::Log(alarm) => [
-                &alarm.ok_actions,
-                &alarm.alarm_actions,
-                &alarm.insufficient_data_actions,
+            Self::Log(stored) => [
+                &stored.alarm.ok_actions,
+                &stored.alarm.alarm_actions,
+                &stored.alarm.insufficient_data_actions,
             ],
         };
         lists

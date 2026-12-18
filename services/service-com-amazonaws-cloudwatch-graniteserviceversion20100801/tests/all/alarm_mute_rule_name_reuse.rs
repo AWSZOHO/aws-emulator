@@ -166,6 +166,11 @@ fn stamp(value: &Value, member: &str) -> Option<f64> {
 /// (read in the zone it is evaluated in), and each optional member either as the request carried
 /// it or ABSENT when the request omitted it — which is what says nothing of an earlier rule of
 /// that name survived.
+///
+/// `MuteTargets` is the one member a rule always reports: its `AlarmNames` list is `@required`
+/// inside the structure, so a write that named no target leaves a rule reporting the list of NONE
+/// rather than no structure (`alarm_mute_rule_targets.rs`) — which says just as much about an
+/// earlier rule not surviving, the names being this write's.
 fn assert_configuration(case: &str, phase: &str, name: &str, read: &Value, request: &Value) {
     assert_eq!(
         text(read, "Name").as_deref(),
@@ -177,13 +182,20 @@ fn assert_configuration(case: &str, phase: &str, name: &str, read: &Value, reque
         Some(&scheduled_in_its_timezone(request)),
         "case {case:?} {phase}: expected the schedule this write configured, got {read}"
     );
-    for member in ["Description", "MuteTargets"] {
-        assert_eq!(
-            read.get(member),
-            request.get(member),
-            "case {case:?} {phase}: expected {member} to be this write's, got {read}"
-        );
-    }
+    assert_eq!(
+        read.get("Description"),
+        request.get("Description"),
+        "case {case:?} {phase}: expected Description to be this write's, got {read}"
+    );
+    let written_targets = request
+        .get("MuteTargets")
+        .cloned()
+        .unwrap_or_else(|| json!({"AlarmNames": []}));
+    assert_eq!(
+        read.get("MuteTargets"),
+        Some(&written_targets),
+        "case {case:?} {phase}: expected MuteTargets to be this write's, got {read}"
+    );
     for member in ["StartDate", "ExpireDate"] {
         assert_eq!(
             stamp(read, member),

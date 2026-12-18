@@ -733,15 +733,22 @@ async fn a_newly_created_alarm_reports_the_un_evaluated_seed_reason() {
     }
 
     // The composite alarm's own first read: the rule over the children it already had, with the
-    // reason that evaluation reached rather than the seed.
+    // reason that evaluation reached rather than the seed — the explanation of a state no child
+    // transition accounts for, which names the alarm itself and what its rule evaluates to.
     let name = "seeded-composite";
     AlarmKind::Composite.create(&router, name, Some(false)).await;
     let alarm = described_alarm(&router, AlarmKind::Composite, name)
         .await
         .unwrap_or_else(|| panic!("DescribeAlarms reports no alarm {name}"));
     let reason = alarm.get("StateReason").and_then(Value::as_str);
-    assert!(
-        reason.is_some_and(|reason| reason.contains("the composite alarm's rule evaluated to")),
+    let expected = format!(
+        "{} was created and its alarm rule evaluates to {}",
+        alarm.get("AlarmArn").and_then(Value::as_str).unwrap_or(""),
+        alarm.get("StateValue").and_then(Value::as_str).unwrap_or(""),
+    );
+    assert_eq!(
+        reason,
+        Some(expected.as_str()),
         "expected the composite alarm's first read to report the rule it applied, got {alarm}"
     );
 }

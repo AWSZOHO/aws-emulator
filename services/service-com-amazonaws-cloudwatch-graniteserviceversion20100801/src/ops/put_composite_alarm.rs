@@ -560,6 +560,14 @@ fn write_composite_alarm(
         None => input.tags.clone().unwrap_or_default(),
     };
 
+    // The identity of the write that CREATED the alarm: an alarm that was already stored keeps
+    // the one it was created with, exactly as it keeps the state the write leaves unchanged.
+    let creation_id = store
+        .composite_alarms
+        .get(&input.alarm_name)
+        .map(|stored| stored.creation_id.clone())
+        .unwrap_or_else(|| crate::state::alarm_creation_id(now));
+
     // WHAT this write did to the alarm's CONFIGURATION, which gates both accounts it leaves of
     // itself: the event below and the `ConfigurationUpdate` history item
     // ([`crate::state::alarm_configuration_events::composite_write_operation`]).
@@ -583,6 +591,11 @@ fn write_composite_alarm(
         input.alarm_name.clone(),
         crate::state::StoredCompositeAlarm {
             alarm,
+            // "CreationId" names the write that CREATED this alarm, so a write that replaces
+            // the configuration of an alarm that already exists keeps the id the alarm was
+            // created with, and only a name the store held no alarm of mints one
+            // (`crate::state::alarm_creation_id`).
+            creation_id,
             // Parsed ONCE, by the caller: every later evaluation and relationship read walks
             // this tree rather than parsing the rule text again. How many nodes it carries,
             // and the child names it resolves to, are derived ONCE too, so no later pass

@@ -259,9 +259,15 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         };
         stored.alarm.state_value = Some(state.to_string());
         stored.alarm.state_reason = Some(composite_state_reason(
+            stored.alarm.alarm_arn.as_deref(),
             latest_child_transition(&child_states),
             evaluated,
             state,
+            // Whether THIS evaluation is the one the write that created the alarm owed: the
+            // alarm still carries the reason that write seeded it with, so no evaluation has
+            // explained its state yet and the state this one computes is the created alarm's
+            // own ([`crate::state::INITIAL_STATE_REASON`]).
+            previous.state_reason.as_deref() == Some(INITIAL_STATE_REASON),
         ));
         stored.alarm.state_reason_data = Some(composite_state_reason_data(&child_states));
         stored.alarm.state_updated_timestamp = Some(to_timestamp(now_secs));

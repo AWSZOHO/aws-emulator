@@ -1659,6 +1659,12 @@ pub struct StoredAlarmContributor {
 pub struct StoredCompositeAlarm {
     /// The alarm as `DescribeAlarms` reports it.
     pub alarm: CompositeAlarm,
+    /// The `CreationId` of the write that CREATED this alarm, as every read of it reports the
+    /// alarm's creation identity ([`alarm_reads::alarm_creation_id`]).
+    ///
+    /// Stored rather than derived, and kept by a write that only replaces the alarm's
+    /// configuration, for the reason [`StoredAlarm::creation_id`] states for a metric alarm.
+    pub creation_id: String,
     /// The alarm's `AlarmRule`, parsed once by the write that stored it.
     ///
     /// The rule TEXT is kept on the alarm too, because `DescribeAlarms` reports it, but
@@ -1723,6 +1729,12 @@ pub struct StoredCompositeAlarm {
 pub struct StoredLogAlarm {
     /// The alarm as `DescribeAlarms` reports it.
     pub alarm: LogAlarm,
+    /// The `CreationId` of the write that CREATED this alarm, as every read of it reports the
+    /// alarm's creation identity ([`alarm_reads::alarm_creation_id`]).
+    ///
+    /// Stored rather than derived, and kept by a write that only replaces the alarm's
+    /// configuration, for the reason [`StoredAlarm::creation_id`] states for a metric alarm.
+    pub creation_id: String,
     /// The tags `PutLogAlarm` was given for this alarm.
     pub tags: Vec<Tag>,
     /// The instant, in epoch seconds, from which the next execution of this alarm's managed
@@ -4511,21 +4523,36 @@ fn latest_child_transition(children: &[ChildAlarmState]) -> Option<&ChildAlarmSt
         .filter(|child| child.transitioned_secs.is_some())
 }
 
-/// The reason a composite alarm reports for the state its rule evaluation put it in: the child
-/// transition the change is attributed to ([`latest_child_transition`]), and what the rule made
-/// of it.
+/// The reason a composite alarm reports for the state its rule evaluation put it in: the EVENT
+/// that produced that state.
 ///
-/// A rule whose children have all been deleted still has an outcome, and the reason then
-/// reports the outcome alone: there is no transition to attribute it to.
+/// A composite alarm's state is produced either by the write that CREATED the alarm — the first
+/// evaluation of a new alarm applies the rule to the children it already had, and nothing the
+/// children did since explains it — or by a child of its rule moving state, which is the event
+/// every later evaluation attributes the parent's state to ([`latest_child_transition`]). So the
+/// explanation of the state the create established names the alarm's own ARN, the fixed text
+/// " was created and its alarm rule evaluates to " and the state value the rule yields; every
+/// other explanation names the child transition, what it moved to, when, and what the rule made
+/// of it. A LATER evaluation that finds no child transition at all — every alarm the rule
+/// references deleted since — has no event to name, so it reports the rule's own outcome: it is
+/// not the state the create established and may not be explained as one.
 ///
-/// Inside the modelled `@length 0..1023` of `StateReason`: the only variable part is the
-/// child's identity, and an alarm ARN this service minted is bounded by the alarm name's own
-/// `@length 1..255`.
+/// Inside the modelled `@length 0..1023` of `StateReason`: the only variable parts are an alarm
+/// identity and a state value, and an alarm ARN this service minted is bounded by the alarm
+/// name's own `@length 1..255`.
 fn composite_state_reason(
+    alarm_arn: Option<&str>,
     trigger: Option<&ChildAlarmState>,
     evaluated: bool,
     state: &str,
+    explains_the_create: bool,
 ) -> String {
+    if explains_the_create {
+        return format!(
+            "{} was created and its alarm rule evaluates to {state}",
+            alarm_arn.unwrap_or_default()
+        );
+    }
     let outcome = if evaluated { "TRUE" } else { "FALSE" };
     let Some(trigger) = trigger else {
         return format!(
@@ -4553,12 +4580,15 @@ fn composite_state_reason(
 /// see WHICH child put the parent where it is rather than only that the rule was true. A child
 /// the rule read no state for is left out: it triggered nothing.
 ///
+/// The document carries THAT list and nothing else — a composite alarm's explanation is the
+/// account of its triggering alarms, so a consumer reading it by key meets the keys the document
+/// declares and no others; the alarm's own state is reported by the members beside it rather
+/// than restated here.
+///
 /// Bounded by [`MAX_STATE_REASON_DATA_LEN`] — a document is JSON, so it can never be truncated
 /// to fit: the children are dropped instead when a rule references more of them than the bound
-/// holds.
+/// holds, which leaves the document naming no triggering alarm rather than naming some of them.
 fn composite_state_reason_data(children: &[ChildAlarmState]) -> String {
-    let mut document = Map::new();
-    document.insert("version".to_string(), Value::from(HISTORY_DATA_VERSION));
     let triggering: Vec<Value> = children
         .iter()
         .filter(|child| child.state_value.is_some())
@@ -4579,13 +4609,16 @@ fn composite_state_reason_data(children: &[ChildAlarmState]) -> String {
             Value::Object(entry)
         })
         .collect();
-    let mut full = document.clone();
-    full.insert("triggeringAlarms".to_string(), Value::Array(triggering));
-    let rendered = Value::Object(full).to_string();
+    let document = |triggering: Vec<Value>| {
+        let mut full = Map::new();
+        full.insert("triggeringAlarms".to_string(), Value::Array(triggering));
+        Value::Object(full).to_string()
+    };
+    let rendered = document(triggering);
     if rendered.len() <= MAX_STATE_REASON_DATA_LEN {
         return rendered;
     }
-    Value::Object(document).to_string()
+    document(Vec::new())
 }
 
 /// Whether one stored history item is still inside [`ALARM_HISTORY_RETENTION_SECS`] at

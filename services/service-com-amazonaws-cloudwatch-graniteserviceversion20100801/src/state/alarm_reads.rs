@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a READ of a metric alarm reports, in one place: the identity of the write that created
-//! the alarm, and the metric identity it was configured with.
+//! What a READ of an alarm reports, in one place: the identity of the write that created the
+//! alarm, and the metric identity a metric alarm was configured with.
 //!
-//! Two rules live here, and every reader of a metric alarm goes through them so two readers of
-//! the same alarm cannot answer differently:
+//! Two rules live here, and every reader of an alarm goes through them so two readers of the
+//! same alarm cannot answer differently:
 //!
 //! * an alarm carries the `CreationId` of the write that CREATED it
 //!   ([`alarm_creation_id`]) — a uuid naming that write and the epoch milliseconds it happened
-//!   at. A write that replaces the configuration of an alarm that already exists keeps the id
+//!   at, reported for every KIND of alarm this store holds ([`StoredAlarm::reported`],
+//!   [`StoredCompositeAlarm::reported`], [`StoredLogAlarm::reported`]). A write that replaces
+//!   the configuration of an alarm that already exists keeps the id
 //!   the alarm was created with, exactly as it keeps the alarm's state ("When you update an
 //!   existing alarm, its state is left unchanged, but the update completely overwrites the
 //!   previous configuration of the alarm.", `PutMetricAlarm`), so an alarm that was deleted and
@@ -24,14 +26,40 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{configured_list, StoredAlarm};
-use crate::ops::types::{Metric, MetricDataQuery, MetricStat, ReportedMetricAlarm};
+use super::{configured_list, StoredAlarm, StoredCompositeAlarm, StoredLogAlarm};
+use crate::ops::types::{
+    Metric, MetricDataQuery, MetricStat, ReportedCompositeAlarm, ReportedLogAlarm,
+    ReportedMetricAlarm,
+};
 
 impl StoredAlarm {
     /// This alarm as a read of it reports it: the modelled shape plus the `CreationId` of the
     /// write that created it.
     pub fn reported(&self) -> ReportedMetricAlarm {
         ReportedMetricAlarm {
+            alarm: self.alarm.clone(),
+            creation_id: Some(self.creation_id.clone()),
+        }
+    }
+}
+
+impl StoredCompositeAlarm {
+    /// This alarm as a read of it reports it: the modelled shape plus the `CreationId` of the
+    /// write that created it — the same rule every other kind of alarm of this store is read
+    /// through ([`StoredAlarm::reported`]).
+    pub fn reported(&self) -> ReportedCompositeAlarm {
+        ReportedCompositeAlarm {
+            alarm: self.alarm.clone(),
+            creation_id: Some(self.creation_id.clone()),
+        }
+    }
+}
+
+impl StoredLogAlarm {
+    /// This alarm as a read of it reports it: the modelled shape plus the `CreationId` of the
+    /// write that created it ([`StoredAlarm::reported`]).
+    pub fn reported(&self) -> ReportedLogAlarm {
+        ReportedLogAlarm {
             alarm: self.alarm.clone(),
             creation_id: Some(self.creation_id.clone()),
         }

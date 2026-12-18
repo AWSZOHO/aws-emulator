@@ -294,7 +294,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     rule: Some(Rule {
                         schedule: crate::state::scheduled_in_its_timezone(&input.rule.schedule),
                     }),
-                    mute_targets: input.mute_targets.clone(),
+                    // Which alarms the rule applies to, as the rule MEANS it: "Specifies which
+                    // alarms an alarm mute rule applies to" (`MuteTargets`), whose `AlarmNames`
+                    // member is `@required` inside the structure, so a rule carries the
+                    // structure with the names it targets and an EMPTY list where the write
+                    // named none — the same materialising the schedule's zone goes through
+                    // above, so no reader has to tell "targets no alarm" from "member not
+                    // served".
+                    mute_targets: Some(input.mute_targets.clone().unwrap_or_default()),
                     start_date: input.start_date,
                     expire_date: input.expire_date,
                     status: None,
