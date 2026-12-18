@@ -340,9 +340,11 @@ async fn the_detail_reports_the_metadata_the_record_decides() {
                 case.method
             );
             // "The domain name that ACM used to send domain validation emails"
-            // (`DomainValidation$ValidationDomain` doc): a mail SUFFIX for a name ACM
-            // validates by email, so without a wildcard label — and for a method that
-            // sends no mail, the entry's own name verbatim.
+            // (`DomainValidation$ValidationDomain` doc). No row here names a
+            // `DomainValidationOptions` entry, so each name falls back to what ACM
+            // derives: a mail SUFFIX for a name ACM validates by email, so without a
+            // wildcard label — and for a method that sends no mail, the entry's own name
+            // verbatim.
             let expected_domain = if case.method == "EMAIL" {
                 validation_target(name)
             } else {
@@ -470,10 +472,12 @@ async fn every_modelled_key_algorithm_is_described_as_its_x509_descriptor() {
 }
 
 /// RULE: the validation domain reported for a name is "the domain name that ACM used to
-/// send domain validation emails" (`DomainValidation$ValidationDomain` doc) — for a
-/// certificate ACM validates by EMAIL, the one the request named for that name in
-/// `DomainValidationOptions`, else that name with any wildcard label removed — while a
-/// method that sends no mail reduces nothing and reports the name verbatim.
+/// send domain validation emails" (`DomainValidation$ValidationDomain` doc), which the
+/// REQUEST is what fixes: a name the request named a `DomainValidationOptions` entry for
+/// reports that entry's `ValidationDomain` whatever validation method the certificate
+/// stands under, and only a name the request named none for falls back to what ACM derives
+/// — that name with any wildcard label removed where ACM mails, and the name verbatim for a
+/// method that sends no mail.
 #[tokio::test]
 async fn a_request_named_validation_domain_applies_to_that_name_only() {
     // Every modelled `ValidationMethod`
@@ -511,8 +515,10 @@ async fn a_request_named_validation_domain_applies_to_that_name_only() {
             .as_array()
             .unwrap_or_else(|| panic!("case {case}: no DomainValidationOptions in {detail}"));
 
-        // The mail suffix each name is written to, for the method that mails; for a
-        // method that sends no mail, each name's own value.
+        // The validation domain each name is reported at: the one the request named for
+        // the first name, whatever the method in force; for the two names the request
+        // named none for, what ACM derives — the mail suffix for the method that mails,
+        // and the name itself for one that does not.
         let expected: [(&str, &str); 3] = if method.unwrap_or("EMAIL") == "EMAIL" {
             [
                 (&domain, &chosen),
@@ -520,7 +526,7 @@ async fn a_request_named_validation_domain_applies_to_that_name_only() {
                 (&wildcard, validation_target(&wildcard)),
             ]
         } else {
-            [(&domain, &domain), (&plain, &plain), (&wildcard, &wildcard)]
+            [(&domain, &chosen), (&plain, &plain), (&wildcard, &wildcard)]
         };
         let expected_emails = expected_validation_emails(method.unwrap_or("EMAIL"));
         assert_eq!(

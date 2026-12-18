@@ -118,11 +118,14 @@ pub fn certificate_summary(cert: &Certificate, in_use: bool) -> CertificateSumma
         // which reader is asked. The enum's underscored spelling is what the
         // `Includes.keyTypes` filter is written in, not what a report states.
         key_algorithm: Some(reported_key_algorithm(&cert.key_algorithm)),
-        // The X.509 key-usage extension names of an issued certificate; absent while
-        // the record carries none.
-        key_usages: (!cert.key_usages.is_empty()).then(|| cert.key_usages.clone()),
-        extended_key_usages: (!cert.extended_key_usages.is_empty())
-            .then(|| extended_key_usage_names(&cert.extended_key_usages)),
+        // The X.509 key-usage extension names the certificate carries, as the LISTS the
+        // model declares them (`CertificateSummary$KeyUsages` -> `KeyUsageNames`,
+        // `$ExtendedKeyUsages` -> `ExtendedKeyUsageNames`): a certificate with no
+        // key-usage extension yet has NONE of them, which is the empty list, and never an
+        // absent member a client would have to read as "unknown". The certificate's own
+        // detail reports the same two facts the same way ([`certificate_detail`]).
+        key_usages: Some(cert.key_usages.clone()),
+        extended_key_usages: Some(extended_key_usage_names(&cert.extended_key_usages)),
         export_option: Some(export_option(cert)),
         // Whether any resource reported by `CertificateDetail$InUseBy` references this
         // certificate, which the shared association directory is what knows.
@@ -463,11 +466,12 @@ pub fn certificate_search_result(cert: &Certificate, in_use: bool) -> Certificat
             // descriptor spelling instead (see [`reported_key_algorithm`]), which no
             // filter is written in.
             key_algorithm: Some(cert.key_algorithm.clone()),
-            // The X.509 key-usage extensions of an issued certificate; absent while
-            // the record carries none.
-            key_usages: (!cert.key_usages.is_empty()).then(|| cert.key_usages.clone()),
-            extended_key_usages: (!cert.extended_key_usages.is_empty())
-                .then(|| extended_key_usage_names(&cert.extended_key_usages)),
+            // The X.509 key-usage extensions the certificate carries, reported as the
+            // lists they are modelled as — empty for a certificate that carries none, as
+            // on every other projection of these two facts ([`certificate_summary`],
+            // [`certificate_detail`]).
+            key_usages: Some(cert.key_usages.clone()),
+            extended_key_usages: Some(extended_key_usage_names(&cert.extended_key_usages)),
             not_before: cert.not_before.map(to_date_time),
             not_after: cert.not_after.map(to_date_time),
             serial_number: cert.serial.clone(),

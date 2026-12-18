@@ -116,14 +116,15 @@ fn assert_configuration_member(case: &str, summary: &Value, method: &str, status
              arm, got {summary}"
         ),
         "DNS" => {
-            // The arm carries the CNAME ACM creates for the name, which is the record the
-            // certificate's own detail publishes at
-            // `DomainValidationOptions[*].ResourceRecord` too.
+            // The arm NAMES the method and carries nothing: the CNAME ACM created for the
+            // name is published on the certificate's own detail, at
+            // `DomainValidationOptions[*].ResourceRecord`.
             let arm = &challenge["DnsValidationChallenge"];
-            assert!(
-                arm.is_object() && arm["ResourceRecord"]["Type"] == json!("CNAME"),
-                "case {case}: a DNS-validated domain's arm carries the CNAME ACM created for \
-                 the name, got {summary}"
+            assert_eq!(
+                arm,
+                &json!({}),
+                "case {case}: a DNS-validated domain's arm names the method and carries \
+                 nothing in it, got {summary}"
             );
         }
         "HTTP" => assert!(

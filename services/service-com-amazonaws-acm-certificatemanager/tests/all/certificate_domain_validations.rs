@@ -201,21 +201,17 @@ pub(crate) fn assert_summary_matches_record(
     let challenge = &requested["ValidationChallenge"];
     match method {
         // `DnsValidationChallenge` says the domain is proved by publishing a CNAME, and
-        // carries that record: the one ACM created for the name, which is the very record
-        // `DescribeCertificate` publishes on `DomainValidationOptions[*].ResourceRecord`.
+        // names that method alone: the record itself is published once, on
+        // `DescribeCertificate`'s `DomainValidationOptions[*].ResourceRecord`.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
-            assert!(
-                arm.is_object(),
+            assert_eq!(
+                arm,
+                &json!({}),
                 "case {case}: a DNS-validated domain names the DnsValidationChallenge \
-                 arm, got {summary}"
+                 arm and carries nothing in it, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
-            assert_eq!(
-                arm["ResourceRecord"], described["ResourceRecord"],
-                "case {case}: the challenge carries the record the certificate detail \
-                 publishes for the same name, got {summary}"
-            );
         }
         // `EmailValidationChallenge` carries the addresses ACM used and the domain this
         // summary is about; the mail SUFFIX ACM writes to for that domain is the
@@ -346,8 +342,8 @@ async fn summaries_project_every_stored_domain_validation() {
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
             assert_summary_matches_record(&format!("{case}/{domain}"), summary, record, method);
-            // A DNS-validated name's summary carries the CNAME ACM created for that name,
-            // which is the record the certificate detail reports for it too.
+            // A DNS-validated name's CNAME is published by the certificate detail, and the
+            // summary's arm names the method without repeating it.
             if *method == "DNS" {
                 let arm = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
                     ["DnsValidationChallenge"];
@@ -356,8 +352,9 @@ async fn summaries_project_every_stored_domain_validation() {
                     "case {case}/{domain}: the detail must report the record, got {record}"
                 );
                 assert_eq!(
-                    arm["ResourceRecord"], record["ResourceRecord"],
-                    "case {case}/{domain}: the arm carries the record the detail reports, \
+                    arm,
+                    &json!({}),
+                    "case {case}/{domain}: the arm names the method and repeats no record, \
                      got {summary}"
                 );
             }

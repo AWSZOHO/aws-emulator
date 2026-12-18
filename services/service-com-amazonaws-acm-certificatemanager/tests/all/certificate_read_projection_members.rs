@@ -7,8 +7,8 @@
 //!
 //! 1. `ListCertificateDomainValidations` reports the evidence a domain's validation
 //!    stands under, read off the same stored record the certificate detail projects: the
-//!    DNS arm carries that name's CNAME `ResourceRecord`, the record
-//!    `CertificateDetail$DomainValidationOptions[*].ResourceRecord` reports for the same
+//!    DNS arm NAMES the method and carries no record, the CNAME being the one
+//!    `CertificateDetail$DomainValidationOptions[*].ResourceRecord` reports for that
 //!    name, and the email arm's `ValidationDomain` is the covered name the summary is
 //!    about, while the mail SUFFIX ACM writes to for that name is the detail's
 //!    `[*].ValidationDomain`.
@@ -213,14 +213,15 @@ async fn the_dns_challenge_names_the_method_and_the_detail_carries_the_cname() {
             let configuration = configuration(&router, &row, &arn, name).await;
             let challenge = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
 
-            // The arm carries the CNAME ACM creates for the name, which is the very record
-            // the certificate's own detail reports for it.
+            // The arm names the method and carries nothing; the CNAME ACM creates for the
+            // name is the certificate's own detail to report.
             let entry = described(&row, &detail, name);
             let record = &entry["ResourceRecord"];
             assert_eq!(
-                &challenge["ResourceRecord"], record,
-                "case {row}: a DNS-validated name's challenge carries the record the detail \
-                 reports, got {configuration}"
+                challenge,
+                &json!({}),
+                "case {row}: a DNS-validated name's challenge names the method and repeats \
+                 no record, got {configuration}"
             );
             assert_eq!(
                 record["Type"].as_str(),

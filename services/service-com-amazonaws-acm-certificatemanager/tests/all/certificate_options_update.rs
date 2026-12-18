@@ -142,13 +142,15 @@ async fn update_options(
 /// carries none of the evidence the other methods ask for.
 ///
 /// `ValidationDomain` is not that evidence: it is "the domain name that ACM used to send
-/// domain validation emails" (`DomainValidation$ValidationDomain` doc), so for a name
-/// validated by EMAIL it is asserted here only to be the domain whose control is proven
-/// (the one the request named for that name, else the name itself) or a dot-boundary
-/// superdomain of it, and for a method that sends no mail it is that name verbatim. The
-/// mailbox list is the email-only member, and it stays empty until something sends mail
-/// — `ResendValidationEmail` is what records the addresses it wrote to.
-fn assert_evidence(case: &str, validation: &Value, method: &str) {
+/// domain validation emails" (`DomainValidation$ValidationDomain` doc), configuration the
+/// REQUEST fixes rather than the method in force. So `requested` — the validation domain
+/// the request named for this name, if it named one — is what it must be, and a name the
+/// request named none for is asserted here only to be the domain whose control is proven or
+/// a dot-boundary superdomain of it where ACM mails, and that name verbatim for a method
+/// that sends no mail. The mailbox list is the email-only member, and it stays empty until
+/// something sends mail — `ResendValidationEmail` is what records the addresses it wrote
+/// to.
+fn assert_evidence(case: &str, validation: &Value, method: &str, requested: Option<&str>) {
     let domain = validation["DomainName"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: a validation carried no DomainName: {validation}"));
@@ -156,7 +158,13 @@ fn assert_evidence(case: &str, validation: &Value, method: &str) {
     let validation_domain = validation["ValidationDomain"].as_str().unwrap_or_else(|| {
         panic!("case {case}: every validation names the domain it proves: {validation}")
     });
-    if method == "EMAIL" {
+    if let Some(requested) = requested {
+        assert_eq!(
+            validation_domain, requested,
+            "case {case}: the validation domain {domain} was requested with survives every \
+             migration, got {validation_domain:?}"
+        );
+    } else if method == "EMAIL" {
         assert!(
             validation_domain == proven
                 || proven
@@ -167,8 +175,9 @@ fn assert_evidence(case: &str, validation: &Value, method: &str) {
     } else {
         assert_eq!(
             validation_domain, domain,
-            "case {case}: {method} validation sends no mail, so the entry reports its own \
-             name {domain}, got {validation_domain:?}"
+            "case {case}: {method} validation sends no mail and the request named no \
+             validation domain, so the entry reports its own name {domain}, got \
+             {validation_domain:?}"
         );
     }
     assert_eq!(
@@ -276,7 +285,7 @@ async fn an_options_update_rewrites_the_validation_method_of_every_domain() {
 
             let before = describe(&router, &arn).await;
             for validation in validations(&case, &before) {
-                assert_evidence(&format!("{case} (before)"), &validation, from);
+                assert_evidence(&format!("{case} (before)"), &validation, from, None);
             }
 
             let (status, response) =
@@ -315,7 +324,7 @@ async fn an_options_update_rewrites_the_validation_method_of_every_domain() {
                 "case {case}: the certificate must still cover its domains, got {after}"
             );
             for validation in validations(&case, &after) {
-                assert_evidence(&case, &validation, target);
+                assert_evidence(&case, &validation, target, None);
                 assert_eq!(
                     validation["ValidationStatus"].as_str(),
                     Some("SUCCESS"),
@@ -389,8 +398,8 @@ async fn an_options_update_is_idempotent_and_reversible() {
 /// RULE: the validation domain a certificate was requested with for one of its names
 /// (`DomainValidationOption$ValidationDomain` — "the base validation domain that will
 /// act as the suffix of the email addresses") is configuration of the certificate, not
-/// of the method in force, so it survives a migration away from `EMAIL` and is mailed
-/// again on the way back.
+/// of the method in force, so every name goes on reporting the domain the request named
+/// for it through a migration away from `EMAIL` and back.
 #[tokio::test]
 async fn a_requested_validation_domain_survives_a_migration() {
     // The certificate's three names are validated through three different suffixes:
@@ -412,13 +421,20 @@ async fn a_requested_validation_domain_survives_a_migration() {
     )
     .await;
 
-    // What the certificate was requested with: name -> the suffix ACM mails.
+    // What the certificate was requested with: name -> the validation domain ACM reports,
+    // which is the suffix it mails while the certificate is validated by email.
     let mailed: &[(&str, &str)] = &[
         ("a.deep.example.io", "example.io"),
         ("b.deep.example.io", "deep.example.io"),
         ("c.deep.example.io", "c.deep.example.io"),
     ];
-    let assert_mailed = |case: &str, detail: &Value| {
+    let requested_for = |name: &str| {
+        mailed
+            .iter()
+            .find(|(requested, _)| *requested == name)
+            .map(|(_, suffix)| *suffix)
+    };
+    let assert_requested_domains = |case: &str, detail: &Value| {
         for (name, suffix) in mailed {
             let validation = validations(case, detail)
                 .into_iter()
@@ -427,8 +443,18 @@ async fn a_requested_validation_domain_survives_a_migration() {
             assert_eq!(
                 validation["ValidationDomain"].as_str(),
                 Some(*suffix),
-                "case {case}: expected {name} to be mailed at {suffix}, got {validation}"
+                "case {case}: expected {name} to report the validation domain {suffix} the \
+                 request named, got {validation}"
             );
+        }
+    };
+    let assert_mailed = |case: &str, detail: &Value| {
+        assert_requested_domains(case, detail);
+        for (name, _) in mailed {
+            let validation = validations(case, detail)
+                .into_iter()
+                .find(|validation| validation["DomainName"].as_str() == Some(*name))
+                .unwrap_or_else(|| panic!("case {case}: no validation for {name} in {detail}"));
             let mailboxes = &validation["ValidationEmails"];
             assert_eq!(
                 mailboxes,
@@ -441,8 +467,9 @@ async fn a_requested_validation_domain_survives_a_migration() {
     let original = describe(&router, &arn).await;
     assert_mailed("as requested", &original);
 
-    // Away from email validation: the mailing suffixes stop being reported, because
-    // ACM sends no mail for DNS or HTTP validation.
+    // Away from email validation: ACM mails nothing for DNS or HTTP, so no mailbox list
+    // is reported — while the validation domain the request named for each name is the
+    // certificate's own configuration and goes on being reported.
     for target in ["DNS", "HTTP"] {
         let (status, response) =
             update_options(&router, &arn, &json!({ "ValidationMethod": target })).await;
@@ -451,8 +478,10 @@ async fn a_requested_validation_domain_survives_a_migration() {
             "case {target}: migrating to {target} must succeed, got {status} {response}"
         );
         let migrated = describe(&router, &arn).await;
+        assert_requested_domains(target, &migrated);
         for validation in validations(target, &migrated) {
-            assert_evidence(target, &validation, target);
+            let name = validation["DomainName"].as_str().unwrap_or_default();
+            assert_evidence(target, &validation, target, requested_for(name));
         }
     }
 

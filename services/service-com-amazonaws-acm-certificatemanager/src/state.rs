@@ -991,26 +991,14 @@ pub struct DomainValidationRecord {
     pub validation_emails: Vec<String>,
     /// The CNAME to publish, for DNS validation. It is minted WITH the validation —
     /// "the CNAME record that ACM creates for DNS validation"
-    /// (`DnsValidationChallenge$ResourceRecord` doc) is part of the challenge ACM answers a
-    /// request with, not a later transition — so the certificate's own detail
-    /// ([`domain_validation`]) and the validation CHALLENGE a summary carries
-    /// ([`Self::dns_challenge_record`]) report the same record from the first read after the
-    /// call that minted it, and the two never disagree about the CNAME.
+    /// (`DnsValidationChallenge$ResourceRecord` doc) is part of what ACM answers a request
+    /// with, not a later transition — and the certificate's own detail
+    /// ([`domain_validation`]) is where ACM publishes it, so every read of
+    /// `DomainValidationOptions[*].ResourceRecord` after the call that minted the
+    /// validation reports it.
     pub resource_record: Option<ResourceRecord>,
     /// The URLs the CA fetches, for HTTP validation.
     pub http_redirect: Option<HttpRedirect>,
-}
-
-impl DomainValidationRecord {
-    /// The CNAME ACM created for this name's DNS validation — the record a DNS validation
-    /// challenge carries — and `None` for a name no DNS record belongs to.
-    ///
-    /// The record is minted with the validation and never revised, so this is the very
-    /// record the certificate's own detail reports for this name ([`domain_validation`]):
-    /// the two reads carry one CNAME.
-    pub fn dns_challenge_record(&self) -> Option<&ResourceRecord> {
-        self.resource_record.as_ref()
-    }
 }
 
 /// How the validation of a requested certificate resolves.
@@ -4171,20 +4159,19 @@ pub fn domain_validation_record(
         validation_status: DOMAIN_STATUS_PENDING_VALIDATION.to_string(),
         validation_method: validation_method.to_string(),
         // "The domain name that ACM used to send domain validation emails"
-        // (`DomainValidation$ValidationDomain` doc): for a name ACM validates BY EMAIL
-        // that is the SUFFIX of the mailboxes it writes to — the one the request named
-        // for this name, else the name itself — and a mail suffix carries no wildcard
-        // label, so a certificate that validates `*.example.com` through itself is
-        // mailed at `example.com`, the domain ACM proves control of. A method that
-        // sends no mail reduces nothing: the entry reports its OWN domain name
-        // verbatim, wildcard label included.
-        validation_domain: Some(if validation_method == VALIDATION_METHOD_EMAIL {
-            validation_domain
-                .map(validation_target)
-                .unwrap_or(target)
-                .to_string()
-        } else {
-            domain_name.to_string()
+        // (`DomainValidation$ValidationDomain` doc), which the REQUEST is what fixes:
+        // `DomainValidationOption$ValidationDomain` is "the domain name that you want ACM
+        // to use to send you validation emails", so a name the request named one for
+        // reports that domain whatever method the certificate stands under — the request
+        // asked for it and nothing since has changed it. A mail suffix carries no wildcard
+        // label, so `*.example.com` is reported as `example.com`, the domain ACM proves
+        // control of. A name the request named none for falls back to what ACM would
+        // derive: the name ACM mails, which for a method that sends no mail reduces
+        // nothing and is the entry's own domain name verbatim.
+        validation_domain: Some(match validation_domain {
+            Some(named) => validation_target(named).to_string(),
+            None if validation_method == VALIDATION_METHOD_EMAIL => target.to_string(),
+            None => domain_name.to_string(),
         }),
         requested_validation_domain: validation_domain.map(str::to_string),
         // Minting a validation sends no mail: the mailbox list names the messages ACM
