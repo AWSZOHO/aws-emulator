@@ -10,9 +10,10 @@
 //! operation over the same state, and is answered in the encoding it arrived in — a success,
 //! a modelled error and a refusal alike. A body value the member it is bound to cannot be
 //! read from is a SERIALIZATION fault rather than a constraint violation: `400`
-//! `SerializationException` whose capitalized `Message` names the CLASS of value the request
-//! sent and the modelled type that class could not be converted to; a value that WAS read and
-//! then broke a declared rule stays this service's `ValidationException`.
+//! `SerializationException` whose capitalized `Message` states the literal the body spelled for
+//! that member, single-quoted, and the runtime type this front door reads the member's modelled
+//! type into; a value that WAS read and then broke a declared rule stays this service's
+//! `ValidationException`.
 //!
 //! The recorded flow this was derived from sends `DescribeStreamSummary`, `PutRecord` and
 //! `GetShardIterator` in the CBOR encoding and is a few rows of the tables below. The rows
@@ -652,16 +653,17 @@ struct Unreadable {
 
 /// RULE: a value the modelled member it is bound to cannot be read from never becomes a
 /// value, so it is refused at the deserialization layer with `400 SerializationException`
-/// whose capitalized `Message` names the CLASS of value the request sent and the modelled type
-/// that class could not be converted to — in the encoding the request arrived in.
+/// whose capitalized `Message` states the literal the body spelled for that member,
+/// single-quoted, and the runtime type this front door reads that member's modelled type into
+/// — in the encoding the request arrived in.
 ///
 /// The rows differ along what the rule generalises over: the modelled type of the member
 /// (string, blob, integer), the class of value sent (text, number, flag), the operation, and
 /// the encoding — including the one class only CBOR has a form for, where the recorded case
-/// stands. Two rows send DIFFERENT values of the same class at the same member and state the
-/// same sentence, because the sentence is about the class and never about the value.
+/// stands. Rows send DIFFERENT values of the same class at the same member and state DIFFERENT
+/// sentences, because the value the request carried is the first half of the sentence.
 #[tokio::test]
-async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_type() {
+async fn an_unreadable_value_is_a_serialization_fault_stating_the_value_and_the_type() {
     let emulator = Emulator::new();
     let rows: &[Unreadable] = &[
         Unreadable {
@@ -669,14 +671,14 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
             representations: REPRESENTATIONS,
             operation: "DescribeStreamSummary",
             members: || vec![("StreamName", Member::Whole(12))],
-            message: "NUMBER_VALUE can not be converted to a String",
+            message: "'12' can not be converted to a CharSequence",
         },
         Unreadable {
             case: "a flag at a string member",
             representations: REPRESENTATIONS,
             operation: "DescribeStreamSummary",
             members: || vec![("StreamName", Member::Flag(true))],
-            message: "BOOLEAN_VALUE can not be converted to a String",
+            message: "'true' can not be converted to a CharSequence",
         },
         Unreadable {
             case: "a number at the stream name of a write",
@@ -689,7 +691,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
                     ("Data", Member::Bytes(b"payload".to_vec())),
                 ]
             },
-            message: "NUMBER_VALUE can not be converted to a String",
+            message: "'-7' can not be converted to a CharSequence",
         },
         Unreadable {
             // The recorded case: text where the blob of a write is carried as a byte string.
@@ -703,7 +705,21 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
                     ("Data", Member::text("notbytes")),
                 ]
             },
-            message: "STRING_VALUE can not be converted to a Blob",
+            message: "'notbytes' can not be converted to a ByteBuffer",
+        },
+        Unreadable {
+            // Other text at the same member: another sentence, because the value is in it.
+            case: "other text at a blob member",
+            representations: &[CBOR],
+            operation: "PutRecord",
+            members: || {
+                vec![
+                    ("StreamName", Member::text("any")),
+                    ("PartitionKey", Member::text("key")),
+                    ("Data", Member::text("still not bytes")),
+                ]
+            },
+            message: "'still not bytes' can not be converted to a ByteBuffer",
         },
         Unreadable {
             case: "a number at a blob member",
@@ -716,7 +732,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
                     ("Data", Member::Whole(5)),
                 ]
             },
-            message: "NUMBER_VALUE can not be converted to a Blob",
+            message: "'5' can not be converted to a ByteBuffer",
         },
         Unreadable {
             case: "text at an integer member",
@@ -728,7 +744,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
                     ("ShardCount", Member::text("two")),
                 ]
             },
-            message: "STRING_VALUE can not be converted to an Integer",
+            message: "'two' can not be converted to an Integer",
         },
         Unreadable {
             case: "a flag at an integer member",
@@ -740,7 +756,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
                     ("Limit", Member::Flag(false)),
                 ]
             },
-            message: "BOOLEAN_VALUE can not be converted to an Integer",
+            message: "'false' can not be converted to an Integer",
         },
         Unreadable {
             case: "a number past the width of an integer member",
@@ -752,7 +768,7 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
                     ("ShardCount", Member::Whole(i64::from(i32::MAX) + 1)),
                 ]
             },
-            message: "NUMBER_VALUE can not be converted to an Integer",
+            message: "'2147483648' can not be converted to an Integer",
         },
     ];
 
@@ -782,12 +798,159 @@ async fn an_unreadable_value_is_a_serialization_fault_naming_the_class_and_the_t
             assert_eq!(
                 answer.body.text_at("Message"),
                 row.message,
-                "case {case}: expected the capitalized Message to state the class and the \
+                "case {case}: expected the capitalized Message to state the value and the \
                  type, got {:?}",
                 answer.body
             );
         }
     }
+}
+
+/// RULE: the sentence is the same for a request whose OTHER members name something the
+/// operation would have served — the refusal is about the value no member could be read from
+/// and about nothing else — and such a request reaches no handler, so nothing it carried is
+/// stored.
+///
+/// The rows differ along what the rule generalises over: the operation (a write and a read),
+/// the member holding the unreadable value and its modelled type (blob, integer), the class
+/// sent (text, number), the value itself, and the encoding. Every row addresses a stream that
+/// EXISTS and is ACTIVE, and the read rows carry an iterator that reads, so the only thing
+/// standing between each request and a 200 is the one value no member can be read from.
+#[tokio::test]
+async fn an_unreadable_value_is_refused_where_the_call_would_otherwise_be_served() {
+    let emulator = Emulator::new();
+    let case = "a servable call carrying an unreadable value";
+    let stream = "unreadable-in-a-servable-call";
+    emulator.active_stream(case, CBOR, stream, 1).await;
+    let shard = emulator.first_shard(case, CBOR, stream).await;
+    let answered = emulator
+        .ok(
+            case,
+            CBOR,
+            "GetShardIterator",
+            &[
+                ("StreamName", Member::text(stream)),
+                ("ShardId", Member::text(&shard)),
+                ("ShardIteratorType", Member::text("TRIM_HORIZON")),
+            ],
+        )
+        .await;
+    let iterator = answered.body.text_at("ShardIterator").to_string();
+
+    /// One row: a call whose every member but one names something the operation serves.
+    struct Servable {
+        case: &'static str,
+        representation: &'static str,
+        operation: &'static str,
+        members: Vec<(&'static str, Member)>,
+        message: &'static str,
+    }
+
+    let rows: Vec<Servable> = vec![
+        Servable {
+            // The recorded case: the blob of a write carried as text, on a stream that is
+            // there to be written to.
+            case: "text at the blob of a write",
+            representation: CBOR,
+            operation: "PutRecord",
+            members: vec![
+                ("StreamName", Member::text(stream)),
+                ("PartitionKey", Member::text("key-1")),
+                ("Data", Member::text("notbytes")),
+            ],
+            message: "'notbytes' can not be converted to a ByteBuffer",
+        },
+        Servable {
+            case: "a number at the blob of a write",
+            representation: CBOR,
+            operation: "PutRecord",
+            members: vec![
+                ("StreamName", Member::text(stream)),
+                ("PartitionKey", Member::text("key-2")),
+                ("Data", Member::Whole(5)),
+            ],
+            message: "'5' can not be converted to a ByteBuffer",
+        },
+        Servable {
+            case: "a number at the blob of a write, in JSON",
+            representation: JSON,
+            operation: "PutRecord",
+            members: vec![
+                ("StreamName", Member::text(stream)),
+                ("PartitionKey", Member::text("key-3")),
+                ("Data", Member::Whole(-1)),
+            ],
+            message: "'-1' can not be converted to a ByteBuffer",
+        },
+        Servable {
+            case: "text at the limit of a read",
+            representation: CBOR,
+            operation: "GetRecords",
+            members: vec![
+                ("ShardIterator", Member::text(&iterator)),
+                ("Limit", Member::text("two")),
+            ],
+            message: "'two' can not be converted to an Integer",
+        },
+        Servable {
+            case: "text at the limit of a read, in JSON",
+            representation: JSON,
+            operation: "GetRecords",
+            members: vec![
+                ("ShardIterator", Member::text(&iterator)),
+                ("Limit", Member::text("a few")),
+            ],
+            message: "'a few' can not be converted to an Integer",
+        },
+    ];
+
+    for Servable {
+        case: row,
+        representation,
+        operation,
+        members,
+        message,
+    } in rows
+    {
+        let row = format!("{row} over {representation}");
+        let answer = emulator.call(representation, operation, &members).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {row}: expected the serialization refusal rather than a served call, got {} \
+             with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "SerializationException",
+            "case {row}: expected the serialization class, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body.text_at("Message"),
+            message,
+            "case {row}: expected the capitalized Message to state the value and the type, got \
+             {:?}",
+            answer.body
+        );
+    }
+
+    // Nothing a refused write carried reached the stream: the shard the writes addressed holds
+    // no record at all.
+    let read = emulator
+        .ok(
+            case,
+            CBOR,
+            "GetRecords",
+            &[("ShardIterator", Member::text(&iterator))],
+        )
+        .await;
+    let records = read.body.get("Records").cloned().unwrap_or(Decoded::Null);
+    assert_eq!(
+        records,
+        Decoded::List(Vec::new()),
+        "case {case}: expected a refused write to have stored no record, got {records:?}"
+    );
 }
 
 /// RULE: a value that WAS read and then broke a rule the model declares is the OTHER class —

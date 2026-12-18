@@ -17,11 +17,12 @@
 //! 3. a refusal whose rule names no value of the request carries FIXED text — the pairing rule
 //!    between a stream's capacity mode and its record distribution strategy is one such;
 //! 4. a value the modelled member it is bound to could not be read from is a SERIALIZATION
-//!    fault, not a constraint violation, and the two halves of its sentence are the CLASS of
-//!    value the body carried and the modelled type that class could not be read as — never the
-//!    value itself; a value whose class fits the member but whose CONTENT is not the encoding
-//!    the member's wire form is taken out of (the base64 text a JSON body carries a blob as)
-//!    is reported by that error code alone, with no message member in the body at all.
+//!    fault, not a constraint violation, and the two halves of its sentence are WHAT the body
+//!    carried at that member — the literal it spelled, single-quoted — and the runtime type
+//!    this front door reads the member's modelled type into; a value whose class fits the
+//!    member but whose CONTENT is not the encoding the member's wire form is taken out of (the
+//!    base64 text a JSON body carries a blob as) is reported by that error code alone, with no
+//!    message member in the body at all.
 //!
 //! Every case drives the real awsJson1_1 request path (`POST /` with `X-Amz-Target:
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses,
@@ -363,16 +364,18 @@ async fn a_provisioned_create_naming_a_strategy_is_refused_with_fixed_text() {
     );
 }
 
-/// RULE 4, first half: a body value whose CLASS the member it is bound to cannot be read from
-/// is refused `400 SerializationException` whose capitalized `Message` names that class and the
-/// modelled type it could not be read as — and never the value.
+/// RULE 4, first half: a body value the member it is bound to cannot be read from is refused
+/// `400 SerializationException` whose capitalized `Message` states the literal the body spelled
+/// for that member, single-quoted, and the runtime type this front door reads that member's
+/// modelled type into (`a ByteBuffer` for a blob, `a CharSequence` for a string).
 ///
 /// The rows differ along what the rule generalises over: the class the body carried (number,
 /// flag, text, array, object), the modelled type of the member (string, integer, blob), the
-/// operation, and — twice over — two DIFFERENT values of one class at one member, which state
-/// the same sentence because the value is no part of it.
+/// operation, and — three times over — DIFFERENT values of one class at one member, which
+/// state DIFFERENT sentences because the value the request carried is the first half of the
+/// sentence.
 #[tokio::test]
-async fn an_unreadable_value_names_its_class_and_the_modelled_type() {
+async fn an_unreadable_value_states_the_value_and_the_runtime_type() {
     let emulator = Emulator::new();
 
     // (case, operation, body, the sentence)
@@ -381,55 +384,75 @@ async fn an_unreadable_value_names_its_class_and_the_modelled_type() {
             "a number at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": 12 }),
-            "NUMBER_VALUE can not be converted to a String",
+            "'12' can not be converted to a CharSequence",
         ),
         (
             "another number at the same member",
             "DescribeStreamSummary",
             json!({ "StreamName": -7 }),
-            "NUMBER_VALUE can not be converted to a String",
+            "'-7' can not be converted to a CharSequence",
         ),
         (
             "a fraction at the same member",
             "DescribeStreamSummary",
             json!({ "StreamName": 1.5 }),
-            "NUMBER_VALUE can not be converted to a String",
+            "'1.5' can not be converted to a CharSequence",
         ),
         (
             "a flag at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": true }),
-            "BOOLEAN_VALUE can not be converted to a String",
+            "'true' can not be converted to a CharSequence",
         ),
         (
+            "the other flag at a string member",
+            "DescribeStreamSummary",
+            json!({ "StreamName": false }),
+            "'false' can not be converted to a CharSequence",
+        ),
+        (
+            // An aggregate spells no single literal, so the form that arrived is stated by its
+            // class; the runtime type is named the same way whatever arrived.
             "an array at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": ["orders"] }),
-            "ARRAY_VALUE can not be converted to a String",
+            "ARRAY_VALUE can not be converted to a CharSequence",
         ),
         (
             "an object at a string member",
             "DescribeStreamSummary",
             json!({ "StreamName": { "name": "orders" } }),
-            "OBJECT_VALUE can not be converted to a String",
+            "OBJECT_VALUE can not be converted to a CharSequence",
         ),
         (
             "text at an integer member",
             "CreateStream",
             json!({ "StreamName": "counted", "ShardCount": "two" }),
-            "STRING_VALUE can not be converted to an Integer",
+            "'two' can not be converted to an Integer",
+        ),
+        (
+            "other text at the same member",
+            "CreateStream",
+            json!({ "StreamName": "counted", "ShardCount": "a few" }),
+            "'a few' can not be converted to an Integer",
         ),
         (
             "a flag at an integer member",
             "GetRecords",
             json!({ "ShardIterator": "any", "Limit": false }),
-            "BOOLEAN_VALUE can not be converted to an Integer",
+            "'false' can not be converted to an Integer",
         ),
         (
             "a number at a blob member",
             "PutRecord",
             json!({ "StreamName": "any", "PartitionKey": "key", "Data": 5 }),
-            "NUMBER_VALUE can not be converted to a Blob",
+            "'5' can not be converted to a ByteBuffer",
+        ),
+        (
+            "another number at the blob member",
+            "PutRecord",
+            json!({ "StreamName": "any", "PartitionKey": "key", "Data": 0 }),
+            "'0' can not be converted to a ByteBuffer",
         ),
     ];
 

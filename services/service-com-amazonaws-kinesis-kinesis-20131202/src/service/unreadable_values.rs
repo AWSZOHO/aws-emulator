@@ -24,12 +24,15 @@
 //! # The two faults, and what each states
 //!
 //! * a value whose CLASS the member cannot be read from (a number at a string member, text at
-//!   an integer member). The sentence states the two facts a caller has to reconcile: the
-//!   CLASS of value it sent and the modelled type that class could not be read as — never the
-//!   value itself, so nothing a caller sends is reflected back and no message is sized by the
-//!   request. Both halves are the tree's shared ones ([`service_common::json_wire_values`],
-//!   which names the classes, says which read into which modelled type, and words the
-//!   sentence), so nothing of the wording is spelled twice;
+//!   an integer member). The sentence states the two facts a caller has to reconcile: WHAT
+//!   arrived at the member — the literal the body spells for it, single-quoted, so the caller
+//!   can tell which of its values was rejected ([`WireValue::stated`]) — and what that could
+//!   not be read into, named by the RUNTIME type this front door reads the member's modelled
+//!   type into ([`runtime_target`]). The echo is held to the ceiling one clause of this tree
+//!   may quote (`service_common::validation::quoted_echo`), so no caller can size a refusal by
+//!   the value it sends. The sentence FRAME and the naming of a target the schema's own name
+//!   covers are the tree's shared ones ([`service_common::json_wire_values`], which also says
+//!   which class reads into which modelled type), so nothing of the wording is spelled twice;
 //! * a value of the right class whose CONTENT is not the encoding the member's wire form is
 //!   taken out of — the base64 text a JSON body carries a blob as, and the one such form this
 //!   protocol has ([`undecodable_blob`]). There is no class to name on either side of a
@@ -56,8 +59,8 @@
 //! * a value nested inside a list, a map or a structure: a member `Schema` in this framework
 //!   carries its target's KIND but not its target's own schema, so an element shape is not
 //!   reachable from a top-level member. Such a value is refused by the codec;
-//! * a form this layer names no class for — the byte string only CBOR has, and an item it
-//!   cannot narrow ([`WireValue::class`]): the sentence's halves are the rule, so a half this
+//! * a form this layer can state no value for — the byte string only CBOR has, and an item it
+//!   cannot narrow ([`WireValue::stated`]): the sentence's halves are the rule, so a half this
 //!   layer cannot state is never invented.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -330,23 +333,58 @@ impl WireValue {
         }
     }
 
-    /// The CLASS a refusal names this value by, as the tree's shared vocabulary names it
-    /// (`service_common::json_wire_values::json_value_class`); `None` for a form that has no
-    /// JSON class at all — the byte string only CBOR carries, and a form this layer does not
-    /// classify — for which this layer states no sentence.
+    /// The half of the sentence that states WHAT arrived at the member; `None` for a form this
+    /// layer can state nothing for — the byte string only CBOR carries, and a form it does not
+    /// classify — for which it states no sentence at all.
     ///
-    /// The class, never the value: a refusal of a mis-typed member says what KIND of value
-    /// arrived, so nothing a caller sends is reflected back into the message and no message is
-    /// sized by the request.
-    fn class(&self) -> Option<&'static str> {
+    /// A SCALAR is stated as the literal the body spells for it, single-quoted: the text
+    /// itself, the number as the body writes it, the flag's own word. That is the half a
+    /// caller needs, because it names WHICH of the values it sent was rejected, and it is the
+    /// half this front door is recorded stating. The echo goes through the one ceiling this
+    /// tree quotes a request value up to ([`quoted_literal`]), so a long value cannot make the
+    /// refusal as large as itself.
+    ///
+    /// An aggregate spells no single literal — and copying a whole list or object back would
+    /// size the refusal by the request — so it is stated by its CLASS, the tree's shared
+    /// vocabulary for the form that arrived
+    /// (`service_common::json_wire_values::json_value_class`).
+    fn stated(&self) -> Option<String> {
         match self {
-            Self::Text(_) | Self::Number(_) | Self::Flag(_) | Self::List | Self::Map => {
-                Some(::service_common::json_wire_values::json_value_class(
-                    &self.as_json(),
-                ))
-            }
+            Self::Text(text) => Some(quoted_literal(text)),
+            Self::Number(number) => Some(quoted_literal(&number.to_string())),
+            Self::Flag(flag) => Some(quoted_literal(&flag.to_string())),
+            Self::List | Self::Map => Some(
+                ::service_common::json_wire_values::json_value_class(&self.as_json()).to_string(),
+            ),
             Self::Bytes | Self::Absent | Self::Unclassified => None,
         }
+    }
+}
+
+/// One literal as the sentence quotes it: the text the body spells for the member, in single
+/// quotes and held to the ceiling one clause of this tree may carry
+/// (`service_common::validation::quoted_echo`) — the same ceiling every other refusal of this
+/// tree quotes a submitted value under, so no caller can size a message by the value it sends.
+fn quoted_literal(literal: &str) -> String {
+    format!("'{}'", ::service_common::validation::quoted_echo(literal))
+}
+
+/// How this front door NAMES what a member could not be read into: the RUNTIME type it reads
+/// that modelled type into, with the article that goes in front of it. `None` for a family
+/// whose runtime type the protocol's schema already names, which the tree's shared wording
+/// states (`service_common::json_wire_values::coercion_message`).
+///
+/// RECORDED, per family: this front door states a blob member as the byte buffer its bytes are
+/// read into and a string member as the character sequence its text is read into, neither of
+/// which is the name the schema gives that family — so those two are written here, with their
+/// article, and every other family keeps the schema's own name rather than being given one no
+/// recording shows. An enumerated type is a string member here (codegen types it as one), so it
+/// is stated the way a string member is.
+fn runtime_target(target: ShapeType) -> Option<&'static str> {
+    match target {
+        ShapeType::Blob => Some("a ByteBuffer"),
+        ShapeType::String => Some("a CharSequence"),
+        _ => None,
     }
 }
 
@@ -404,20 +442,23 @@ fn undecodable_blob(value: &WireValue, target: ShapeType, wire: Wire) -> bool {
     }
 }
 
-/// The sentence a value that could not be read states — the CLASS of value the request sent
-/// and the type that class could not be converted to — or `None` for a form this layer names
-/// no class for ([`WireValue::class`]).
+/// The sentence a value that could not be read states — WHAT the request carried at the
+/// member and what it could not be converted to — or `None` for a form this layer can state no
+/// value for ([`WireValue::stated`]).
 ///
-/// Both the sentence and its two halves are the tree's shared ones
-/// ([`service_common::json_wire_values::coercion_message`]): the class is the one every such
-/// refusal in this tree names that form by, and the type is the MODELLED type of the member,
-/// named as the protocol's own schema names it rather than as any one language's API does. So
-/// a recorded instance of the sentence is one row of the rule rather than the rule.
+/// Both halves are built from the REQUEST and the MODEL: the literal the body spells at that
+/// member, quoted, and the runtime type the member's modelled type is read into. So a recorded
+/// instance of the sentence (one value at one member) is one row of the rule rather than the
+/// rule. The sentence FRAME is the tree's shared one
+/// (`service_common::json_wire_values::unreadable_message`), and a target this front door names
+/// no runtime type of its own for is named by the schema's own name through the same shared
+/// wording ([`runtime_target`]).
 fn unreadable_sentence(value: &WireValue, target: ShapeType) -> Option<String> {
-    Some(::service_common::json_wire_values::coercion_message(
-        value.class()?,
-        target,
-    ))
+    let stated = value.stated()?;
+    Some(match runtime_target(target) {
+        Some(named) => ::service_common::json_wire_values::unreadable_message(&stated, named),
+        None => ::service_common::json_wire_values::coercion_message(&stated, target),
+    })
 }
 
 /// The wire answer: `400` [`SERIALIZATION_EXCEPTION`] carrying `message` under
@@ -541,80 +582,103 @@ mod tests {
         }
     }
 
-    /// RULE: the sentence names the CLASS of value the request sent and the modelled type
-    /// that class could not be converted to; a form this layer names no class for yields no
-    /// sentence at all.
+    /// RULE: the sentence states the literal the body spells at the member, single-quoted,
+    /// and the runtime type that literal could not be converted to — the schema's own name for
+    /// a family whose runtime type it names, the runtime name for the two it does not. A form
+    /// this layer can state no value for yields no sentence at all.
     ///
-    /// The rows span the classes a body carries against the modelled kinds a member can be,
-    /// including two values of the SAME class at the same member — whose sentences are
-    /// identical, because the sentence is about the class and never about the value.
+    /// The rows span what the rule generalises over: the class the body carried (text, number,
+    /// flag, array, object), the literal itself — two DIFFERENT values of one class at one
+    /// member, whose sentences differ because the value is part of the sentence — and the
+    /// modelled kind of the member, including both families this front door names a runtime
+    /// type of its own for.
     #[test]
-    fn the_sentence_names_the_class_and_the_type() {
+    fn the_sentence_states_the_value_and_the_runtime_type() {
         // (case, the value, the modelled target, the sentence)
         let rows: &[(&str, WireValue, ShapeType, Option<&str>)] = &[
             (
                 "text at a blob member",
                 WireValue::Text("notbytes".into()),
                 ShapeType::Blob,
-                Some("STRING_VALUE can not be converted to a Blob"),
+                Some("'notbytes' can not be converted to a ByteBuffer"),
+            ),
+            (
+                "other text at a blob member",
+                WireValue::Text("also not bytes".into()),
+                ShapeType::Blob,
+                Some("'also not bytes' can not be converted to a ByteBuffer"),
+            ),
+            (
+                "a number at a blob member",
+                WireValue::Number(Number::from(5)),
+                ShapeType::Blob,
+                Some("'5' can not be converted to a ByteBuffer"),
             ),
             (
                 "a number at a string member",
                 WireValue::Number(Number::from(12)),
                 ShapeType::String,
-                Some("NUMBER_VALUE can not be converted to a String"),
+                Some("'12' can not be converted to a CharSequence"),
             ),
             (
-                // Another number at the same member: the same sentence, because the value is
-                // not part of it.
+                // Another number at the same member: another sentence, because the value the
+                // request carried is the first half of it.
                 "a different number at a string member",
                 WireValue::Number(Number::from(-7)),
                 ShapeType::String,
-                Some("NUMBER_VALUE can not be converted to a String"),
+                Some("'-7' can not be converted to a CharSequence"),
             ),
             (
                 "a flag at a string member",
                 WireValue::Flag(true),
                 ShapeType::String,
-                Some("BOOLEAN_VALUE can not be converted to a String"),
+                Some("'true' can not be converted to a CharSequence"),
+            ),
+            (
+                "the other flag at a string member",
+                WireValue::Flag(false),
+                ShapeType::String,
+                Some("'false' can not be converted to a CharSequence"),
             ),
             (
                 "text at an integer member",
                 WireValue::Text("lots".into()),
                 ShapeType::Integer,
-                Some("STRING_VALUE can not be converted to an Integer"),
+                Some("'lots' can not be converted to an Integer"),
             ),
             (
                 "text at a timestamp member",
                 WireValue::Text("half past four".into()),
                 ShapeType::Timestamp,
-                Some("STRING_VALUE can not be converted to a Timestamp"),
+                Some("'half past four' can not be converted to a Timestamp"),
             ),
             (
                 "text at a list member",
                 WireValue::Text("one".into()),
                 ShapeType::List,
-                Some("STRING_VALUE can not be converted to a List"),
+                Some("'one' can not be converted to a List"),
             ),
             (
+                // An aggregate spells no single literal, so the form that arrived is stated by
+                // its class.
                 "an array at a string member",
                 WireValue::List,
                 ShapeType::String,
-                Some("ARRAY_VALUE can not be converted to a String"),
+                Some("ARRAY_VALUE can not be converted to a CharSequence"),
             ),
             (
                 "an object at a string member",
                 WireValue::Map,
                 ShapeType::String,
-                Some("OBJECT_VALUE can not be converted to a String"),
+                Some("OBJECT_VALUE can not be converted to a CharSequence"),
             ),
             (
                 "text at a structure member",
                 WireValue::Text("one".into()),
                 ShapeType::Structure,
-                Some("STRING_VALUE can not be converted to a Structure"),
+                Some("'one' can not be converted to a Structure"),
             ),
-            ("a byte string, which has no JSON class", WireValue::Bytes, ShapeType::String, None),
+            ("a byte string, which states no value", WireValue::Bytes, ShapeType::String, None),
             (
                 "a form this layer does not classify",
                 WireValue::Unclassified,
@@ -632,27 +696,34 @@ mod tests {
         }
     }
 
-    /// The sentence is bounded by the model and the vocabulary alone, so no caller can size a
-    /// refusal: a value of any length is named by its class and appears nowhere in it.
+    /// The echo is held to the ceiling one clause of this tree may quote, so no caller can
+    /// size a refusal by the value it sends: an oversized value is quoted as a prefix of
+    /// itself with the submitted byte count named, and nothing longer reaches the sentence.
     #[test]
-    fn no_part_of_the_submitted_value_reaches_the_sentence() {
+    fn an_oversized_value_is_quoted_up_to_the_ceiling() {
         let submitted = "x".repeat(64 * 1024);
         let stated = unreadable_sentence(&WireValue::Text(submitted.clone()), ShapeType::Integer)
-            .expect("text has a class");
+            .expect("text states a value");
         assert_eq!(
-            stated, "STRING_VALUE can not be converted to an Integer",
-            "case an oversized value: expected the class-named sentence, got {stated:?}"
+            stated,
+            format!(
+                "'{}' can not be converted to an Integer",
+                ::service_common::validation::quoted_echo(&submitted)
+            ),
+            "case an oversized value: expected the echo held to the tree's ceiling, got \
+             {stated:?}"
         );
         assert!(
-            !stated.contains("xx"),
-            "case an oversized value: expected nothing of the value in it, got {stated:?}"
+            stated.len() < submitted.len(),
+            "case an oversized value: expected a sentence shorter than the value, got {} bytes",
+            stated.len()
         );
     }
 
     /// RULE: a JSON body's blob member carries the blob as base64 text, so text there whose
     /// content no base64 alphabet spells is refused — by the error code ALONE, with no
-    /// sentence — while the same text at a CBOR blob member is refused by its class, and
-    /// decodable text at either is no refusal at all.
+    /// sentence — while the same text at a CBOR blob member is the wrong class there and is
+    /// refused with the sentence stating it, and decodable text at either is no refusal at all.
     #[test]
     fn a_json_blob_that_does_not_decode_is_refused_without_a_sentence() {
         // (case, the value, the encoding, how this layer refuses it)
@@ -689,12 +760,12 @@ mod tests {
             ),
             (
                 // CBOR carries a blob as a byte string, so text there is the wrong CLASS and
-                // is refused with the sentence for it rather than by code alone.
+                // is refused with the sentence stating it rather than by code alone.
                 "text at a CBOR blob member",
                 WireValue::Text("not base64!".into()),
                 Wire::Cbor,
                 Some(Unreadable::Stated(
-                    "STRING_VALUE can not be converted to a Blob".to_string(),
+                    "'not base64!' can not be converted to a ByteBuffer".to_string(),
                 )),
             ),
             (
@@ -724,7 +795,7 @@ mod tests {
             (
                 "a number at a string member",
                 r#"{"StreamName":12}"#,
-                Some("NUMBER_VALUE can not be converted to a String"),
+                Some("'12' can not be converted to a CharSequence"),
             ),
             (
                 "a key naming no member",
@@ -734,7 +805,7 @@ mod tests {
             (
                 "text at an integer member",
                 r#"{"StreamName":"orders","Limit":"two"}"#,
-                Some("STRING_VALUE can not be converted to an Integer"),
+                Some("'two' can not be converted to an Integer"),
             ),
             // base64 text IS how JSON carries a blob, so this reads.
             ("base64 text at a blob member", r#"{"Data":"bm90"}"#, None),
@@ -834,17 +905,17 @@ mod tests {
             (
                 "a number at a string member, length-prefixed",
                 &definite,
-                Some("NUMBER_VALUE can not be converted to a String"),
+                Some("'12' can not be converted to a CharSequence"),
             ),
             (
                 "a number at a string member, indefinite",
                 &indefinite,
-                Some("NUMBER_VALUE can not be converted to a String"),
+                Some("'12' can not be converted to a CharSequence"),
             ),
             (
                 "text at a blob member",
                 &text_at_a_blob,
-                Some("STRING_VALUE can not be converted to a Blob"),
+                Some("'notbytes' can not be converted to a ByteBuffer"),
             ),
             ("a byte string at a blob member", &bytes_at_a_blob, None),
             (
@@ -852,7 +923,7 @@ mod tests {
                 // is still judged.
                 "a whole number past the widest signed form, before an unreadable member",
                 &past_the_widest_signed_form,
-                Some("NUMBER_VALUE can not be converted to a String"),
+                Some("'12' can not be converted to a CharSequence"),
             ),
             ("a body that reads", &reads, None),
             ("bytes that are not CBOR at all", b"not cbor", None),
