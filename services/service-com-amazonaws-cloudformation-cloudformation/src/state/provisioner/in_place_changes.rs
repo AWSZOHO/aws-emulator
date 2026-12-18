@@ -1313,6 +1313,24 @@ impl Provisioner {
             Self::OmicsRunGroup => update_omics_run_group(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // Each of the other four `AWS::Omics::*` types has an `Update…` of its own — a
+            // store's and a cache's name and description, a workflow's name, description and
+            // storage, a version's description and storage — addressed by the identity that
+            // service minted, so a changed declaration of one of those members is applied to the
+            // resource that exists rather than replacing it. A REFERENCE STORE has no such call
+            // at all, which that arm answers `None` for, exactly as a type with no arm here
+            // does. Their tags travel separately ([`Self::retag`]). Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(update_omics_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // Each entity's own `Update…` reconfigures the one the stack created, by the ARN
             // AWS Network Security Manager minted for it, taking the description and the
             // configuration or associations it enforces — so a changed declaration of one of
@@ -1923,6 +1941,22 @@ impl Provisioner {
             // end up carrying is reconciled.
             Self::OmicsRunGroup => {
                 retag_omics_run_group(ctx, region, resource, declared, propagated).await
+            }
+            // The other four `AWS::Omics::*` types' tags are that service's own `TagResource`
+            // and `UntagResource` in the same way: each create's `tags` map applies to the
+            // resource that call makes, and no update of any of them carries a tag at all, so
+            // this is where the set one is to end up carrying is reconciled. Boxed, as the arms
+            // that reach a service through another of this emulator's own are.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(retag_omics_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                    propagated,
+                ))
+                .await
             }
             // A policy's, a service's and a system's tags are that control plane's own
             // `TagResource` and `UntagResource`: each create's `tags` map applies to the

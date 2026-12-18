@@ -432,11 +432,11 @@ async fn a_replayed_client_token_returns_the_same_sequence_store() {
     }
 
     // A create that presents no token is deduped against nothing: each one is its own
-    // store, even when every other member is identical.
-    let untokened = json!({ "name": "no token at all" });
-    let (status, body) = create_store(&router, &untokened).await;
+    // store. A store's name identifies it inside the account, so the two creates state
+    // DIFFERENT names and every other member they carry is identical.
+    let (status, body) = create_store(&router, &json!({ "name": "no token at all" })).await;
     let one = created_store_id("no token, first call", status, &body);
-    let (status, body) = create_store(&router, &untokened).await;
+    let (status, body) = create_store(&router, &json!({ "name": "no token at all, again" })).await;
     let two = created_store_id("no token, second call", status, &body);
     assert_ne!(
         one, two,
@@ -446,34 +446,51 @@ async fn a_replayed_client_token_returns_the_same_sequence_store() {
 }
 
 #[tokio::test]
-async fn stores_sharing_a_name_are_distinct_resources() {
+async fn a_name_an_existing_store_holds_is_refused() {
     let router = emulator();
-    // `CreateSequenceStore` documents that "You can create multiple sequence stores per
-    // region per account", and models no uniqueness on the name, so a reused name is a
-    // second store with its own id, ARN and description.
-    let name = "shared name";
-    let mut seen = Vec::new();
-    for (case, description) in [("first", "the first store"), ("second", "the second store")] {
-        let (status, body) = create_store(
-            &router,
-            &json!({ "name": name, "description": description, "clientToken": case }),
-        )
-        .await;
-        let id = created_store_id(case, status, &body);
-        seen.push((case, id, description));
-    }
-    assert_ne!(
-        seen[0].1, seen[1].1,
-        "two stores sharing a name must be two resources, got {} twice",
-        seen[0].1
-    );
-    for (case, id, description) in &seen {
-        let body = await_store_status(&router, id, "ACTIVE").await;
-        assert_members(
-            case,
-            "GetSequenceStore",
-            &json!({ "id": id, "name": name, "description": description }),
-            &body,
+    // A sequence store's NAME identifies it inside the account and Region: AWS HealthOmics
+    // refuses a create whose name a store it already holds carries, and leaves that store as the
+    // only one of that name. (Recorded behaviour: a CloudFormation stack declaring an
+    // `AWS::Omics::SequenceStore` under a name an existing store holds fails the resource with
+    // this service's own "Name must be unique." sentence.) The rows differ along the SHAPE of the
+    // name that collides — a plain name, one carrying spaces and punctuation, and one at the
+    // published 127-character bound of `SequenceStoreName` — and each is asserted both ways
+    // round: the first create is made and the second is refused.
+    let rows: &[(&str, String)] = &[
+        ("a plain name", "seq-1".to_string()),
+        ("spaces and punctuation", "the project's store (v2)".to_string()),
+        ("at the published length bound", "n".repeat(127)),
+    ];
+    for (case, name) in rows {
+        let (status, body) = create_store(&router, &json!({ "name": name })).await;
+        let first = created_store_id(case, status, &body);
+        let (status, refused) = create_store(&router, &json!({ "name": name })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 for a name store {first} already holds, got \
+             {status} with {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {refused:?}"
+        );
+        assert_eq!(
+            refused.get("message").and_then(Value::as_str),
+            Some("Name must be unique."),
+            "case {case:?}: expected the fixed uniqueness sentence, got {refused:?}"
+        );
+        // The rejected create left the store that already held the name exactly as it was.
+        let (status, held) = get_store(&router, &first).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the pre-existing store {first} to be untouched, got \
+             {status} with {held:?}"
+        );
+        assert_eq!(
+            held.get("name").and_then(Value::as_str),
+            Some(name.as_str()),
+            "case {case:?}: expected store {first} to still carry the name, got {held:?}"
         );
     }
 }

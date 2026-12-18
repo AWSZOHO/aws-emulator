@@ -3073,6 +3073,15 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // identified by that id rather than by what it is called — so renaming one is a
             // modification of it, not a recreation.
             | OMICS_RUN_GROUP
+            // A HealthOmics SEQUENCE STORE, RUN CACHE and WORKFLOW are in that same position:
+            // `UpdateSequenceStore`, `UpdateRunCache` and `UpdateWorkflow` each take the
+            // identifier that service minted together with a new `name`, the resource being
+            // identified by that identifier rather than by what it is called — so renaming one is
+            // a modification of it, not a recreation. (A REFERENCE STORE and a WORKFLOW VERSION
+            // are NOT: that service publishes no call that renames either.)
+            | crate::state::provisioner::omics_resources::OMICS_SEQUENCE_STORE
+            | crate::state::provisioner::omics_resources::OMICS_RUN_CACHE
+            | crate::state::provisioner::omics_resources::OMICS_WORKFLOW
             // A RESILIENCE HUB V2 service FUNCTION and USER JOURNEY are two more:
             // `UpdateServiceFunction` takes the `serviceArn` and the `serviceFunctionId` that
             // service minted together with a new `name`, and `UpdateUserJourney` the
@@ -3501,6 +3510,15 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The AWS HealthOmics run group, publishing the ARN that service builds around the id it
     // mints, the instant it recorded the group at and that id itself.
     OMICS_RUN_GROUP,
+    // The two HealthOmics STORES, the run cache and the workflow and workflow VERSION, each
+    // publishing the identity that service minted for it, the instant it recorded the resource
+    // at, the status it brought it up in where the type reports one, and — for a sequence store —
+    // the S3 access point its objects are reached through.
+    crate::state::provisioner::omics_resources::OMICS_REFERENCE_STORE,
+    crate::state::provisioner::omics_resources::OMICS_SEQUENCE_STORE,
+    crate::state::provisioner::omics_resources::OMICS_RUN_CACHE,
+    crate::state::provisioner::omics_resources::OMICS_WORKFLOW,
+    crate::state::provisioner::omics_resources::OMICS_WORKFLOW_VERSION,
     // The five AWS Resilience Hub V2 resources: a policy, a service and a system each
     // publishing the ARN that control plane mints for it (a system the `systemId` inside that
     // ARN beside it), and each CHILD publishing the identifier that service minted for it, the

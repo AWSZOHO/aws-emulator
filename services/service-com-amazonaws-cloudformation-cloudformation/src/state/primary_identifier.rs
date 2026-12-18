@@ -124,6 +124,19 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
     {
         return Some(attribute);
     }
+    // The other five `AWS::Omics::*` types, each identified by the value that service MINTED for
+    // it and its `Ref` returns: the store id for the two stores, the `Id` for a workflow, and the
+    // ARN for a run cache and for a workflow version. Each type's own `Name` (or a version's
+    // `VersionName`) is only what the resource is called, and no call of that service addresses
+    // one by it. The attribute carrying it lives beside the arms that read it off the create's
+    // own answer.
+    if let Some(resource_kind) =
+        crate::state::provisioner::omics_resources::omics_resource_of(resource_type)
+    {
+        return Some(crate::state::provisioner::omics_resources::omics_identifying_attribute(
+            resource_kind,
+        ));
+    }
     let identifier = match resource_type {
         // The AWS Network Manager GLOBAL NETWORK, identified by the `Id` that service MINTS:
         // `CreateGlobalNetwork` takes no identifier at all, "Ref returns the global network

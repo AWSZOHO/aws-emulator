@@ -451,6 +451,24 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
         }
+        // The `AWS::Omics::SequenceStore` provider maps AWS HealthOmics' own validation refusal
+        // onto the plugin's ALREADY-EXISTS class: a store under a name the account already holds
+        // one of is what that service answers it for ("Name must be unique."), and a client
+        // reading the class sees a name to change rather than a declaration to repair. Recorded
+        // behaviour, read from the reason of the failed resource of a stack declaring such a
+        // store (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__omics.deploy-sequence-store-duplicate-name-rejected`, whose failure is
+        // reported with the error code `AlreadyExists`), and decided — as everywhere here — by
+        // the CODE that service answered rather than by its message, so every refusal it answers
+        // under that code is reported this way whichever value earned it. The other types of this
+        // family are not named here: this mapping is this type's provider's own.
+        if matches!(
+            self,
+            Self::OmicsResource(omics_resources::Resource::SequenceStore)
+        ) && code == omics_resources::OMICS_VALIDATION_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
+        }
         // The `AWS::Events::Rule` provider maps NONE of Amazon EventBridge's own exceptions: a
         // `ScheduleExpression` that service does not accept is a refusal of the request, and the
         // plugin still reports it under its class for a service that failed, because an

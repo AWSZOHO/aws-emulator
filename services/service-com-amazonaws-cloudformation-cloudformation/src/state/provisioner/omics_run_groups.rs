@@ -27,7 +27,11 @@ use super::*;
 /// `restJson1` — so its calls ride on [`call_rest_json_named`], each on the URI its own
 /// operation's `@http` binding declares, naming the operation so a refusal is reported the way
 /// that service's own SDK raises it.
-pub(super) const OMICS_SIGNING_NAME: &str = "omics";
+///
+/// Visible to the rest of this service's state because the SDK name and diagnostic shape that
+/// service's exceptions are reported under are keyed by it
+/// ([`crate::state::provisioning::SDK_SERVICE_NAMES`]).
+pub(in crate::state) const OMICS_SIGNING_NAME: &str = "omics";
 
 /// The collection `CreateRunGroup` is bound to (`POST /runGroup`), and the collection one group
 /// is addressed under by the id that service minted (`GET`/`POST`/`DELETE /runGroup/{id}`).

@@ -721,6 +721,21 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateWorkflow` and `CreateWorkflowVersion` each answer the resource `CREATING`,
+            // in which no run can be started from it, so a workflow's and a version's creation
+            // is finished once AWS HealthOmics reports it `ACTIVE`; the two STORES and the run
+            // cache are usable as soon as their creates answer, which that arm reports ready
+            // without asking. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(omics_resource_readiness(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -1083,6 +1098,20 @@ impl Provisioner {
                 Box::pin(agent_registry_record_ready_attributes(
                     ctx,
                     region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // A workflow's and a version's `Status` is not the one its create answered once AWS
+            // HealthOmics has brought it up, and the instant beside it is that service's own, so
+            // the type's attributes are read off the resource again when it reports it `ACTIVE`
+            // — which is what a stack output reading one publishes. Boxed for the reason the
+            // readiness arm is.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(omics_ready_attributes(
+                    ctx,
+                    region,
+                    resource_kind,
                     physical_resource_id,
                 ))
                 .await

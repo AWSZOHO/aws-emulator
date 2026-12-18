@@ -1542,6 +1542,18 @@ impl Provisioner {
             Self::OmicsRunGroup => {
                 describe_omics_run_group(ctx, region, physical_resource_id).await
             }
+            // AWS HealthOmics' own read of the store, the cache, the workflow or the version, by
+            // the identity it minted for it. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(describe_omics_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // AWS Network Security Manager's own read of the entity, by the ARN it minted for
             // it.
             Self::NetworkSecurityManagerEntity(entity) => {

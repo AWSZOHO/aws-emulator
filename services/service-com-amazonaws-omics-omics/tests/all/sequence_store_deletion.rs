@@ -316,9 +316,11 @@ async fn a_client_token_whose_store_was_deleted_creates_a_new_one() {
     let (router, _engine) = emulator_holding_its_engine();
     // A replay can only answer with a store the service still holds, so once the store a
     // `clientToken` created is reclaimed, that token mints a fresh one. The rule
-    // generalises over the token's text.
+    // generalises over the token's text. Each row carries a name of its own: a store's name
+    // identifies it inside the account, so the store a previous row left behind would
+    // otherwise be the one holding this row's name.
     for token in ["store-1", "::store-2::", "Ω-store-3"] {
-        let body = json!({ "name": "recreated", "clientToken": token });
+        let body = json!({ "name": format!("recreated {token}"), "clientToken": token });
         let (status, response) = create_store(&router, &body).await;
         let first = created_store_id(token, status, &response);
 

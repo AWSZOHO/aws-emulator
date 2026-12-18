@@ -1254,10 +1254,20 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     NETWORK_SECURITY_MANAGER_POLICY,
     NETWORK_SECURITY_MANAGER_SCOPE,
     // AWS HealthOmics. The RUN GROUP is the quota a set of workflow runs shares, and it is
-    // created in the owning service (`super::provisioner`): `CreateRunGroup` POST /runGroup. The
-    // namespace's other published types have no entry yet — a catalogued type with no
-    // provisioner deploys as declared-only, which would report a stack resource nothing created.
+    // created in the owning service (`super::provisioner`): `CreateRunGroup` POST /runGroup.
     OMICS_RUN_GROUP, // CreateRunGroup
+    // The two HealthOmics STORES, the run cache and the workflow and workflow VERSION, each
+    // created in the owning service (`super::provisioner::omics_resources`):
+    // `CreateReferenceStore` POST /referencestore, `CreateSequenceStore` POST /sequencestore,
+    // `CreateRunCache` POST /runCache, `CreateWorkflow` POST /workflow and
+    // `CreateWorkflowVersion` POST /workflow/{workflowId}/version. The namespace's other
+    // published types have no entry yet — a catalogued type with no provisioner deploys as
+    // declared-only, which would report a stack resource nothing created.
+    crate::state::provisioner::omics_resources::OMICS_REFERENCE_STORE,
+    crate::state::provisioner::omics_resources::OMICS_SEQUENCE_STORE,
+    crate::state::provisioner::omics_resources::OMICS_RUN_CACHE,
+    crate::state::provisioner::omics_resources::OMICS_WORKFLOW,
+    crate::state::provisioner::omics_resources::OMICS_WORKFLOW_VERSION,
     // Amazon OpenSearch Serverless
     "AWS::OpenSearchServerless::AccessPolicy",
     "AWS::OpenSearchServerless::Collection",

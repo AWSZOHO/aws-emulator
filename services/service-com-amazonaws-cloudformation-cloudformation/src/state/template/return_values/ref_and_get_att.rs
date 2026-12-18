@@ -87,6 +87,10 @@ mod aps_resources;
 /// service, the system and one user journey of such a system — carried in a file of their own
 /// for the same reason.
 mod resiliencehubv2;
+/// The five AWS HealthOmics storage and workflow rows — the reference store, the sequence store,
+/// the run cache, the workflow and one version of such a workflow — carried in a file of their own
+/// for the same reason.
+mod omics_resources;
 /// The three Security Hub V2 rows — the subscription, the aggregator and the automation rule
 /// — carried in a file of their own for the same reason.
 mod securityhub_v2_rows;

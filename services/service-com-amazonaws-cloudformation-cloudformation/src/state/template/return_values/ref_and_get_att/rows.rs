@@ -21,6 +21,10 @@ use agent_registry::*;
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
 // name would otherwise be read as the module rather than as the constants' home.
 use crate::state::provisioner::cleanrooms_tables as content;
+// The five other AWS HealthOmics type names, under a short alias: their rows live in a file of
+// their own beside this one ([`super::omics_resources`]), whose own name would otherwise be read
+// as the module rather than as the constants' home.
+use crate::state::provisioner::omics_resources as omics;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -3746,6 +3750,12 @@ pub(crate) fn return_values(
             attributes.insert("Id".to_string(), id.clone());
             (id, attributes)
         }
+        // The five other AWS HealthOmics types, whose rows live in a file of their own
+        // ([`super::omics_resources`]) rather than inline here.
+        omics::OMICS_REFERENCE_STORE | omics::OMICS_SEQUENCE_STORE | omics::OMICS_RUN_CACHE
+        | omics::OMICS_WORKFLOW | omics::OMICS_WORKFLOW_VERSION => super::omics_resources::row(
+            resource_type, properties, region, name, scope, budget, attributes,
+        ),
         // The five AWS Network Manager OBJECT types, whose rows live beside each other
         // ([`network_manager`]) rather than inline here.
         networkmanager::NETWORKMANAGER_GLOBAL_NETWORK

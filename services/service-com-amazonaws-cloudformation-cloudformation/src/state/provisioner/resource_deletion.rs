@@ -1535,6 +1535,20 @@ impl Provisioner {
             Self::OmicsRunGroup => {
                 delete_omics_run_group(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the resource by the identity AWS HealthOmics minted for it,
+            // which is this resource's physical id — a workflow VERSION by the workflow and the
+            // version name its ARN names, so dropping only the version from a template takes
+            // away only that version. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(delete_omics_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The delete addresses the entity by the ARN AWS Network Security Manager minted
             // for it, which is this resource's physical id.
             Self::NetworkSecurityManagerEntity(entity) => {

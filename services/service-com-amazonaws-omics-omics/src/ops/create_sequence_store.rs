@@ -266,6 +266,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A sequence store's NAME identifies it inside the account and Region: that service
+        // refuses a create whose name a store it already holds carries, rather than making a
+        // second store of that name. The refusal names nothing of the request — the sentence is
+        // fixed text — and the store that already holds the name is left exactly as it is.
+        if registry
+            .sequence_stores
+            .values()
+            .any(|held| held.name == input.name)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateSequenceStoreErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::SEQUENCE_STORE_NAME_NOT_UNIQUE_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
         // The registry is finite: a create that would take it past its cap is refused
         // rather than growing it, the way the service refuses one past its quota.
         if registry.sequence_stores.len() >= crate::state::MAX_SEQUENCE_STORES {

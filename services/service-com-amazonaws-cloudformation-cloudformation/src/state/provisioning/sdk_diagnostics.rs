@@ -720,6 +720,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // (Service: NeptuneGraph, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
     // (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
     ("neptune-graph", "NeptuneGraph", SdkDiagnostic::Attempts),
+    // AWS HealthOmics' SDK names it `Omics` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also the middle
+    // segment of the type names of its resources, and is neither its signing name spelled
+    // differently nor its ARN namespace. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::Omics::SequenceStore` declared under a name an existing
+    // store already holds carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__omics.deploy-sequence-store-duplicate-name-rejected`, whose reason
+    // reads `<the service's sentence> (Service: Omics, Status Code: 400, Request ID: …) (SDK
+    // Attempt Count: …)` with `HandlerErrorCode: AlreadyExists`, the class that type's provider
+    // puts such a refusal in
+    // ([`crate::state::provisioner::Provisioner::handler_error_class`]). Every resource type this
+    // emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::omics_resources`] and
+    // [`crate::state::provisioner::omics_run_groups`]).
+    (
+        crate::state::provisioner::omics_run_groups::OMICS_SIGNING_NAME,
+        "Omics",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon Polly's SDK names it by that model's own `sdkId` (`Polly`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type name of its lexicon carries, and words its diagnostic with

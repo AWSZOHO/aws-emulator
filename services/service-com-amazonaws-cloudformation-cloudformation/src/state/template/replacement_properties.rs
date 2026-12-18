@@ -972,6 +972,49 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // documented "You cannot update the policy type or the resource type" — so a
         // declaration naming another kind asks for a different policy.
         DLM_LIFECYCLE_POLICY => &["DefaultPolicy"],
+        // A HealthOmics REFERENCE STORE keeps everything it was created with: that service
+        // publishes no call that changes one at all, so a declaration stating another description
+        // or another encryption configuration asks for a different store.
+        crate::state::provisioner::omics_resources::OMICS_REFERENCE_STORE => {
+            &["Description", "SseConfig"]
+        }
+        // A SEQUENCE STORE keeps the encryption settings, the ETag algorithm family and the S3
+        // access configuration it was created with: each is a member of `CreateSequenceStore`
+        // and none of them is one `UpdateSequenceStore` applies to a store that exists (which
+        // takes the store's name, description, fallback location and propagated tag keys —
+        // `smithy_query(query="operation",operation="CreateSequenceStore,UpdateSequenceStore")`)
+        // — so a declaration stating one of them differently asks for a different store.
+        crate::state::provisioner::omics_resources::OMICS_SEQUENCE_STORE => {
+            &["ETagAlgorithmFamily", "S3AccessConfig", "SseConfig"]
+        }
+        // A RUN CACHE keeps the S3 location its cached task outputs live under and the account
+        // that owns that bucket: both are members of `CreateRunCache` and of no member of
+        // `UpdateRunCache` (which takes the cache's name, description and behaviour) — so a
+        // declaration stating either differently asks for a different cache.
+        crate::state::provisioner::omics_resources::OMICS_RUN_CACHE => {
+            &["CacheBucketOwnerId", "CacheS3Location"]
+        }
+        // A WORKFLOW keeps the definition it runs, the engine that runs it, the entry point
+        // inside it, the parameters it takes and the accelerators it asks for: each is a member
+        // of `CreateWorkflow` and of no member of `UpdateWorkflow` (which takes the workflow's
+        // name, description and storage) — so a declaration stating one of them differently asks
+        // for a different workflow.
+        crate::state::provisioner::omics_resources::OMICS_WORKFLOW => {
+            &["Accelerators", "DefinitionUri", "Engine", "Main", "ParameterTemplate"]
+        }
+        // A WORKFLOW VERSION keeps those same five, and the workflow and the version NAME it is
+        // addressed by: `UpdateWorkflowVersion` takes the version's description and storage and
+        // nothing else, and a version is addressed by its workflow's id and its own name — so a
+        // declaration stating any of them differently asks for a different version.
+        crate::state::provisioner::omics_resources::OMICS_WORKFLOW_VERSION => &[
+            "Accelerators",
+            "DefinitionUri",
+            "Engine",
+            "Main",
+            "ParameterTemplate",
+            "VersionName",
+            "WorkflowId",
+        ],
         // Each AWS Network Security Manager entity keeps the FIREWALL TYPE it was created for:
         // `firewallType` is a member of `CreateRule`, `CreateTemplate` and `CreatePolicy`, and
         // of no member of the matching `Update…` (each takes the entity's description and the

@@ -2289,6 +2289,16 @@ pub(super) enum Provisioner {
     /// recorded the group at are the attributes the type publishes beside it
     /// ([`omics_run_groups`]).
     OmicsRunGroup,
+    /// `AWS::Omics::ReferenceStore`, `AWS::Omics::SequenceStore`, `AWS::Omics::RunCache`,
+    /// `AWS::Omics::Workflow` and `AWS::Omics::WorkflowVersion`: the two HealthOmics STORES,
+    /// the run cache and the workflow and workflow VERSION that service's own `Create…` makes,
+    /// its own `Update…` reconfigures where it publishes one and its own `Delete…` removes.
+    /// That service MINTS each resource's identity — every create takes no identifier for the
+    /// resource itself — so what it answered is the resource's physical id: the store `id` or
+    /// the workflow `id` for the three types whose `Ref` is that identifier, and the ARN it
+    /// built for the run cache and the version, whose `Ref` is that ARN. Which resource it is
+    /// travels with the variant ([`omics_resources::Resource`]).
+    OmicsResource(omics_resources::Resource),
     /// `AWS::ResilienceHubV2::*`: the five AWS Resilience Hub V2 resources a template declares
     /// — the resilience POLICY, the SERVICE, one FUNCTION of such a service, the SYSTEM and one
     /// USER JOURNEY of such a system — each created by that control plane's own `Create…`,
@@ -2811,8 +2821,17 @@ pub(in crate::state) mod kinesis_resources;
 mod dlm_lifecycle_policies;
 /// The AWS HealthOmics RUN GROUP arms: the quota an `AWS::Omics::RunGroup` declares, created in
 /// the service that owns it so a client's own `GetRunGroup` and `ListRunGroups` resolve the
-/// identity the stack publishes and a run can be placed in it.
-mod omics_run_groups;
+/// identity the stack publishes and a run can be placed in it. Visible to the rest of this
+/// service's state because that service's SIGNING NAME lives here, beside the first arms that
+/// called it.
+pub(in crate::state) mod omics_run_groups;
+/// The AWS HealthOmics STORAGE and WORKFLOW arms: the reference store, the sequence store, the
+/// run cache, the workflow and the workflow version an `AWS::Omics::*` declares, each created in
+/// the service that owns it so a client's own `Get…` and `List…` resolve the identity the stack
+/// publishes. Visible to the rest of this service's state because the type NAMES, the attributes
+/// each publishes, the identity each is known by and WHICH of the five a resource is all live
+/// here, beside the arms that provision them.
+pub(in crate::state) mod omics_resources;
 /// The AWS Network Security Manager arms: the rule, the template, the policy and the scope an
 /// `AWS::NetworkSecurityManager::*` declares, created in the service that owns them so a
 /// client's own `ListRules`, `ListTemplates`, `ListPolicies` and `Get…` resolve the identities
@@ -3420,6 +3439,12 @@ use kinesis_video::{
 use kinesis_resources::*;
 use dlm_lifecycle_policies::*;
 use omics_run_groups::*;
+// Selectively, so the module's own `Resource` discriminant stays spelled
+// `omics_resources::Resource` at every use site rather than entering this namespace.
+use omics_resources::{
+    create_omics_resource, delete_omics_resource, describe_omics_resource,
+    omics_ready_attributes, omics_resource_readiness, retag_omics_resource, update_omics_resource,
+};
 use network_security_manager::*;
 // Selectively, so the module's own `Resource` discriminant stays spelled
 // `network_manager::Resource` at every use site rather than entering this namespace.

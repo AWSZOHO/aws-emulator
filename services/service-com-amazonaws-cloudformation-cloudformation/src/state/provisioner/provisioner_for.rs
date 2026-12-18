@@ -477,6 +477,15 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         )),
         DLM_LIFECYCLE_POLICY => Some(Provisioner::DlmLifecyclePolicy),
         OMICS_RUN_GROUP => Some(Provisioner::OmicsRunGroup),
+        // Each other `AWS::Omics::*` type names which of the five it is, so the one set of arms
+        // serves them all; the catalogue still lists every provisioned type here.
+        omics_resources::OMICS_REFERENCE_STORE
+        | omics_resources::OMICS_SEQUENCE_STORE
+        | omics_resources::OMICS_RUN_CACHE
+        | omics_resources::OMICS_WORKFLOW
+        | omics_resources::OMICS_WORKFLOW_VERSION => {
+            omics_resources::omics_resource_of(resource_type).map(Provisioner::OmicsResource)
+        }
         // Each AWS Network Security Manager entity names which of the four it is, so the one
         // set of arms serves every type; the catalogue still lists every provisioned type here.
         NETWORK_SECURITY_MANAGER_RULE => Some(Provisioner::NetworkSecurityManagerEntity(

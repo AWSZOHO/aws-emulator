@@ -480,6 +480,14 @@ pub const SHARE_NOT_FOUND_MESSAGE: &str = "Requested share not found";
 /// its path).
 pub const SEQUENCE_STORE_NOT_FOUND_MESSAGE: &str = "The specified sequence store does not exist.";
 
+/// How this service refuses a `CreateSequenceStore` whose `name` a store the account already
+/// holds carries: a sequence store's name identifies it inside the account and Region, so the
+/// create is refused rather than making a second store of that name.
+///
+/// FIXED text, echoing nothing of the request back — neither the name nor the store that already
+/// holds it — so the one sentence stands for every such refusal.
+pub const SEQUENCE_STORE_NAME_NOT_UNIQUE_MESSAGE: &str = "Name must be unique.";
+
 /// How this service states that no multipart read set upload the request could reach
 /// carries the `uploadId` it named: the same wording class as
 /// [`SEQUENCE_STORE_NOT_FOUND_MESSAGE`], for the other resource the upload operations
@@ -2730,6 +2738,10 @@ pub const RUN_GROUP_PAGE_TOKEN_TAG: &str = "rg_";
 /// The same, for `ListRunCaches`. A cache is keyed by its numeric `RunCacheId`, so that
 /// listing's token names the cache the next page resumes at.
 pub const RUN_CACHE_PAGE_TOKEN_TAG: &str = "rc_";
+
+/// The same, for `ListSequenceStores`. A store is keyed by its numeric `SequenceStoreId`, so
+/// that listing's token names the store the next page resumes at.
+pub const SEQUENCE_STORE_PAGE_TOKEN_TAG: &str = "seqstore_";
 
 /// The same, for `ListReadSetUploadParts`. A part is keyed by its part NUMBER inside
 /// the one upload and source the request names, so that listing's token names the part

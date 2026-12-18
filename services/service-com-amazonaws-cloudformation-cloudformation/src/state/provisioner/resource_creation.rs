@@ -1920,6 +1920,21 @@ impl Provisioner {
             Self::OmicsRunGroup => {
                 Box::pin(create_omics_run_group(ctx, region, resource, propagated)).await
             }
+            // Every `AWS::Omics::*` STORAGE and WORKFLOW type publishes `Tags` as a MAP, which
+            // is the shape each create's own `tags` member takes, so a store, a cache, a
+            // workflow and a version a stack creates each carry the tags CloudFormation gives
+            // them beside the ones their declaration asks for. BOXED for the reason the arm
+            // above is.
+            Self::OmicsResource(resource_kind) => {
+                Box::pin(create_omics_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Every `AWS::NetworkSecurityManager::*` type publishes `Tags`, and each of their
             // creates takes a `tags` MAP of its own, so an entity a stack creates carries the
             // tags CloudFormation gives it beside the ones the declaration asks for.
