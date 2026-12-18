@@ -1583,6 +1583,40 @@ impl Job {
         }
     }
 
+    /// Record on this job what an update of its TASKS did to them, as `by` asked for it at
+    /// `at`.
+    ///
+    /// An update addressed at the work under a job — one task, or every task of one step —
+    /// is still an update OF THE JOB's tasks, so the job reports what it did exactly as it
+    /// reports an update addressed at the job itself: it lands in
+    /// [`JOB_LIFECYCLE_UPDATE_SUCCEEDED`] and its message states the status asked for and the
+    /// three tallies of the job's tasks (see [`tasks_updated_message`]).
+    ///
+    /// Those tallies are read off the tasks: every move of one dates the change with the
+    /// instant of the CALL that made it, so the job's tasks carrying `target` that this call
+    /// moved are the ones it UPDATED and every other task of the job is one it left where it
+    /// was — including a task nothing can ever run, which no update moves
+    /// ([`Task::updatable_to`]). Nothing can fail to update: a move this store makes to a
+    /// task it holds always lands.
+    ///
+    /// A job that holds no task has no task update to report, and one whose creation has not
+    /// converged yet is left where it is — the move that creation still owes is what decides
+    /// where the job lands, exactly as for [`Job::record_update_applied`].
+    pub fn record_tasks_updated(&mut self, target: &str, by: &str, at: SystemTime) {
+        if self.create_complete_due_at.is_some() || self.tasks().next().is_none() {
+            return;
+        }
+        let updated = self
+            .tasks()
+            .filter(|task| task.run_status == target && task.updated_at == Some(at))
+            .count();
+        let skipped = self.tasks().count().saturating_sub(updated);
+        self.lifecycle_status = JOB_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
+        self.lifecycle_status_message = tasks_updated_message(target, updated, 0, skipped);
+        self.updated_at = Some(at);
+        self.updated_by = Some(by.to_string());
+    }
+
     /// Record that the service is working this job's tasks to `target`, as `UpdateJob`'s
     /// `targetTaskRunStatus` asks it to, for the calling principal `by`.
     ///

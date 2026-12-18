@@ -558,10 +558,11 @@ impl ComAmazonawsDeadlineDeadlineState {
     /// (`smithy_query(query="doc", shape="UpdateTaskRequest", member="targetRunStatus")`) —
     /// so the task the addressing names carries it from here on. An update addressed at ONE
     /// task is applied to that task, as opposed to the sweep an update of a step or a job
-    /// makes over every task under it, which moves only the tasks it can
-    /// ([`Step::apply_task_run_status`]). A task already carrying the asked-for status has
-    /// nothing to move, so nothing is written for it and the instants it reports stay as
-    /// they were.
+    /// makes over every task under it ([`Step::apply_task_run_status`]). It moves only a task
+    /// it CAN move ([`Task::updatable_to`]): a task already carrying the asked-for status has
+    /// nothing to move, and one nothing can ever run cannot be moved into a run by an update
+    /// addressed at it either — so nothing is written for either, the instants they report
+    /// stay as they were, and the job counts them among the tasks the update skipped.
     ///
     /// The task and the step holding it date the change and name the principal that asked
     /// for it, and the job's own run status is re-settled from its tasks afterwards, so
@@ -573,7 +574,7 @@ impl ComAmazonawsDeadlineDeadlineState {
         by: &str,
         at: SystemTime,
     ) -> Result<(), Box<TaskUpdateRefusal>> {
-        self.update_step_tasks(address.step(), |step| {
+        self.update_step_tasks(address.step(), target, by, at, |step| {
             let Some(task) = step
                 .tasks
                 .iter_mut()
@@ -584,7 +585,7 @@ impl ComAmazonawsDeadlineDeadlineState {
                     address.task_id,
                 ));
             };
-            if task.run_status == target {
+            if !task.updatable_to(target) {
                 return Ok(false);
             }
             // The run of a task that has reached an end state is over, and a task asked back
@@ -611,14 +612,14 @@ impl ComAmazonawsDeadlineDeadlineState {
         by: &str,
         at: SystemTime,
     ) -> Result<(), Box<TaskUpdateRefusal>> {
-        self.update_step_tasks(address, |step| {
+        self.update_step_tasks(address, target, by, at, |step| {
             step.apply_task_run_status(target, by, at);
             Ok(true)
         })
     }
 
-    /// Run `change` over the step `address` names, and re-settle the job it hangs off when
-    /// that change moved one of its tasks.
+    /// Run `change` over the step `address` names, and record on the job it hangs off what
+    /// that update of its tasks to `target` did, as `by` asked for it at `at`.
     ///
     /// The ONE path to a stored step that an update of the work under a job travels: a step is
     /// reached only through its own job, queue and farm, so each level this store does not
@@ -628,10 +629,16 @@ impl ComAmazonawsDeadlineDeadlineState {
     /// changes, so every move the clock already made due is materialised first; each was owed
     /// at this instant whether or not anybody called. `change` answers whether it moved
     /// anything, and a job whose tasks moved re-settles its own run status from them, so every
-    /// reader of the job reports the run its tasks are actually in.
+    /// reader of the job reports the run its tasks are actually in. Either way the job records
+    /// what the update did to its tasks (see [`Job::record_tasks_updated`]): an update of the
+    /// work under a job is an update of that job's tasks, whether it moved one of them or
+    /// none.
     fn update_step_tasks(
         &mut self,
         address: StepAddress<'_>,
+        target: &str,
+        by: &str,
+        at: SystemTime,
         change: impl FnOnce(&mut Step) -> Result<bool, Box<TaskUpdateRefusal>>,
     ) -> Result<(), Box<TaskUpdateRefusal>> {
         if self.farm(address.farm_id).is_none() {
@@ -665,6 +672,7 @@ impl ComAmazonawsDeadlineDeadlineState {
         if change(step)? {
             job.settle_run_status_from_tasks();
         }
+        job.record_tasks_updated(target, by, at);
         Ok(())
     }
 

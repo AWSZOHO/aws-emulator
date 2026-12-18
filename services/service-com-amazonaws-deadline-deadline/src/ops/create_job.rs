@@ -366,14 +366,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let parameters = input
-            .parameters
-            .clone()
-            .or_else(|| source.as_ref().and_then(|job| job.parameters.clone()));
+        // The job's parameters are the values the request supplied OVER the defaults its own
+        // template declares for the parameters it did not supply: a declared parameter the
+        // job gives no value for runs with that parameter's `default`, so that is the value
+        // every read of the job reports for it. A job created from a source job rather than
+        // from a template of its own starts from that job's parameters instead, as it takes
+        // that job's template.
+        let mut parameters = if input.template.is_some() {
+            declared_work.parameters.clone()
+        } else {
+            source
+                .as_ref()
+                .and_then(|job| job.parameters.clone())
+                .unwrap_or_default()
+        };
+        parameters.extend(input.parameters.clone().unwrap_or_default());
+        let parameters = (!parameters.is_empty()).then_some(parameters);
+        // `descriptionOverride` is "a custom description to override the job description
+        // DERIVED FROM THE JOB TEMPLATE", so the override stands where the request carries
+        // one and the template's own `description` is what the job reports otherwise — and
+        // the source job's where the job took its template from that job. The override is
+        // `len 0..2048` while a read reports `len 1..2048`, so an empty one overrides
+        // nothing.
         let description = input
             .description_override
             .clone()
-            .filter(|description| !description.is_empty());
+            .filter(|description| !description.is_empty())
+            .or_else(|| declared_work.description.clone())
+            .or_else(|| source.as_ref().and_then(|job| job.description.clone()));
 
         // A queue holds at most this many jobs, and the stored job templates share one
         // byte budget: a job carries up to a megabyte of template, and `sourceJobId`

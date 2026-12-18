@@ -190,8 +190,12 @@ impl Fixture {
 
     /// The summaries of the job's steps, in declared order, once its creation has converged.
     async fn list_steps(&self, case: &str, job_id: &str) -> Vec<Value> {
+        // Converged means the job is no longer being created: a job whose TASKS an update
+        // has moved since reports that update instead (`UPDATE_SUCCEEDED`), and its work is
+        // just as assembled, so the wait is for the creation to be over rather than for one
+        // status it is over at.
         self.job_until(case, job_id, "the created job to converge", |job| {
-            job.get("lifecycleStatus").and_then(Value::as_str) == Some("CREATE_COMPLETE")
+            job.get("lifecycleStatus").and_then(Value::as_str) != Some("CREATE_IN_PROGRESS")
         })
         .await;
         let (status, body) = self

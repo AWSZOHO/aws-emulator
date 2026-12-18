@@ -14,7 +14,9 @@
 //! An Open Job Description job template (`specificationVersion: jobtemplate-2023-09`)
 //! declares `steps`, each with a `name`, an optional `description`, an optional
 //! `parameterSpace`, optional `hostRequirements`, optional `stepEnvironments` and optional
-//! `dependencies`, beside the job's own `jobEnvironments`.
+//! `dependencies`, beside the job's own `jobEnvironments`, its own `description` and the
+//! `parameterDefinitions` that name the job's parameters and the `default` each one runs
+//! with where the job supplies no value of its own.
 //! A step's `dependencies` name the OTHER steps of the same template it waits for
 //! (`dependencies: [{dependsOn: <step name>}]`), which is the job's step dependency graph.
 //! A step's `description`, the parameters its `parameterSpace` declares (their names, their
@@ -79,7 +81,7 @@ use std::collections::HashMap;
 use ::serde_json::Value;
 
 use crate::ops::types::{
-    ParameterSpace, StepAmountCapability, StepAttributeCapability, StepParameter,
+    JobParameter, ParameterSpace, StepAmountCapability, StepAttributeCapability, StepParameter,
     StepRequiredCapabilities, TaskParameterValue, STEP_PARAMETER_TYPE_VALUES,
 };
 
@@ -161,9 +163,18 @@ const MAX_PARAMETER_STRING: usize = 1024;
 /// The longest `FloatString` a `TaskParameterValue` carries: `len 1..26`.
 const MAX_FLOAT_STRING: usize = 26;
 
-/// The longest `description` a step reports: `StepDescription` is `len 1..2048`
-/// (`smithy_query(query="shape", shape="StepDescription")`).
-const MAX_STEP_DESCRIPTION: usize = 2048;
+/// The longest `description` a step or a job reports: `StepDescription` and `JobDescription`
+/// are both `len 1..2048` (`smithy_query(query="shape",
+/// shape="StepDescription,JobDescription")`).
+const MAX_DESCRIPTION: usize = 2048;
+
+/// How many job parameters one template's values are read for: `JobParameters` is
+/// `len 0..200` (`smithy_query(query="shape", shape="JobParameters")`), so a job carries no
+/// more than this many however many the document declares.
+const MAX_JOB_PARAMETERS: usize = 200;
+
+/// The longest a job parameter's NAME may be: the `JobParameters` key is `len 1..1024`.
+const MAX_JOB_PARAMETER_NAME: usize = 1024;
 
 /// The longest name one reported step parameter carries: `StepParameterName` is
 /// `len 1..512` (`smithy_query(query="shape", shape="StepParameter")`).
@@ -233,9 +244,17 @@ pub struct DeclaredStep {
     pub tasks: Vec<HashMap<String, TaskParameterValue>>,
 }
 
-/// The work a whole job template declares.
+/// The work a whole job template declares, beside the facts it declares about the JOB
+/// itself.
 #[derive(Debug, Clone, Default)]
 pub struct DeclaredWork {
+    /// The `description` the template declares for the job, when the modeled
+    /// `JobDescription` can carry it: the description `CreateJob`'s `descriptionOverride`
+    /// overrides, and the one a job that carries no override reports.
+    pub description: Option<String>,
+    /// The value each job parameter the template declares a `default` for runs with, keyed
+    /// by parameter name (see [`declared_parameters`]).
+    pub parameters: HashMap<String, JobParameter>,
     /// The names of the job's own environments, in declared order.
     pub environments: Vec<String>,
     pub steps: Vec<DeclaredStep>,
@@ -262,6 +281,11 @@ pub fn job_template_work(
         return Ok(DeclaredWork::default());
     };
     let mut work = DeclaredWork {
+        // What the document declares ABOUT the job, beside the work it declares for it: the
+        // description a read of the job reports where the request overrode none, and the
+        // value each declared parameter defaults to.
+        description: declared_description(document.get("description")),
+        parameters: declared_parameters(document.get("parameterDefinitions")),
         environments: Vec::new(),
         steps: Vec::new(),
         fully_read: true,
@@ -366,12 +390,72 @@ fn declared_step(declared: &Value, allowance: &mut usize) -> (DeclaredStep, bool
     )
 }
 
-/// The `description` a step declares, when the modeled `StepDescription` can carry it.
+/// The `description` a step or a job declares, when the modeled description shape can carry
+/// it.
 fn declared_description(declared: Option<&Value>) -> Option<String> {
     let description = declared?.as_str()?;
-    (1..=MAX_STEP_DESCRIPTION)
+    (1..=MAX_DESCRIPTION)
         .contains(&description.chars().count())
         .then(|| description.to_string())
+}
+
+/// The job parameter values a template's `parameterDefinitions` declares, keyed by parameter
+/// name.
+///
+/// An Open Job Description job parameter definition carries a `name`, a `type` and, where the
+/// job is not required to supply one, the `default` the job runs with — so a job that
+/// supplies no value for a declared parameter runs with that default, and that is the value
+/// every read of the job reports for it.
+///
+/// Each value is carried as the [`JobParameter`] member its declared type names, under
+/// exactly the rule a task parameter's value is read by ([`task_parameter_value`]): the two
+/// unions spell the same four members over the same modeled forms. A definition with no
+/// default, or one whose declared type or value the union cannot carry, contributes no value:
+/// the job supplies it or runs without it.
+fn declared_parameters(declared: Option<&Value>) -> HashMap<String, JobParameter> {
+    let mut parameters = HashMap::new();
+    let Some(Value::Array(definitions)) = declared else {
+        return parameters;
+    };
+    for definition in definitions.iter().take(MAX_JOB_PARAMETERS) {
+        let (Some(name), Some(kind), Some(default)) = (
+            definition.get("name").and_then(Value::as_str),
+            definition.get("type").and_then(Value::as_str),
+            definition.get("default"),
+        ) else {
+            continue;
+        };
+        if !(1..=MAX_JOB_PARAMETER_NAME).contains(&name.chars().count()) {
+            continue;
+        }
+        let Some(value) = scalar_text(default)
+            .as_deref()
+            .and_then(|text| job_parameter_value(kind, text))
+        else {
+            continue;
+        };
+        parameters.insert(name.to_string(), value);
+    }
+    parameters
+}
+
+/// `text` as the [`JobParameter`] member the declared `kind` names, when it satisfies that
+/// member's own modeled form.
+///
+/// `JobParameter` and `TaskParameterValue` spell `int`, `float`, `string` and `path` over the
+/// same `IntString`/`FloatString`/`ParameterString`/`PathString` shapes
+/// (`smithy_query(query="shape", shape="JobParameter,TaskParameterValue")`), so one reader
+/// decides the form for both and this only names the union the value is carried in.
+fn job_parameter_value(kind: &str, text: &str) -> Option<JobParameter> {
+    match task_parameter_value(kind, text)? {
+        TaskParameterValue::Int(text) => Some(JobParameter::Int(text)),
+        TaskParameterValue::Float(text) => Some(JobParameter::Float(text)),
+        TaskParameterValue::String(text) => Some(JobParameter::String(text)),
+        TaskParameterValue::Path(text) => Some(JobParameter::Path(text)),
+        // A chunked task parameter is a task's, not a job's: `JobParameter` spells no such
+        // member, so nothing of the kind is carried as a job parameter value.
+        TaskParameterValue::chunkInt(_) => None,
+    }
 }
 
 /// The parameter space a step declares, as `parameterSpace` reports it: the parameters it
