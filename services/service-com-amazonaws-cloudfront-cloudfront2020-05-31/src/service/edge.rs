@@ -209,6 +209,9 @@ pub mod custom_errors;
 pub mod field_level_encryption;
 /// WHICH headers, cookies and query strings the behaviour's policies key on and forward.
 pub mod forwarding;
+/// WHERE a viewer request stating an `Origin` is served: the boundary between what this plane
+/// admits and what the emulator's own front door refuses.
+pub mod front_door;
 /// The CLOUDFRONT FUNCTION the matched behaviour associates, run on the viewer event it
 /// names.
 pub mod functions;
@@ -233,6 +236,8 @@ pub mod signed_access;
 /// The STANDARD access-log FILE one served viewer request delivers into the Amazon S3 bucket
 /// the distribution's own `Logging` configuration names.
 pub mod standard_logs;
+/// WHICH viewers an address of this plane is served to — the one reading its addresses take.
+pub mod viewer_admission;
 
 use aws_smithy_runtime_api::client::http::HttpConnector;
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};

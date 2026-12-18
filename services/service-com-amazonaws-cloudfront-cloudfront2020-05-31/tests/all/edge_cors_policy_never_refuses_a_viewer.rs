@@ -53,7 +53,9 @@ use crate::response_headers_policy_lifecycle::{create_policy, Cors, Policy};
 // ---------------------------------------------------------------------------
 
 /// The first origin the policy's `AccessControlAllowOrigins` names.
-const GRANTED: &str = "https://portal.example.org";
+///
+/// `pub(crate)` with the origins beside it, so a sibling suite's rows state the same origins.
+pub(crate) const GRANTED: &str = "https://portal.example.org";
 
 /// The second one, stated WITH a port: a serialized origin carries one whenever it is not the
 /// scheme's default, so the value the list holds and the value a viewer presents are compared
@@ -61,7 +63,7 @@ const GRANTED: &str = "https://portal.example.org";
 const GRANTED_WITH_PORT: &str = "https://admin.example.org:8443";
 
 /// An unrelated site the policy does not name.
-const FOREIGN: &str = "https://elsewhere.example.net";
+pub(crate) const FOREIGN: &str = "https://elsewhere.example.net";
 
 /// A host the granted one is a PREFIX of: a different origin, so naming the granted one grants
 /// this nothing.
@@ -78,13 +80,15 @@ const REGION: &str = "us-east-1";
 
 /// The objects the origin bucket holds: the key, and the bytes stored at it. Two, so a row
 /// shows the answer carrying the object the viewer ASKED for.
-const OBJECTS: [(&str, &str); 2] = [
+///
+/// `pub(crate)` with [`stored`], so a sibling suite asks for the same staged objects.
+pub(crate) const OBJECTS: [(&str, &str); 2] = [
     ("app/config.json", "{\"feature\":\"cors\",\"retries\":3}"),
     ("styles/site.css", "body{margin:0}"),
 ];
 
 /// The bytes stored at `key`, read from the one declaration of the staged objects.
-fn stored(key: &str) -> &'static str {
+pub(crate) fn stored(key: &str) -> &'static str {
     OBJECTS
         .iter()
         .find(|(staged, _body)| *staged == key)
@@ -94,14 +98,16 @@ fn stored(key: &str) -> &'static str {
 
 /// The prefix of every header a CORS configuration decides, which is the whole of what it
 /// decides: a row the policy does not grant must carry no header under it.
-const CORS_PREFIX: &str = "access-control-";
+///
+/// `pub(crate)` so a sibling suite reads the same prefix off an answer.
+pub(crate) const CORS_PREFIX: &str = "access-control-";
 
 /// `X-Cache` for an answer CloudFront produced ITSELF rather than one an origin did.
-const ERROR: &str = "Error from cloudfront";
+pub(crate) const ERROR: &str = "Error from cloudfront";
 
 /// The sentence CloudFront's generated page carries for a viewer method the matched cache
 /// behaviour does not allow, as CloudFront words that refusal.
-const METHOD_NOT_ALLOWED_DETAIL: &str =
+pub(crate) const METHOD_NOT_ALLOWED_DETAIL: &str =
     "This distribution is not configured to allow the HTTP request method that was used for \
      this request. The distribution supports only cachable requests.";
 
@@ -114,16 +120,17 @@ const METHODS_NOT_ALLOWED: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 // Staging the distribution
 // ---------------------------------------------------------------------------
 
-/// A policy whose CORS group names `granted` and carries every member a `CorsConfig` can, so
-/// an answer the group decorates is told from one it does not by more than a single header.
-fn cors_policy(name: &str, granted: &[&str]) -> Policy {
+/// A policy whose CORS group names `granted` and whose `AccessControlAllowMethods` names
+/// `methods`, carrying every other member a `CorsConfig` can, so an answer the group decorates
+/// is told from one it does not by more than a single header.
+fn cors_policy(name: &str, granted: &[&str], methods: &[&str]) -> Policy {
     Policy {
         case: "a cors policy naming its origins",
         name: name.to_string(),
         cors: Some(Cors {
             origins: granted.iter().map(|origin| origin.to_string()).collect(),
             headers: vec!["content-type".to_string()],
-            methods: vec!["GET".to_string(), "HEAD".to_string()],
+            methods: methods.iter().map(|method| method.to_string()).collect(),
             credentials: true,
             expose: Some(vec!["x-amz-cf-id".to_string()]),
             max_age: Some(600),
@@ -162,24 +169,39 @@ fn config(reference: &str, bucket: &str, control: &str, policy: &str) -> String 
     )
 }
 
-/// What one run staged: the object store the origin lives in, and the address the deployed
-/// distribution published.
+/// What one run staged: the object store the origin lives in, the plane every call went
+/// through, and the address the deployed distribution published.
 ///
 /// The object-store client holds the in-process callback into the plane every setup call went
 /// through, which is what keeps that plane — and the listener the create opened on it — alive
 /// for the whole run.
-struct Staged {
-    s3: ::aws_sdk_s3::Client,
+///
+/// `pub(crate)` with its fields, so a sibling suite that asks the same question at this
+/// emulator's OWN endpoint stages the same shape rather than restating it.
+pub(crate) struct Staged {
+    pub(crate) s3: ::aws_sdk_s3::Client,
+    /// The plane the setup calls went through, which is also where a viewer request reaches
+    /// this emulator's own endpoint ([`Answered::through`]).
+    pub(crate) router: MultiServiceRouter,
     /// Where a viewer reaches the staged distribution's edge: the name it published and the
     /// address that name resolves to for a client on this machine.
-    domain: Edge,
+    pub(crate) domain: Edge,
 }
 
 /// Stage the whole recorded shape: a private bucket holding [`OBJECTS`], an origin access
-/// control signing every origin request, a CORS policy naming `granted`, a distribution over
-/// that bucket carrying both, the bucket's grant to CloudFront scoped to that distribution,
-/// and the wait for the clock to deploy it.
-async fn staged(reference: &str, bucket: &str, granted: &[&str]) -> Staged {
+/// control signing every origin request, a CORS policy naming `granted` whose
+/// `AccessControlAllowMethods` names `methods`, a distribution over that bucket carrying both,
+/// the bucket's grant to CloudFront scoped to that distribution, and the wait for the clock to
+/// deploy it.
+///
+/// `pub(crate)` so a sibling suite drives the same staged shape through the other address of
+/// this data plane.
+pub(crate) async fn staged(
+    reference: &str,
+    bucket: &str,
+    granted: &[&str],
+    methods: &[&str],
+) -> Staged {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     // One plane with authentication off: each setup call carries a credential scope — which is
     // what routes it and names the Region — without a computed signature, and the listener the
@@ -206,7 +228,7 @@ async fn staged(reference: &str, bucket: &str, granted: &[&str]) -> Staged {
             .unwrap_or_else(|error| panic!("putting {bucket}/{key} must succeed, got {error:?}"));
     }
 
-    let created = create_policy(&setup, &cors_policy(reference, granted).xml()).await;
+    let created = create_policy(&setup, &cors_policy(reference, granted, methods).xml()).await;
     assert_eq!(
         created.status, 201,
         "creating the response headers policy answered {}: {}",
@@ -263,6 +285,7 @@ async fn staged(reference: &str, bucket: &str, granted: &[&str]) -> Staged {
     let address = edge_listener_address(&engine, &id);
     Staged {
         s3,
+        router: setup,
         domain: Edge {
             domain,
             address,
@@ -325,6 +348,7 @@ async fn a_cors_policy_only_decorates_the_answer_it_never_refuses_the_read() {
         "cors-not-enforced",
         "cors-not-enforced-origin",
         &[GRANTED, GRANTED_WITH_PORT],
+        &["GET", "HEAD"],
     )
     .await;
 
@@ -468,6 +492,7 @@ async fn only_a_method_the_behaviour_disallows_is_refused_and_it_changes_nothing
         "cors-method-refusal",
         "cors-method-refusal-origin",
         &[GRANTED, GRANTED_WITH_PORT],
+        &["GET", "HEAD"],
     )
     .await;
     let key = OBJECTS[0].0;

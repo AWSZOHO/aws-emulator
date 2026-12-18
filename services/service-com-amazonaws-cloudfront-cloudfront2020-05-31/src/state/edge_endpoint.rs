@@ -129,7 +129,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ::bytes::Bytes;
-use ::emulator_server::{listener_caps, BrowserVerdict, ListenerConn, RemoteOrigins, TlsUpgrader};
+use ::emulator_server::{listener_caps, ListenerConn, TlsUpgrader};
 use ::http_body_util::{BodyExt as _, Full, Limited};
 use ::service_common::acm_certificate_key_material::CertificateKeyMaterialDirectory;
 use ::service_common::in_band_tls::AnsweredBy;
@@ -351,17 +351,12 @@ trait EdgeTarget: Send + Sync + 'static {
 }
 
 /// The most origins the admission above reads out of one distribution's configuration for one
-/// viewer request.
-///
-/// A viewer request is decided before a path has selected a cache behaviour, so the grants of
-/// EVERY behaviour's policy are read: a distribution carries at most
-/// [`super::MAX_CACHE_BEHAVIORS`] ordered behaviours plus the default one, and this allows ten
-/// granted origins for each of them — the share CloudFront's published quota gives a policy's
-/// other per-policy lists ([`super::MAX_HEADERS_IN_POLICY`]). So what one request costs here is
-/// a constant, whatever a caller's configuration holds, and an origin past the bound is simply
-/// not admitted: this fails CLOSED.
+/// viewer request, stated once by the module that states the admission rule
+/// ([`crate::service::edge::viewer_admission::MAX_GRANTED_ORIGINS_READ_PER_REQUEST`], whose
+/// docs carry what it is derived from): both addresses of this plane cost one viewer request
+/// the same.
 const MAX_CORS_ORIGINS_READ_PER_REQUEST: usize =
-    super::MAX_HEADERS_IN_POLICY * (super::MAX_CACHE_BEHAVIORS + 1);
+    crate::service::edge::viewer_admission::MAX_GRANTED_ORIGINS_READ_PER_REQUEST;
 
 /// The target of a DISTRIBUTION's own edge address: the one distribution the create that
 /// opened the listener minted, whatever host the viewer addressed it by.
@@ -1052,7 +1047,7 @@ const OPAQUE_ESCAPES: [&str; 3] = ["%2f", "%5c", "%25"];
 /// NAMES ([`EdgeTarget::granted_origins`]), through the CORS configuration of the response
 /// headers policies its cache behaviours attach. That is a statement made through the CONTROL
 /// plane, which no browser reaches, so it is an allowlist the operator of this emulator wrote,
-/// carried by the core's own [`RemoteOrigins::Exact`] — read here from this service's own
+/// carried by the core's own `RemoteOrigins::Exact` — read here from this service's own
 /// records and never from the request. A distribution that names no origin therefore carries
 /// the core's own default, admitting none, and a grant that admits an origin is announced where
 /// the operator sees it ([`EdgeTarget::announce`]). Every browser request from another site is
@@ -1061,7 +1056,8 @@ const OPAQUE_ESCAPES: [&str; 3] = ["%2f", "%5c", "%25"];
 /// page, not stop the request arriving.
 ///
 /// What the check is NOT run on is a READ no browser classified: a request carrying no
-/// `Sec-Fetch-*` at all whose method only reads ([`READ_ONLY_METHODS`]). The core already
+/// `Sec-Fetch-*` at all whose method only reads
+/// ([`crate::service::edge::viewer_admission::reads_only`]). The core already
 /// serves such a client when it states no `Origin` either — "non-browser clients send neither
 /// header" — and the `Origin` header alone does not make it one: it is a value any client may
 /// state, and a server-side fetch, a proxy, a webview or a test harness states it. CloudFront
@@ -1100,41 +1096,27 @@ fn refused_before_the_edge(
     ) {
         return Some(generated(NOT_IMPLEMENTED, NO_WEBSOCKETS));
     }
-    // A request no browser classified, asking only to READ, is served whatever `Origin` it
-    // states: the core's own check is what decides every other one, including every request a
-    // browser classified and every method that could change the origin.
-    let classified_by_a_browser = header("sec-fetch-site").is_some();
-    if !classified_by_a_browser && reads_only(parts.method.as_str()) {
-        return None;
-    }
-    let granted = target.granted_origins(Some(host));
-    if let BrowserVerdict::Forbid(reason) = ::emulator_server::classify_browser_request(
-        header("origin"),
-        header("sec-fetch-site"),
-        // The origins the distribution this address serves NAMES, and nothing else.
-        &RemoteOrigins::Exact(granted),
-        true,
-    ) {
+    // WHICH viewers this plane is served to is the plane's OWN reading, taken here exactly as
+    // this emulator's own endpoint takes it for the same data plane
+    // ([`crate::service::edge::viewer_admission`]): a read no browser classified is served
+    // whatever `Origin` it states, and every request a browser classified is decided against
+    // the origins the distribution this address serves NAMES.
+    let refusal = crate::service::edge::viewer_admission::refusal(
+        parts.method.as_str(),
+        header(VIEWER_ORIGIN_SENT),
+        header(VIEWER_CLASSIFICATION),
+        || target.granted_origins(Some(host)),
+    );
+    if let Some(reason) = refusal {
         return Some(generated(FORBIDDEN, reason));
     }
     None
 }
 
-/// The viewer methods that only READ what the origin holds — RFC 9110's "safe" methods, of the
-/// ones a cache behaviour's `AllowedMethods` can admit: `GET` and `HEAD`, and the `OPTIONS` a
-/// browser sends a CORS preflight as.
-///
-/// One half of what the browser check above is not run on (the other half being that no browser
-/// classified the request): what one of these can do to the origin is nothing, so the answer is
-/// the only thing at stake, and which page may read that is the browser's own decision from the
-/// response headers. A method that can change the origin is checked whoever sent it.
-const READ_ONLY_METHODS: [&str; 3] = ["GET", "HEAD", "OPTIONS"];
-
-/// Whether a viewer method only reads ([`READ_ONLY_METHODS`]). A method name is case-sensitive
-/// (RFC 9110), so the comparison is.
-fn reads_only(method: &str) -> bool {
-    READ_ONLY_METHODS.contains(&method)
-}
+/// The two browser-set headers the admission above is decided from, named by the module that
+/// states the rule.
+const VIEWER_ORIGIN_SENT: &str = crate::service::edge::viewer_admission::ORIGIN;
+const VIEWER_CLASSIFICATION: &str = crate::service::edge::viewer_admission::CLASSIFICATION;
 
 /// Whether a viewer request's `Host` names the interface this address was bound on, by the
 /// rule a core HTTP listener applies: a loopback `Host` on the default loopback bind (which
