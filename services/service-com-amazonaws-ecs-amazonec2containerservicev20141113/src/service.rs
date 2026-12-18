@@ -302,10 +302,12 @@ fn single_gateway_connector(violation: &Violation) -> Option<String> {
 /// declares for a request whose parameters it will not serve is the class every such refusal
 /// carries. The wording comes from [`refusal_message`].
 ///
-/// A `status` FILTER of the gateway surface is not among them: the listing reads that member
-/// itself ([`crate::state::gateway_status_filter_violation`]) and answers it as the
-/// `ClientException` that surface words it with, so the refusal comes from the operation
-/// rather than from this walk.
+/// A `status` FILTER of the gateway surface is not among them: each listing reads that member
+/// itself, and what it then answers is that listing's own — the gateway and gateway-route
+/// listings refuse a value outside their enum as the `ClientException` this surface words it
+/// with ([`crate::state::gateway_status_filter_violation`]), while the gateway-cluster
+/// association listing serves such a value and selects the associations it names (none), so
+/// the answer comes from the operation rather than from this walk.
 fn refusal_answer(violations: &[Violation]) -> Refused {
     Refused {
         code: INVALID_PARAMETER_EXCEPTION.to_string(),

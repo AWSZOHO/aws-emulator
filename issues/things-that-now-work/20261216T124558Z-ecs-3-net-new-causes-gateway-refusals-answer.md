@@ -22,6 +22,42 @@ Issue-Commit: f11c9953761d1ac12cd2e75090480ac4c1fde1b3
 ## Operation
 UpdateGateway
 
+## Resolution
+Cause 1 FIXED, cause 2 FIXED, cause 3 DECLINED.
+
+Cause 1 — the gateway-lookup refusal of `src/ops/update_gateway.rs` no longer answers a
+not-found class for every unresolved reference. A reference this account NEVER held is answered
+with the ONE refusal the gateway surface publishes for a reference it will not act on
+(`state::GatewayWireRefusal::reference_denied`): the modelled `AccessDeniedException` at the
+status this surface answers one of its own with, carrying the entirely fixed sentence that
+conflates "you may not" with "there is none" and so echoes nothing of the request — the same
+answer the read of a gateway and the delete of a never-held reference already give. A gateway
+the account HELD and has deleted keeps the class its own documentation states for that
+condition ("After you delete a gateway, subsequent requests for it return a
+GatewayNotFoundException"), as the delete does. (Landed on mainline from a duplicate report of
+this cause while this fix was in review; this branch takes that implementation and its suite in
+the merge.)
+
+Cause 2 — `src/ops/list_gateway_cluster_associations.rs` no longer holds its `status` filter to
+the member's own enum: the filter is matched against the status each STORED association is in, so
+a value no association is in selects none of them and the listing answers HTTP 200 with
+`gatewayClusterAssociations` present and empty. The two sibling listings (`ListGateways`,
+`ListGatewayRoutes`) are recorded REFUSING a value outside their own enum and keep doing so.
+
+Cause 3 is DECLINED: the rule the issue asks for is the rule the code already applies, and the one
+token that differs is a state-derived subnet id from one recorded run.
+`state/vpc_resolution.rs::unresolved_subnet_refusal` walks the requested ids IN REQUEST ORDER
+against the Amazon EC2 store and hands the FIRST id that resolves to no subnet of the signed
+Region to `subnet_lookup_message`; `subnets[0]` is never read for the quoted part, and
+`tests/all/awsvpc_subnet_lookup_names_the_unheld_subnet.rs` pins that over subnets Amazon EC2
+itself minted, including the recorded step's own shape (the ninth of sixteen, behind eight held
+subnets). The replayed step still diverges because of the ACCOUNT STATE the fixture establishes:
+it calls Amazon ECS only (`Issue-Trace-Services` names that one service), so none of the sixteen
+ids it lists was ever created, every one of them resolves to nothing, and the first unresolvable
+id IS the first id of the list. Quoting the ninth out of an account that holds none of them could
+only be done by indexing that one recording's list. Every byte of fixed text, the HTTP status and
+the error code already match.
+
 ## Description
 Three independent ECS defects, each with its own fixture and step. ALL THREE must be closed before submitting.
 

@@ -69,9 +69,10 @@ const GATEWAY_HAS_ASSOCIATIONS: &str =
     "Gateway has cluster associations. Disassociate all clusters first.";
 
 /// The sentences the listing's own members earn, and the error they carry: a page size outside
-/// the range this listing serves, a status filter naming no status of an association and a
-/// cursor it never minted are each the CLIENT's action, the one class this surface answers a
-/// request it will not serve at all.
+/// the range this listing serves and a cursor it never minted are each the CLIENT's action, the
+/// one class this surface answers a request it will not serve at all. A `status` filter naming
+/// no status of an association is NOT one of them: it is matched against the stored statuses, so
+/// it selects nothing and is served.
 const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
 const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 const CLIENT_EXCEPTION: &str = "ClientException";
@@ -644,9 +645,11 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         "case {case:?}: expected the pages together to be the whole set, once each"
     );
 
-    // The listing's own members: a page size outside the range it serves, a status filter
-    // naming no status an association is ever in, and a token this listing never minted are
-    // each refused with the error and the sentence their own condition earns.
+    // The listing's own members: a page size outside the range it serves and a token it never
+    // minted are each refused with the error and the sentence their own condition earns. A
+    // `status` filter is NOT among them: this listing matches the filter against the status each
+    // stored association is in, so a value no association is in selects none and is served (the
+    // rows below, and `crate::list_status_filter_sets`).
     for (refusal_case, request, code, message) in [
         (
             "a page size below a single result",
@@ -659,18 +662,6 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
             json!({ "maxResults": 101 }),
             CLIENT_EXCEPTION,
             PAGE_SIZE_OUT_OF_RANGE,
-        ),
-        (
-            "a lower-case status filter",
-            json!({ "status": ["active"] }),
-            CLIENT_EXCEPTION,
-            "Invalid status filter value: active",
-        ),
-        (
-            "a status filter naming no association status at all",
-            json!({ "status": ["RETIRED"] }),
-            CLIENT_EXCEPTION,
-            "Invalid status filter value: RETIRED",
         ),
         (
             "a token this listing never minted",
@@ -691,6 +682,34 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
             (code, message),
             "case {refusal_case:?}: expected the refusal {message:?}, got {answered_code} with \
              {answered:?}"
+        );
+    }
+
+    // A status filter naming no status an association is ever in is SERVED as the empty page it
+    // selects, with the listing's own member present: a lower-case spelling of a published
+    // status, and a value that is no association status at all.
+    for (served_case, request) in [
+        ("a lower-case status filter", json!({ "status": ["active"] })),
+        (
+            "a status filter naming no association status at all",
+            json!({ "status": ["RETIRED"] }),
+        ),
+    ] {
+        let body = ok(
+            &router,
+            "ListGatewayClusterAssociations",
+            request,
+            served_case,
+        )
+        .await;
+        assert!(
+            body["gatewayClusterAssociations"].is_array(),
+            "case {served_case:?}: expected the listing's member to be present and empty, got \
+             {body}"
+        );
+        assert!(
+            list(&body, "gatewayClusterAssociations", served_case).is_empty(),
+            "case {served_case:?}: expected the filter to select no association, got {body}"
         );
     }
 

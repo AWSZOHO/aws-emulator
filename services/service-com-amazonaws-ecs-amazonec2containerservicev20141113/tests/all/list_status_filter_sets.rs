@@ -9,10 +9,16 @@
 //! two entries name is the set one of them names — a status named twice, and a filter carrying
 //! more entries than the member's modelled list admits (`GatewayStatusList` `@length max 5`,
 //! `GatewayRouteStatusList` 7, `GatewayClusterAssociationStatusList` 3, each `@uniqueItems`),
-//! select exactly what the distinct statuses in them select, and the listing is served. What the
-//! filter NAMES is still held to the statuses the resource is ever in: a value outside that
-//! listing's own enum selects nothing, so the gateway surface refuses it as the client action it
-//! is — `ClientException` with `Invalid status filter value: <value>`.
+//! select exactly what the distinct statuses in them select, and the listing is served.
+//!
+//! What the filter NAMES is held to the statuses the resource is ever in by the listings that
+//! are RECORDED holding it there — the gateway listing and the gateway-route listing, which
+//! refuse a value outside their own enum as the client action it is (`ClientException` with
+//! `Invalid status filter value: <value>`). The gateway-cluster ASSOCIATION listing is recorded
+//! SERVING such a value: its filter is matched against the status each stored association is in,
+//! so a value no association is in selects none of them and the listing answers HTTP 200 with
+//! `gatewayClusterAssociations` present and empty, exactly as a published status no association
+//! is in does.
 //!
 //! And for the listing whose filter is a single value (`ListTaskDefinitionFamilies$status`,
 //! `TaskDefinitionFamilyStatus`: ACTIVE, INACTIVE, ALL): the value is read WITHOUT REGARD TO
@@ -192,15 +198,15 @@ async fn a_gateway_listings_status_filter_refuses_a_status_its_resource_is_never
     let case = "status filters outside the set";
     let router = gateway_environment(case).await;
 
-    // The rows cross each listing with the forms a value outside its own set takes: a published
-    // status in the wrong case, a truncation, a value that is no status of this API at all, a
-    // value that spells nothing, and — the row that shows the three sets are not one set — a
-    // status that IS a member of a SIBLING listing's set. The refusal names the value the
-    // request carried and nothing else.
-    let rows: [(&str, &str); 3] = [
+    // The rows cross each listing that is recorded refusing a value outside its own set with the
+    // forms such a value takes: a published status in the wrong case, a truncation, a value that
+    // is no status of this API at all, a value that spells nothing, and — the row that shows the
+    // sets are not one set — a status that IS a member of a SIBLING listing's set. The refusal
+    // names the value the request carried and nothing else. The ASSOCIATION listing is recorded
+    // SERVING such a value, so it is not among them; the test below is its row.
+    let rows: [(&str, &str); 2] = [
         ("ListGateways", "INACTIVE"),
         ("ListGatewayRoutes", "INACTIVE"),
-        ("ListGatewayClusterAssociations", "DELETED"),
     ];
 
     for (operation, siblings_own) in rows {
@@ -246,6 +252,79 @@ async fn a_gateway_listings_status_filter_refuses_a_status_its_resource_is_never
             ),
             "case {row:?}: expected the first value outside the set to be named, got {code} \
              with {message:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_association_listing_serves_a_status_filter_no_association_is_in() {
+    let case = "association status filters outside the published set";
+    let router = gateway_environment(case).await;
+    let operation = "ListGatewayClusterAssociations";
+    let member = "gatewayClusterAssociations";
+
+    // The one association the account holds is ACTIVE, so a filter selects it exactly when the
+    // values it names include that status. The rows differ along what the filter names — a
+    // published status the association IS in, a published status it is NOT in, and the forms a
+    // value OUTSIDE the published set takes (the wrong case, a truncation, a value that is no
+    // status of this API, a value that spells nothing, and a status of each SIBLING listing's
+    // own set) — and along HOW MANY of them one filter carries: one, the modelled three-item
+    // ceiling, and past it. Every row is SERVED, and the member is present whatever it selected.
+    let unpublished = ["active", "ACTIV", "RETIRED", "", "DELETED", "UPDATE_IN_PROGRESS"];
+    let mut rows: Vec<(String, Vec<&str>, usize)> = vec![
+        (
+            "the status the association is in".to_string(),
+            vec!["ACTIVE"],
+            1,
+        ),
+        (
+            "a published status the association is not in".to_string(),
+            vec!["DISASSOCIATING"],
+            0,
+        ),
+        (
+            // Three entries is the ceiling `GatewayClusterAssociationStatusList` bounds the
+            // filter at, and the only published status the association is in is among them.
+            "the status it is in, beside two values outside the set, at the modelled ceiling"
+                .to_string(),
+            vec!["ACTIVE", "DELETED", "RETIRED"],
+            1,
+        ),
+        (
+            "three values outside the set, at the modelled ceiling".to_string(),
+            vec!["DELETED", "RETIRED", "active"],
+            0,
+        ),
+        (
+            "every published status and two outside the set, past the ceiling".to_string(),
+            vec![
+                "ACTIVE",
+                "DISASSOCIATING",
+                "INACTIVE",
+                "DELETED",
+                "UPDATE_IN_PROGRESS",
+            ],
+            1,
+        ),
+    ];
+    rows.extend(
+        unpublished
+            .iter()
+            .map(|value| (format!("the single value {value:?}"), vec![*value], 0)),
+    );
+
+    for (row, statuses, expected) in rows {
+        let body = ok(&router, operation, filter(&statuses), &row).await;
+        assert!(
+            body[member].is_array(),
+            "case {row:?}: expected {member} to be present whatever the filter selected, got \
+             {body}"
+        );
+        assert_eq!(
+            list(&body, member, &row).len(),
+            expected,
+            "case {row:?}: expected the filter {statuses:?} to select {expected} association(s), \
+             got {body}"
         );
     }
 }

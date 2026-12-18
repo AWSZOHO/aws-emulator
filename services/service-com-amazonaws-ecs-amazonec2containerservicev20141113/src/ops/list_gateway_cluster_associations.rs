@@ -4,7 +4,9 @@
 //! Implemented: the associations this service's state holds are reported, filtered as the
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
-//! gateway holding no associations.
+//! gateway holding no associations. A `status` filter is matched against the status each stored
+//! association is in, so a value no association is in selects none of them and the listing
+//! answers the empty page it selects.
 //!
 //! ## Shape of an operation
 //!
@@ -164,28 +166,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // "The association status to filter the results by": a FILTER names the statuses to
-        // report, so how MANY entries name them does not matter and neither does a status named
-        // twice — the dispatch boundary leaves the member to this reading
-        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). What it names IS held to
-        // the statuses an association is ever in: a value that is no
-        // `GatewayClusterAssociationStatus` selects nothing, and the gateway surface answers it
-        // as the client action it is ([`crate::state::gateway_status_filter_violation`]).
-        let filtered_statuses = input.status.as_deref();
-        if let Some(value) = filtered_statuses.and_then(|statuses| {
-            crate::state::gateway_status_filter_violation(
-                statuses,
-                GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
-            )
-        }) {
-            return Err(
-                ListGatewayClusterAssociationsErrorModeled::ClientException(ClientException {
-                    message: Some(crate::state::gateway_status_filter_message(value)),
-                })
-                .into(),
-            );
-        }
-
         // Each filter takes "the name or Amazon Resource Name (ARN)" of a resource, and an ARN
         // is a WHOLE identifier, Region and account included
         // ([`crate::state::request_arn_violation`]).
@@ -239,9 +219,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         });
         // "The association status to filter the results by": an association matches when the
-        // status it is IN is one the filter names. The entries are read as a SET, so a status
-        // named twice selects what it selects once.
-        let wanted_statuses: Option<::std::collections::HashSet<&str>> = filtered_statuses
+        // status it is IN is one the filter names. A FILTER names the statuses to report, so how
+        // MANY entries name them does not matter and neither does a status named twice — the
+        // entries are read as a SET, and the dispatch boundary leaves the member to this reading
+        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). This listing holds the
+        // values to nothing beyond that: the filter is matched against the status each stored
+        // association IS in, so a value no association of the account is in selects none of them
+        // and the request is served as the (empty) page it selects — RECORDED behaviour of this
+        // listing, which answers a filter carrying a value outside
+        // `GatewayClusterAssociationStatus` with its `gatewayClusterAssociations` present and
+        // empty. The two sibling listings are recorded REFUSING such a value
+        // ([`crate::state::gateway_status_filter_violation`]), so each listing answers its own
+        // filter as that listing is recorded answering it.
+        let wanted_statuses: Option<::std::collections::HashSet<&str>> = input
+            .status
+            .as_deref()
             .map(|statuses| statuses.iter().map(String::as_str).collect());
 
         let mut guard = state.lock();

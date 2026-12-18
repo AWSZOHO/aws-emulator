@@ -43,17 +43,18 @@ use crate::express_gateway_services::infrastructure_role;
 const HELD: &str = "edge";
 const RETIRED: &str = "retired";
 
-/// The class the model declares for a `gateway` the request names that is not there, and the
-/// one sentence this surface words it with: the fixed text with the reference the request
-/// carried after it.
+/// The class the UPDATE and the DELETE answer for a gateway this account HELD and deleted
+/// ("After you delete a gateway, subsequent requests for it return a GatewayNotFoundException"),
+/// and the sentence they word that class with: fixed text with the reference the request carried
+/// after it.
 const GATEWAY_NOT_FOUND: &str = "GatewayNotFoundException";
 fn gateway_not_found(reference: &str) -> String {
     format!("Gateway not found: {reference}")
 }
 
-/// The refusal this surface publishes for a reference it will not act on — the READ and a
-/// delete of a reference this account never held: ONE sentence conflating "you may not" with
-/// "there is none".
+/// The refusal this surface publishes for a reference it will not act on — the UPDATE, the READ
+/// and a delete of a reference this account never held: ONE sentence conflating "you may not"
+/// with "there is none".
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
                                 specified gateway, or it does not exist.";

@@ -130,11 +130,18 @@ pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 /// serves a filter that repeats a status and one that carries more statuses than that maximum.
 /// Each listing's own enum is what a value has to be a member of
 /// ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
-/// [`crate::ops::types::GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES`],
 /// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`]): a value outside it names no status the
 /// resource is ever in, so it selects nothing and the listing refuses it
 /// ([`gateway_status_filter_message`]) rather than reporting a filtered listing it never
 /// filtered by.
+///
+/// WHICH listings hold their filter to a set this way is RECORDED per listing: the gateway and
+/// the gateway-route listings refuse a value outside their own enum, while the gateway-cluster
+/// ASSOCIATION listing is recorded serving one — there the filter is matched against the status
+/// each stored association is in, so a value none of them is in selects none and the listing
+/// answers the empty page it selects
+/// (`crate::ops::list_gateway_cluster_associations`), which is why that listing does not call
+/// this.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],
@@ -348,8 +355,9 @@ pub fn gateway_not_found_message(reference: &str) -> String {
 /// ONE sentence covering both a caller that may not act on the gateway and a gateway that is
 /// not there, so a refused call tells a caller nothing about what another account holds and a
 /// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface — what a
-/// read, an update and a delete of a reference this account never held are each answered with —
-/// and the same sentence it refuses an association of a gateway with a cluster
+/// read, an update, the association listing and a delete of a reference this account never held
+/// are each answered with — and the same sentence it refuses an association of a gateway with a
+/// cluster
 /// with ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
 /// The operations recorded answering the absence ITSELF word it as the gateway not being found
 /// ([`gateway_not_found_message`]).
