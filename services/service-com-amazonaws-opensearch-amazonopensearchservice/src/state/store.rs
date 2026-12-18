@@ -1264,32 +1264,6 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
         Ok(package)
     }
 
-    /// Whether the association `request` asks for on `domain_name` already IS what the
-    /// domain holds: that package's content, at the version this call would put on the
-    /// domain, under the terms this call states
-    /// ([`PackageAssociation::is_desired_state_of`]).
-    ///
-    /// Reads ONLY, like [`Self::plan_package_association`] beside it, and answered from the
-    /// one stored association record, so what a caller is told about "the state the domain
-    /// is already in" is the same state every read path reports.
-    ///
-    /// `package` is the record that plan resolved. What a CALL does with the answer belongs
-    /// to the operation: the single-package associate refuses such a request as a conflict
-    /// with the state the association is already in
-    /// ([`package_already_in_desired_state`]), while the batch reconciles a desired SET and
-    /// reports a member already in place as it stands ([`Self::put_package_association`]).
-    pub fn package_association_is_desired_state(
-        &self,
-        domain_name: &str,
-        package: &Package,
-        request: &AssociationRequest,
-    ) -> bool {
-        self.domains
-            .get(domain_name)
-            .and_then(|domain| domain.package_associations.get(&package.package_id))
-            .is_some_and(|held| held.is_desired_state_of(package, request))
-    }
-
     /// Make the association `request` asks for on `domain_name` and hand back the
     /// stored record as `DomainPackageDetails`.
     ///
@@ -1309,7 +1283,10 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// rather than being put through a transition it does not need. That is what makes
     /// such a call idempotent — a client reconciling a desired set of associations sends
     /// the whole set and has the members already in place reported back to it as they are,
-    /// while the members that are not get made.
+    /// while the members that are not get made. BOTH associate operations write through
+    /// here, so the single-package call is idempotent the same way: asking again for the
+    /// state a domain's association already has asks for no change rather than conflicting
+    /// with one.
     pub fn put_package_association(
         &mut self,
         domain_name: &str,

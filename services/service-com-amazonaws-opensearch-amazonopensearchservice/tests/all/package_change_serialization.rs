@@ -11,10 +11,10 @@
 //! > and every dissociate on that domain is refused with the modelled `ConflictException` (409)
 //! > stating the concurrent operation — whichever package the call names, and whatever state
 //! > that package's own association is in — and the refused call changes nothing. That is the
-//! > only conflict about the DOMAIN such a call meets: once nothing is in flight the set the
+//! > ONLY conflict such a call meets: once nothing is in flight the set the
 //! > domain holds decides the call, and a request asking for the state an association already
-//! > has asks for no change — which the batch serves and reports as it stands, and the
-//! > single-package call refuses as the conflict with that state it is. Neither changes it.
+//! > has asks for no change — which either associate serves and reports as it stands, without
+//! > changing it.
 //!
 //! That ordering is what a client racing two calls depends on: it is told its call lost to a
 //! change in progress, which it retries, rather than being told the package is already as it
@@ -49,8 +49,11 @@ use super::package_dissociation::{dissociate_many, dissociate_one};
 const HELD_FOR: Duration = Duration::from_secs(600);
 
 /// Which of the four calls that change a domain's package associations a row makes.
+///
+/// Also what [`super::package_conflict_is_retryable`] walks, so the two suites drive the
+/// same four calls rather than holding two copies of them.
 #[derive(Debug, Clone, Copy)]
-enum Call {
+pub(crate) enum Call {
     /// `AssociatePackages`: `POST /2021-01-01/packages/associateMultiple`.
     AssociateMany,
     /// `AssociatePackage`: `POST /2021-01-01/packages/associate/{PackageID}/{DomainName}`.
@@ -62,7 +65,7 @@ enum Call {
 }
 
 /// The calls, in the order the rows walk them.
-const CALLS: [Call; 4] = [
+pub(crate) const CALLS: [Call; 4] = [
     Call::AssociateMany,
     Call::AssociateOne,
     Call::DissociateMany,
@@ -70,7 +73,12 @@ const CALLS: [Call; 4] = [
 ];
 
 /// Make `call` for `package_id` on `domain`.
-async fn make(emulator: &Emulator, call: Call, domain: &str, package_id: &str) -> Answer {
+pub(crate) async fn make(
+    emulator: &Emulator,
+    call: Call,
+    domain: &str,
+    package_id: &str,
+) -> Answer {
     match call {
         Call::AssociateMany => {
             emulator
@@ -159,8 +167,16 @@ async fn available_pair(emulator: &Emulator) -> Vec<String> {
 /// dissociate owes — is moved [`HELD_FOR`] out, through the store the handler writes and
 /// reached the way a handler reaches it, so what the cases assert is the DECISION a call made
 /// while a change is in flight takes rather than how fast the host runs.
-fn hold_change(emulator: &Emulator, domain: &str, package_id: &str) {
-    let far = SystemTime::now() + HELD_FOR;
+///
+/// [`super::package_conflict_is_retryable`] holds a change the same way before letting the
+/// clock have it back, rather than holding a second copy of this.
+pub(crate) fn hold_change(emulator: &Emulator, domain: &str, package_id: &str) {
+    move_due(emulator, domain, package_id, SystemTime::now() + HELD_FOR);
+}
+
+/// Move every due instant the association between `domain` and `package_id` carries to
+/// `due`, through the store the handler writes and reached the way a handler reaches it.
+pub(crate) fn move_due(emulator: &Emulator, domain: &str, package_id: &str, due: SystemTime) {
     let store = emulator.store();
     let mut guard = store.lock();
     let domain = guard
@@ -174,10 +190,10 @@ fn hold_change(emulator: &Emulator, domain: &str, package_id: &str) {
             panic!("case hold_change({package_id:?}): the association must have been made")
         });
     if let Some(owed) = association.owed.as_mut() {
-        owed.due = far;
+        owed.due = due;
     }
     if association.removal_due.is_some() {
-        association.removal_due = Some(far);
+        association.removal_due = Some(due);
     }
 }
 
@@ -271,9 +287,9 @@ async fn a_change_in_flight_refuses_every_package_call_on_the_domain_alike() {
 }
 
 /// RULE (the other half): once nothing is in flight, the set the domain holds decides the
-/// call — so a request asking for the state an association already has changes nothing
-/// (served by the batch, refused by the single-package call), and a request that asks for a
-/// change the domain can make is served and makes it.
+/// call — so a request asking for the state an association already has is served and changes
+/// nothing, through either associate, and a request that asks for a change the domain can
+/// make is served and makes it.
 #[tokio::test]
 async fn once_nothing_is_in_flight_a_repeat_changes_nothing() {
     let emulator = Emulator::new();
@@ -295,16 +311,12 @@ async fn once_nothing_is_in_flight_a_repeat_changes_nothing() {
     for call in [Call::AssociateMany, Call::AssociateOne] {
         let case = format!("{call:?} of an association that already is what it asks for");
         let repeated = make(&emulator, call, domain, &ids[0]).await;
-        // The batch reconciles a desired SET, so a member already in place is reported as
-        // it stands; the single-package call asks for nothing at all and is refused as the
-        // conflict with the state the association is already in. Neither changes it.
-        let expected_status = match call {
-            Call::AssociateOne => 409,
-            _ => 200,
-        };
+        // Either call asks for nothing to be done, so the association is reported as it
+        // stands and nothing is written: the conflict a client has to retry is the change in
+        // flight above, not a repeat.
         assert_eq!(
-            repeated.status, expected_status,
-            "case {case}: expected {expected_status}, got {} with {:?}",
+            repeated.status, 200,
+            "case {case}: expected 200, got {} with {:?}",
             repeated.status, repeated.body
         );
         assert_eq!(

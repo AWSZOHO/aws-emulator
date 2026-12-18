@@ -20,13 +20,12 @@
 //!   the association reports one once it is in place, over every `PackageType` value
 //!   and both operations that make an association;
 //! * a request for an association the domain already holds at the version the call
-//!   would put in place asks for no change: the single-package call is refused with the
-//!   modelled `ConflictException` (409) stating that the package is already in the state
-//!   asked for, the batch is SERVED and reports the association in the status it already
-//!   rests in, and neither changes anything — while a request that WOULD change the
+//!   would put in place asks for no change: BOTH calls are SERVED and report the
+//!   association in the status it already rests in, and neither changes anything — while a
+//!   request that WOULD change the
 //!   association is served and makes that change, over five ways a second call can differ
 //!   from the first, again through both operations, which share the one decision.
-//!   The other `ConflictException` such a call can meet is about the DOMAIN rather than
+//!   The `ConflictException` such a call can meet is about the DOMAIN rather than
 //!   about the association it names: a call made while a change to the domain's
 //!   associations has not landed meets the one change at a time the service applies
 //!   ([`super::package_change_serialization`]);
@@ -37,7 +36,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    concurrent_package_operation, package_already_in_desired_state, DOMAIN_PACKAGE_STATUS_ACTIVE,
+    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE,
     DOMAIN_PACKAGE_STATUS_ASSOCIATING, PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_TXT_DICTIONARY,
 };
 
@@ -416,39 +415,20 @@ async fn an_association_the_domain_already_holds_is_answered_without_change_and_
 
             if is_a_repeat(second) {
                 // The domain already IS what the call asks for, so there is nothing to
-                // do. The single-package call is refused as the conflict with that state
-                // it is; the batch, which reconciles a desired SET, is served and answers
-                // with the association as it stands, in the status it already reached.
-                if *way == "AssociatePackage" {
-                    assert_eq!(
-                        (again.status, error_code(&again).as_str()),
-                        (409, "ConflictException"),
-                        "case {case}: expected the single-package repeat to be refused as a \
-                         conflict, got {} with {:?}",
-                        again.status,
-                        again.body
-                    );
-                    assert_eq!(
-                        string_member(&again.body, "message", &case),
-                        package_already_in_desired_state().message.unwrap_or_default(),
-                        "case {case}: expected the service's own sentence for a package \
-                         already in the state asked for, got {:?}",
-                        again.body
-                    );
-                } else {
-                    let reported = made(&again, way, &case);
-                    assert_eq!(
-                        member(&reported, "DomainPackageStatus", &case),
-                        DOMAIN_PACKAGE_STATUS_ACTIVE,
-                        "case {case}: a repeat reports the association as it stands, got \
-                         {reported:?}"
-                    );
-                    assert_eq!(
-                        member(&reported, "PackageVersion", &case),
-                        "v1",
-                        "case {case}: a repeat reports the version in place, got {reported:?}"
-                    );
-                }
+                // do: whichever of the two made it, the call is served and answers with
+                // the association as it stands, in the status it already reached.
+                let reported = made(&again, way, &case);
+                assert_eq!(
+                    member(&reported, "DomainPackageStatus", &case),
+                    DOMAIN_PACKAGE_STATUS_ACTIVE,
+                    "case {case}: a repeat reports the association as it stands, got \
+                     {reported:?}"
+                );
+                assert_eq!(
+                    member(&reported, "PackageVersion", &case),
+                    "v1",
+                    "case {case}: a repeat reports the version in place, got {reported:?}"
+                );
                 // Nothing was written: the association is where the first call left it,
                 // rather than being put through a transition it does not need.
                 assert_eq!(
@@ -615,33 +595,15 @@ async fn an_association_the_call_would_change_in_its_terms_is_served() {
         in_place(&emulator, &domain, &package_id, &case).await;
 
         let again = associate(&emulator, way, &domain, &package_id, &reversed).await;
-        if *way == "AssociatePackage" {
-            // Asking for no change at all through the single-package call is the
-            // conflict with the state the association is already in.
-            assert_eq!(
-                (again.status, error_code(&again).as_str()),
-                (409, "ConflictException"),
-                "case {case}: expected the single-package call stating the same set to be \
-                 refused as a conflict, got {} with {:?}",
-                again.status,
-                again.body
-            );
-            assert_eq!(
-                string_member(&again.body, "message", &case),
-                package_already_in_desired_state().message.unwrap_or_default(),
-                "case {case}: expected the service's own sentence for a package already in \
-                 the state asked for, got {:?}",
-                again.body
-            );
-        } else {
-            let reported = made(&again, way, &case);
-            assert_eq!(
-                member(&reported, "DomainPackageStatus", &case),
-                DOMAIN_PACKAGE_STATUS_ACTIVE,
-                "case {case}: the same terms in another order ask for no change, got \
-                 {reported:?}"
-            );
-        }
+        // Asking for no change at all is served through either call: the same set in
+        // another order is the repeat that changes nothing.
+        let reported = made(&again, way, &case);
+        assert_eq!(
+            member(&reported, "DomainPackageStatus", &case),
+            DOMAIN_PACKAGE_STATUS_ACTIVE,
+            "case {case}: the same terms in another order ask for no change, got \
+             {reported:?}"
+        );
         let held = listed_for_package(&emulator, &domain, &package_id, &case)
             .await
             .unwrap_or_else(|| panic!("case {case}: the association is still listed"));
