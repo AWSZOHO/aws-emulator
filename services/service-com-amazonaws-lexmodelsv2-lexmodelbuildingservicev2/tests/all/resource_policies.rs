@@ -224,6 +224,17 @@ fn no_policy_sentence(resource_arn: &str) -> String {
     )
 }
 
+/// The sentence AWS answers a resource-policy READ with when the `resourceArn` names no
+/// resource at all: the fixed head, the ARN the request carried and the fixed tail that says
+/// to create the resource first. Written out here rather than taken from the crate, so the
+/// wording itself is what is asserted.
+fn no_resource_sentence(resource_arn: &str) -> String {
+    format!(
+        "A resource policy can't be retrieved because resource {resource_arn} doesn't exist. \
+         Create the resource before creating a policy for it."
+    )
+}
+
 /// The document a response reports, parsed — what a client reads out of the `policy`
 /// member, whatever whitespace the document was submitted with.
 fn reported_document(case: &str, response: &Value) -> Value {
@@ -697,6 +708,121 @@ async fn an_arn_naming_no_bot_or_bot_alias_attaches_nothing() {
             "case {case:?}: the read answers the modelled not-found error, got {missing:?}"
         );
     }
+}
+
+/// RULE: the read of a resource policy models ONE not-found error for two conditions and
+/// tells them apart by the sentence it states — the `resourceArn` naming no resource of this
+/// control plane is answered with the sentence that says to create the RESOURCE, and a
+/// resource that exists and carries no policy with the one that says to create a POLICY —
+/// each interpolating only the `resourceArn` the request carried.
+#[tokio::test]
+async fn a_read_tells_the_absent_resource_apart_from_the_absent_policy() {
+    let router = emulator();
+    let (bot_id, resources) = bot_with_resources(&router, "PolicyNotFoundBot").await;
+    let account = ::emulator_server::emulator_account_id();
+
+    // Both kinds of resource a policy can be attached to EXIST here, and neither carries a
+    // policy yet: that is the condition the no-policy sentence is reserved for.
+    for resource_arn in &resources {
+        let (status, missing) = describe_policy(&router, resource_arn).await;
+        assert_eq!(
+            (status, error_code(&missing), text(&missing, "message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                no_policy_sentence(resource_arn)
+            ),
+            "case {resource_arn:?}: a resource that exists and carries no policy must be \
+             answered with the no-policy sentence, got {status} {missing:?}"
+        );
+    }
+
+    // The rows differ along WHY the ARN names no resource of this control plane: an id no
+    // record carries (the class the recording was taken from), an alias id the bot does not
+    // have, an alias of a bot that does not exist, a resource type this service has no
+    // policies for, another vendor's resource, an identifier the form leaves out, more path
+    // than the form names, and a value that is no ARN at all.
+    let absent: Vec<(&str, String)> = vec![
+        ("a botId no record carries", bot_arn("ZZZZZZZZZZ")),
+        (
+            "an alias id the bot does not have",
+            bot_alias_arn(&bot_id, "ZZZZZZZZZZ"),
+        ),
+        (
+            "an alias of a bot that does not exist",
+            bot_alias_arn("ZZZZZZZZZZ", state::TEST_BOT_ALIAS_ID),
+        ),
+        (
+            "a resource type this service does not attach policies to",
+            format!("arn:aws:lex:{REGION}:{account}:intent/{bot_id}"),
+        ),
+        (
+            "another vendor's resource",
+            format!("arn:aws:lambda:{REGION}:{account}:function:{bot_id}"),
+        ),
+        (
+            "a bot ARN naming no bot at all",
+            format!("arn:aws:lex:{REGION}:{account}:bot/"),
+        ),
+        (
+            "more path than the bot form names",
+            format!("arn:aws:lex:{REGION}:{account}:bot/{bot_id}/extra"),
+        ),
+        ("a value that is no ARN", format!("bot/{bot_id}")),
+    ];
+    for (case, resource_arn) in &absent {
+        let (status, missing) = describe_policy(&router, resource_arn).await;
+        assert_eq!(
+            (status, error_code(&missing), text(&missing, "message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                no_resource_sentence(resource_arn)
+            ),
+            "case {case:?}: an ARN naming no resource must be answered with the \
+             absent-resource sentence, got {status} {missing:?}"
+        );
+    }
+
+    // Which sentence is stated follows the state, not the shape of the request: once a policy
+    // is attached the same read serves it, and once it is removed the resource is back to the
+    // no-policy sentence while the absent resources keep the other one.
+    let document = policy_cases()[0].1.clone();
+    for resource_arn in &resources {
+        let (status, created) = create_policy(&router, resource_arn, &document).await;
+        assert_eq!(
+            status, 200,
+            "case {resource_arn:?}: the create must be served, got {status} {created:?}"
+        );
+        let (status, described) = describe_policy(&router, resource_arn).await;
+        assert_eq!(
+            (status, reported_document(resource_arn, &described)),
+            (200, document.clone()),
+            "case {resource_arn:?}: the attached policy must be served, got {status} \
+             {described:?}"
+        );
+
+        let (status, deleted) = delete_policy(&router, resource_arn, None).await;
+        assert_eq!(
+            status, 204,
+            "case {resource_arn:?}: the delete must be served, got {status} {deleted:?}"
+        );
+        let (status, missing) = describe_policy(&router, resource_arn).await;
+        assert_eq!(
+            (status, text(&missing, "message")),
+            (404, no_policy_sentence(resource_arn)),
+            "case {resource_arn:?}: the resource still exists, so the read must state the \
+             no-policy sentence, got {status} {missing:?}"
+        );
+    }
+    let (status, missing) = describe_policy(&router, &absent[0].1).await;
+    assert_eq!(
+        (status, text(&missing, "message")),
+        (404, no_resource_sentence(&absent[0].1)),
+        "case {:?}: an absent resource keeps the absent-resource sentence, got {status} \
+         {missing:?}",
+        absent[0].0
+    );
 }
 
 /// RULE: the `policy` a request carries has to be a document of the IAM JSON policy

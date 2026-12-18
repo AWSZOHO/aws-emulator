@@ -127,6 +127,24 @@ pub fn no_policy_for_resource(resource_arn: &str) -> String {
     )
 }
 
+/// What a READ of a policy says when the `resourceArn` names no resource of this control
+/// plane at all: the fixed head `A resource policy can't be retrieved because resource `, the
+/// ARN exactly as the request spelled it, and the fixed tail that says to create the resource
+/// first.
+///
+/// `DescribeResourcePolicy` models ONE not-found error for two conditions that call for
+/// different remediations, and tells them apart by the sentence it states: the resource the
+/// ARN names may not exist — nothing a policy could be attached to, so the way forward is to
+/// create it — or it may exist and carry no policy, which is [`no_policy_for_resource`] and
+/// says to create a policy. The ARN from the request is the only variable part of either.
+#[must_use]
+pub fn no_policy_resource(resource_arn: &str) -> String {
+    format!(
+        "A resource policy can't be retrieved because resource {resource_arn} doesn't exist. \
+         Create the resource before creating a policy for it."
+    )
+}
+
 /// What it says when a CREATE is given a resource that already carries a policy.
 ///
 /// `CreateResourcePolicy` "creates a NEW resource policy" and takes no

@@ -154,22 +154,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // This "gets the resource policy and policy revision for a bot or bot alias", and
-        // the only not-found error it models is `ResourceNotFoundException` (HTTP 404): an
-        // ARN naming no resource of this control plane, and a resource carrying no policy,
-        // are both answered as the policy this read cannot find.
-        let policy = crate::state::policy_resource(&input.resource_arn)
-            .and_then(|resource| state.lock().resource_policy(&resource).cloned());
-        let Some(policy) = policy else {
-            return Err(
-                DescribeResourcePolicyErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::no_policy_for_resource(&input.resource_arn)),
-                    },
-                )
-                .into(),
-            );
+        // This "gets the resource policy and policy revision for a bot or bot alias", and the
+        // only not-found error it models is `ResourceNotFoundException` (HTTP 404) — which
+        // covers two conditions that call for different remediations, so the read tells them
+        // apart by the sentence it states: the ARN may name NO RESOURCE of this control plane,
+        // which is nothing a policy could be attached to, or it may name one that exists and
+        // carries no policy. Existence is therefore decided first, before the policy is looked
+        // for.
+        let not_found = |message: String| {
+            DescribeResourcePolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(message),
+                },
+            )
         };
+        let named = crate::state::policy_resource(&input.resource_arn);
+        let mut store = state.lock();
+        let Some(resource) = named
+            .as_ref()
+            .filter(|resource| store.holds_policy_resource(resource))
+        else {
+            return Err(not_found(crate::state::no_policy_resource(&input.resource_arn)).into());
+        };
+        let Some(policy) = store.resource_policy(resource).cloned() else {
+            return Err(not_found(crate::state::no_policy_for_resource(&input.resource_arn)).into());
+        };
+        drop(store);
 
         Ok(DescribeResourcePolicyOutput {
             resource_arn: Some(input.resource_arn),
