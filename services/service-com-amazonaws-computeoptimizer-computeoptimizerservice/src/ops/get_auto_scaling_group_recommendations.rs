@@ -299,17 +299,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A page token names a boundary of the walk that minted it and of no other: it
         // carries the fingerprint of THIS operation and of the members that select this
-        // result set, so a token another reader issued — every one of them hands out a
-        // boundary ARN — and one this reader issued for a different selection are both
-        // refused rather than resolved against a sequence they name no position in. Every
+        // result set, so a token another reader issued — every one of them hands out the
+        // identifier its own sequence is ordered by — and one this reader issued for a
+        // different selection are both refused rather than resolved against a sequence they
+        // name no position in. Every
         // member goes in as the SELECTION it names rather than as it arrived — `filters`
         // through [`crate::state::selected_list`], `autoScalingGroupArns` through
         // [`crate::state::selected_arns_in`] and `cpuVendorArchitectures` as the set of
         // architectures an option is admitted by ([`crate::state::selected_architectures`]),
         // the values this handler reads the members through and selects by below, so two
-        // spellings of one selection mint interchangeable tokens.
+        // spellings of one selection mint interchangeable tokens. The ENDPOINT goes in too:
+        // Compute Optimizer is regional, so the groups this walk reports are this Region's and
+        // a token of another endpoint's walk names a boundary of a different sequence, exactly
+        // as `DescribeRecommendationExportJobs` binds its Region.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
+            &region,
             &account_id,
             &selected_groups,
             crate::state::selected_list(input.filters.as_deref()),
@@ -320,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => {
                 match crate::state::decode_resource_page_token(&selection_fingerprint, token) {
-                    Some(arn) => Some(arn),
+                    Some(group_name) => Some(group_name),
                     None => {
                         return Err(invalid_parameter(
                             crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
@@ -430,22 +435,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One page of the selected recommendations, resuming at the group a `nextToken`
         // names, plus a token naming the group the page after this one starts at — the tail
         // every boundary-paged reader of this service shares
-        // ([`crate::state::boundary_page`]). A token this service issued whose group the
-        // current selection does not hold cannot name a boundary of THIS result set — the
-        // request changed its filters, or the analysis moved on — so it is refused rather
-        // than answered with an empty final page a caller would read as "no more
-        // recommendations".
-        let Some((page, next_token)) = crate::state::boundary_page(
+        // ([`crate::state::boundary_page`]). The boundary is the group's NAME, because that is
+        // the key this sequence is ordered by ([`crate::state::analysed_auto_scaling_groups`] reports the
+        // account's groups in group-name order, and a group's ARN carries an id ahead of its
+        // name), and a walk resumes by the key its own order places. The selection is
+        // re-derived from the Auto Scaling inventory on every call, so the group a token names
+        // can have left it between two pages of one walk — it was deleted, or the filters no
+        // longer admit its finding — and that order still places the walk's remainder: the
+        // walk ends with the groups that follow that boundary, an empty last page when none
+        // do, rather than refusing a token this service itself minted. A value no walk handed
+        // out is still refused, above, where the token is decoded.
+        let (page, next_token) = crate::state::boundary_page(
             resolved,
             resume_at.as_deref(),
             page_size,
-            |(_, arn, _)| arn.as_str(),
-            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+            |(group, _, _): &(&crate::state::AnalyzedAutoScalingGroup, String, _)| {
+                group.name.as_str()
+            },
+            |name| crate::state::encode_resource_page_token(&selection_fingerprint, name),
+        );
 
         let recommendations = page
             .iter()

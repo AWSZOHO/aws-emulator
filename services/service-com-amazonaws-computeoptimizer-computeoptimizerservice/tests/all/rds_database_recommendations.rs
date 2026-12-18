@@ -659,7 +659,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
     // (case, request, the ARNs expected in the order expected)
     let rows: Vec<(&str, Value, Vec<String>)> = vec![
         (
-            "no selection reports every analysed database, in catalog order",
+            "no selection reports every analysed database, in reported-ARN order",
             json!({}),
             vec![
                 seeded.clone(),
@@ -676,7 +676,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
             vec![ledger.clone()],
         ),
         (
-            "three resource ARNs, reported in catalog order",
+            "three resource ARNs, reported in reported-ARN order",
             json!({"resourceArns": [billing.clone(), writer.clone(), archive.clone()]}),
             vec![writer.clone(), archive.clone(), billing.clone()],
         ),
@@ -815,6 +815,11 @@ async fn the_read_selects_by_resource_account_and_filter() {
     ];
 
     for (case, request, wanted) in rows {
+        // The reader reports its analysed databases in the order of the ARN it reports each
+        // under, which is the order a page boundary of them is placed in, so the rows above are
+        // compared in that order whatever order they were recorded in.
+        let mut wanted = wanted;
+        wanted.sort();
         let body = get_rds(&router, case, request).await;
         assert_eq!(
             reported_arns(&body),
@@ -887,6 +892,11 @@ async fn another_account_is_refused_and_its_analysed_database_is_reported_to_nob
         ),
     ];
     for (case, request, wanted) in reads {
+        // The reader reports its analysed databases in the order of the ARN it reports each
+        // under, so the expected rows are compared in that order whatever order they were
+        // recorded in.
+        let mut wanted = wanted;
+        wanted.sort();
         let body = get_rds(&router, case, request).await;
         assert_eq!(
             reported_arns(&body),
@@ -986,9 +996,11 @@ async fn another_account_is_refused_and_its_analysed_database_is_reported_to_nob
 async fn an_arn_that_names_no_account_selects_nothing_rather_than_being_refused() {
     let (router, _engine, corpus) = emulator_with_corpus().await;
 
-    // The databases of the account this service answers for, in catalog order.
+    // The databases of the account this service answers for, in the order the reader reports
+    // them: the order of the ARN each is reported under.
     let mut own_databases = vec![db_arn(own_account(), "orders-primary")];
     own_databases.extend(corpus.iter().map(|resource| resource.arn_in(REGION)));
+    own_databases.sort();
 
     let nameless: Vec<(&str, String)> = vec![
         (
@@ -1188,6 +1200,8 @@ async fn idle_is_true_exactly_where_the_observed_utilization_is_idle() {
         .filter(|((_, _, _, expected), _)| *expected)
         .map(|(_, resource)| resource.arn_in(REGION))
         .collect();
+    // The reader reports its analysed databases in the order of the ARN it reports each under.
+    idle_arns.sort();
     let body = get_rds(
         &router,
         "the idle filter",
@@ -1199,7 +1213,6 @@ async fn idle_is_true_exactly_where_the_observed_utilization_is_idle() {
         idle_arns,
         "only a database the analysis found idle is idle, got {body}"
     );
-    idle_arns.sort();
 
     let (status, idle_body) = call(&router, "GetIdleRecommendations", json!({})).await;
     assert_eq!(
@@ -1788,40 +1801,68 @@ async fn the_resumed_page_starts_at_the_database_the_token_named() {
     }
 }
 
-/// A token naming a database the selection NO LONGER HOLDS names no boundary of this result
-/// set, so the read is refused rather than answered with a page starting somewhere else — or
-/// with an empty final page a caller would read as "there is nothing after this".
+/// A token naming a database the selection NO LONGER HOLDS still resumes the walk this service
+/// minted it for: the databases are reported in the order of their ARN, so that order places
+/// the walk's remainder even once the database the token named is gone, and the read is answered
+/// with the databases that follow it rather than refused.
+///
+/// The rows differ in how much of the sequence is left ahead of the boundary when it goes — the
+/// databases after it, and none at all, which ends the walk with the empty last page that is the
+/// truthful answer — because what the rule turns on is the boundary leaving, not how many
+/// databases follow it.
 #[tokio::test]
-async fn a_token_whose_database_left_the_analysis_is_refused() {
-    let case = "the database the token names is forgotten";
-    let (router, engine, _corpus) = emulator_with_corpus().await;
-    let everything = reported_arns(&get_rds(&router, case, json!({})).await);
-    let first = get_rds(&router, case, json!({"maxResults": 1})).await;
-    let token = first["nextToken"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken, got {first}"))
-        .to_string();
+async fn a_token_whose_database_left_the_analysis_resumes_after_it() {
+    for (case, keep_rest) in [
+        ("the boundary database alone is forgotten", true),
+        ("the boundary database and every database after it are forgotten", false),
+    ] {
+        let (router, engine, _corpus) = emulator_with_corpus().await;
+        let everything = reported_arns(&get_rds(&router, case, json!({})).await);
+        assert!(
+            everything.len() > 2,
+            "case {case:?}: this fixture must hold more than two databases for a boundary to \
+             have databases behind it, got {everything:?}"
+        );
+        let first = get_rds(&router, case, json!({"maxResults": 1})).await;
+        let token = first["nextToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken, got {first}"))
+            .to_string();
 
-    forget(&engine, &everything[1]);
-    let (status, body) = call(
-        &router,
-        "GetRDSDatabaseRecommendations",
-        json!({"maxResults": 1, "nextToken": token}),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: expected the token to be refused with 400, got {status}: {body}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "InvalidParameterValueException",
-        "case {case:?}: expected InvalidParameterValueException, got {body}"
-    );
-    assert!(
-        body["rdsDBRecommendations"].is_null(),
-        "case {case:?}: a refused read reports no page at all, got {body}"
-    );
+        // The boundary the token names is the first database the page did NOT report; it, and
+        // in the second row everything behind it, leaves the analysis.
+        let forgotten: Vec<String> = if keep_rest {
+            vec![everything[1].clone()]
+        } else {
+            everything[1..].to_vec()
+        };
+        for resource_arn in &forgotten {
+            forget(&engine, resource_arn);
+        }
+        let expected: Vec<String> = everything[2..]
+            .iter()
+            .filter(|resource_arn| !forgotten.contains(resource_arn))
+            .cloned()
+            .collect();
+
+        let body = get_rds(
+            &router,
+            case,
+            json!({"maxResults": everything.len(), "nextToken": token}),
+        )
+        .await;
+        assert_eq!(
+            reported_arns(&body),
+            expected,
+            "case {case:?}: the walk must end with the databases after {:?}, expected \
+             {expected:?}, got {body}",
+            everything[1]
+        );
+        assert!(
+            body["nextToken"].is_null(),
+            "case {case:?}: the last page of a walk carries no token, got {body}"
+        );
+    }
 }
 
 /// Drop the analysed row the database at `resource_arn` is reported from, the way an analysis

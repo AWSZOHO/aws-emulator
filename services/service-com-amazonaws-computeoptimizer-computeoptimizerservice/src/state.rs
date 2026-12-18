@@ -13,9 +13,10 @@
 //! ([`page_size`]) and which items that page carries, with the token that resumes the walk
 //! after it — stated once for a reader that walks its selection by offset ([`offset_page`],
 //! which [`resume_offset`] says where to start) and once for one that walks it by a boundary
-//! identifier ([`boundary_page`], which [`decode_resource_page_token`] says where to start,
-//! [`boundary_page_tail`] for a reader whose page reports only some of the items it reaches,
-//! and [`ordered_boundary_page`] for one whose sequence is ORDERED BY that identifier).
+//! identifier its selection is ORDERED BY ([`boundary_page`], which
+//! [`decode_resource_page_token`] says where to start, [`boundary_page_tail`] for a reader
+//! whose page reports only some of the items it reaches, and [`ordered_boundary_page`] for one
+//! whose token names the last record it reported rather than the first it did not).
 //! The ORGANIZATION's member accounts are NOT recorded here: AWS Organizations records which
 //! accounts an organization holds, so no operation of this API creates one and the roster a
 //! request is answered against is read from that service's store when the request asks for it
@@ -1537,9 +1538,10 @@ pub const INVALID_NEXT_TOKEN_MESSAGE: &str =
 /// ([`fingerprint`], which every reader binds its OWN operation name and selection into),
 /// hex-encoded so a client can neither read nor construct one.
 ///
-/// The key is whatever identifies a record of that reader's sequence: the ARN of the resource a
-/// recommendation is reported for, and the member account id of a row of the organization's
-/// enrollment statuses.
+/// The key is whatever identifies a record of that reader's sequence, and is the key that
+/// sequence is ordered by: the ARN of the resource a recommendation is reported for, the name
+/// of an Auto Scaling group, the id of a recommendation export job, and the member account id
+/// of a row of the organization's enrollment statuses.
 pub fn encode_resource_page_token(selection_fingerprint: &str, boundary: &str) -> String {
     ::hex::encode(
         ::serde_json::json!({ "selection": selection_fingerprint, "startAt": boundary })
@@ -2668,12 +2670,13 @@ pub fn page_size(max_results: Option<i32>, default: usize, cap: usize) -> usize 
 /// has ended or where it resumes.
 ///
 /// The answer is `None` for an offset the selected sequence does not reach — `offset` is the
-/// position a token named, and a position the sequence no longer holds names no boundary of
-/// THIS result set, so the reader refuses the request rather than answer an empty final page a
-/// caller would read as "there is nothing after this", which is the rule
-/// [`boundary_page_tail`] states for the readers that page by a boundary. `0` is the start of
-/// every walk, which the empty selection reaches too: a request carrying no token resumes
-/// nothing and is answered with the empty page it selected.
+/// POSITION a token named, and a position the sequence does not reach is no position of it at
+/// all, so the reader refuses the request rather than answer an empty final page a caller would
+/// read as "there is nothing after this". A boundary identifier carries more than a position
+/// does: its order places the walk's remainder even once the item it named is gone, which is
+/// why the readers that page by one end their walk there instead ([`boundary_page_tail`]). `0`
+/// is the start of every walk, which the empty selection reaches too: a request carrying no
+/// token resumes nothing and is answered with the empty page it selected.
 pub fn offset_page<T>(
     selected: Vec<T>,
     offset: usize,
@@ -2704,14 +2707,24 @@ pub fn offset_page<T>(
 ///
 /// The tail every reader of this service that pages by a boundary ends with, stated once, as
 /// [`offset_page`] states it for the readers that page by offset. The walk visits `selected`
-/// — the sequence this request selected, in the order the reader reports it — from the
-/// position the boundary a `nextToken` named holds in it, which is the start for a request
-/// carrying no token. The answer is `None` for a token whose boundary the selected sequence
-/// no longer holds: it names no boundary of THIS result set — the request selected something
-/// else, or the analysis moved on — so the reader refuses the request rather than answer an
-/// empty final page a caller would read as "no more recommendations". The identity `boundary`
-/// reads is whatever a reader's boundary is: a resource ARN for the recommendation readers, a
-/// stored record's key for the preference reader.
+/// — the sequence this request selected, in the order the reader reports it, which is the
+/// order of the boundary identifier itself — from the first item whose boundary is AT OR
+/// AFTER the one a `nextToken` named, which is the start of the sequence for a request
+/// carrying no token.
+///
+/// The selection such a reader walks is RE-DERIVED on every call, so the item a boundary names
+/// can leave it between two pages of one walk: the resource left the inventory, the analysis
+/// moved on, or the request no longer selects it. The identifier's ORDER is what still places
+/// the walk's remainder then — everything ahead of that boundary was reported already, and
+/// everything at or after it is still ahead of the walk — so a selection that has run past the
+/// boundary is answered with the items that follow it, an empty last page when it holds none,
+/// rather than with a refusal of a token this service itself minted. A value no walk of this
+/// service handed out is still refused, by the decoder that reads it
+/// ([`decode_resource_page_token`]), which resolves only a token carrying the fingerprint of
+/// THIS selection. The identity `boundary` reads is whatever a reader's boundary is, and is
+/// always the key its sequence is ordered by: a resource ARN for the readers whose sequence is
+/// in ARN order, the group name for the Auto Scaling group reader, whose sequence is in group
+/// name order, and a stored record's key for the preference reader.
 ///
 /// `report` is handed each item the walk reaches and answers how many PLACES on the page that
 /// item took, so a reader that reports every item it reaches answers 1 ([`boundary_page`]),
@@ -2727,27 +2740,23 @@ pub fn boundary_page_tail<T, K>(
     boundary: impl Fn(&T) -> &K,
     mint_token: impl Fn(&K) -> String,
     mut report: impl FnMut(T) -> usize,
-) -> Option<Option<String>>
+) -> Option<String>
 where
-    K: PartialEq + ?Sized,
+    K: Ord + ?Sized,
 {
-    let mut resumed = resume_at.is_none();
     let mut reported: usize = 0;
     for item in selected {
-        if !resumed {
-            // Everything ahead of the boundary the token named was reported on an earlier
-            // page; only an equal boundary starts this one.
-            match resume_at {
-                Some(wanted) if boundary(&item) == wanted => resumed = true,
-                _ => continue,
-            }
+        // Everything ahead of the boundary the token named was reported on an earlier page,
+        // whether or not this selection still holds the item that boundary names.
+        if resume_at.is_some_and(|wanted| boundary(&item) < wanted) {
+            continue;
         }
         if reported >= page_size {
-            return Some(Some(mint_token(boundary(&item))));
+            return Some(mint_token(boundary(&item)));
         }
         reported = reported.saturating_add(report(item));
     }
-    resumed.then_some(None)
+    None
 }
 
 /// One page of a boundary-named walk and the `nextToken` that resumes the walk after it, for a
@@ -2756,16 +2765,17 @@ where
 /// [`boundary_page_tail`] with each item taking one place on the page: the page is the
 /// `page_size` items of the selected sequence that follow the resume position, and a token is
 /// handed out only when the sequence CONTINUES past the page, naming the item the page stopped
-/// before. `None` for a token this walk cannot resume, which the reader refuses.
+/// before — the first item this walk has NOT reported, which the page after this one resumes
+/// at or after.
 pub fn boundary_page<T, K>(
     selected: impl IntoIterator<Item = T>,
     resume_at: Option<&K>,
     page_size: usize,
     boundary: impl Fn(&T) -> &K,
     mint_token: impl Fn(&K) -> String,
-) -> Option<(Vec<T>, Option<String>)>
+) -> (Vec<T>, Option<String>)
 where
-    K: PartialEq + ?Sized,
+    K: Ord + ?Sized,
 {
     let mut page: Vec<T> = Vec::new();
     let next_token = boundary_page_tail(
@@ -2778,8 +2788,8 @@ where
             page.push(item);
             1
         },
-    )?;
-    Some((page, next_token))
+    );
+    (page, next_token)
 }
 
 /// One page of a walk whose selected sequence is ORDERED BY its boundary key, and the
@@ -2802,10 +2812,12 @@ where
 /// the records that follow it, which is an empty last page when it holds none: the truthful
 /// answer, since what follows that key is nothing, not something this walk skipped.
 ///
-/// Every token this walk minted stays resumable: unlike [`boundary_page`], whose boundary is a
-/// record of a sequence in no order of its key and so names nothing once that record is gone, a
-/// key order places every key, so a page is refused only for a token minted for another
-/// selection ([`decode_resource_page_token`]).
+/// Every token this walk minted stays resumable, as [`boundary_page`]'s do: a key order places
+/// every key, so a page is refused only for a token minted for another selection
+/// ([`decode_resource_page_token`]). The two differ only in WHICH key a token names — the last
+/// record this page reported here, the first record it did not there — and so in where a record
+/// that joined the selection between those two keys is reported: ahead of the next page here,
+/// because the walk resumes strictly after a record the caller was told about.
 ///
 /// `page_size` is the size a reader resolved with [`page_size`], which is at least one, so a
 /// walk always advances.

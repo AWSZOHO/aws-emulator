@@ -4,13 +4,13 @@
 //! wire of the assembled emulator.
 //!
 //! RULE: a reader of this service that pages its selection by a BOUNDARY identifier — the
-//! resource ARN of a recommendation, the stored key of a preference record — starts its page
-//! at the item the request's `nextToken` names, reports at most the places `maxResults` asks
-//! for from there, and hands out a `nextToken` exactly when the selected sequence continues
-//! past the page, naming the item the page stopped before; a value whose boundary the selected
-//! sequence does not hold names no boundary of that result set, so the read is refused with
-//! `InvalidParameterValueException` rather than answered with an empty final page a client
-//! would read as "the walk is finished".
+//! resource ARN of a recommendation, the name of an Auto Scaling group, the stored key of a
+//! preference record — starts its page at the item the request's `nextToken` names, reports at
+//! most the places `maxResults` asks for from there, and hands out a `nextToken` exactly when
+//! the selected sequence continues past the page, naming the item the page stopped before; a
+//! value NO WALK of this service minted, one another reader minted among them, names no boundary
+//! of that result set, so the read is refused with `InvalidParameterValueException` rather than
+//! answered with a page of a different result set.
 //!
 //! That rule lives in ONE place (`crate::state::boundary_page`, and `boundary_page_tail` for a
 //! reader whose page reports only some of the items it reaches), so what this suite pins is
@@ -233,10 +233,9 @@ async fn every_boundary_paged_reader_walks_its_sequence_by_the_one_page_tail() {
 /// because its length is odd (`0`).
 const UNRESUMABLE_TOKENS: &[&str] = &["not-a-token", "", "7b7d", "deadbeef", "0"];
 
-/// A `nextToken` whose boundary a reader's selected sequence does not hold is refused by every
-/// boundary-paged reader with the same refusal, whether no walk of this service minted it or
-/// ANOTHER reader did — never with a page of a different result set, and never with an empty
-/// final page.
+/// A `nextToken` NO WALK of a reader minted is refused by every boundary-paged reader with the
+/// same refusal, whether no walk of this service minted it or ANOTHER reader did — never with a
+/// page of a different result set, and never with an empty final page.
 #[tokio::test]
 async fn a_boundary_token_this_walk_cannot_resume_is_refused_by_every_reader() {
     let (router, _engine) = analysed_emulator().await;

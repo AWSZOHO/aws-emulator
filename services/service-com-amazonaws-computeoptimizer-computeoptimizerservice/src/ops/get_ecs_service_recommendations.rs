@@ -323,9 +323,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::selected_identifiers`], the values this handler reads them through
         // and selects by — so two spellings of one selection mint interchangeable tokens.
         // `serviceArns` names a SET of services: the candidates below are deduplicated by ARN,
-        // so the order the entries arrived in and a repeated entry name the same selection.
+        // so the order the entries arrived in and a repeated entry name the same selection. The
+        // ENDPOINT goes in too: Compute Optimizer is regional, so the services this walk reports
+        // are this Region's and a token of another endpoint's walk names a boundary of a
+        // different sequence, exactly as `DescribeRecommendationExportJobs` binds its Region.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
+            &region,
             &account_id,
             crate::state::selected_identifiers(input.service_arns.as_deref()),
             crate::state::selected_list(input.filters.as_deref()),
@@ -440,10 +444,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let observations = observations.lock();
         // One page, resuming at the service a `nextToken` named, plus the service the next
         // page starts at when services remain — the tail every boundary-paged reader of this
-        // service shares ([`crate::state::boundary_page_tail`]). A token whose service the
-        // selected sequence no longer holds — it was deleted, or the analysis moved on —
-        // names no boundary of THIS result set, so it is refused rather than answered with an
-        // empty final page a caller would read as "no more recommendations".
+        // service shares ([`crate::state::boundary_page_tail`]). The selection is re-derived
+        // from the Amazon ECS inventory on every call, so the service a token names can have
+        // left it between two pages of one walk — it was deleted, or the analysis moved on —
+        // and the ARN order this sequence is sorted into above still places the walk's
+        // remainder: the walk ends with the services that follow that boundary, an empty last
+        // page when none do, rather than refusing a token this service itself minted. A value
+        // no walk handed out is still refused, above, where the token is decoded.
         //
         // `maxResults` bounds the RESPONSE: a service reported as an error of the request
         // takes a place on the page as a reported recommendation does, so no number of
@@ -451,7 +458,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recommendation a FILTER excludes takes no place on it, so a filtered page can be
         // short and still carry a `nextToken`: the page size bounds what is reported, not how
         // far the walk looked.
-        let walked = crate::state::boundary_page_tail(
+        let next_token = crate::state::boundary_page_tail(
             candidates.iter(),
             resume_at.as_deref(),
             page_size,
@@ -490,9 +497,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             },
         );
-        let Some(next_token) = walked else {
-            return Err(invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE));
-        };
         Ok(GetECSServiceRecommendationsOutput {
             next_token,
             ecs_service_recommendations: Some(recommendations),

@@ -94,8 +94,9 @@ const METRICS_MEMBER: &str = "metrics";
 const RECORD_OPENING: char = '{';
 
 /// The analysed Lambda function versions of one account at the endpoint of `region`, by the
-/// resource part of their ARN — the order the Lambda store holds them in, so a page boundary
-/// is stable across calls.
+/// resource part of their ARN — the order every reader reports and pages them in, and the order
+/// of the ARN a page boundary of them names ([`boundary_page`]), so a page boundary is stable
+/// across calls.
 ///
 /// A function version is an analysed resource once the account is enrolled and the analysis
 /// its enrollment started is due ([`Enrollment::analysis_visible`], the gate every reader of
@@ -172,7 +173,7 @@ pub fn analysed_functions<Eng: Send + Sync + 'static>(
 
     // Pass three, under the metric store's lock alone: what was published for each version.
     let observations = observations.lock();
-    candidates
+    let mut analysed: Vec<ObservedFunction> = candidates
         .into_iter()
         .map(|candidate| {
             let memory_reports = reported_memory
@@ -198,7 +199,14 @@ pub fn analysed_functions<Eng: Send + Sync + 'static>(
                 memory_reports,
             }
         })
-        .collect()
+        .collect();
+    // The Lambda store holds functions by name and their published versions by version NUMBER,
+    // which is not the order of the ARN each version is reported under — a name may be a prefix
+    // of another, and version 10 sorts ahead of version 2 in text — so the sweep puts the rows
+    // in that ARN's order: the one a reader reports them in and the one a page boundary of them
+    // is placed in.
+    analysed.sort_by_cached_key(ObservedFunction::arn_resource);
+    analysed
 }
 
 /// One function version this endpoint analyses, as the Lambda inventory describes it: the

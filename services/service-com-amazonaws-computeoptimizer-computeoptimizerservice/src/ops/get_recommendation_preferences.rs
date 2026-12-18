@@ -290,19 +290,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         // One page, resuming at the record a `nextToken` named, plus the record the next page
         // starts at when records remain — the tail every boundary-paged reader of this service
-        // shares ([`crate::state::boundary_page`]). A token whose record the sequence no
-        // longer holds — it was deleted — names no boundary of THIS result set, so it is
-        // refused rather than answered with an empty final page a caller would read as "no
-        // more preferences".
-        let Some((page, next_token)) = crate::state::boundary_page(
+        // shares ([`crate::state::boundary_page`]). The record a token names can have been
+        // DELETED between two pages of one walk; the key order the store holds these records
+        // in still places the walk's remainder, so the walk ends with the records that follow
+        // that boundary — an empty last page when none do — rather than refusing a token this
+        // service itself minted. A value no walk handed out is still refused, above, where the
+        // token is decoded.
+        let (page, next_token) = crate::state::boundary_page(
             selected,
             resume_at.as_ref(),
             page_size,
             |(key, _): &(&crate::state::PreferenceKey, _)| *key,
             |key| crate::state::encode_page_token(&selection_fingerprint, key),
-        ) else {
-            return Err(invalid_next_token());
-        };
+        );
         // Each record is reported AT the key it is stored under, so the `scope` reported is
         // the scope level that key names — none at all for the account-level default,
         // whichever spelling the write that created it used

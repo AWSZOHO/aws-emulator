@@ -239,9 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // RESOLVES to ([`requested_instance_ids`]) and `cpuVendorArchitectures` as the set of
         // architectures an option is admitted by ([`crate::state::selected_architectures`]),
         // the values this handler reads the members through and selects by below, so two
-        // spellings of one selection mint interchangeable tokens.
+        // spellings of one selection mint interchangeable tokens. The ENDPOINT goes in too:
+        // Compute Optimizer is regional, so the instances this walk reports are this Region's
+        // and a token of another endpoint's walk names a boundary of a different sequence,
+        // exactly as `DescribeRecommendationExportJobs` binds its Region.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
+            &region,
             &account_id,
             &requested_instances,
             crate::state::selected_list(input.filters.as_deref()),
@@ -356,22 +360,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One page of the selected recommendations, resuming at the instance a `nextToken`
         // names, plus a token naming the instance the page after this one starts at — the
         // tail every boundary-paged reader of this service shares
-        // ([`crate::state::boundary_page`]). A token this service issued whose instance the
-        // current selection does not hold cannot name a boundary of THIS result set — the
-        // request changed its selection, or the analysis moved on — so it is refused rather
-        // than answered with an empty final page a caller would read as "no more
-        // recommendations".
-        let Some((page, next_token)) = crate::state::boundary_page(
+        // ([`crate::state::boundary_page`]). The selection is re-derived from Amazon EC2's
+        // live inventory on every call, so the instance a token names can have left it
+        // between two pages of one walk — it stopped running, its utilization is no longer
+        // published, or the filters no longer admit its finding — and the instance-id order
+        // this sequence is in is what still places the walk's remainder: the walk ends with
+        // the instances that follow that boundary, an empty last page when none do, rather
+        // than refusing a token this service itself minted. A value no walk handed out is
+        // still refused, above, where the token is decoded.
+        let (page, next_token) = crate::state::boundary_page(
             resolved,
             resume_at.as_deref(),
             page_size,
             |(_, arn, _)| arn.as_str(),
             |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        );
 
         let instance_recommendations: Vec<InstanceRecommendation> = page
             .iter()

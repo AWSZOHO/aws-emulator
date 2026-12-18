@@ -391,22 +391,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One page, resuming at the licensed instance a `nextToken` named, plus the instance the
         // next page starts at when recommendations remain — the tail every boundary-paged reader
-        // of this service shares ([`crate::state::boundary_page`]). A token whose instance the
-        // selected sequence no longer holds — it left the inventory, or its metric source stopped
-        // watching the licensed workload — names no boundary of THIS result set, so it is refused
-        // rather than answered with an empty final page a caller would read as "no more
-        // recommendations".
-        let Some((page, next_token)) = crate::state::boundary_page(
+        // of this service shares ([`crate::state::boundary_page`]). The selection is re-derived
+        // from the account's live inventory on every call, so the instance a token names can
+        // have left it between two pages of one walk — it left the inventory, or its metric
+        // source stopped watching the licensed workload — and the instance-id order this
+        // sequence is in still places the walk's remainder: the walk ends with the licenses that
+        // follow that boundary, an empty last page when none do, rather than refusing a token
+        // this service itself minted. A value no walk handed out is still refused, above, where
+        // the token is decoded.
+        let (page, next_token) = crate::state::boundary_page(
             selected,
             resume_at.as_deref(),
             page_size,
             |(resource_arn, _)| resource_arn.as_str(),
             |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        );
         let license_recommendations: Vec<LicenseRecommendation> = page
             .into_iter()
             .map(|(_, recommendation)| recommendation)

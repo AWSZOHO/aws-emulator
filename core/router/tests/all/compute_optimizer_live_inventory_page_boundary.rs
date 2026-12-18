@@ -7,9 +7,9 @@
 //! inventory on every call resumes at the RESOURCE its `nextToken` names rather than at a
 //! POSITION in that sequence — so every resource the inventory held throughout the walk that
 //! sorts at or after the resumed boundary is reported exactly once, whatever joined or left the
-//! inventory between two pages, and a token whose resource the selection no longer holds names
-//! no boundary of that result set, so it is refused rather than resolved against a sequence it
-//! names no position in.
+//! inventory between two pages, and a walk whose boundary resource has itself left the inventory
+//! ends with the resources that follow it — an empty last page when none do — rather than being
+//! refused the token this service minted.
 //!
 //! A position cannot carry that: the sequence is rebuilt per call, so a resource leaving it
 //! shifts every later position down and the next page skips a resource the walk never reported,
@@ -99,8 +99,8 @@ struct Change {
     /// What this row varies, for the assertion messages.
     case: &'static str,
     /// The DB instance DELETED between the two pages, if any. Never the one the token names —
-    /// that case is a refusal, pinned by
-    /// [`a_token_naming_a_database_the_inventory_no_longer_holds_is_refused`].
+    /// that case is
+    /// [`a_token_naming_a_database_the_inventory_no_longer_holds_resumes_after_it`].
     delete: Option<&'static str>,
     /// The DB instance CREATED between the two pages, if any. `walk-aa` sorts behind every
     /// boundary the page sizes below resume at, `walk-e` ahead of all of them.
@@ -254,12 +254,12 @@ async fn a_resumed_database_walk_reports_every_database_the_inventory_kept() {
     }
 }
 
-/// A token naming a database the selection NO LONGER HOLDS names no boundary of this result
-/// set, so the read is refused with the one sentence this service words for a `nextToken` it
-/// cannot resume — never answered with a page starting somewhere else, and never with an empty
-/// final page a client would read as "the walk is finished".
+/// A token naming a database the inventory NO LONGER HOLDS still resumes the walk this service
+/// minted it for: the databases are reported in the order of their ARN, so that order places the
+/// walk's remainder once the database the token named is gone, and the walk ends with the
+/// databases that follow it — never refused, and never with a page starting somewhere else.
 #[tokio::test]
-async fn a_token_naming_a_database_the_inventory_no_longer_holds_is_refused() {
+async fn a_token_naming_a_database_the_inventory_no_longer_holds_resumes_after_it() {
     let case = "the database the token names is deleted";
     let (router, engine) = analysed_emulator().await;
     let held: Vec<String> = DATABASES.iter().map(|id| (*id).to_string()).collect();
@@ -280,7 +280,7 @@ async fn a_token_naming_a_database_the_inventory_no_longer_holds_is_refused() {
         .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken, got {first}"))
         .to_string();
 
-    // The token names the third database; deleting it leaves the walk no boundary to resume at.
+    // The token names the third database; deleting it leaves the walk the databases behind it.
     let boundary = held[2].clone();
     delete_database(&router, &boundary).await;
     let kept: Vec<String> = held
@@ -290,16 +290,40 @@ async fn a_token_naming_a_database_the_inventory_no_longer_holds_is_refused() {
         .collect();
     await_databases(&router, case, &kept).await;
 
+    let expected: Vec<String> = kept
+        .iter()
+        .filter(|identifier| **identifier > boundary)
+        .map(|identifier| db_arn(identifier))
+        .collect();
+    let resumed = read(
+        &router,
+        case,
+        "GetRDSDatabaseRecommendations",
+        json!({"maxResults": held.len(), "nextToken": token}),
+    )
+    .await;
+    assert_eq!(
+        arns(&resumed, "rdsDBRecommendations"),
+        expected,
+        "case {case:?}: the walk must end with the databases after {boundary:?}, expected \
+         {expected:?}, got {resumed}"
+    );
+    assert!(
+        resumed["nextToken"].is_null(),
+        "case {case:?}: the last page of a walk carries no token, got {resumed}"
+    );
+
+    // A value no walk handed out is still refused, with the one sentence this service words such
+    // a refusal with.
     let (status, body) = call(
         &router,
         "GetRDSDatabaseRecommendations",
-        json!({"maxResults": 2, "nextToken": token}),
+        json!({"maxResults": 2, "nextToken": "not-a-token"}),
     )
     .await;
     assert_eq!(
         status, 400,
-        "case {case:?}: a token naming a database the selection no longer holds must be \
-         refused, got {status}: {body}"
+        "case {case:?}: a value no walk minted must be refused, got {status}: {body}"
     );
     assert_eq!(
         error_code(&body),

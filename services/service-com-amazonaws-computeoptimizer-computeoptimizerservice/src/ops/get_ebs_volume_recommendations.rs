@@ -217,9 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cursors ([`crate::state::fingerprint`]). Every member goes in as the SELECTION it
         // names rather than as it arrived — `filters` through
         // [`crate::state::selected_list`], the value [`volume_filters`] reads the member
-        // through above — so two spellings of one selection mint interchangeable tokens.
+        // through above — so two spellings of one selection mint interchangeable tokens. The
+        // ENDPOINT goes in too: Compute Optimizer is regional, so the volumes this walk reports
+        // are this Region's and a token of another endpoint's walk names a boundary of a
+        // different sequence, exactly as `DescribeRecommendationExportJobs` binds its Region.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
+            &region,
             &account_id,
             &requested_volumes,
             crate::state::selected_list(input.filters.as_deref()),
@@ -344,11 +348,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One page, resuming at the volume a `nextToken` named, plus the volume the next page
         // starts at when recommendations remain — the tail every boundary-paged reader of
-        // this service shares ([`crate::state::boundary_page`]). A token whose volume the
-        // selected sequence no longer holds — the analysis moved on — names no boundary of
-        // THIS result set, so it is refused rather than answered with an empty final page a
-        // caller would read as "no more recommendations".
-        let Some((volume_recommendations, next_token)) = crate::state::boundary_page(
+        // this service shares ([`crate::state::boundary_page`]). The selection is re-derived
+        // from Amazon EC2's live inventory on every call, so the volume a token names can
+        // have left it between two pages of one walk; the volume-id order this sequence is in
+        // still places the walk's remainder, so the walk ends with the volumes that follow
+        // that boundary — an empty last page when none do — rather than refusing a token this
+        // service itself minted. A value no walk handed out is still refused, above, where
+        // the token is decoded.
+        let (volume_recommendations, next_token) = crate::state::boundary_page(
             matching,
             resume_at.as_deref(),
             page_size,
@@ -356,11 +363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 recommendation.volume_arn.as_deref().unwrap_or_default()
             },
             |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        );
 
         Ok(GetEBSVolumeRecommendationsOutput {
             next_token,

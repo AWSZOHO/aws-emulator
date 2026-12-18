@@ -220,9 +220,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // result set, so a token another reader issued — every one of them hands out a
         // boundary ARN — and one this reader issued for a different selection are both
         // refused rather than applied as an ordering boundary of a sequence they name no
-        // position in.
+        // position in. The ENDPOINT goes in too: Compute Optimizer is regional, so the function
+        // versions this walk reports are this Region's and a token of another endpoint's walk
+        // names a boundary of a different sequence, exactly as
+        // `DescribeRecommendationExportJobs` binds its Region.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
+            &region,
             &account_id,
             &requested_functions,
             &filters,
@@ -361,11 +365,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One page, resuming at the function a `nextToken` named, plus the function the next
         // page starts at when recommendations remain — the tail every boundary-paged reader of
-        // this service shares ([`crate::state::boundary_page`]). A token whose function the
-        // selected sequence no longer holds — the analysis moved on — names no boundary of
-        // THIS result set, so it is refused rather than answered with an empty final page a
-        // caller would read as "no more recommendations".
-        let Some((lambda_function_recommendations, next_token)) = crate::state::boundary_page(
+        // this service shares ([`crate::state::boundary_page`]). The selection is re-derived
+        // from AWS Lambda's live inventory on every call, so the function version a token names
+        // can have left it between two pages of one walk; the ARN order this sequence is in
+        // ([`crate::state::analysed_functions`]) still places the walk's remainder, so the walk
+        // ends with the versions that follow that boundary — an empty last page when none do —
+        // rather than refusing a token this service itself minted. A value no walk handed out
+        // is still refused, above, where the token is decoded.
+        let (lambda_function_recommendations, next_token) = crate::state::boundary_page(
             matching,
             resume_at.as_deref(),
             page_size,
@@ -373,11 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 recommendation.function_arn.as_deref().unwrap_or_default()
             },
             |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        );
 
         Ok(GetLambdaFunctionRecommendationsOutput {
             next_token,

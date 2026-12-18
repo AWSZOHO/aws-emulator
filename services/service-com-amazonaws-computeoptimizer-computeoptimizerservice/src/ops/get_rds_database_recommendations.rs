@@ -447,21 +447,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One page, resuming at the database a `nextToken` named, plus the database the next
         // page starts at when recommendations remain — the tail every boundary-paged reader of
-        // this service shares ([`crate::state::boundary_page`]). A token whose database the
-        // selected sequence no longer holds — it left the inventory, or the analysis moved on —
-        // names no boundary of THIS result set, so it is refused rather than answered with an
-        // empty final page a caller would read as "no more recommendations".
-        let Some((page, next_token)) = crate::state::boundary_page(
+        // this service shares ([`crate::state::boundary_page`]). The selection is re-derived
+        // on every call, so the database a token names can have left it between two pages of
+        // one walk — it left the inventory, its engine stopped, or the filters no longer admit
+        // its finding — and the ARN order this sequence is in still places the walk's
+        // remainder: the walk ends with the databases that follow that boundary, an empty last
+        // page when none do, rather than refusing a token this service itself minted. A value
+        // no walk handed out is still refused, above, where the token is decoded.
+        let (page, next_token) = crate::state::boundary_page(
             selected,
             resume_at.as_deref(),
             page_size,
             |(resource_arn, _)| resource_arn.as_str(),
             |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
-        ) else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
-        };
+        );
         let rds_db_recommendations: Vec<RDSDBRecommendation> = page
             .into_iter()
             .map(|(_, recommendation)| recommendation)

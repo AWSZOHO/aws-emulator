@@ -8,8 +8,10 @@
 //! in that sequence — so every resource the selection holds at or after the resumed boundary is
 //! reported exactly once, whatever joined or left that state between two pages of one walk, a
 //! selection that has shrunk past the position the page stopped at still resumes at its
-//! boundary, and a token whose resource the selection no longer holds names no boundary of that
-//! result set and is refused rather than resolved against a sequence it names no position in.
+//! boundary, and a selection that has run past the boundary itself ends the walk with the
+//! resources that follow it in the order the reader reports them — an empty last page when none
+//! do — rather than refusing a token this service itself minted. Only a value no walk handed
+//! out is refused.
 //!
 //! A position cannot carry that: the sequence is rebuilt per call, so a license leaving it
 //! shifts every later position down and the next page steps over one the walk never reported,
@@ -378,13 +380,16 @@ async fn a_selection_shrunk_past_the_position_still_resumes_at_its_boundary() {
     }
 }
 
-/// A token naming a license the selection NO LONGER HOLDS names no boundary of this result set,
-/// so the read is refused rather than answered with a page starting somewhere else — or with an
-/// empty final page a caller would read as "there is nothing after this".
+/// A token naming a license the selection NO LONGER HOLDS still resumes the walk this service
+/// minted it for: the licenses are reported in instance-id order, so that order places the
+/// walk's remainder even once the license the token named has left the analysis, and the read is
+/// answered with the licenses that follow it rather than refused with a token this service
+/// itself handed out.
+///
+/// The rows differ in which store the boundary license left through, because what the rule turns
+/// on is the selection no longer holding it, not where it went.
 #[tokio::test]
-async fn a_token_whose_license_left_the_analysis_is_refused() {
-    // The rows differ in which store the boundary license left through, because what makes the
-    // token name nothing is that the selection no longer holds the license.
+async fn a_token_whose_license_left_the_analysis_resumes_after_it() {
     let departures: [(&str, Change); 2] = [
         ("the boundary instance stops running", {
             fn stop(engine: &Arc<engine::InMemoryEngine>) {
@@ -411,9 +416,56 @@ async fn a_token_whose_license_left_the_analysis_is_refused() {
         );
         let first = read(&router, case, &json!({}), Some(1), None).await;
         let token = token_of(case, &first);
+        // The boundary the token names: the first license the page did NOT report, which is the
+        // one that leaves the analysis below.
+        let boundary = everything[1].clone();
 
         depart(&engine);
 
+        // What the rest of the walk must report: the licenses the selection holds after the
+        // departure that sort past that boundary, in order and each one once.
+        let after = arns_of(case, &read(&router, case, &json!({}), None, None).await);
+        let expected: Vec<String> = after
+            .iter()
+            .filter(|resource_arn| **resource_arn > boundary)
+            .cloned()
+            .collect();
+        let resumed = read(
+            &router,
+            case,
+            &json!({}),
+            Some(everything.len()),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(
+            arns_of(case, &resumed),
+            expected,
+            "case {case:?}: the walk must end with the licenses after {boundary:?}, expected \
+             {expected:?}, got {resumed}"
+        );
+        assert!(
+            resumed["nextToken"].is_null(),
+            "case {case:?}: the last page of a walk carries no token, got {resumed}"
+        );
+    }
+}
+
+/// A `nextToken` NO WALK of this service handed out is refused, whatever the inventory holds: a
+/// token carries the fingerprint of the selection it was minted for, so a value carrying none
+/// names no boundary of any walk and gets this service's one sentence for such a value.
+#[tokio::test]
+async fn a_token_no_walk_minted_is_refused() {
+    let (router, _engine) = walked_emulator().await;
+
+    for (case, token) in [
+        ("a value that is not hex", "not-a-token".to_string()),
+        ("hex of text no walk encoded", ::hex::encode("not-a-token")),
+        (
+            "the boundary instance's ARN, carried as the token itself",
+            instance_arn(WALKED[1].0),
+        ),
+    ] {
         let (status, body) = call(
             &router,
             "GetLicenseRecommendations",
@@ -422,7 +474,7 @@ async fn a_token_whose_license_left_the_analysis_is_refused() {
         .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: expected the token to be refused with 400, got {status}: {body}"
+            "case {case:?}: expected the value to be refused with 400, got {status}: {body}"
         );
         assert_eq!(
             error_code(&body),

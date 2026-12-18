@@ -125,8 +125,10 @@ pub const RDS_REASON_CPU_UNDERPROVISIONED: &str = "CPUUnderprovisioned";
 
 /// The analysed Amazon Aurora and RDS databases of one account at the endpoint of `region`,
 /// in the order a reader reports and pages them: the rows the findings catalog holds for the
-/// account, then one row per DB instance of its Amazon RDS inventory the catalog holds none
-/// for, in DB instance identifier order.
+/// account and one row per DB instance of its Amazon RDS inventory the catalog holds none for,
+/// together in DB instance identifier order — which is the order of the ARN a reader reports
+/// each row under ([`AnalysedResource::arn_in`]) and so the order the boundary of a page of
+/// them is placed in ([`boundary_page`]).
 ///
 /// A DB instance becomes a row only once the analysis has something to compute from, which is
 /// the "specific set of requirements" Compute Optimizer documents for a database: the account
@@ -162,6 +164,11 @@ pub fn analysed_databases<Eng: Send + Sync + 'static>(
         .filter(|resource| resource.account_id == account_id)
         .cloned()
         .collect();
+    // One order for the whole answer, whichever source each row came from: the identity a row
+    // is reported under is what a page boundary of these databases names, so the sequence a
+    // reader walks is the sequence of that identity. Sorted here as well as below, because the
+    // two early returns above answer with the recorded rows alone.
+    rows.sort_by(|left, right| left.arn_resource.cmp(&right.arn_resource));
     // The inventory holds the resources of the ONE account this emulator presents
     // ([`engine::emulator_account_id`]), so an account the request named that is not it — a
     // member account of the organization this service records — owns no database here and has
@@ -206,6 +213,9 @@ pub fn analysed_databases<Eng: Send + Sync + 'static>(
             rows.push(analysed);
         }
     }
+    // The rows appended above are in identifier order among themselves, the inventory being
+    // walked in that order; this puts the whole answer in it, recorded rows included.
+    rows.sort_by(|left, right| left.arn_resource.cmp(&right.arn_resource));
     rows
 }
 
