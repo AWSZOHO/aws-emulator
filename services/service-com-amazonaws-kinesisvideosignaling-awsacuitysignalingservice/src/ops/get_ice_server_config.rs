@@ -19,12 +19,12 @@
 //! synthesized entry.
 //!
 //! The issued `Uris` are an address a WebRTC client DIALS, so every one of them names the
-//! address THIS emulator ANSWERS on — the endpoint this process is served at, which the core
-//! sets from the data port's post-bind address ([`crate::state::relay_address`]) — never a
-//! host AWS publishes an endpoint at and never an address a request merely carried, either of
-//! which would send a client out of the environment the call was served from. Only the
-//! control-plane answer is emulated here: no TURN relay is served, so what the address gives
-//! a client is this emulator itself.
+//! socket THIS emulator answers on — the base the core publishes when it binds the data port,
+//! else the endpoint this request reached a process served on no socket of its own
+//! ([`crate::state::relay_address`]) — never a host AWS publishes an endpoint at and never an
+//! authority a request merely carried, either of which would send a client out of the
+//! environment the call was served from. Only the control-plane answer is emulated here: no
+//! TURN relay is served, so what the address gives a client is this emulator itself.
 //!
 //! ## Shape of an operation
 //!
@@ -383,12 +383,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // The relay the issued credentials are good for is reached where THIS emulator
-        // answers: the address this process is SERVED at — the data port's own post-bind
-        // address, which is the socket this request arrived on — resolved before the store is
-        // locked and never read off the request's own addressing (see
-        // `crate::state::relay_address`).
-        let relay_uris = crate::state::relay_uris(ctx.endpoint().as_str());
+        // The relay the issued credentials are good for is reached at the socket THIS emulator
+        // answers on: the base the core publishes when it binds the data port, else the endpoint
+        // this request reached a process that is served on no socket of its own (see
+        // `crate::state::relay_address`). Resolved before the store is locked.
+        let relay_uris = crate::state::relay_uris(ctx.parts(), ctx.endpoint().as_str());
 
         let now = SystemTime::now();
         let mut store = state.lock();

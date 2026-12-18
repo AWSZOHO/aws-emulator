@@ -10,25 +10,35 @@
 //! infrastructure the test has no relationship with, or resolves nothing at all, while the
 //! answer claims a relay is there for the reported `Ttl`.
 //!
-//! Which address this emulator is served at is one question with one reading for the whole
-//! tree ([`::service_common::data_plane_addressing`]), and it is CALLED here rather than
-//! written again:
+//! Which SOCKET this emulator answers on is one question with one reading for the whole tree
+//! ([`::service_common::data_plane_addressing`]), and it is CALLED here rather than written
+//! again:
 //!
-//! * the address this process is SERVED at — the base
-//!   [`::smithy_server_runtime::OperationContext::endpoint`] reports, which the core sets
-//!   from the data port's POST-BIND address when it starts serving, so it is the socket this
-//!   emulator is answering this very request on;
+//! * the socket the core BOUND, host and port together — the base
+//!   [`::smithy_server_runtime::OperationContext::endpoint`] reports, which the core sets from
+//!   the data port's POST-BIND address when it starts serving
+//!   ([`::service_common::data_plane_addressing::served_endpoint_authority`]). It leads,
+//!   because a relay address is dialled exactly as written: a port is no spelling of anything,
+//!   and a host naming another interface than the one bound (one IP family's loopback literal
+//!   where the other was bound, say) reaches nothing however the client wrote it;
+//! * otherwise the EMULATOR'S OWN endpoint THIS REQUEST reached
+//!   ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`] — the
+//!   address a forwarding front end states the client dialled, else the `Host` the client
+//!   wrote), where this process answers on the host it names (the interface the core binds its
+//!   listeners on,
+//!   [`::service_common::data_plane_addressing::host_names_the_bound_interface`]). A process
+//!   that reports no served socket of its own has nothing better: the endpoint the call
+//!   arrived at is then the only evidence of where this emulator answers, and it beats the
+//!   address below, which is only what the process was ASKED to serve on;
 //! * otherwise the address this emulator is CONFIGURED to serve on
-//!   ([`configured_authority`]), for a process answering on no socket at all, where the
-//!   reading above has nothing to report.
+//!   ([`configured_authority`]) — a process answering on no socket that no request addressed
+//!   either, where neither reading above has anything to report.
 //!
-//! NOTHING of a request moves the answer: where this emulator answers is a property of the
-//! PROCESS, not of the host a request happened to carry. A carried host is whatever the
-//! client was pointed at — a forwarding front end, an endpoint of an earlier run, one of
-//! AWS's own names — and re-announcing it as a relay sends the next client to an address
-//! this process does not answer on, which is exactly the failure above. So the two readings
-//! above are the whole answer, and the same address is announced to every viewer of every
-//! channel.
+//! So nothing a request merely CARRIED is announced while this process reports a socket of its
+//! own. A carried authority is whatever the client was pointed at — a forwarding front end,
+//! one of AWS's own names, an endpoint of an earlier run, a port nothing here listens on — and
+//! announcing it as a relay sends the client to an address this process does not answer on,
+//! which is exactly the failure above.
 //!
 //! It is the emulator's OWN FRONT DOOR that is named, not the socket this service opens for
 //! a channel's peers ([`super::wss_endpoint`]): that one serves one protocol to a peer
@@ -57,42 +67,64 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// UDP and on TCP.
 const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), ("turns", "tcp")];
 
-/// The `host:port` the relay URIs of an issued credential set name: the address this
-/// emulator ANSWERS on, by the reading this module's header states — the endpoint this
-/// process is served at (`served_base`, the base
-/// [`::smithy_server_runtime::OperationContext::endpoint`] reports, which the core sets from
-/// the data port's post-bind address), else the one it is configured to serve on.
+/// The `host:port` the relay URIs of an issued credential set name: the socket THIS process
+/// answers on, by the reading this module's header states — `served_base`, the base
+/// [`::smithy_server_runtime::OperationContext::endpoint`] reports, else the emulator's own
+/// endpoint the request `parts` reached where this process answers on its host, else the
+/// address this emulator is configured to serve on.
 ///
-/// Reported with a port in every case, because an address a client DIALS a relay at names
-/// one: an authority that states NO port is dialled on the port `https` implies
-/// ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]). A served base stating
-/// something that is not a port at all is a different case and not that one — no socket of
-/// this process answers there — so the address this emulator is CONFIGURED to serve on is
-/// announced rather than a port nothing here serves.
+/// The composition is written here rather than taken from
+/// [`::service_common::data_plane_addressing::announced_bound_emulator_authority`], which
+/// composes the same two readings the other way round, because what a client does with the two
+/// values differs: an announced URL is FETCHED at whatever authority it carries, so the
+/// endpoint the caller reached leads there, while a relay URI is DIALLED at exactly the port
+/// it names — and only the socket the core bound is a port this process listens on. The
+/// request's own endpoint is read only where this process reports no socket at all, and the
+/// configured address only where there is no request either.
+///
+/// Reported with a port in every case, because an address a client DIALS a relay at names one:
+/// an authority stating NO port is dialled on the port `https` implies
+/// ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]), which is where an
+/// `https` endpoint carrying no port of its own is reached. An authority stating something
+/// that is not a port at all is a different case and not that one — no socket of this process
+/// answers there — so the next reading is taken rather than a port nothing here serves.
 #[must_use]
-pub fn relay_authority(served_base: &str) -> String {
+pub fn relay_authority(parts: &::http::request::Parts, served_base: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
-    match addressing::served_endpoint_authority(served_base) {
-        Some(authority) => {
-            let host = addressing::host_only(&authority).to_string();
-            let port = match addressing::addressed_port(Some(authority.as_str())) {
-                None => addressing::IMPLICIT_HTTPS_PORT,
-                Some(stated) => match u16::try_from(stated) {
-                    Ok(port) => port,
-                    Err(_) => return configured_authority(),
-                },
-            };
-            addressing::host_port_authority(&host, port)
-        }
-        None => configured_authority(),
+    addressing::served_endpoint_authority(served_base)
+        .and_then(|authority| dialable_authority(&authority))
+        .or_else(|| {
+            addressing::reached_emulator_endpoint_of_parts(parts)
+                .filter(|authority| addressing::host_names_the_bound_interface(authority))
+                .and_then(|authority| dialable_authority(&authority))
+        })
+        .unwrap_or_else(configured_authority)
+}
+
+/// `authority` as an address a client can DIAL a relay at: its host, and the port it states or
+/// the one `https` implies for an authority stating none.
+///
+/// `None` for a value naming no host, and for one whose stated port no socket can hold —
+/// neither is an address of this process, so the next reading of where this emulator answers is
+/// taken instead.
+fn dialable_authority(authority: &str) -> Option<String> {
+    use ::service_common::data_plane_addressing as addressing;
+    let host = addressing::host_only(authority);
+    if host.is_empty() {
+        return None;
     }
+    let port = match addressing::addressed_port(Some(authority)) {
+        None => addressing::IMPLICIT_HTTPS_PORT,
+        Some(stated) => u16::try_from(stated).ok()?,
+    };
+    Some(addressing::host_port_authority(host, port))
 }
 
 /// The relay URIs an issued credential set is good for: one per entry of
 /// [`RELAY_TRANSPORTS`], all naming [`relay_authority`].
 #[must_use]
-pub fn relay_uris(served_base: &str) -> Vec<String> {
-    turn_uris(&relay_authority(served_base))
+pub fn relay_uris(parts: &::http::request::Parts, served_base: &str) -> Vec<String> {
+    turn_uris(&relay_authority(parts, served_base))
 }
 
 /// How many relays this service OFFERS one signaling channel — the number of `IceServer`
@@ -165,61 +197,162 @@ fn configured_authority() -> String {
 mod tests {
     use super::*;
 
-    /// The rule: the relay authority is the address this emulator ANSWERS on — the endpoint
-    /// this process is served at, else the one it is configured to serve on — and a port is
-    /// always named, because a client dials one.
+    /// The request a case resolves an address for: `addressed` is the `Host` it carries, and
+    /// `forwarded` the address a front end states the client dialled it at.
+    fn request_parts(addressed: Option<&str>, forwarded: Option<&str>) -> ::http::request::Parts {
+        let mut builder = ::http::Request::builder()
+            .method("POST")
+            .uri("/v1/get-ice-server-config");
+        if let Some(addressed) = addressed {
+            builder = builder.header(::http::header::HOST, addressed);
+        }
+        if let Some(forwarded) = forwarded {
+            builder = builder.header(
+                ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+                forwarded,
+            );
+        }
+        builder
+            .body(())
+            .expect("the request of a case is well formed")
+            .into_parts()
+            .0
+    }
+
+    /// One row: how the request states where it arrived, the base this process is served at,
+    /// and the authority every relay URI must then name.
+    struct Row {
+        case: &'static str,
+        /// The `Host` the request carries.
+        addressed: Option<&'static str>,
+        /// What a front end states about the address its client dialled it at.
+        forwarded: Option<&'static str>,
+        /// The base this process is served at.
+        base: &'static str,
+        /// The `host:port` the relay URIs must name.
+        expected: String,
+    }
+
+    /// The rule: the relay authority names the socket THIS process answers on — the base the
+    /// core publishes post-bind, else (for a process reporting no socket at all) the emulator's
+    /// own endpoint this request reached, else the address it is configured to serve on — and a
+    /// port is always named, because a client dials one.
     ///
-    /// The rows differ along the form of the served base (a loopback literal with a port, an
-    /// ephemeral port, a bracketed IPv6 literal, a name carrying no port, a trailing `/`), a
-    /// base stating something that is not a port at all, and a process served on no port at
-    /// all.
+    /// The rows differ along the addressing the request carries (none at all, the served
+    /// endpoint itself, another port of this emulator, a loopback name, a bracketed IPv6
+    /// literal, a name carrying no port, a host naming a service, a front end's statement) and
+    /// along the form of the served base behind it (a loopback literal with a port, an
+    /// ephemeral port, a name carrying no port, a trailing `/`, a value no port can hold, no
+    /// port at all).
     #[test]
-    fn the_relay_authority_is_an_address_this_emulator_is_served_at() {
+    fn the_relay_authority_names_the_socket_this_process_answers_on() {
         let configured = configured_authority();
-        let cases: [(&str, &str, String); 8] = [
-            (
-                "the loopback endpoint this process is served at",
-                "https://127.0.0.1:9443",
-                "127.0.0.1:9443".to_string(),
-            ),
-            (
-                "an ephemeral port chosen at boot",
-                "https://127.0.0.1:35713",
-                "127.0.0.1:35713".to_string(),
-            ),
-            (
-                "a bracketed IPv6 endpoint keeps its brackets",
-                "https://[::1]:9443",
-                "[::1]:9443".to_string(),
-            ),
-            (
-                "a served base naming no port is dialled on the https port",
-                "https://localhost",
-                "localhost:443".to_string(),
-            ),
-            (
-                "a served base with a trailing path separator",
-                "https://127.0.0.1:9443/",
-                "127.0.0.1:9443".to_string(),
-            ),
-            (
-                "served on no port at all: the configured address",
-                ::smithy_server_runtime::UNSERVED_URL_BASE,
-                configured.clone(),
-            ),
-            (
-                "a served base stating a value no port can hold: the configured address",
-                "https://127.0.0.1:70000",
-                configured.clone(),
-            ),
-            (
-                "a served base stating a negative port: the configured address",
-                "https://127.0.0.1:-1",
-                configured.clone(),
-            ),
+        let unserved = ::smithy_server_runtime::UNSERVED_URL_BASE;
+        let cases: [Row; 13] = [
+            Row {
+                case: "a request carrying no addressing at all: the served endpoint",
+                addressed: None,
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "the served endpoint itself, which the client is already talking to",
+                addressed: Some("127.0.0.1:9443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "a port this process does not serve is not announced",
+                addressed: Some("127.0.0.1:35713"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "a loopback name the client reached this emulator at does not move it",
+                addressed: Some("localhost:18443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "a bracketed IPv6 addressing, which names the other family's socket",
+                addressed: Some("[::1]:9443"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "a served IPv6 endpoint keeps the brackets the core published",
+                addressed: Some("127.0.0.1:9443"),
+                forwarded: None,
+                base: "https://[::1]:9443",
+                expected: "[::1]:9443".to_string(),
+            },
+            Row {
+                case: "an addressing naming no port at all does not move it either",
+                addressed: Some("localhost"),
+                forwarded: None,
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "the address a front end states its client dialled it at",
+                addressed: Some("127.0.0.1:9443"),
+                forwarded: Some("127.0.0.1:18443"),
+                base: "https://127.0.0.1:9443",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "a host naming a service is no endpoint of this process: the served \
+                       endpoint",
+                addressed: Some("kinesisvideo.us-east-1.amazonaws.com"),
+                forwarded: None,
+                base: "https://127.0.0.1:35713",
+                expected: "127.0.0.1:35713".to_string(),
+            },
+            Row {
+                case: "a served base naming no port is dialled on the https port",
+                addressed: None,
+                forwarded: None,
+                base: "https://localhost",
+                expected: "localhost:443".to_string(),
+            },
+            Row {
+                case: "a served base with a trailing path separator",
+                addressed: None,
+                forwarded: None,
+                base: "https://127.0.0.1:9443/",
+                expected: "127.0.0.1:9443".to_string(),
+            },
+            Row {
+                case: "served on no port at all and addressed at none: the configured address",
+                addressed: None,
+                forwarded: None,
+                base: unserved,
+                expected: configured,
+            },
+            Row {
+                case: "a served base stating a value no port can hold: the endpoint the \
+                       request reached",
+                addressed: Some("127.0.0.1:18443"),
+                forwarded: None,
+                base: "https://127.0.0.1:70000",
+                expected: "127.0.0.1:18443".to_string(),
+            },
         ];
-        for (case, base, expected) in cases {
-            let resolved = relay_authority(base);
+        for Row {
+            case,
+            addressed,
+            forwarded,
+            base,
+            expected,
+        } in cases
+        {
+            let parts = request_parts(addressed, forwarded);
+            let resolved = relay_authority(&parts, base);
             assert_eq!(
                 resolved, expected,
                 "case {case:?}: expected the relay authority {expected:?}, got {resolved:?}"
@@ -228,6 +361,33 @@ mod tests {
                 !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&resolved),
                 "case {case:?}: the relay authority must not name an AWS endpoint, got \
                  {resolved:?}"
+            );
+            assert!(
+                ::service_common::data_plane_addressing::authority_names_a_bound_socket(&resolved),
+                "case {case:?}: the relay authority must name a socket of the interface this \
+                 emulator is bound on, got {resolved:?}"
+            );
+        }
+    }
+
+    /// RULE, on the one reading that is not the request's: a process served on no port that a
+    /// request DID reach at one of this emulator's own endpoints announces that endpoint, not
+    /// the host nothing resolves that such a process reports as its base.
+    #[test]
+    fn an_unserved_process_announces_the_endpoint_the_request_reached_it_at() {
+        // The rows are the addressings a client of such a process can carry: this emulator's
+        // own literal, its loopback name, and a bracketed IPv6 literal.
+        for addressed in ["127.0.0.1:21443", "localhost:21443", "[::1]:21443"] {
+            let parts = request_parts(Some(addressed), None);
+            let resolved = relay_authority(&parts, ::smithy_server_runtime::UNSERVED_URL_BASE);
+            assert_eq!(
+                resolved, addressed,
+                "case {addressed:?}: expected the relay authority {addressed:?}, got {resolved:?}"
+            );
+            assert!(
+                !resolved.contains("invalid"),
+                "case {addressed:?}: the relay authority must not name the host an unserved \
+                 base reports, got {resolved:?}"
             );
         }
     }
