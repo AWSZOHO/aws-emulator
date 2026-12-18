@@ -540,12 +540,76 @@ pub enum PageSizeWording {
         /// in full where the constraint walk reports only the bound that was missed.
         published: (i32, i32),
     },
+    /// `Invalid value for parameter <parameter>, value: <value>, valid min value: <bound>` —
+    /// the sentence that names the parameter, the value the request sent and the smallest page
+    /// it may ask for, and ends without a stop. Recorded for the FLOOR alone
+    /// ([`PageSizeWording::recorded_below_smallest_only`]).
+    AgainstValidBound {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `The <parameter> isn't valid.` — the sentence that names the member and nothing of the
+    /// request at all, this surface's whole answer for a page size it will not serve. Recorded
+    /// for the FLOOR alone ([`PageSizeWording::recorded_below_smallest_only`]).
+    ParameterNotValid {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `Expected to be provided a positive <parameter> parameter.` — the sentence that states
+    /// the rule the page size broke rather than the value or the bound. Recorded for the FLOOR
+    /// alone ([`PageSizeWording::recorded_below_smallest_only`]).
+    PositiveParameter {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `The specified <parameter> value isn't valid. The value must be <bound> or greater.` —
+    /// the sentence that names the member and the smallest page the operation serves, and
+    /// nothing of the request. Recorded for the FLOOR alone
+    /// ([`PageSizeWording::recorded_below_smallest_only`]).
+    SpecifiedValueAgainstBound {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `Value ( <value> ) for parameter <parameter> is invalid. Expecting a value greater than
+    /// <bound - 1>` — the core validator's sentence with the bound EXCLUDED by naming its
+    /// neighbour (the largest page size the operation refuses) and no stop at the end.
+    /// Recorded for the FLOOR alone ([`PageSizeWording::recorded_below_smallest_only`]).
+    ValueForParameterPastBound {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
 }
 
 impl PageSizeWording {
+    /// Whether this sentence is one recorded for the FLOOR of a published range alone — the
+    /// words a surface refuses a page size BELOW the smallest page it serves with, which say
+    /// nothing about a page size above its ceiling.
+    ///
+    /// A surface recorded on one bound only keeps, on the other, the code and the sentence
+    /// every paged operation whose own wording is not recorded answers
+    /// ([`DEFAULT_PAGE_SIZE_WORDING`]) rather than a ceiling sentence this service has not
+    /// recorded: "must be 1 or greater" is no answer for a page size of 2000.
+    fn recorded_below_smallest_only(self) -> bool {
+        matches!(
+            self,
+            Self::AgainstValidBound { .. }
+                | Self::ParameterNotValid { .. }
+                | Self::PositiveParameter { .. }
+                | Self::SpecifiedValueAgainstBound { .. }
+                | Self::ValueForParameterPastBound { .. }
+        )
+    }
+
     /// This surface's sentence for `value`, refused against `bound` — the bound the constraint
     /// walk reports — on the `outside` end of the published range.
     pub fn message(self, value: &str, bound: &str, outside: PageSizeBound) -> String {
+        if outside == PageSizeBound::Largest && self.recorded_below_smallest_only() {
+            return Self::ValueForParameter {
+                parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+                clause: DEFAULT_PAGE_SIZE_WORDING.1,
+            }
+            .message(value, bound, outside);
+        }
         match self {
             Self::ValueForParameter { parameter, clause } => {
                 page_size_message(parameter, clause, value, bound, outside)
@@ -580,8 +644,40 @@ impl PageSizeWording {
                 "Value ( {value} ) for parameter {parameter} is invalid. \
                  Expecting a value from ( {minimum} ) to  ( {maximum} )."
             ),
+            Self::AgainstValidBound { parameter } => format!(
+                "Invalid value for parameter {parameter}, value: {value}, valid min value: \
+                 {bound}"
+            ),
+            Self::ParameterNotValid { parameter } => format!("The {parameter} isn't valid."),
+            Self::PositiveParameter { parameter } => {
+                format!("Expected to be provided a positive {parameter} parameter.")
+            }
+            Self::SpecifiedValueAgainstBound { parameter } => format!(
+                "The specified {parameter} value isn't valid. The value must be {bound} or \
+                 greater."
+            ),
+            Self::ValueForParameterPastBound { parameter } => format!(
+                "Value ( {value} ) for parameter {parameter} is invalid. Expecting a value \
+                 greater than {refused}",
+                refused = largest_refused_page_size(bound),
+            ),
         }
     }
+}
+
+/// The largest page size a surface whose floor sentence EXCLUDES its bound names in that
+/// sentence: the value just below `bound`, the smallest page the operation serves
+/// ([`PageSizeWording::ValueForParameterPastBound`]).
+///
+/// Derived from the bound the constraint walk reports — the member's own `@range` minimum — so
+/// an operation publishing another floor states its own neighbour rather than a copied number.
+/// A bound that is no integer is stated as the walk reported it, which cannot happen for a
+/// `@range` the model declares.
+fn largest_refused_page_size(bound: &str) -> String {
+    bound.trim().parse::<i64>().map_or_else(
+        |_| bound.to_string(),
+        |smallest_served| smallest_served.saturating_sub(1).to_string(),
+    )
 }
 
 /// How EC2's own refusal of a page size OUTSIDE the range ONE operation publishes reads, for
@@ -604,7 +700,10 @@ pub struct RecordedPageSizeRefusal {
     pub below_smallest_code: &'static str,
     /// The code EC2 answers a page size ABOVE the largest page it serves with.
     pub above_largest_code: &'static str,
-    /// The sentence this operation's surface words that refusal with.
+    /// The sentence this operation's surface words that refusal with, on both bounds of its
+    /// published range — unless it is one recorded for the FLOOR alone
+    /// ([`PageSizeWording::recorded_below_smallest_only`]), where a page size above the ceiling
+    /// keeps the sentence every paged operation whose own wording is not recorded answers.
     pub wording: PageSizeWording,
 }
 
@@ -743,6 +842,82 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
         wording: PageSizeWording::WithinInterval {
             parameter: DEFAULT_PAGE_SIZE_WORDING.0,
             published: INSTANCE_TYPES_PAGE_SIZE_RANGE,
+        },
+    },
+    // The declarative-policies report read names the parameter, the value and the smallest page
+    // it serves, under EC2's own page-size code
+    // (`smithy_query(query="operation",operation="DescribeDeclarativePoliciesReports")` reports
+    // `DeclarativePoliciesMaxResults`, `@range` 1..1000, so the bound it states is its own).
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeDeclarativePoliciesReportsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::AgainstValidBound {
+            parameter: "MaxResults",
+        },
+    },
+    // The Capacity Manager data-export read states the member and nothing else, under the code
+    // EC2 answers for a parameter value it cannot use.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeCapacityManagerDataExportsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::ParameterNotValid {
+            parameter: "MaxResults",
+        },
+    },
+    // The root-volume replacement read states the RULE a page size below its floor broke — a
+    // page size has to be positive — rather than the value or the bound.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeReplaceRootVolumeTasksRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::PositiveParameter {
+            parameter: "MaxResults",
+        },
+    },
+    // The VPC endpoint association read is refused by the core parameter validator, whose
+    // sentence EXCLUDES the bound by naming the largest page size it refuses (`MaxResults2`,
+    // `@range` 1..100, so the sentence states 0).
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeVpcEndpointAssociationsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::ValueForParameterPastBound {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The three AMI-usage surfaces state the member in the lowerCamel the wire spells it and the
+    // smallest page they serve. The image-findings read is the one of the three recorded
+    // carrying EC2's `InvalidParameter` — the code for a parameter the service cannot use — where
+    // the two report reads carry its parameter-VALUE code, so each keeps the code its caller
+    // recorded.
+    RecordedPageSizeRefusal {
+        input_shape: "GetImageFindingsRequest",
+        below_smallest_code: INVALID_PARAMETER,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::SpecifiedValueAgainstBound {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // `DescribeImageUsageReportEntriesMaxResults` and `DescribeImageUsageReportsMaxResults`
+    // publish a minimum and NO maximum
+    // (`smithy_query(query="operation",operation="DescribeImageUsageReports")`), so these two
+    // surfaces can only ever be refused on the floor.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeImageUsageReportEntriesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::SpecifiedValueAgainstBound {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeImageUsageReportsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::SpecifiedValueAgainstBound {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
         },
     },
 ];
