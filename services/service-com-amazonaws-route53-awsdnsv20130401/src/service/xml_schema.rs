@@ -103,8 +103,43 @@ struct FacetedElement {
     max_length: Option<usize>,
     /// The type's pattern, as the model writes it; the violation quotes it as this
     /// service publishes it ([`service_common::validation::unanchored`]).
+    ///
+    /// Where the SCHEMA's own type is narrower than the model's — the coordinate
+    /// types, whose schema pattern bounds the degrees to the range the coordinate
+    /// has while the model's admits any one- or two-digit run — the expression is
+    /// the schema's, the one the service's own violation quotes (see the note on
+    /// [`FACETED_ELEMENTS`]), written with the `^`/`$` pair that makes the match
+    /// account for the whole value, as a schema validator's does.
     pattern: Option<&'static str>,
 }
+
+/// The schema pattern the north–south coordinate of a geoproximity location is
+/// declared with.
+///
+/// `Latitude` "specifies a coordinate of the north–south position of a geographic
+/// point on the surface of the Earth (-90 - 90)"
+/// (smithy_query(query="doc",shape="Coordinates",member="Latitude")), and the
+/// schema's type bounds the value to exactly that: the poles are named by the
+/// whole degree alone, and every position short of them by at most two digits
+/// with at most two decimals. This is the expression the service's own violation
+/// quotes, which the model's wider `^[-+]?[0-9]{1,2}(\.[0-9]{0,2})?$` is not.
+const LATITUDE_PATTERN: &str = r"^[-+]?(90|[0-8]{0,1}[0-9](\.[0-9]{0,2})?)$";
+
+/// The schema pattern the east–west coordinate of a geoproximity location is
+/// declared with, as this service's refusal of a latitude lets it be read.
+///
+/// `Longitude` "specifies a coordinate of the east–west position of a geographic
+/// point on the surface of the Earth (-180 - 180)"
+/// (smithy_query(query="doc",shape="Coordinates",member="Longitude")), so this
+/// is [`LATITUDE_PATTERN`]'s construction at that bound: the meridian named by
+/// the whole degree alone, and every position short of it by at most three
+/// digits with at most two decimals.
+///
+/// DERIVED, not quoted: the violation this service is recorded stating is the
+/// LATITUDE one, so the expression above is the confirmed half and this one is
+/// the same construction at the bound its own member publishes. A recording of
+/// a longitude violation is what would settle it.
+const LONGITUDE_PATTERN: &str = r"^[-+]?(180|1[0-7][0-9](\.[0-9]{0,2})?|[0-9]{1,2}(\.[0-9]{0,2})?)$";
 
 /// Every element of this service's request bodies whose type's length bounds or
 /// pattern the request schema enforces.
@@ -127,6 +162,12 @@ struct FacetedElement {
 /// `CidrLocationNameDefaultNotAllowed`, bound to a query parameter, which no document
 /// carries and no schema validates; the same goes for every `@httpLabel`, whose value
 /// sits in the request's URI.
+///
+/// The FACETS are the schema's as well wherever the schema's own type is narrower
+/// than the model's: `Coordinates$Latitude` and `Coordinates$Longitude` are declared
+/// with types that bound the degrees to the range each coordinate has
+/// ([`LATITUDE_PATTERN`], [`LONGITUDE_PATTERN`]), which the model's wider digit-run
+/// pattern does not, and it is the schema's expression the violation quotes.
 ///
 /// The schema TYPE NAME is the schema's, not the model's: the two agree for most of
 /// the rows below, and where they do not — the key-signing key's status, declared as
@@ -281,6 +322,28 @@ const FACETED_ELEMENTS: &[FacetedElement] = &[
         min_length: Some(1),
         max_length: Some(50),
         pattern: Some(r"\S"),
+    },
+    FacetedElement {
+        request: "ChangeResourceRecordSetsRequest",
+        element: "Latitude",
+        schema_type: "Latitude",
+        // The LENGTH bounds are the model's own for this member
+        // (`smithy_query(query="shape",shape="Coordinates")`: `Latitude`
+        // `@length(min: 1, max: 6)`), and a schema validator asks them before the
+        // pattern, so a value longer than the type admits is reported as the
+        // length facet it breaks rather than as the pattern it also breaks.
+        min_length: Some(1),
+        max_length: Some(6),
+        pattern: Some(LATITUDE_PATTERN),
+    },
+    FacetedElement {
+        request: "ChangeResourceRecordSetsRequest",
+        element: "Longitude",
+        schema_type: "Longitude",
+        // `Longitude` `@length(min: 1, max: 7)`, from the same shape.
+        min_length: Some(1),
+        max_length: Some(7),
+        pattern: Some(LONGITUDE_PATTERN),
     },
 ];
 

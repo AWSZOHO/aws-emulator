@@ -431,20 +431,31 @@ fn cname_conflict(
 /// One name and type are served EITHER by a single simple record set, which
 /// carries no `SetIdentifier`, OR by a group of record sets with "a routing
 /// policy other than simple" (`SetIdentifier`'s own documentation), each told
-/// apart by its identifier. The two cannot be mixed: a simple record set beside
-/// a group member would leave two answers for one query with no routing rule to
-/// choose between them. Judged against the state the batch would LEAVE — the
+/// apart by its identifier — and a group answers by ONE policy, whichever it is:
+/// each policy's own member publishes that exclusion ("You can't create
+/// non-latency resource record sets that have the same values for the `Name` and
+/// `Type` elements as latency resource record sets", `Region`; "You can't create
+/// non-failover resource record sets that have the same values for the `Name`
+/// and `Type` elements as failover resource record sets", `Failover`; "You can't
+/// create latency, failover, or geolocation resource record sets that have the
+/// same values for the `Name` and `Type` elements as weighted resource record
+/// sets", `Weight`). Neither mix can be served: a simple record set beside a
+/// group member, or two members answering by two different policies, would leave
+/// two answers for one query with no one rule to choose between them. Judged
+/// against the state the batch would LEAVE — the
 /// stored record sets with the whole `staged` overlay applied — so a batch that
-/// replaces a simple record set with a group, or a group with a simple record
-/// set, is accepted whatever order its changes are written in, while one that
-/// would leave the two mixed is not.
+/// replaces a simple record set with a group, a group with a simple record set,
+/// or one policy's group with another's, is accepted whatever order its changes
+/// are written in, while one that would leave the two mixed is not.
 ///
 /// The refusal is stated from the record set the CHANGE WROTE, because the two
 /// directions of the mix are two different things to put right, and each is
 /// reported in its own wording — as the `CNAME` rule above is. A record set
 /// with a routing policy written where one name and type are already answered
 /// simply conflicts with what is there, so the refusal names its type and the
-/// zone it was refused in. A SIMPLE record set written where a routing group
+/// zone it was refused in, and a group member written beside a member answering
+/// by another policy conflicts with it the same way. A SIMPLE record set written
+/// where a routing group
 /// already answers cannot come into being at all: the group's members are what
 /// is already at that name and type, and a simple record set has no identifier
 /// to join them with, so the refusal states that other record sets exist at the
@@ -461,31 +472,49 @@ fn routing_conflict(
 ) -> Option<String> {
     let mut simple = false;
     let mut grouped = false;
-    for (member, _) in surviving_group(stored, staged, key) {
+    // The policies the surviving members answer by, deduplicated: more than one
+    // leaves the group with no single rule to answer by.
+    let mut policies: BTreeSet<&'static str> = BTreeSet::new();
+    for (member, other) in surviving_group(stored, staged, key) {
         if member.set_identifier.is_none() {
             simple = true;
         } else {
             grouped = true;
         }
+        if let Some(policy) = routing_policy_of(other) {
+            policies.insert(policy);
+        }
     }
-    if !(simple && grouped) {
-        return None;
+    let conflicting = || {
+        format!(
+            "RRSet of type {} with DNS name {} is not permitted as it conflicts with other records \
+             with the same DNS name and type in zone {zone_name}",
+            record.r#type, record.name
+        )
+    };
+    if simple && grouped {
+        if set_identifier_of(record).is_none() {
+            return Some(format!(
+                "RRSet with DNS name {}, type {} cannot be created as other RRSets exist with the \
+                 same name and type.",
+                record.name, record.r#type
+            ));
+        }
+        return Some(conflicting());
     }
-    if set_identifier_of(record).is_none() {
-        return Some(format!(
-            "RRSet with DNS name {}, type {} cannot be created as other RRSets exist with the \
-             same name and type.",
-            record.name, record.r#type
-        ));
-    }
-    Some(format!(
-        "RRSet of type {} with DNS name {} is not permitted as it conflicts with other records \
-         with the same DNS name and type in zone {zone_name}",
-        record.r#type, record.name
-    ))
+    (policies.len() > 1).then(conflicting)
 }
 
-/// How many members give a record set a routing policy other than simple.
+/// The member that selects WEIGHTED routing, as `ResourceRecordSet` declares
+/// it: the policy whose group shares one cache lifetime
+/// ([`weighted_ttl_conflict`]). Beside it, the member that selects LATENCY
+/// routing, whose group holds one record set per Region
+/// ([`latency_region_collision`]).
+const WEIGHTED_POLICY: &str = "Weight";
+const LATENCY_POLICY: &str = "Region";
+
+/// Every member that gives a record set a routing policy other than simple,
+/// named as `ResourceRecordSet` declares it, in that order.
 ///
 /// `SetIdentifier`'s own documentation is about exactly this split: it belongs
 /// to "resource record sets that have a routing policy other than simple" and
@@ -497,20 +526,36 @@ fn routing_conflict(
 /// is one member of a group, a record set carrying none of them is the single
 /// simple record set at its name and type, and a record set carrying several
 /// names no one policy to answer by at all.
-fn routing_policy_members(record: &ResourceRecordSet) -> usize {
+fn selected_routing_policies(record: &ResourceRecordSet) -> impl Iterator<Item = &'static str> {
     [
-        record.weight.is_some(),
-        record.region.is_some(),
-        record.geo_location.is_some(),
-        record.failover.is_some(),
-        record.multi_value_answer.is_some(),
-        record.cidr_routing_config.is_some(),
-        record.geo_proximity_location.is_some(),
-        record.az_affinity.is_some(),
+        (WEIGHTED_POLICY, record.weight.is_some()),
+        (LATENCY_POLICY, record.region.is_some()),
+        ("GeoLocation", record.geo_location.is_some()),
+        ("Failover", record.failover.is_some()),
+        ("MultiValueAnswer", record.multi_value_answer.is_some()),
+        ("CidrRoutingConfig", record.cidr_routing_config.is_some()),
+        ("GeoProximityLocation", record.geo_proximity_location.is_some()),
+        ("AZAffinity", record.az_affinity.is_some()),
     ]
     .into_iter()
-    .filter(|given| *given)
-    .count()
+    .filter_map(|(policy, given)| given.then_some(policy))
+}
+
+/// How many members give a record set a routing policy other than simple
+/// ([`selected_routing_policies`]).
+fn routing_policy_members(record: &ResourceRecordSet) -> usize {
+    selected_routing_policies(record).count()
+}
+
+/// The ONE routing policy a record set answers by, and `None` for a record set
+/// that names none — the simple record set at its name and type — or several,
+/// which [`routing_policy_problem`] refuses as no one policy at all.
+fn routing_policy_of(record: &ResourceRecordSet) -> Option<&'static str> {
+    let mut selected = selected_routing_policies(record);
+    match (selected.next(), selected.next()) {
+        (Some(policy), None) => Some(policy),
+        _ => None,
+    }
 }
 
 /// The members a change's routing policy is stated against, as the service
@@ -646,6 +691,17 @@ fn geo_proximity_problem(action: &str, record: &ResourceRecordSet) -> Option<Str
     ))
 }
 
+/// The bias a geoproximity location that states none routes with.
+///
+/// `Bias` "increases or decreases the size of the geographic region from which
+/// Route 53 routes traffic to a resource" — a positive one expands it, a
+/// negative one shrinks it — so a location nothing has biased routes from the
+/// region as it stands, which is a bias of zero. The service holds that value on
+/// every geoproximity location it stores rather than leaving the member unset,
+/// so a client that reads a record set back and writes it again carries the same
+/// location it was given.
+const UNBIASED_GEO_PROXIMITY: i32 = 0;
+
 /// The record types a MULTIVALUE ANSWER record set may carry.
 ///
 /// Source: `ResourceRecordSet$Type`'s own documentation, which publishes one
@@ -679,6 +735,61 @@ const GROUPED_ROUTING_RR_TYPES: &[&str] = &[
 const MULTIVALUE_ANSWER_ALIAS: &str =
     "Multivalue answer rrset should not be an alias rrset. No changes made.";
 
+/// What a record set that names `MultiValueAnswer` without marking itself as a
+/// multivalue answer record set is refused with.
+///
+/// The refusal is about the MEMBER's own value rather than about the record
+/// set's identity, so it names no record set, as the alias refusal above does
+/// not.
+const MULTIVALUE_ANSWER_NOT_MARKED: &str =
+    "Multivalue answer rrset should have MultiValueAnswer set to true. No changes made.";
+
+/// The role a failover group answers from while it is healthy, as
+/// `ResourceRecordSetFailover` spells it.
+const FAILOVER_PRIMARY: &str = "PRIMARY";
+
+/// What a failover record set whose own health nothing decides is refused with,
+/// as the clause the service's refusal frame carries for it.
+///
+/// Stated in the frame this service's own refusals of a record set name it in —
+/// "RRSet with DNS name <name>, type <type>, SetIdentifier <id> cannot be
+/// created because …", the frame its geoproximity collision and its unsupported
+/// type refusals are recorded carrying — so a caller reads the record set that
+/// was refused and the rule it broke in the one form.
+const FAILOVER_PRIMARY_HEALTH_CHECK: &str =
+    "a failover PRIMARY RRSet must be associated with a health check.";
+
+/// What a failover ALIAS that does not evaluate its target's health is refused
+/// with, in the same frame: the element that decides such a record set's health
+/// is the one the clause names.
+const FAILOVER_ALIAS_TARGET_HEALTH: &str =
+    "a failover alias RRSet must have EvaluateTargetHealth set to true.";
+
+/// One refusal of a RECORD SET, in the frame this service states them in: the
+/// three members that identify the record set, then the clause naming the rule.
+fn record_set_refusal(record: &ResourceRecordSet, because: &str) -> String {
+    format!(
+        "RRSet with DNS name {}, type {}, SetIdentifier {} cannot be created because {because}",
+        record.name,
+        record.r#type,
+        set_identifier_of(record).unwrap_or("null")
+    )
+}
+
+/// Whether anything decides the health of the resource a record set routes to:
+/// a health check this record set is associated with, or an alias target whose
+/// own health is evaluated.
+fn health_is_decided(record: &ResourceRecordSet) -> bool {
+    record
+        .health_check_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+        || record
+            .alias_target
+            .as_ref()
+            .is_some_and(|alias| alias.evaluate_target_health)
+}
+
 /// The REMEDIATION a geoproximity duplicate-location refusal states, after the
 /// sentence that names the record set already standing at the place
 /// ([`geo_proximity_collision`]).
@@ -706,7 +817,7 @@ const GEO_PROXIMITY_COLLISION_GUIDANCE: &str =
 /// IP-based and availability-zone affinity routing — constrain no type here: the
 /// service publishes none for them, so there is nothing to hold a record set to.
 fn unsupported_rr_type_problem(record: &ResourceRecordSet) -> Option<String> {
-    let supported = if record.multi_value_answer.is_some() {
+    let supported = if record.multi_value_answer == Some(true) {
         MULTIVALUE_ANSWER_RR_TYPES
     } else if record.weight.is_some()
         || record.region.is_some()
@@ -803,8 +914,9 @@ fn geo_location_problem(
 /// the zone, if it cannot.
 ///
 /// Each rule here is about what the policy itself admits — the place it routes
-/// from, the source of record data it answers with, the record type it supports
-/// — so they are decided per change and reported as change-batch problems.
+/// from, the source of record data it answers with, the record type it supports,
+/// the mark that selects it, and what decides the health it answers by — so they
+/// are decided per change and reported as change-batch problems.
 fn routing_policy_batch_problem(
     catalog: &[GeoLocationDetails],
     record: &ResourceRecordSet,
@@ -816,10 +928,41 @@ fn routing_policy_batch_problem(
     {
         return Some(problem);
     }
-    if record.multi_value_answer.is_some() && record.alias_target.is_some() {
+    if record.multi_value_answer == Some(true) && record.alias_target.is_some() {
         return Some(MULTIVALUE_ANSWER_ALIAS.to_string());
     }
-    unsupported_rr_type_problem(record)
+    // THE MARK ITSELF: `MultiValueAnswer` is what selects multivalue answer
+    // routing — "create one multivalue answer record for each resource and
+    // specify `true` for `MultiValueAnswer`" — so the member carries that mark
+    // and nothing else. A record set that sends it as `false` marks itself as no
+    // multivalue answer record set while still naming the member, which is
+    // neither a multivalue answer record set nor a record set without one.
+    if record.multi_value_answer == Some(false) {
+        return Some(MULTIVALUE_ANSWER_NOT_MARKED.to_string());
+    }
+    // A FAILOVER ALIAS answers for the resource it routes to, so the health that
+    // decides the failover is that resource's: "for failover alias resource
+    // record sets, you must also include the `EvaluateTargetHealth` element and
+    // set the value to true" (`Failover`'s own documentation). An alias told not
+    // to evaluate its target's health is always healthy, which would leave the
+    // pair with nothing to fail over on. Asked before the rule below, because an
+    // alias is held to the element that decides ITS health rather than to the
+    // health check a record set with its own data names.
+    if record.failover.is_some()
+        && record
+            .alias_target
+            .as_ref()
+            .is_some_and(|alias| !alias.evaluate_target_health)
+    {
+        return Some(record_set_refusal(record, FAILOVER_ALIAS_TARGET_HEALTH));
+    }
+    if let Some(problem) = unsupported_rr_type_problem(record) {
+        return Some(problem);
+    }
+    // WHAT DECIDES THE HEALTH a failover pair fails over on, asked last of the
+    // policy's own rules: a record set whose type the policy does not support is
+    // no member of it at all, so that is settled first.
+    failover_pair_problem(record)
 }
 
 /// Why one geoproximity record set may not stand beside its siblings, if it may
@@ -876,6 +1019,114 @@ fn geo_proximity_collision(
     ))
 }
 
+/// The Region a record set directs traffic to that this service does not have,
+/// if it names one.
+///
+/// Two members name a Region, and both name the SAME thing: `Region` is "the
+/// Amazon EC2 Region where you created the resource that this resource record
+/// set refers to" and `GeoProximityLocation$AWSRegion` is "the Amazon Web
+/// Services Region the resource you are directing DNS traffic to, is in" — so
+/// each has to name a Region this service routes traffic to
+/// ([`RESOURCE_RECORD_SET_REGION_VALUES`], the model's own Region set), and a
+/// value outside it is a Region the service looks up and does not find. The
+/// Region is matched as the service publishes it: a code is published in one
+/// spelling, and `Region`'s modelled enum admits that spelling alone, so the
+/// geoproximity member is held to the same set in the same way.
+///
+/// The members are read in the order `ResourceRecordSet` declares them, so a
+/// record set that somehow named two unknown Regions is told about the first.
+fn unknown_region(record: &ResourceRecordSet) -> Option<&str> {
+    [
+        record.region.as_deref(),
+        record
+            .geo_proximity_location
+            .as_ref()
+            .and_then(|location| location.aws_region.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|region| !region.is_empty())
+    .find(|region| !RESOURCE_RECORD_SET_REGION_VALUES.contains(region))
+}
+
+/// Why one latency record set may not stand beside its siblings, if it may not.
+///
+/// A latency group answers from ONE record set per Region: "You can only create
+/// one latency resource record set for each Amazon EC2 Region"
+/// (`Region`'s own documentation), the Region being "the Amazon EC2 Region where
+/// you created the resource that this resource record set refers to" and so what
+/// the latency between a querier and that resource is measured from. Two members
+/// of one group in the same Region would leave its answer undefined: there would
+/// be no latency to choose between the two.
+///
+/// Judged against the state the batch would LEAVE, over the group the change
+/// wrote into, so the outcome does not depend on the order the changes were
+/// written in — a batch that moves a Region from one sibling to another in one
+/// request is accepted — and reported once per colliding pair, over the record
+/// set that JOINS a Region a sibling already answers from. A Region is an
+/// identifier rather than a label, so the codes are folded for comparison.
+///
+/// The refusal names the record set the change WROTE — the one the caller has to
+/// put right, as its weighted sibling does — and the clause says what it
+/// collided with: a sibling of the group already answers from that Region.
+fn latency_region_collision(
+    stored: &BTreeMap<RecordKey, ResourceRecordSet>,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    key: &RecordKey,
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    if routing_policy_of(record) != Some(LATENCY_POLICY) {
+        return None;
+    }
+    let region = record.region.as_deref().filter(|region| !region.is_empty())?;
+    surviving_group(stored, staged, key).find(|(member, other)| {
+        *member != key
+            && (!staged.contains_key(*member) || *member < key)
+            && other
+                .region
+                .as_deref()
+                .is_some_and(|other| other.eq_ignore_ascii_case(region))
+    })?;
+    Some(record_set_refusal(
+        record,
+        "a LATENCY RRSet with the same name, type and region already exists.",
+    ))
+}
+
+/// Why one weighted record set may not stand beside its siblings, if it may not.
+///
+/// A weighted group answers from ONE cache lifetime: "All of the resource record
+/// sets in a group of weighted resource record sets must have the same value for
+/// `TTL`" (`Weight`'s own documentation). The proportion of queries a weighted
+/// member answers is read from its share of the group's weights, and a resolver
+/// caches each answer for the lifetime that answer carried, so members cached
+/// for different lifetimes would answer in proportions the weights never stated.
+///
+/// Judged against the state the batch would LEAVE, over the group the change
+/// wrote into, so the outcome does not depend on the order the changes were
+/// written in — a batch that retimes a whole group in one request is accepted —
+/// and reported over the record set that JOINS the group with another lifetime.
+fn weighted_ttl_conflict(
+    stored: &BTreeMap<RecordKey, ResourceRecordSet>,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    key: &RecordKey,
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    if routing_policy_of(record) != Some(WEIGHTED_POLICY) {
+        return None;
+    }
+    surviving_group(stored, staged, key).find(|(member, other)| {
+        *member != key
+            && (!staged.contains_key(*member) || *member < key)
+            && routing_policy_of(other) == Some(WEIGHTED_POLICY)
+            && other.ttl != record.ttl
+    })?;
+    Some(record_set_refusal(
+        record,
+        "all of the weighted RRSets with the same name and type must have the same TTL.",
+    ))
+}
+
 /// Why one failover record set may not stand beside its siblings, if it may
 /// not.
 ///
@@ -920,6 +1171,30 @@ fn failover_role_collision(
         set_identifier_of(record).unwrap_or("null"),
         role.to_ascii_lowercase()
     ))
+}
+
+/// Why a failover record set's own health cannot be decided, if it cannot.
+///
+/// A failover pair answers from the primary while it is healthy and from the
+/// secondary while it is not, so the PRIMARY is the record set whose health has
+/// to be decidable at all: "to configure failover, you add the `Failover` element
+/// to two resource record sets … In addition, you include the `HealthCheckId`
+/// element and specify the health check that you want Amazon Route 53 to perform
+/// for each resource record set" (`Failover`'s own documentation), and the one
+/// case that documentation notes is the SECONDARY's own omission — "if you omit
+/// the `HealthCheckId` element for the secondary resource record set, and if the
+/// primary resource record set is unhealthy, Route 53 always responds to DNS
+/// queries with the applicable value from the secondary" — so the secondary is
+/// free of this rule. A primary whose health nothing decides is always healthy,
+/// which is a pair that could never fail over.
+///
+/// A primary routing to an ALIAS has its health decided by the target instead
+/// ([`health_is_decided`]), which is what "for failover alias resource record
+/// sets, you must also include the `EvaluateTargetHealth` element and set the
+/// value to true" asks of it.
+fn failover_pair_problem(record: &ResourceRecordSet) -> Option<String> {
+    (record.failover.as_deref() == Some(FAILOVER_PRIMARY) && !health_is_decided(record))
+        .then(|| record_set_refusal(record, FAILOVER_PRIMARY_HEALTH_CHECK))
 }
 
 /// Why one change is not a well-formed change at all, if it is not.
@@ -1532,6 +1807,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(alias) = record.alias_target.as_mut() {
                 alias.dns_name = reported_target_dns_name(&alias.dns_name);
             }
+            // A geoproximity location the service holds carries a BIAS, whether
+            // or not the change spelled one out ([`UNBIASED_GEO_PROXIMITY`]).
+            if let Some(location) = record.geo_proximity_location.as_mut() {
+                location.bias.get_or_insert(UNBIASED_GEO_PROXIMITY);
+            }
             let action = change.action.as_str();
             let key = RecordKey::of_record(&record);
 
@@ -1603,18 +1883,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
 
-            // A latency record set routes by "the Amazon EC2 Region where you
-            // created the resource that this resource record set refers to"
-            // (`Region`'s own documentation), so the region has to be one Amazon
-            // EC2 has. Defence in depth: `ResourceRecordSetRegion` is a modelled
-            // enum whose value set is exactly those regions, so the boundary
-            // validator refuses a value outside it before this handler runs and
-            // this branch is unreachable today.
-            if let Some(region) = record
-                .region
-                .as_deref()
-                .filter(|region| !RESOURCE_RECORD_SET_REGION_VALUES.contains(region))
-            {
+            // THE REGION A RECORD SET DIRECTS TRAFFIC TO has to be a Region this
+            // service has, whichever member names it ([`unknown_region`]), and
+            // one it does not have is looked up and not found.
+            if let Some(region) = unknown_region(&record) {
                 problems.push(format!("Cannot find region '{region}'. No changes made."));
                 continue;
             }
@@ -1737,6 +2009,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 }
             }
+            // WHAT A ROUTING GROUP'S MEMBERS ANSWER BY, over the state the batch
+            // would leave.
             if let Some(problem) =
                 routing_conflict(&zone.records, &staged, key, record, &zone_name)
             {
@@ -1799,16 +2073,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // WHAT EACH MEMBER OF A ROUTING GROUP CLAIMS, which no sibling of it may
-        // claim as well: the place a geoproximity member routes from, and the
-        // role a failover member answers in. A group holds at most one record
-        // set per place and at most one per role, so both are checked per RECORD
-        // SET the batch wrote rather than once per group — each one is held
-        // against the siblings it would stand beside.
+        // claim as well, and what it has to SHARE with them: the place a
+        // geoproximity member routes from, the Region a latency member is
+        // measured from, the role a failover member answers in, and the one
+        // cache lifetime a weighted group's answers carry. All of them are
+        // checked per RECORD SET the batch wrote rather than once per group —
+        // each one is held against the siblings it would stand beside.
         for (key, record) in staged
             .iter()
             .filter_map(|(key, pending)| pending.as_ref().map(|record| (key, record)))
         {
             if let Some(problem) = geo_proximity_collision(&zone.records, &staged, key, record) {
+                problems.push(problem);
+            }
+            if let Some(problem) = latency_region_collision(&zone.records, &staged, key, record) {
+                problems.push(problem);
+            }
+            if let Some(problem) = weighted_ttl_conflict(&zone.records, &staged, key, record) {
                 problems.push(problem);
             }
             if let Some(problem) = failover_role_collision(&zone.records, &staged, key, record) {

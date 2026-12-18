@@ -744,19 +744,22 @@ async fn each_routing_policy_answers_from_the_member_its_own_rule_selects() {
 
     let router = router();
     let zone_id = create_zone_ok(&router, ZONE, "ref-policies").await;
+    // A failover pair fails over on the primary's health, so the primary of the
+    // pair below names a health check
+    // (`crate::failover_group_roles::failover_health_check`).
+    let health = crate::failover_group_roles::failover_health_check(&router, "ref-policies").await;
 
     for case in &cases {
         for (identifier, routing, value) in case.members {
-            seed(
-                &router,
-                &zone_id,
-                &Rrset::new(case.name, "A")
-                    .set_identifier(identifier)
-                    .routing(routing)
-                    .ttl(60)
-                    .values(&[value]),
-            )
-            .await;
+            let mut record = Rrset::new(case.name, "A")
+                .set_identifier(identifier)
+                .routing(routing)
+                .ttl(60)
+                .values(&[value]);
+            if routing.contains("<Failover>PRIMARY</Failover>") {
+                record = record.health_check(&health);
+            }
+            seed(&router, &zone_id, &record).await;
         }
         let reply = ask_for(&router, &zone_id, case.name, "A").await;
         assert_served(case.label, &reply);

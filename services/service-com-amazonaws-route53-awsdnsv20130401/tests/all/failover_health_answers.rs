@@ -169,13 +169,14 @@ async fn a_failover_group_is_answered_by_the_health_of_its_two_roles() {
     let plane = name_servers(&engine);
 
     // (case, the primary's health, the secondary's health, the value answered)
+    //
+    // The primary of a configured pair names a health check: a pair fails over
+    // on the primary's health, so `ChangeResourceRecordSets` refuses a primary
+    // standing beside its secondary with nothing to decide that health
+    // (`Failover`'s "you include the `HealthCheckId` element … for each resource
+    // record set"). The SECONDARY's own omission is the case that documentation
+    // notes, and it is a row below.
     let rows: &[(&str, Health, Health, &str)] = &[
-        (
-            "neither role names a health check",
-            Health::None,
-            Health::None,
-            PRIMARY_VALUE,
-        ),
         (
             "a healthy primary beside a healthy secondary",
             Health::Healthy,
@@ -203,12 +204,6 @@ async fn a_failover_group_is_answered_by_the_health_of_its_two_roles() {
         (
             "both roles unhealthy",
             Health::Unhealthy,
-            Health::Unhealthy,
-            PRIMARY_VALUE,
-        ),
-        (
-            "a primary naming no check beside an unhealthy secondary",
-            Health::None,
             Health::Unhealthy,
             PRIMARY_VALUE,
         ),

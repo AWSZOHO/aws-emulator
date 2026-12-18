@@ -109,9 +109,11 @@ struct GroupCase {
     /// siblings carry: a failover group holds one record set per role — "for one
     /// resource record set, you specify PRIMARY as the value for Failover; for
     /// the other resource record set, you specify SECONDARY"
-    /// (`ResourceRecordSet$Failover`) — so the sibling joining such a group
-    /// takes the other role. `None` where every sibling of the group carries
-    /// `routing` alike.
+    /// (`ResourceRecordSet$Failover`) — and a latency group one per Region —
+    /// "you can only create one latency resource record set for each Amazon EC2
+    /// Region" (`ResourceRecordSet$Region`) — so the sibling joining such a
+    /// group takes the role, or the Region, no seeded sibling holds. `None`
+    /// where every sibling of the group carries `routing` alike.
     joining_routing: Option<&'static str>,
     /// One identifier per seeded sibling, so the list's length is the group's
     /// size.
@@ -158,8 +160,8 @@ const GROUP_CASES: &[GroupCase] = &[
         rr_type: "AAAA",
         value: "2001:db8::1",
         routing: "<Region>us-west-2</Region>",
-        joining_routing: None,
-        identifiers: &["west", "east"],
+        joining_routing: Some("<Region>us-east-1</Region>"),
+        identifiers: &["west"],
     },
     GroupCase {
         label: "a failover CNAME group holding its PRIMARY",
@@ -200,6 +202,10 @@ async fn a_simple_record_set_is_refused_where_a_routing_group_already_answers() 
     // rule is about the name and type, not about one sibling) nor the zone.
     let router = router();
     let zone_id = create_zone_ok(&router, ZONE, "ref-simple-vs-group").await;
+    // A failover pair fails over on the primary's health, so a PRIMARY written
+    // below names a health check
+    // (`crate::failover_group_roles::failover_health_check`).
+    let health = crate::failover_group_roles::failover_health_check(&router, "ref-simple").await;
 
     for case in GROUP_CASES {
         let label = case.label;
@@ -207,14 +213,15 @@ async fn a_simple_record_set_is_refused_where_a_routing_group_already_answers() 
             .identifiers
             .iter()
             .map(|identifier| {
-                change(
-                    "CREATE",
-                    &Rrset::new(case.name, case.rr_type)
-                        .set_identifier(identifier)
-                        .routing(case.routing)
-                        .ttl(60)
-                        .values(&[case.value]),
-                )
+                let mut record = Rrset::new(case.name, case.rr_type)
+                    .set_identifier(identifier)
+                    .routing(case.routing)
+                    .ttl(60)
+                    .values(&[case.value]);
+                if case.routing.contains("<Failover>PRIMARY</Failover>") {
+                    record = record.health_check(&health);
+                }
+                change("CREATE", &record)
             })
             .collect();
         let seeded = submit(&router, &zone_id, &group).await;
@@ -257,11 +264,18 @@ async fn a_simple_record_set_is_refused_where_a_routing_group_already_answers() 
 
         // The control: another identifier IS free to join the group, so what
         // was refused is the mixing of the two kinds and not the name itself.
-        let joining = Rrset::new(case.name, case.rr_type)
+        let mut joining = Rrset::new(case.name, case.rr_type)
             .set_identifier("joining")
             .routing(case.joining_routing.unwrap_or(case.routing))
             .ttl(60)
             .values(&[case.value]);
+        if case
+            .joining_routing
+            .unwrap_or(case.routing)
+            .contains("<Failover>PRIMARY</Failover>")
+        {
+            joining = joining.health_check(&health);
+        }
         let accepted = submit(&router, &zone_id, &change("CREATE", &joining)).await;
         assert_eq!(
             accepted.status, 200,
@@ -896,7 +910,10 @@ const SUPPORT_CASES: &[SupportCase] = &[
     },
     SupportCase {
         label: "a failover CNAME record set",
-        routing: "<Failover>PRIMARY</Failover>",
+        // The SECONDARY role: a PRIMARY is also held to naming what decides its
+        // health, which the sibling suite `routing_group_consistency` covers and
+        // which is no part of the type rule under test here.
+        routing: "<Failover>SECONDARY</Failover>",
         rr_type: "CNAME",
         value: "target.example.net.",
         alias: false,
@@ -1171,10 +1188,13 @@ async fn one_routing_group_holds_at_most_one_record_set_per_geoproximity_place()
             free: location_element("<AWSRegion>eu-west-1</AWSRegion>", None),
         },
         SiblingCase {
-            label: "the same Region, spelled in upper case",
-            seeded: location_element("<AWSRegion>us-east-1</AWSRegion>", Some(-10)),
-            joining: location_element("<AWSRegion>US-EAST-1</AWSRegion>", None),
-            free: location_element("<AWSRegion>ap-south-1</AWSRegion>", None),
+            label: "the same Local Zone group, spelled in upper case",
+            seeded: location_element(
+                "<LocalZoneGroup>us-east-1-bue-1</LocalZoneGroup>",
+                Some(-10),
+            ),
+            joining: location_element("<LocalZoneGroup>US-EAST-1-BUE-1</LocalZoneGroup>", None),
+            free: location_element("<LocalZoneGroup>ap-south-1-ccu-1</LocalZoneGroup>", None),
         },
         SiblingCase {
             label: "the same Local Zone group",

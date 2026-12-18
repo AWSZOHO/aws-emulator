@@ -83,6 +83,8 @@ pub(crate) struct Rrset {
     values: Vec<String>,
     /// The `(HostedZoneId, DNSName)` of an `AliasTarget`.
     alias: Option<(String, String)>,
+    /// The id of the health check the record set is associated with.
+    health_check: Option<String>,
 }
 
 impl Rrset {
@@ -119,6 +121,13 @@ impl Rrset {
         self
     }
 
+    /// Associate the record set with a health check, which is what decides the
+    /// health of what it routes to.
+    pub(crate) fn health_check(mut self, id: &str) -> Self {
+        self.health_check = Some(id.to_string());
+        self
+    }
+
     /// The name in the canonical form a refusal and a listing report it in.
     pub(crate) fn canonical(&self) -> String {
         format!("{}.", self.name.trim_end_matches('.'))
@@ -129,8 +138,8 @@ impl Rrset {
 ///
 /// The members appear in the order the model declares them (`Name`, `Type`,
 /// `SetIdentifier`, the routing policy, `TTL`, `ResourceRecords`,
-/// `AliasTarget`), which is the order the operation's documentation requires of
-/// the XML elements.
+/// `AliasTarget`, `HealthCheckId`), which is the order the operation's
+/// documentation requires of the XML elements.
 pub(crate) fn change(action: &str, record: &Rrset) -> String {
     let set_identifier = record.set_identifier.as_deref().map_or_else(
         String::new,
@@ -162,9 +171,13 @@ pub(crate) fn change(action: &str, record: &Rrset) -> String {
             escape_xml(dns)
         )
     });
+    let health_check = record.health_check.as_deref().map_or_else(String::new, |id| {
+        format!("<HealthCheckId>{}</HealthCheckId>", escape_xml(id))
+    });
     format!(
         "<Change><Action>{action}</Action><ResourceRecordSet><Name>{}</Name>\
-         <Type>{}</Type>{set_identifier}{}{ttl}{records}{alias}</ResourceRecordSet></Change>",
+         <Type>{}</Type>{set_identifier}{}{ttl}{records}{alias}{health_check}\
+         </ResourceRecordSet></Change>",
         escape_xml(&record.name),
         record.rr_type,
         record.routing
@@ -520,7 +533,9 @@ const POLICIES: &[PolicyCase] = &[
     },
     PolicyCase {
         label: "a failover record set",
-        elements: "<Failover>PRIMARY</Failover>",
+        // The SECONDARY role: the PRIMARY of a pair is also held to naming what
+        // decides its health, which is a rule of its own and not this one.
+        elements: "<Failover>SECONDARY</Failover>",
     },
     PolicyCase {
         label: "a multivalue answer record set",

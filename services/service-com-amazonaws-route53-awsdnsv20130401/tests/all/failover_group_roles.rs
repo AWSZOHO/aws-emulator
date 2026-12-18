@@ -28,6 +28,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::hosted_zone_records::{create_zone_ok, router, Reply};
+use crate::health_checks::create_health_check;
 use crate::record_name_canonical_form::count_named;
 use crate::record_set_validation::{change, list, message, submit, Rrset};
 
@@ -90,12 +91,53 @@ async fn case_zone(router: &MultiServiceRouter, suite: &str, index: usize) -> (S
 
 /// One member of a failover group: the role it answers in, told from its
 /// siblings by its identifier.
-fn member(name: &str, identifier: &str, role: &str, rr_type: &str, value: &str) -> Rrset {
-    Rrset::new(name, rr_type)
+///
+/// A PRIMARY is associated with `health_check`: a configured failover pair fails
+/// over on the primary's health — "you include the `HealthCheckId` element and
+/// specify the health check that you want Amazon Route 53 to perform for each
+/// resource record set" (`ResourceRecordSet$Failover`) — while the SECONDARY may
+/// omit it, which is the one case that documentation notes.
+fn member(
+    name: &str,
+    identifier: &str,
+    role: &str,
+    rr_type: &str,
+    value: &str,
+    health_check: &str,
+) -> Rrset {
+    let record = Rrset::new(name, rr_type)
         .set_identifier(identifier)
         .routing(&format!("<Failover>{role}</Failover>"))
         .ttl(60)
-        .values(&[value])
+        .values(&[value]);
+    match role {
+        "PRIMARY" => record.health_check(health_check),
+        _ => record,
+    }
+}
+
+/// The health check the PRIMARY members below are associated with.
+///
+/// Which health check it is decides nothing about the ROLE rules under test, so
+/// one per suite is enough; its endpoint is an address of the documentation
+/// range.
+///
+/// `pub(crate)` so a sibling suite whose groups include a failover primary fixes
+/// its health through the SAME health check rather than growing a second copy of
+/// it.
+pub(crate) async fn failover_health_check(router: &MultiServiceRouter, suite: &str) -> String {
+    let created = create_health_check(
+        router,
+        &format!("ref-{suite}-health"),
+        "<IPAddress>192.0.2.80</IPAddress><Port>80</Port><Type>HTTP</Type>\
+         <ResourcePath>/</ResourcePath><RequestInterval>30</RequestInterval>\
+         <FailureThreshold>3</FailureThreshold>",
+    )
+    .await;
+    created
+        .first("HealthCheck/Id")
+        .expect("the health check must be created")
+        .to_string()
 }
 
 /// The text of one element of every record set the zone lists, in the order the
@@ -192,12 +234,13 @@ async fn a_failover_group_holds_at_most_one_record_set_per_role() {
     // taking the OTHER role joins — after which that role is held too, so a
     // further member of it is refused in its turn.
     let router = router();
+    let health = failover_health_check(&router, "roles").await;
 
     for (index, case) in ROLE_CASES.iter().enumerate() {
         let label = case.label;
         let (zone_id, name) = case_zone(&router, "roles", index).await;
         let canonical = format!("{name}.");
-        let held = member(&name, "held", case.held, case.rr_type, case.value);
+        let held = member(&name, "held", case.held, case.rr_type, case.value, &health);
         assert_applied(
             &format!("{label}: seeding the group"),
             &submit(&router, &zone_id, &change("CREATE", &held)).await,
@@ -208,7 +251,7 @@ async fn a_failover_group_holds_at_most_one_record_set_per_role() {
             "case {label:?}: the seeded member must be listed in the role it was written in"
         );
 
-        let taking = member(&name, "taking", case.held, case.rr_type, case.value);
+        let taking = member(&name, "taking", case.held, case.rr_type, case.value, &health);
         let expected = role_taken(&canonical, case.rr_type, "taking", case.held);
         for action in ["CREATE", "UPSERT"] {
             let case = format!("{label} ({action})");
@@ -241,7 +284,7 @@ async fn a_failover_group_holds_at_most_one_record_set_per_role() {
         );
 
         // The control: a sibling in the OTHER role joins the group.
-        let joining = member(&name, "joining", case.free, case.rr_type, case.value);
+        let joining = member(&name, "joining", case.free, case.rr_type, case.value, &health);
         assert_applied(
             &format!("{label}: the other role joining"),
             &submit(&router, &zone_id, &change("CREATE", &joining)).await,
@@ -254,7 +297,7 @@ async fn a_failover_group_holds_at_most_one_record_set_per_role() {
 
         // And now that both roles are held, a third member of either is refused
         // in the same wording — the rule is about the role, whichever it is.
-        let third = member(&name, "third", case.free, case.rr_type, case.value);
+        let third = member(&name, "third", case.free, case.rr_type, case.value, &health);
         assert_refusal(
             &format!("{label}: a third member in the role that just joined"),
             &submit(&router, &zone_id, &change("CREATE", &third)).await,
@@ -288,6 +331,7 @@ async fn a_failover_role_moves_between_members_within_one_batch() {
     // it moves the role by deleting the holder or by swapping the roles of two
     // members.
     let router = router();
+    let health = failover_health_check(&router, "moved").await;
 
     // (case, whether the change that TAKES the role is written first)
     let orders = [
@@ -296,13 +340,13 @@ async fn a_failover_role_moves_between_members_within_one_batch() {
     ];
     for (index, (case, taking_first)) in orders.iter().enumerate() {
         let (zone_id, name) = case_zone(&router, "moved", index).await;
-        let held = member(&name, "held", ROLE, RR_TYPE, VALUE);
+        let held = member(&name, "held", ROLE, RR_TYPE, VALUE, &health);
         assert_applied(
             &format!("{case}: seeding the group"),
             &submit(&router, &zone_id, &change("CREATE", &held)).await,
         );
 
-        let taking = member(&name, "taking", ROLE, RR_TYPE, VALUE);
+        let taking = member(&name, "taking", ROLE, RR_TYPE, VALUE, &health);
         let withdraw = change("DELETE", &held);
         let take = change("CREATE", &taking);
         let batch = if *taking_first {
@@ -326,8 +370,8 @@ async fn a_failover_role_moves_between_members_within_one_batch() {
     // The two members of a pair SWAP their roles in one batch: each role is
     // still held by one member, so the batch is applied.
     let (zone_id, name) = case_zone(&router, "swapped", 0).await;
-    let first = member(&name, "first", ROLE, RR_TYPE, VALUE);
-    let second = member(&name, "second", OTHER_ROLE, RR_TYPE, VALUE);
+    let first = member(&name, "first", ROLE, RR_TYPE, VALUE, &health);
+    let second = member(&name, "second", OTHER_ROLE, RR_TYPE, VALUE, &health);
     assert_applied(
         "swapping: seeding the pair",
         &submit(
@@ -341,9 +385,12 @@ async fn a_failover_role_moves_between_members_within_one_batch() {
         "{}{}",
         change(
             "UPSERT",
-            &member(&name, "first", OTHER_ROLE, RR_TYPE, VALUE)
+            &member(&name, "first", OTHER_ROLE, RR_TYPE, VALUE, &health)
         ),
-        change("UPSERT", &member(&name, "second", ROLE, RR_TYPE, VALUE)),
+        change(
+            "UPSERT",
+            &member(&name, "second", ROLE, RR_TYPE, VALUE, &health)
+        ),
     );
     assert_applied("swapping the roles of a pair", &submit(&router, &zone_id, &swapped).await);
     assert_eq!(
@@ -362,10 +409,11 @@ async fn two_members_of_one_role_in_one_batch_refuse_the_whole_batch() {
     // later of the two in the group's own order rather than the later of the two
     // in the request.
     let router = router();
+    let health = failover_health_check(&router, "together").await;
     let (zone_id, name) = case_zone(&router, "together", 0).await;
     let canonical = format!("{name}.");
-    let alpha = change("CREATE", &member(&name, "alpha", ROLE, RR_TYPE, VALUE));
-    let beta = change("CREATE", &member(&name, "beta", ROLE, RR_TYPE, VALUE));
+    let alpha = change("CREATE", &member(&name, "alpha", ROLE, RR_TYPE, VALUE, &health));
+    let beta = change("CREATE", &member(&name, "beta", ROLE, RR_TYPE, VALUE, &health));
     let expected = role_taken(&canonical, RR_TYPE, "beta", ROLE);
     for (case, batch) in [
         ("two members of one role, in group order", format!("{alpha}{beta}")),
@@ -386,8 +434,8 @@ async fn two_members_of_one_role_in_one_batch_refuse_the_whole_batch() {
     // leaves two members in it, so it is refused and the pair keeps its roles.
     let (zone_id, name) = case_zone(&router, "taken", 0).await;
     let canonical = format!("{name}.");
-    let primary = member(&name, "first", ROLE, RR_TYPE, VALUE);
-    let secondary = member(&name, "second", OTHER_ROLE, RR_TYPE, VALUE);
+    let primary = member(&name, "first", ROLE, RR_TYPE, VALUE, &health);
+    let secondary = member(&name, "second", OTHER_ROLE, RR_TYPE, VALUE, &health);
     assert_applied(
         "taking: seeding the pair",
         &submit(
@@ -407,7 +455,7 @@ async fn two_members_of_one_role_in_one_batch_refuse_the_whole_batch() {
         &submit(
             &router,
             &zone_id,
-            &change("UPSERT", &member(&name, "second", ROLE, RR_TYPE, VALUE)),
+            &change("UPSERT", &member(&name, "second", ROLE, RR_TYPE, VALUE, &health)),
         )
         .await,
         &role_taken(&canonical, RR_TYPE, "second", ROLE),
