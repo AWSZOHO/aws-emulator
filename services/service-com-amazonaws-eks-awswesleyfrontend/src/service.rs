@@ -24,8 +24,9 @@
 //!   correctly. EDITED HERE: every request this service serves is handed to
 //!   [`request_pipeline`], the sequence that runs before any handler — the IAM
 //!   authorization decision ([`authorization`]), then the pre-dispatch contracts:
-//!   a tag request the model's own tag contract refuses, so that refusal is stated
-//!   in the error code the called operation declares (see [`tag_contract`]), and a
+//!   a request the model's own tag contract refuses, so that refusal is stated in
+//!   the class the tagging front end of this API states its own in (see
+//!   [`tag_contract`]), and a
 //!   request whose own addressing, authorization or cluster its operation answers
 //!   before the body — the `@httpLabel` cluster name, the pass-role authorization
 //!   of a role it hands Amazon EKS, the page size it asks for, a capability type
@@ -260,9 +261,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The seam is per SERVICE, not per operation, so it cannot word the two tag
         // operations — the only ones here that model `BadRequestException` instead —
-        // in their own channel. Those two are claimed BEFORE dispatch by
-        // `override_operation` above, so a refusal of theirs never reaches this seam;
-        // everything that does reach it declares `InvalidParameterException`.
+        // in their own channel, nor the tag-count ceiling the tagging front end states
+        // in that same class on every operation carrying a `tags` map. Those are
+        // claimed BEFORE dispatch by `override_operation` above, so such a refusal
+        // never reaches this seam; everything that does reach it declares
+        // `InvalidParameterException`.
         //
         // Wording the refusal per OPERATION is not reachable from here:
         // `Refusal` (vendor/smithy-server-runtime/src/pre_dispatch.rs) carries

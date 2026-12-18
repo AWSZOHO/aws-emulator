@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The tag contract the two tag-WRITING operations refuse a request against, and
-//! the error channel they refuse it in.
+//! The tag contract this API refuses a request against, and the error channel it
+//! refuses it in.
 //!
-//! A refusal has to be stated in an error code the CALLED operation declares,
-//! because that is the only vocabulary a generated SDK gives its caller to catch.
-//! `TagResource` and `UntagResource` are the two operations of this service whose
-//! model declares `BadRequestException` (400) and `NotFoundException` (404) and
-//! nothing else — `smithy_query(query="operation",operation="TagResource,UntagResource",
+//! The `tags` map a request carries is judged by ONE tagging front end, whichever
+//! operation carries it, and that front end states its refusals in its OWN class:
+//! `BadRequestException` (400). `TagResource` and `UntagResource` are the two
+//! operations of this service whose model declares that class and `NotFoundException`
+//! (404) and nothing else —
+//! `smithy_query(query="operation",operation="TagResource,UntagResource",
 //! model_path="services/service-com-amazonaws-eks-awswesleyfrontend/smithy-model/com-amazonaws-eks-awswesleyfrontend.json")`
 //! — while nearly every other operation here declares `InvalidParameterException`,
 //! which is what `crate::service::EmulatedService::override_refusal` states a
 //! boundary refusal as. That seam is per SERVICE and is reached after the framework
 //! has already refused, with only the violations in hand and no operation named
-//! (`vendor/smithy-server-runtime/src/pre_dispatch.rs`), so it cannot tell the two
+//! (`vendor/smithy-server-runtime/src/pre_dispatch.rs`), so it cannot tell them
 //! apart. This module is where they are told apart: the one seam a service has
-//! BEFORE dispatch (`Service::override_operation`) claims a tag request the contract
+//! BEFORE dispatch (`Service::override_operation`) claims a request the tag contract
 //! refuses and answers it as `BadRequestException`, exactly as
 //! `services/service-com-amazonaws-xray-awsxray` claims a request whose body its
 //! own request layer refuses.
+//!
+//! The ENTRY-COUNT CEILING of the map is the front end's rule rather than the called
+//! operation's, so it is answered that way on EVERY operation that carries a `tags`
+//! map — the recorded service refuses a cluster-scoped create whose map is over the
+//! ceiling in this same class and this same sentence, even where the operation's model
+//! declares neither. It is answered BEFORE the request's addressing is resolved, too:
+//! HOW MANY tags a request asks for is decided by that request alone, so no cluster
+//! and no stored record can change the count (see [`tag_count_ceiling_only`] and
+//! [`super::request_pipeline`], which runs this layer ahead of
+//! [`super::precedence`]). Every OTHER half of the contract stays with the two
+//! operations of the tagging API, whose own member names word it.
 //!
 //! Two kinds of refusal arrive here, and both are the model's own rules:
 //!
@@ -67,7 +79,16 @@ use smithy_server_runtime::{
 };
 
 use crate::ops::types::{
-    TagResourceInput, UntagResourceInput, TAG_RESOURCE_INPUT_SCHEMA, UNTAG_RESOURCE_INPUT_SCHEMA,
+    AssociateIdentityProviderConfigInput, CreateAccessEntryInput, CreateAddonInput,
+    CreateCapabilityInput, CreateClusterInput, CreateEksAnywhereSubscriptionInput,
+    CreateFargateProfileInput, CreateNodegroupInput, CreatePodIdentityAssociationInput,
+    RegisterClusterInput, TagResourceInput, UntagResourceInput,
+    ASSOCIATE_IDENTITY_PROVIDER_CONFIG_INPUT_SCHEMA,
+    CREATE_ACCESS_ENTRY_INPUT_SCHEMA, CREATE_ADDON_INPUT_SCHEMA, CREATE_CAPABILITY_INPUT_SCHEMA,
+    CREATE_CLUSTER_INPUT_SCHEMA, CREATE_EKS_ANYWHERE_SUBSCRIPTION_INPUT_SCHEMA,
+    CREATE_FARGATE_PROFILE_INPUT_SCHEMA, CREATE_NODEGROUP_INPUT_SCHEMA,
+    CREATE_POD_IDENTITY_ASSOCIATION_INPUT_SCHEMA, REGISTER_CLUSTER_INPUT_SCHEMA,
+    TAG_RESOURCE_INPUT_SCHEMA, UNTAG_RESOURCE_INPUT_SCHEMA,
 };
 use crate::state::tag_ceiling_message;
 
@@ -460,7 +481,10 @@ fn declared(input: &dyn SerializableStruct, schema: &'static Schema) -> Option<T
 /// `key` is the routing key the protocol resolved, which on this service's restJson1
 /// protocol is the operation's own shape name
 /// (`smithy_query(query="digest",…)` reports `restJson1`), so the match below is the
-/// one place this module names the two operations it answers for.
+/// one place this module names the operations it answers for: the two operations of
+/// the tagging API, whose whole contract it states, and every other operation that
+/// carries a `tags` map, whose entry-count ceiling alone it states (see
+/// [`tag_count_ceiling_only`]).
 pub fn refusal_for(
     key: &str,
     protocol: &dyn ServerHttpProtocol,
@@ -505,8 +529,104 @@ pub fn refusal_for(
             declared(&input, UNTAG_RESOURCE_INPUT_SCHEMA)
                 .or_else(|| reported_refusal(tag_key_list_clauses(&input.tag_keys)))
         }
+        // Every OTHER operation of this API that carries a `tags` map: only the
+        // entry-count ceiling of that map is this front end's to answer for them (see
+        // [`tag_count_ceiling_only`]). The list is the model's own — every input shape
+        // of this service that declares a `tags: TagMap` member — and
+        // [`tests::every_covered_operation_declares_the_bound_this_layer_answers`]
+        // holds each row to it.
+        "CreateCluster" => {
+            tag_count_ceiling_only::<CreateClusterInput>(protocol, CREATE_CLUSTER_INPUT_SCHEMA, req)
+        }
+        "RegisterCluster" => tag_count_ceiling_only::<RegisterClusterInput>(
+            protocol,
+            REGISTER_CLUSTER_INPUT_SCHEMA,
+            req,
+        ),
+        "CreateNodegroup" => tag_count_ceiling_only::<CreateNodegroupInput>(
+            protocol,
+            CREATE_NODEGROUP_INPUT_SCHEMA,
+            req,
+        ),
+        "CreateFargateProfile" => tag_count_ceiling_only::<CreateFargateProfileInput>(
+            protocol,
+            CREATE_FARGATE_PROFILE_INPUT_SCHEMA,
+            req,
+        ),
+        "CreateAddon" => {
+            tag_count_ceiling_only::<CreateAddonInput>(protocol, CREATE_ADDON_INPUT_SCHEMA, req)
+        }
+        "CreateAccessEntry" => tag_count_ceiling_only::<CreateAccessEntryInput>(
+            protocol,
+            CREATE_ACCESS_ENTRY_INPUT_SCHEMA,
+            req,
+        ),
+        "CreateCapability" => tag_count_ceiling_only::<CreateCapabilityInput>(
+            protocol,
+            CREATE_CAPABILITY_INPUT_SCHEMA,
+            req,
+        ),
+        "CreatePodIdentityAssociation" => {
+            tag_count_ceiling_only::<CreatePodIdentityAssociationInput>(
+                protocol,
+                CREATE_POD_IDENTITY_ASSOCIATION_INPUT_SCHEMA,
+                req,
+            )
+        }
+        "AssociateIdentityProviderConfig" => {
+            tag_count_ceiling_only::<AssociateIdentityProviderConfigInput>(
+                protocol,
+                ASSOCIATE_IDENTITY_PROVIDER_CONFIG_INPUT_SCHEMA,
+                req,
+            )
+        }
+        "CreateEksAnywhereSubscription" => {
+            tag_count_ceiling_only::<CreateEksAnywhereSubscriptionInput>(
+                protocol,
+                CREATE_EKS_ANYWHERE_SUBSCRIPTION_INPUT_SCHEMA,
+                req,
+            )
+        }
         _ => None,
     }
+}
+
+/// The refusal an operation that merely CARRIES a `tags` map earns when that map asks
+/// for more tags than one resource of this API may hold, or `None` for every other
+/// request it could send.
+///
+/// RULE: the `tags` map of a request is judged by ONE tagging front end, whichever
+/// operation carries it, and a map past the entry-count ceiling the model declares on
+/// `TagMap` is refused in that front end's own class and sentence — before the
+/// operation it was sent to resolves anything the request names, because HOW MANY tags
+/// a request asks for is decided by that request alone and no cluster or stored record
+/// can change the count. That is why this layer answers it: it runs ahead of the
+/// precedence layer beside it (see [`super::request_pipeline`]), which would otherwise
+/// report the cluster missing first, and ahead of the framework's own walk, which
+/// would report the broken bound as one more constrained leaf.
+///
+/// ONLY the entry count is answered here. The other halves of the contract — a map
+/// carrying no entry at all, the per-entry bounds of `TagKey` and `TagValue`, and the
+/// element count of `tagKeys` — are worded in the tagging API's own member names
+/// (`addedTags`) and are left to the two operations of that API, which is where the
+/// recorded service words them.
+///
+/// A request this layer cannot read into the modelled input, or one whose read fails
+/// on a rule of the model, is NOT claimed: those belong to the operation the request
+/// was sent to, which states them in its own class.
+fn tag_count_ceiling_only<T: DeserializableStruct + SerializableStruct>(
+    protocol: &dyn ServerHttpProtocol,
+    schema: &'static Schema,
+    req: &RtRequest,
+) -> Option<TagRefusal> {
+    let Read::Value(input) = read::<T>(protocol, schema, req) else {
+        return None;
+    };
+    // The walk the dispatch sequence would run, over the same generated input schema,
+    // so the count this layer judges is the one that schema declares a bound on.
+    let walked = validate(&input, schema);
+    tag_count_ceiling(&walked)?;
+    declared_refusal(walked)
 }
 
 /// The operation this service serves for a tag request its own tag contract refuses.
@@ -587,6 +707,140 @@ mod tests {
         (0..count)
             .map(|index| (format!("key-{index:03}"), format!("value-{index:03}")))
             .collect()
+    }
+
+    /// RULE: every operation [`refusal_for`] answers the entry-count ceiling for really
+    /// declares the bound this layer states — the walk over that operation's own
+    /// generated input schema reports it, at the maximum this service holds a tagged
+    /// resource to.
+    ///
+    /// The rows are the whole covered set, so a row naming an operation, an input type
+    /// and a schema that do not carry the member fails here rather than silently
+    /// answering nothing on the wire.
+    #[test]
+    fn every_covered_operation_declares_the_bound_this_layer_answers() {
+        let over = map(crate::state::MAX_TAGS_PER_RESOURCE + 1);
+        let rows: Vec<(&str, Vec<Violation>)> = vec![
+            (
+                "CreateCluster",
+                validate(
+                    &CreateClusterInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_CLUSTER_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "RegisterCluster",
+                validate(
+                    &RegisterClusterInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    REGISTER_CLUSTER_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreateEksAnywhereSubscription",
+                validate(
+                    &CreateEksAnywhereSubscriptionInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_EKS_ANYWHERE_SUBSCRIPTION_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreateNodegroup",
+                validate(
+                    &CreateNodegroupInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_NODEGROUP_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreateFargateProfile",
+                validate(
+                    &CreateFargateProfileInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_FARGATE_PROFILE_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreateAddon",
+                validate(
+                    &CreateAddonInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_ADDON_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreateAccessEntry",
+                validate(
+                    &CreateAccessEntryInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_ACCESS_ENTRY_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreateCapability",
+                validate(
+                    &CreateCapabilityInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_CAPABILITY_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "CreatePodIdentityAssociation",
+                validate(
+                    &CreatePodIdentityAssociationInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    CREATE_POD_IDENTITY_ASSOCIATION_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "AssociateIdentityProviderConfig",
+                validate(
+                    &AssociateIdentityProviderConfigInput {
+                        tags: Some(over.clone()),
+                        ..Default::default()
+                    },
+                    ASSOCIATE_IDENTITY_PROVIDER_CONFIG_INPUT_SCHEMA,
+                ),
+            ),
+            (
+                "TagResource",
+                validate(
+                    &TagResourceInput {
+                        tags: over.clone(),
+                        ..Default::default()
+                    },
+                    TAG_RESOURCE_INPUT_SCHEMA,
+                ),
+            ),
+        ];
+
+        for (operation, violations) in rows {
+            assert_eq!(
+                tag_count_ceiling(&violations),
+                Some(crate::state::MAX_TAGS_PER_RESOURCE),
+                "case {operation:?}: the walk over this operation's input schema must \
+                 report the tag map's entry-count ceiling, got {violations:?}"
+            );
+        }
     }
 
     /// The modelled per-entry bounds, over a row per edge: each published bound of

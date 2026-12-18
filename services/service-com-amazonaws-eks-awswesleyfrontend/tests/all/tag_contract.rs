@@ -486,6 +486,12 @@ async fn untag_refuses_its_declared_bounds_in_the_same_channel() {
 // RULE (the other half of it): an operation that models `InvalidParameterException`
 // keeps answering that for the same class of refusal — the channel follows the
 // OPERATION, not the member.
+//
+// The ENTRY COUNT of the tag map is the one exception, and it is recorded behaviour:
+// that ceiling belongs to the tagging front end rather than to the called operation,
+// so every operation carrying a `tags` map answers it in the front end's own class
+// (see `tag_count_ceiling.rs`). Every other bound of that member still follows the
+// operation, which is what the rows below pin.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -494,17 +500,16 @@ async fn an_operation_that_models_invalid_parameter_keeps_it() {
 
     // `CreateCluster` carries the very same `TagMap` member, bounded the same way,
     // and declares `InvalidParameterException` rather than `BadRequestException`
-    // (`smithy_query(query="operation",operation="CreateCluster",…)`), so the same
-    // broken bound is reported in ITS channel. The second row breaks a different
-    // declared bound on the same operation.
+    // (`smithy_query(query="operation",operation="CreateCluster",…)`), so a per-entry
+    // bound of that member is reported in ITS channel. The second row breaks a
+    // different declared bound on the same operation.
     let rows: Vec<(&str, serde_json::Value)> = vec![
         (
-            "a tag map past the entry ceiling",
+            "a tag value past its declared length",
             {
                 let mut request = minimal_request("invalid-parameter-tags");
                 request["tags"] =
-                    serde_json::to_value(distinct_tags(MAX_TAGS_PER_RESOURCE + 1))
-                        .expect("tags serialize");
+                    serde_json::json!({ "env": "v".repeat(MAX_VALUE_LENGTH + 1) });
                 request
             },
         ),

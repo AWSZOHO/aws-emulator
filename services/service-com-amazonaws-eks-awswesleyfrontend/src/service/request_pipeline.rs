@@ -61,9 +61,8 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// be a borrow that outlives the call.
 pub struct RequestPipeline<Eng> {
     engine: Arc<Eng>,
-    /// Answers a `TagResource` / `UntagResource` request the model's own tag contract
-    /// refuses, in the error channel those two operations declare (see
-    /// [`tag_contract`]).
+    /// Answers a request the model's own tag contract refuses, in the class the tagging
+    /// front end of this API states its refusals in (see [`tag_contract`]).
     refused_tag_request: tag_contract::RefusedTagRequest,
     /// Answers a request whose own addressing, authorization or cluster its operation
     /// judges BEFORE the body — the `@httpLabel` cluster name, the pass-role
@@ -119,9 +118,12 @@ impl<Eng: Send + Sync + 'static> RequestPipeline<Eng> {
         body: &dyn ServerHttpProtocol,
         req: &RtRequest,
     ) -> Option<&'pipeline dyn ErasedOperation> {
-        // A tag request the model's own tag contract refuses is claimed so that the
-        // refusal is stated in the error code the CALLED operation declares (see
-        // [`tag_contract`]).
+        // A request the model's own tag contract refuses is claimed so that the refusal
+        // is stated in the class the tagging front end of this API states its own in —
+        // which, for the entry-count ceiling of a `tags` map, is every operation that
+        // carries one, and is why this layer runs BEFORE the precedence layer: the
+        // count is the request's own, so it is answered ahead of the cluster that
+        // layer would resolve (see [`tag_contract`]).
         if tag_contract::refusal_for(key, body, req).is_some() {
             return Some(&self.refused_tag_request as &dyn ErasedOperation);
         }

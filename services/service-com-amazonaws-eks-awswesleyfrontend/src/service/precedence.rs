@@ -53,7 +53,9 @@
 //! protocol call the framework's error tail makes: `AccessDeniedException` (403) for
 //! the pass-role denial, `InvalidParameterException` (400) for the request's own
 //! parameters and the capability type this API does not define, and
-//! `ResourceNotFoundException` (404) for the missing cluster. Each claimed operation
+//! `ResourceNotFoundException` (404) for the missing cluster — the last of these in
+//! the one of its two wordings the claimed operation's own handler reports (see
+//! [`ClusterMiss`]). Each claimed operation
 //! answers those same shapes and statuses from its own handler, so a refusal worded
 //! here and one worded there are indistinguishable on the wire.
 //!
@@ -142,6 +144,10 @@ pub struct Addressed {
     /// [`crate::service::off_enum_member_contract`]).
     undefined_value: Option<InvalidParameterException>,
     cluster: Option<String>,
+    /// WHICH not-found payload the operation reports for a cluster it cannot resolve
+    /// — the one its own handler reports, so an answer worded here and one worded
+    /// there are the same body (see [`ClusterMiss`]).
+    cluster_miss: ClusterMiss,
     /// The refusal this service states for the parameter the walk refused, when it
     /// states one for that rule (see [`super::parameter_contract`]), or the one an
     /// add-on's `resolveConflicts` earns (see [`super::resolve_conflicts_contract`]).
@@ -150,6 +156,39 @@ pub struct Addressed {
     /// complaint about the body and everything above is about the request's own text,
     /// the authorization of it, or the resources it names.
     parameter: Option<InvalidParameterException>,
+}
+
+/// Which `ResourceNotFoundException` payload an operation reports for a cluster it
+/// cannot resolve.
+///
+/// EKS words the miss by WHAT the operation addresses: an operation that only
+/// validates the cluster before creating in it or enumerating it reports the CLUSTER —
+/// `clusterName` set and the message that names the same cluster
+/// ([`crate::state::cluster_not_found`]) — while an operation addressed to a resource
+/// INSIDE a cluster addresses one `(cluster, child)` pair and reports the miss
+/// generically, with the fixed sentence and no identity member at all
+/// ([`crate::state::resource_not_found`]), whichever half of the pair is absent. Each
+/// claimed operation's own handler already keeps that division, so this layer records
+/// which side the operation is on rather than wording every miss alike: a 404 answered
+/// before dispatch and the same 404 answered by the handler have to be one body.
+#[derive(Debug, Default, Clone, Copy)]
+enum ClusterMiss {
+    /// The operation validates the cluster alone, so the cluster is what it reports.
+    #[default]
+    NamesTheCluster,
+    /// The operation is addressed to a `(cluster, child)` pair, so it reports neither
+    /// half.
+    Generic,
+}
+
+impl ClusterMiss {
+    /// The payload this side of the division reports for `cluster_name`.
+    fn payload(self, cluster_name: &str) -> ResourceNotFoundException {
+        match self {
+            Self::NamesTheCluster => crate::state::cluster_not_found(cluster_name),
+            Self::Generic => crate::state::resource_not_found(),
+        }
+    }
 }
 
 impl Addressed {
@@ -392,12 +431,36 @@ fn addresses_cluster(member: &str, cluster: &str) -> Addressed {
     }
 }
 
+/// The same, for an operation addressed to a resource INSIDE that cluster: the
+/// `(cluster, child)` pair it resolves is one resource, so a miss of either half is
+/// reported generically, exactly as that operation's own handler reports it (see
+/// [`ClusterMiss`]).
+fn addresses_cluster_pair(member: &str, cluster: &str) -> Addressed {
+    Addressed {
+        cluster_miss: ClusterMiss::Generic,
+        ..addresses_cluster(member, cluster)
+    }
+}
+
 /// Both: a role to authorize first, then the cluster the request is addressed to —
 /// the order every handler that does both keeps.
 fn passes_roles_and_addresses_cluster(roles: Vec<String>, member: &str, cluster: &str) -> Addressed {
     Addressed {
         passed_roles: roles,
         ..addresses_cluster(member, cluster)
+    }
+}
+
+/// The same, for an operation addressed to a resource inside that cluster (see
+/// [`addresses_cluster_pair`]).
+fn passes_roles_and_addresses_cluster_pair(
+    roles: Vec<String>,
+    member: &str,
+    cluster: &str,
+) -> Addressed {
+    Addressed {
+        passed_roles: roles,
+        ..addresses_cluster_pair(member, cluster)
     }
 }
 
@@ -646,7 +709,7 @@ fn addressed_by_input(
             UPDATE_ADDON_INPUT_SCHEMA,
             req,
             |input: &UpdateAddonInput, violations| {
-                passes_roles_and_addresses_cluster(
+                passes_roles_and_addresses_cluster_pair(
                     addon_role(input.service_account_role_arn.as_ref()),
                     CLUSTER_NAME_MEMBER,
                     &input.cluster_name,
@@ -667,7 +730,7 @@ fn addressed_by_input(
             DESCRIBE_ADDON_INPUT_SCHEMA,
             req,
             |input: &DescribeAddonInput, _| {
-                addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
+                addresses_cluster_pair(CLUSTER_NAME_MEMBER, &input.cluster_name)
             },
         ),
         "DeleteAddon" => addressed_with(
@@ -675,7 +738,7 @@ fn addressed_by_input(
             DELETE_ADDON_INPUT_SCHEMA,
             req,
             |input: &DeleteAddonInput, _| {
-                addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
+                addresses_cluster_pair(CLUSTER_NAME_MEMBER, &input.cluster_name)
             },
         ),
         // `principalArn` is the IAM principal the access entry is FOR, and whether a
@@ -865,9 +928,11 @@ impl<Eng: Send + Sync + 'static> PrecedenceFirst<Eng> {
                 .clusters
                 .contains_key(&(region, cluster_name.to_string()))
             {
-                return Some(Answer::ClusterMissing(crate::state::cluster_not_found(
-                    cluster_name,
-                )));
+                // Worded as the claimed operation's own handler words it, which
+                // follows what that operation addresses (see [`ClusterMiss`]).
+                return Some(Answer::ClusterMissing(
+                    addressed.cluster_miss.payload(cluster_name),
+                ));
             }
         }
         // THE BODY LAST, in this service's own words for the parameter the walk

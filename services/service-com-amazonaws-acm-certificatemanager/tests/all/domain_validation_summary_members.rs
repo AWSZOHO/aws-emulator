@@ -27,8 +27,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::certificate_domain_validations::{
-    assert_summary_matches_record, described_validations, names, summaries, CONFIGURATION_MEMBER,
-    DEFAULT_VALIDATION_METHOD, FAILED, PENDING_VALIDATION, PRIVATE_CA_ARN,
+    assert_summary_matches_record, described_validations, names, summaries,
+    CONFIGURATION_MEMBER, DEFAULT_VALIDATION_METHOD, FAILED, PENDING_VALIDATION, PRIVATE_CA_ARN,
     UNREPORTED_CONFIGURATION_MEMBER, VALIDATION_METHODS,
 };
 use crate::certificate_lifecycle::{

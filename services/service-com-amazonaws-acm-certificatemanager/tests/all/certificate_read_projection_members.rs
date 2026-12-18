@@ -7,7 +7,7 @@
 //!
 //! 1. `ListCertificateDomainValidations` reports the evidence a domain's validation
 //!    stands under, read off the same stored record the certificate detail projects: the
-//!    DNS arm NAMES the method and carries no record, the CNAME being the one
+//!    DNS arm NAMES the method and CARRIES the CNAME, the one
 //!    `CertificateDetail$DomainValidationOptions[*].ResourceRecord` reports for that
 //!    name, and the email arm's `ValidationDomain` is the covered name the summary is
 //!    about, while the mail SUFFIX ACM writes to for that name is the detail's
@@ -170,7 +170,7 @@ fn reported_mailboxes(carrier: &Value) -> Option<Vec<String>> {
 /// the kind of evidence the method asks for and carries the CNAME to publish — the same record
 /// the detail of the same certificate reports for that name.
 #[tokio::test]
-async fn the_dns_challenge_names_the_method_and_the_detail_carries_the_cname() {
+async fn the_dns_challenge_and_the_detail_report_one_cname() {
     // Rows differ along the number of names covered (one, an apex with a `www.` name,
     // three) and the form of each name (apex, subdomain, wildcard).
     let cases: &[(&str, Value, &[&str])] = &[
