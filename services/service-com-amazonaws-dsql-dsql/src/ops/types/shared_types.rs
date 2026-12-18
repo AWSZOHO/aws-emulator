@@ -34,6 +34,7 @@ pub struct ServiceQuotaExceededException {
 pub struct MultiRegionProperties {
     pub witness_region: Option<String>,
     pub clusters: Option<Vec<String>>,
+    pub multi_region_enabled: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#MetricGroupRequest")]

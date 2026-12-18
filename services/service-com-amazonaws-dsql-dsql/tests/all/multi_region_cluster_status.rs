@@ -92,19 +92,15 @@ struct ConfigurationCase {
     settles_to: &'static str,
 }
 
+/// Every configuration here CONFIGURES something: a `multiRegionProperties`
+/// carrying none of `multiRegionEnabled`, `witnessRegion` and `clusters` is
+/// refused rather than settled into a status, which
+/// `tests/all/multi_region_enabled_switch.rs` pins.
 fn configuration_cases() -> Vec<ConfigurationCase> {
     vec![
         ConfigurationCase {
             name: "no multiRegionProperties at all",
             configured: false,
-            witness: None,
-            absent_peers: 0,
-            held_peer: false,
-            settles_to: STATUS_ACTIVE,
-        },
-        ConfigurationCase {
-            name: "a multiRegionProperties carrying neither member configures nothing",
-            configured: true,
             witness: None,
             absent_peers: 0,
             held_peer: false,

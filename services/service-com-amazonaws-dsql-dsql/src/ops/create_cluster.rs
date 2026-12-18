@@ -7,7 +7,9 @@
 //! emulator is served at (`state::cluster_endpoint`), `CREATING` with the clock
 //! owing it the status its configuration settles into — `ACTIVE` for a
 //! single-Region cluster, and `PENDING_SETUP` for one created with a
-//! `multiRegionProperties` configuration, whose peering is not established on
+//! `multiRegionProperties` configuration — whether it names a witness Region or
+//! peer clusters or only switches the cluster on with `multiRegionEnabled` —
+//! whose peering is not established on
 //! both sides yet — and the `tags` / `kmsEncryptionKey` / `multiRegionProperties`
 //! / `policy` / `metricGroups` the caller supplied. A repeated `clientToken` with the same
 //! parameters mints no second cluster and answers with the RESULT the first call
@@ -21,7 +23,11 @@
 //! A `multiRegionProperties.witnessRegion` naming the request's OWN Region — the
 //! Region the minted cluster belongs to — is refused with `ValidationException`
 //! (400) and nothing is created, as is a `multiRegionProperties.clusters` naming
-//! more peers than `state::MAX_MULTI_REGION_PEERS`, and so is a `policy` that is
+//! more peers than `state::MAX_MULTI_REGION_PEERS`, as is a `multiRegionProperties`
+//! that configures nothing at all and one whose `multiRegionEnabled` is false
+//! beside a witness Region or a peer cluster
+//! (`state::validate_multi_region_configuration`, the check `UpdateCluster`
+//! applies to the same member), and so is a `policy` that is
 //! not a JSON policy document or — unless `bypassPolicyLockoutSafetyCheck` is set
 //! — one that would leave nobody able to replace it
 //! (`state::validate_cluster_policy`, the check `PutClusterPolicy` applies to the
@@ -300,6 +306,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Err(invalid) =
                 crate::state::validate_multi_region_peers(input.multi_region_properties.as_ref())
             {
+                return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
+            }
+
+            // The configuration's own switch: a `multiRegionProperties` that
+            // configures nothing at all, and one that asks for a single-Region
+            // cluster while naming the parts of a multi-Region one, are refused
+            // with the modelled 400 and nothing is created
+            // (`crate::state::validate_multi_region_configuration`, the check
+            // `UpdateCluster` applies to the same member).
+            if let Err(invalid) = crate::state::validate_multi_region_configuration(
+                input.multi_region_properties.as_ref(),
+                crate::state::MultiRegionWrite::Create,
+            ) {
                 return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
             }
 
@@ -594,7 +613,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )),
             encryption_pending: crate::state::encryption_settlement(encryption_status, now),
             kms_encryption_key: customer_key.map(str::to_string),
-            multi_region_properties: input.multi_region_properties.clone(),
+            // The configuration the request asked for, as the cluster carries it:
+            // the request-only switch is not part of it
+            // (`crate::state::configured_multi_region_properties`), so no read of
+            // this cluster ever reports the member back.
+            multi_region_properties: crate::state::configured_multi_region_properties(
+                input.multi_region_properties.clone(),
+            ),
+            // Whether the request switched this cluster into a multi-Region
+            // cluster, which is what the switch decides beyond this call: such a
+            // cluster waits for its peering even before a peer or a witness Region
+            // is configured (`crate::state::Cluster::is_multi_region`).
+            multi_region_enabled: crate::state::multi_region_switch_requested(
+                input.multi_region_properties.as_ref(),
+            ),
             tags: input.tags.clone().unwrap_or_default().into_iter().collect(),
             // The advanced monitoring this cluster collects: the groups the request
             // names, and none for a request that names none

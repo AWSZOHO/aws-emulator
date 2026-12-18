@@ -421,6 +421,20 @@ pub struct Cluster {
     pub encryption_details: Option<EncryptionDetails>,
     /// Multi-Region configuration, if the cluster has any.
     pub multi_region_properties: Option<MultiRegionProperties>,
+    /// Whether a request SWITCHED this cluster into a multi-Region cluster, by
+    /// carrying `multiRegionProperties.multiRegionEnabled` set to true.
+    ///
+    /// Kept beside [`Self::multi_region_properties`] rather than inside it
+    /// because the switch is a member of REQUESTS alone — "specify this property
+    /// only in requests. GetCluster doesn't return multiRegionEnabled"
+    /// (`smithy_query(query="doc", shape="MultiRegionProperties",
+    /// member="multiRegionEnabled")`) — while the two things it decides outlive
+    /// the call that carried it: a cluster switched on before any peer or witness
+    /// is configured is a multi-Region cluster still waiting to be peered, and
+    /// taking its configuration away afterwards does not turn a multi-Region
+    /// cluster back into a single-Region one. Written by the operations that
+    /// accept the member and read through [`Self::is_multi_region`].
+    pub multi_region_enabled: bool,
     /// The cluster's tags. Sorted so a read is deterministic.
     pub tags: BTreeMap<String, String>,
     /// The advanced-monitoring metric groups this cluster collects, spelled as
@@ -655,18 +669,23 @@ impl Cluster {
             .unwrap_or_default()
     }
 
-    /// Whether this cluster has a multi-Region configuration at all: one naming a
-    /// witness Region, peer clusters, or both. A `multiRegionProperties` carrying
-    /// neither member asks for no multi-Region cluster, so such a cluster is a
-    /// single-Region one.
+    /// Whether this cluster is part of a multi-Region cluster: one a request
+    /// switched on ([`Self::multi_region_enabled`]), or one whose configuration
+    /// names a witness Region, peer clusters, or both. A `multiRegionProperties`
+    /// carrying none of those asks for no multi-Region cluster, so such a cluster
+    /// is a single-Region one.
     pub fn is_multi_region(&self) -> bool {
-        self.multi_region_properties.as_ref().is_some_and(|properties| {
-            properties
-                .witness_region
-                .as_deref()
-                .is_some_and(|witness| !witness.trim().is_empty())
-                || !self.multi_region_peers().is_empty()
-        })
+        self.multi_region_enabled
+            || self
+                .multi_region_properties
+                .as_ref()
+                .is_some_and(|properties| {
+                    properties
+                        .witness_region
+                        .as_deref()
+                        .is_some_and(|witness| !witness.trim().is_empty())
+                        || !self.multi_region_peers().is_empty()
+                })
     }
 
     /// Whether this cluster's multi-Region configuration names `peer_arn` as one
@@ -1083,11 +1102,14 @@ pub fn fingerprint_tags(tags: Option<&std::collections::HashMap<String, String>>
 /// sorted order (the member is a set of peers, so the order a caller sends them
 /// in is not part of the request's meaning).
 ///
-/// The witness Region and the peer list are values of one sequence, each rendered
-/// for whether it is there at all: the configuration is persisted and reported
-/// back as the request spelled it, so a member the request omits and a member it
-/// carries empty are different requests, and `Region` constrains no character a
-/// joined rendering could be split on.
+/// The witness Region, the peer list and the multi-Region switch are values of
+/// one sequence, each rendered for whether it is there at all: the configuration
+/// is persisted and reported back as the request spelled it, so a member the
+/// request omits and a member it carries empty are different requests, and
+/// `Region` constrains no character a joined rendering could be split on. The
+/// switch is one of them even though no read reports it
+/// ([`configured_multi_region_properties`]): it decides which cluster the request
+/// asks for, so two requests that spell it differently are two requests.
 pub fn fingerprint_multi_region(properties: Option<&MultiRegionProperties>) -> String {
     match properties {
         None => String::new(),
@@ -1100,6 +1122,11 @@ pub fn fingerprint_multi_region(properties: Option<&MultiRegionProperties>) -> S
             fingerprint_sequence([
                 fingerprint_optional(properties.witness_region.as_deref()),
                 fingerprint_optional(clusters),
+                fingerprint_optional(
+                    properties
+                        .multi_region_enabled
+                        .map(|enabled| enabled.to_string()),
+                ),
             ])
         }
     }
@@ -3363,6 +3390,146 @@ pub fn validate_multi_region_peers(
     Ok(())
 }
 
+/// The member a refusal of the multi-Region switch names, spelled with its path
+/// from the request root the way the member's own documentation spells it
+/// (`multiRegionProperties.multiRegionEnabled`), so a caller reading `fieldList`
+/// knows which nested member to fix.
+pub const MULTI_REGION_ENABLED_MEMBER: &str = "multiRegionProperties.multiRegionEnabled";
+
+/// What a `multiRegionProperties` has to configure, as the refusal of one that
+/// configures nothing words it.
+const MULTI_REGION_CONFIGURATION_REQUIREMENT: &str =
+    "must carry multiRegionEnabled, a witnessRegion or clusters; a single-Region \
+     cluster carries no multiRegionProperties at all";
+
+/// How a configuration carrying none of those members is quoted back: it has no
+/// value of its own to report.
+const EMPTY_MULTI_REGION_CONFIGURATION: &str = "a configuration carrying none of them";
+
+/// The requirement a switch turned OFF fails on the call that mints a cluster: it
+/// asks for a single-Region cluster, which cannot also name the parts of a
+/// multi-Region one.
+const MULTI_REGION_SWITCH_CONTRADICTED: &str =
+    "must be true for a configuration that names a witnessRegion or peer clusters";
+
+/// The requirement a switch turned OFF fails on the call that reconfigures a
+/// cluster: there is no way back.
+const MULTI_REGION_SWITCH_IRREVERSIBLE: &str =
+    "cannot be false: a multi-Region cluster cannot be turned back into a \
+     single-Region cluster";
+
+/// Which call is writing a multi-Region configuration — the one constraint the two
+/// operations that accept `multiRegionProperties` state differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiRegionWrite {
+    /// `CreateCluster`, which MINTS the cluster the configuration describes, so a
+    /// switch turned off asks for the single-Region cluster a request carrying no
+    /// configuration at all asks for.
+    Create,
+    /// `UpdateCluster`, which REPLACES the configuration a cluster carries, so a
+    /// switch turned off asks for a change no cluster can make.
+    Update,
+}
+
+/// Check a `multiRegionProperties` against the constraints its request-only switch
+/// states, which the model cannot express (they weigh one member against the
+/// others and against the call being made), so the boundary validator passes such
+/// a request through and the handler refuses it here.
+///
+/// The constraints are the member's OWN, which its documentation lists under
+/// "Aurora DSQL rejects the request in the following cases"
+/// (`smithy_query(query="doc", shape="MultiRegionProperties",
+/// member="multiRegionEnabled")`, whose three cases are reproduced here in order):
+/// "you provide `multiRegionProperties` without `multiRegionEnabled`, a
+/// `witnessRegion`, or `clusters`" — such a configuration configures nothing, and
+/// "to create a single-Region cluster, omit `multiRegionProperties`"; "in
+/// *CreateCluster*, you set `multiRegionEnabled` to `false` and also provide a
+/// `witnessRegion` or a non-empty `clusters` list"; and "in *UpdateCluster*, you
+/// set `multiRegionEnabled` to `false`" — refused whatever else that configuration
+/// names, since "removing `multiRegionProperties` doesn't change a multi-Region
+/// cluster into a single-Region cluster".
+///
+/// A request carrying no `multiRegionProperties` configures nothing and so
+/// satisfies all of them, exactly as it satisfies the witness-Region constraint
+/// ([`validate_witness_region`]).
+pub fn validate_multi_region_configuration(
+    properties: Option<&MultiRegionProperties>,
+    write: MultiRegionWrite,
+) -> Result<(), ValidationException> {
+    let Some(properties) = properties else {
+        return Ok(());
+    };
+    let names_witness = properties.witness_region.is_some();
+    let names_peers = properties.clusters.is_some();
+    match properties.multi_region_enabled {
+        None if !names_witness && !names_peers => Err(invalid_member_value(
+            MULTI_REGION_PROPERTIES_MEMBER,
+            MULTI_REGION_CONFIGURATION_REQUIREMENT,
+            EMPTY_MULTI_REGION_CONFIGURATION,
+        )),
+        Some(false) => match write {
+            MultiRegionWrite::Update => Err(invalid_member_value(
+                MULTI_REGION_ENABLED_MEMBER,
+                MULTI_REGION_SWITCH_IRREVERSIBLE,
+                "false",
+            )),
+            MultiRegionWrite::Create
+                if names_witness
+                    || properties
+                        .clusters
+                        .as_deref()
+                        .is_some_and(|peers| !peers.is_empty()) =>
+            {
+                Err(invalid_member_value(
+                    MULTI_REGION_ENABLED_MEMBER,
+                    MULTI_REGION_SWITCH_CONTRADICTED,
+                    "false",
+                ))
+            }
+            MultiRegionWrite::Create => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// Whether a request's `multiRegionProperties` switches the cluster it writes into
+/// a multi-Region cluster: the configuration is there and its `multiRegionEnabled`
+/// is true.
+///
+/// A configuration that omits the switch asks for whatever its witness Region and
+/// peer list ask for ([`Cluster::is_multi_region`]), so it switches nothing on by
+/// itself; a switch turned off is refused before this is asked
+/// ([`validate_multi_region_configuration`]).
+pub fn multi_region_switch_requested(properties: Option<&MultiRegionProperties>) -> bool {
+    properties.is_some_and(|properties| properties.multi_region_enabled.unwrap_or(false))
+}
+
+/// The `multiRegionProperties` a request's configuration is PERSISTED as: the
+/// switch taken off, and no configuration at all for one that carried only the
+/// switch.
+///
+/// `multiRegionEnabled` is a member of requests alone — "specify this property
+/// only in requests. GetCluster doesn't return multiRegionEnabled"
+/// (`smithy_query(query="doc", shape="MultiRegionProperties",
+/// member="multiRegionEnabled")`) — so it is dropped HERE, at the one place a
+/// request's configuration becomes the cluster's, rather than at each read that
+/// reports the member; what the switch decides is kept on the cluster instead
+/// ([`Cluster::multi_region_enabled`]). A configuration left with no member to
+/// report is persisted as none, the way the peering tear-down leaves the
+/// configuration of a cluster it leaves naming no peer.
+pub fn configured_multi_region_properties(
+    requested: Option<MultiRegionProperties>,
+) -> Option<MultiRegionProperties> {
+    let properties = requested?;
+    if properties.witness_region.is_none() && properties.clusters.is_none() {
+        return None;
+    }
+    Some(MultiRegionProperties {
+        multi_region_enabled: None,
+        ..properties
+    })
+}
+
 /// The cluster a `multiRegionProperties.clusters` entry names, when this service
 /// holds it.
 ///
@@ -3843,6 +4010,10 @@ fn decode_multi_region(recorded: &str) -> Option<Option<MultiRegionProperties>> 
     Some(Some(MultiRegionProperties {
         witness_region: decoded_text(object.get("witnessRegion"))?,
         clusters,
+        // The multi-Region switch is a member of requests alone, so no call ever
+        // ANSWERED one and a recorded answer carries none
+        // ([`configured_multi_region_properties`]).
+        multi_region_enabled: None,
     }))
 }
 

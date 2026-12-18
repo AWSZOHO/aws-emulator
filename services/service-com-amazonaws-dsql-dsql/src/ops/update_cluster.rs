@@ -17,7 +17,11 @@
 //! NOTHING BUT the configuration change that completes its peering;
 //! a `multiRegionProperties.witnessRegion` naming the cluster's OWN Region, a
 //! `multiRegionProperties.clusters` naming more peers than
-//! `state::MAX_MULTI_REGION_PEERS`, a `metricGroups` naming one metric group twice
+//! `state::MAX_MULTI_REGION_PEERS`, a `multiRegionProperties` that configures
+//! nothing at all or whose `multiRegionEnabled` is false — a multi-Region cluster
+//! never becomes a single-Region one
+//! (`state::validate_multi_region_configuration`) —, a `metricGroups` naming one
+//! metric group twice
 //! (`state::duplicated_metric_group`), or a `kmsEncryptionKey` naming a key KMS holds
 //! none of (`state::kms_key`) ->
 //! `ValidationException` (400), with the cluster left unchanged.
@@ -289,6 +293,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateClusterErrorModeled::ValidationException(invalid).into());
         }
 
+        // The configuration's own switch, checked here exactly as `CreateCluster`
+        // checks it, with the cluster left unchanged: a `multiRegionProperties`
+        // that configures nothing at all is refused, and so is one whose
+        // `multiRegionEnabled` is false — on THIS call the switch cannot be turned
+        // off at all, because a multi-Region cluster never becomes a single-Region
+        // one (`crate::state::validate_multi_region_configuration`).
+        if let Err(invalid) = crate::state::validate_multi_region_configuration(
+            input.multi_region_properties.as_ref(),
+            crate::state::MultiRegionWrite::Update,
+        ) {
+            return Err(UpdateClusterErrorModeled::ValidationException(invalid).into());
+        }
+
         // The advanced monitoring a request asks for names each group at most once
         // (`MetricGroupRequestList` is `@uniqueItems`), a constraint the boundary
         // walk does not reach over a list of structures, so a list naming one twice
@@ -428,7 +445,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if let Some(multi_region_properties) = input.multi_region_properties {
-            cluster.multi_region_properties = Some(multi_region_properties);
+            // A request that switches the cluster on leaves it a multi-Region
+            // cluster for good: the switch is not part of the configuration the
+            // cluster carries (no read reports it), and taking the configuration
+            // away afterwards does not turn a multi-Region cluster back into a
+            // single-Region one.
+            if crate::state::multi_region_switch_requested(Some(&multi_region_properties)) {
+                cluster.multi_region_enabled = true;
+            }
+            cluster.multi_region_properties =
+                crate::state::configured_multi_region_properties(Some(multi_region_properties));
         }
         // The advanced monitoring the cluster collects is REPLACED by the list the
         // request carries: every group it does not name stops being collected, and an

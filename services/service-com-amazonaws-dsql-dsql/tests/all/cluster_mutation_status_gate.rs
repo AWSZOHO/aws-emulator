@@ -130,6 +130,7 @@ fn stored_cluster(identifier: &str, status: &str) -> Cluster {
         kms_encryption_key: None,
         encryption_details: None,
         multi_region_properties: None,
+        multi_region_enabled: false,
         tags: Default::default(),
         metric_groups: Default::default(),
         policy: Some(ClusterPolicy {
