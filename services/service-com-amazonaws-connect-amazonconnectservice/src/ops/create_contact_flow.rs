@@ -193,15 +193,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // status does not initiate validation of the content." (the model's
         // `CreateContactFlowRequest$Status` doc). `Content` is documented as "The JSON
         // string that represents the content of the flow", so the validation this
-        // emulator performs is that the content parses as a JSON object; what it cannot
-        // parse is refused through the modelled `InvalidContactFlowException`.
+        // emulator performs is the one `crate::state::flow_content_problems` states, the
+        // same rule `UpdateContactFlowContent` applies; a content that fails it is refused
+        // through the modelled `InvalidContactFlowException`, carrying one problem detail
+        // per offending property of the submitted content.
         if status == crate::state::CONTACT_FLOW_STATUS_PUBLISHED {
-            if let Err(problem) = crate::state::flow_content_problem(&input.content) {
+            let problems = crate::state::flow_content_problems(&input.content);
+            if !problems.is_empty() {
                 return Err(CreateContactFlowErrorModeled::InvalidContactFlowException(
                     InvalidContactFlowException {
-                        problems: Some(vec![ProblemDetail {
-                            message: Some(problem),
-                        }]),
+                        problems: Some(problems),
                     },
                 )
                 .into());

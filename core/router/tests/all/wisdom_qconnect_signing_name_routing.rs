@@ -87,8 +87,8 @@ fn both() -> (QConnect, Wisdom) {
 }
 
 /// A router with both of them mounted, so a request that two services claim really is
-/// refused as `AmbiguousService`.
-fn router_with_both() -> MultiServiceRouter {
+/// refused as `AmbiguousService`. Shared with the sibling suite named on [`Signing`].
+pub(crate) fn router_with_both() -> MultiServiceRouter {
     let (qconnect, wisdom) = both();
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -98,8 +98,13 @@ fn router_with_both() -> MultiServiceRouter {
 }
 
 /// How a row's request is signed: what resolves its route key.
+///
+/// `pub(crate)` because the sibling suite that pins how this endpoint WORDS a refusal
+/// (`wisdom_signing_name_routing`) drives the same two mounted views through the same
+/// router and the same call, and a second copy of either would be a second answer to the
+/// question of how this endpoint is addressed.
 #[derive(Debug, Clone, Copy)]
-enum Signing {
+pub(crate) enum Signing {
     /// A SigV4 `Authorization` header naming `wisdom`, as every signed SDK request to
     /// this endpoint carries — whichever of the two APIs the client speaks.
     Header,
@@ -162,14 +167,14 @@ fn claimants(
 /// One answer from the router: the HTTP status, the `x-amzn-errortype` code (restJson1
 /// carries the modelled error shape's name there), the `content-type` and the parsed
 /// body.
-struct Answer {
-    status: u16,
-    error_type: String,
-    content_type: String,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) error_type: String,
+    pub(crate) content_type: String,
+    pub(crate) body: Value,
 }
 
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     signing: Signing,
     method: &str,
@@ -226,7 +231,7 @@ async fn call(
 
 /// The wire error code in the body — `__type` for a restJson1 error and for the router's
 /// OWN refusals, which is how a routing failure is told apart from a service's answer.
-fn body_code(body: &Value) -> String {
+pub(crate) fn body_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or_default()

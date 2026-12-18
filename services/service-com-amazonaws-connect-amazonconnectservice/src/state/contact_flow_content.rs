@@ -10,10 +10,18 @@
 //! were stored. Every operation that writes a flow's content (`CreateContactFlow`,
 //! `UpdateContactFlowContent`) judges it here, so the two cannot disagree about what a flow
 //! definition is, and every operation that reports one derives the checksum here.
+//!
+//! A refusal of a content is reported as the modelled `Problems` list, one `ProblemDetail`
+//! per offending property, and every one of them is built here too
+//! ([`flow_content_problems`]): the words of a refusal are part of the API, so a flow-content
+//! write states WHERE the content is wrong — the property's path inside the document — and
+//! never a sentence of its own about the rule.
 
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
+
+use crate::ops::types::ProblemDetail;
 
 /// The checksum Connect reports for a flow's content: the SHA-256 of the content
 /// bytes, lowercase hex — 64 characters, which is the only form the modelled
@@ -33,13 +41,45 @@ const FLOW_DOCUMENT_MEMBERS: [&str; 3] = ["Version", "StartAction", "Actions"];
 /// `StartAction` and the other actions' transitions refer to it by, and its type.
 const FLOW_ACTION_MEMBERS: [&str; 2] = ["Identifier", "Type"];
 
-/// What is wrong with a flow content, for the validation a PUBLISHED flow's content runs
-/// through.
+/// The fixed text Amazon Connect's flow validation states a problem detail in: this prefix
+/// followed by the path of the offending property inside the submitted content.
 ///
-/// `Ok(())` for a document of the Amazon Connect Flow language — a JSON object declaring
-/// [`FLOW_DOCUMENT_MEMBERS`], whose `Actions` is a non-empty list of objects each declaring
-/// [`FLOW_ACTION_MEMBERS`] under a distinct identifier, and whose `StartAction` names one of
-/// those actions — otherwise the problem to report, derived from the content itself.
+/// The whole message is the prefix plus one variable part — the property's path, taken from
+/// the content the request carried — because that is what reads the problem back to a
+/// property: a tool parsing `problems[].message` finds the prefix and takes the path after
+/// it to point its author at the member. The rule, rather than the place, is never the
+/// message.
+const INVALID_PROPERTY_PREFIX: &str = "Invalid property value. Path: ";
+
+/// The path a problem names when the offending value is the WHOLE content — a content that
+/// is not even a JSON object, so no property inside it can be pointed at. The request member
+/// that carries the document is then the only property there is to name.
+const CONTENT_MEMBER: &str = "Content";
+
+/// The most problem details one refusal reports: the modelled `Problems` list is `@length min
+/// 1 max 50` (`com.amazonaws.connect#Problems`), so a content with more offending properties
+/// than that reports the first fifty, in the order the document declares them.
+const MAX_PROBLEMS: usize = 50;
+
+/// One problem detail, for one offending property of a flow content: Connect's fixed
+/// [`INVALID_PROPERTY_PREFIX`] followed by `path`.
+///
+/// Every path this module builds is a member name, or a member name under an indexed
+/// `Actions` element, so the message stays well inside the 256 characters the modelled
+/// `ProblemMessageString` admits.
+fn invalid_property_problem(path: &str) -> ProblemDetail {
+    ProblemDetail {
+        message: Some(format!("{INVALID_PROPERTY_PREFIX}{path}")),
+    }
+}
+
+/// The problems a PUBLISHED flow's content is refused with: empty for a content the service
+/// accepts, otherwise one [`ProblemDetail`] per offending property of the submitted document.
+///
+/// A content is accepted when it is a document of the Amazon Connect Flow language — a JSON
+/// object declaring [`FLOW_DOCUMENT_MEMBERS`], whose `Actions` is a non-empty list of objects
+/// each declaring [`FLOW_ACTION_MEMBERS`] under a distinct identifier, and whose `StartAction`
+/// names one of those actions.
 ///
 /// "The PUBLISHED status will initiate validation on the content. SAVED does not initiate
 /// validation of the content" (the model's `ContactFlowStatus`-carrying members): a caller
@@ -47,190 +87,344 @@ const FLOW_ACTION_MEMBERS: [&str; 2] = ["Identifier", "Type"];
 /// whatever its content says. The checks are structural and bounded by the document the
 /// request carried — the flow language's own required members, not a list of action types —
 /// so a flow the service has never seen the actions of is still accepted.
-pub fn flow_content_problem(content: &str) -> Result<(), String> {
-    let document = match ::serde_json::from_str::<::serde_json::Value>(content) {
-        Ok(::serde_json::Value::Object(document)) => document,
-        Ok(other) => {
-            return Err(format!(
-                "The flow content must be a JSON object, got {}",
-                json_kind(&other)
-            ))
-        }
-        Err(error) => return Err(format!("The flow content is not valid JSON: {error}")),
+pub fn flow_content_problems(content: &str) -> Vec<ProblemDetail> {
+    flow_content_problem_paths(content)
+        .iter()
+        .map(|path| invalid_property_problem(path))
+        .collect()
+}
+
+/// The paths of the properties a flow content is wrong at, bounded by [`MAX_PROBLEMS`]; empty
+/// for a content the service accepts.
+///
+/// The order is the order the checks are made in: the document's own required members first,
+/// in the order [`FLOW_DOCUMENT_MEMBERS`] states them, then the actions in the order the
+/// submitted document declares them, and last the `StartAction` the actions are resolved
+/// against — so a content wrong at several properties reports the outermost ones first.
+///
+/// A path is the property's position inside the submitted content: a top-level member by its
+/// name (`StartAction`), a member of one action by its element's index (`Actions[0].Type`).
+/// Every path is derived from the content the request carried, so a caller is pointed at its
+/// own document and not at a fixed member.
+///
+/// A defect that only FOLLOWS from one already reported is not a second offending property:
+/// the actions are walked only when `Actions` is itself a usable list, and `StartAction` is
+/// resolved against the declared identifiers only when there are actions to resolve it
+/// against, so one missing member is reported once.
+fn flow_content_problem_paths(content: &str) -> Vec<String> {
+    let Ok(::serde_json::Value::Object(document)) =
+        ::serde_json::from_str::<::serde_json::Value>(content)
+    else {
+        // Not JSON at all, or JSON that is not an object: there is no property inside the
+        // document to name, so the offending value is the content itself.
+        return vec![CONTENT_MEMBER.to_string()];
     };
+
+    let mut paths: Vec<String> = Vec::new();
 
     // Every lookup below goes through `get`, so a member the document does not declare is
     // reported as the problem it is rather than reached for: nothing here can fail on a
     // content a caller controls.
     for member in FLOW_DOCUMENT_MEMBERS {
         if document.get(member).is_none() {
-            return Err(format!("The flow content must declare {member}"));
+            paths.push(member.to_string());
         }
-    }
-
-    let actions = document
-        .get("Actions")
-        .and_then(::serde_json::Value::as_array)
-        .ok_or_else(|| "The flow content's Actions must be a list".to_string())?;
-    if actions.is_empty() {
-        return Err("The flow content must declare at least one action".to_string());
     }
 
     let mut identifiers: BTreeSet<&str> = BTreeSet::new();
-    for action in actions {
-        let Some(action) = action.as_object() else {
-            return Err(format!(
-                "Every action of the flow content must be a JSON object, got {}",
-                json_kind(action)
-            ));
-        };
-        for member in FLOW_ACTION_MEMBERS {
-            let declared = action
-                .get(member)
-                .and_then(::serde_json::Value::as_str)
-                .filter(|value| !value.is_empty());
-            if declared.is_none() {
-                return Err(format!(
-                    "Every action of the flow content must declare a non-empty {member}"
-                ));
+    let actions = document
+        .get("Actions")
+        .and_then(::serde_json::Value::as_array);
+    match actions {
+        // Declared, but not a list, or a list declaring no action at all: `Actions` itself is
+        // the offending property. An absent one is already reported above.
+        None => {
+            if document.contains_key("Actions") {
+                paths.push("Actions".to_string());
             }
         }
-        let identifier = action
-            .get("Identifier")
-            .and_then(::serde_json::Value::as_str)
-            .unwrap_or_default();
-        if !identifiers.insert(identifier) {
-            return Err("Two actions of the flow content carry the same Identifier".to_string());
+        Some(actions) if actions.is_empty() => paths.push("Actions".to_string()),
+        Some(actions) => {
+            for (position, action) in actions.iter().enumerate() {
+                // Once the list the refusal can carry is full, nothing a later action says
+                // can be reported, so the walk stops there rather than building paths a
+                // bounded answer would drop.
+                if paths.len() >= MAX_PROBLEMS {
+                    break;
+                }
+                let Some(action) = action.as_object() else {
+                    paths.push(action_path(position));
+                    continue;
+                };
+                for member in FLOW_ACTION_MEMBERS {
+                    let declared = action
+                        .get(member)
+                        .and_then(::serde_json::Value::as_str)
+                        .filter(|value| !value.is_empty());
+                    if declared.is_none() {
+                        paths.push(action_member_path(position, member));
+                    }
+                }
+                // An identifier two actions share is the SECOND action's own identifier: the
+                // first declaration is what the rest of the document refers to.
+                if let Some(identifier) = action
+                    .get("Identifier")
+                    .and_then(::serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty())
+                {
+                    if !identifiers.insert(identifier) {
+                        paths.push(action_member_path(position, "Identifier"));
+                    }
+                }
+            }
         }
     }
 
+    // `StartAction` is the identifier the contact enters the flow at, so it is offending when
+    // it is not a string at all or names no action the document declares — judged only once
+    // the document declares actions to name.
     let start_action = document
         .get("StartAction")
-        .and_then(::serde_json::Value::as_str)
-        .ok_or_else(|| "The flow content's StartAction must be an action identifier".to_string())?;
-    if !identifiers.contains(start_action) {
-        return Err("The flow content's StartAction must name one of its actions".to_string());
+        .and_then(::serde_json::Value::as_str);
+    let resolvable = !identifiers.is_empty();
+    match start_action {
+        None => {
+            if document.contains_key("StartAction") {
+                paths.push("StartAction".to_string());
+            }
+        }
+        Some(start_action) if resolvable && !identifiers.contains(start_action) => {
+            paths.push("StartAction".to_string())
+        }
+        Some(_) => {}
     }
 
-    Ok(())
+    paths.truncate(MAX_PROBLEMS);
+    paths
 }
 
-/// The JSON kind of a parsed content, for the problem messages above.
-fn json_kind(value: &::serde_json::Value) -> &'static str {
-    match value {
-        ::serde_json::Value::Null => "null",
-        ::serde_json::Value::Bool(_) => "a boolean",
-        ::serde_json::Value::Number(_) => "a number",
-        ::serde_json::Value::String(_) => "a string",
-        ::serde_json::Value::Array(_) => "an array",
-        ::serde_json::Value::Object(_) => "an object",
-    }
+/// The path of one element of the content's `Actions` list: `Actions[<index>]`, counting the
+/// elements the way the submitted JSON document indexes them.
+fn action_path(position: usize) -> String {
+    format!("Actions[{position}]")
+}
+
+/// The path of one MEMBER of one element of the content's `Actions` list:
+/// `Actions[<index>].<member>`.
+fn action_member_path(position: usize, member: &str) -> String {
+    format!("{}.{member}", action_path(position))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A document of the flow language is accepted and anything else is refused, with the
-    /// problem reported in words of its own.
+    /// The table every rule below is asserted over: a case name, a content, and the paths of
+    /// the properties that content is wrong at, in the order they are reported.
     ///
     /// The rows walk the document's own structure: each required member of
     /// [`FLOW_DOCUMENT_MEMBERS`] left out in turn, each required member of
     /// [`FLOW_ACTION_MEMBERS`] left out of an action, an `Actions` of the wrong kind and an
-    /// empty one, a repeated identifier, a `StartAction` naming no action, and the forms a
+    /// empty one, a repeated identifier, a `StartAction` naming no action, a defect nested
+    /// under a LATER action, a content wrong at several properties at once, and the forms a
     /// content can fail to be JSON or an object in.
-    #[test]
-    fn only_a_document_of_the_flow_language_is_accepted() {
+    fn cases() -> Vec<(&'static str, String, Vec<String>)> {
         let action = r#"{"Identifier":"a1","Type":"DisconnectParticipant"}"#;
-        let cases: Vec<(&str, String, bool)> = vec![
+        let paths = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+        vec![
             (
                 "the smallest document there is",
                 format!(r#"{{"Version":"2019-10-30","StartAction":"a1","Actions":[{action}]}}"#),
-                true,
+                paths(&[]),
             ),
             (
                 "two actions and metadata",
                 r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1","Type":"MessageParticipant","Transitions":{"NextAction":"a2"}},{"Identifier":"a2","Type":"DisconnectParticipant"}],"Metadata":{"x":1}}"#.to_string(),
-                true,
+                paths(&[]),
             ),
-            ("not JSON at all", "this is not a flow".to_string(), false),
-            ("a truncated object", r#"{"Version":"#.to_string(), false),
-            ("a JSON array", "[]".to_string(), false),
-            ("a JSON string", "\"flow\"".to_string(), false),
-            ("an empty object", "{}".to_string(), false),
+            (
+                "not JSON at all",
+                "this is not a flow".to_string(),
+                paths(&["Content"]),
+            ),
+            (
+                "a truncated object",
+                r#"{"Version":"#.to_string(),
+                paths(&["Content"]),
+            ),
+            ("a JSON array", "[]".to_string(), paths(&["Content"])),
+            ("a JSON string", "\"flow\"".to_string(), paths(&["Content"])),
+            (
+                "an empty object",
+                "{}".to_string(),
+                paths(&["Version", "StartAction", "Actions"]),
+            ),
             (
                 "no Version",
                 format!(r#"{{"StartAction":"a1","Actions":[{action}]}}"#),
-                false,
+                paths(&["Version"]),
             ),
             (
                 "no StartAction",
                 format!(r#"{{"Version":"2019-10-30","Actions":[{action}]}}"#),
-                false,
+                paths(&["StartAction"]),
             ),
             (
                 "no Actions",
                 r#"{"Version":"2019-10-30","StartAction":"a1"}"#.to_string(),
-                false,
+                paths(&["Actions"]),
             ),
             (
                 "an Actions that is not a list",
                 r#"{"Version":"2019-10-30","StartAction":"a1","Actions":{}}"#.to_string(),
-                false,
+                paths(&["Actions"]),
             ),
             (
                 "no actions at all",
                 r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[]}"#.to_string(),
-                false,
+                paths(&["Actions"]),
             ),
             (
                 "an action with no Identifier",
                 r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Type":"DisconnectParticipant"}]}"#.to_string(),
-                false,
+                paths(&["Actions[0].Identifier"]),
             ),
             (
                 "an action with no Type",
                 r#"{"Version":"2019-10-30","StartAction":"a1","Actions":[{"Identifier":"a1"}]}"#
                     .to_string(),
-                false,
+                paths(&["Actions[0].Type"]),
+            ),
+            (
+                "a LATER action with no Type",
+                format!(
+                    r#"{{"Version":"2019-10-30","StartAction":"a1","Actions":[{action},{{"Identifier":"a2"}}]}}"#
+                ),
+                paths(&["Actions[1].Type"]),
+            ),
+            (
+                "an action that is not an object",
+                r#"{"Version":"2019-10-30","StartAction":"a1","Actions":["step"]}"#.to_string(),
+                paths(&["Actions[0]"]),
             ),
             (
                 "an action whose Identifier is empty",
                 r#"{"Version":"2019-10-30","StartAction":"","Actions":[{"Identifier":"","Type":"DisconnectParticipant"}]}"#.to_string(),
-                false,
+                paths(&["Actions[0].Identifier"]),
             ),
             (
                 "two actions under one identifier",
                 format!(r#"{{"Version":"2019-10-30","StartAction":"a1","Actions":[{action},{action}]}}"#),
-                false,
+                paths(&["Actions[1].Identifier"]),
             ),
             (
                 "a StartAction naming no action of the document",
                 format!(
                     r#"{{"Version":"2019-10-30","StartAction":"nowhere","Actions":[{action}]}}"#
                 ),
-                false,
+                paths(&["StartAction"]),
             ),
             (
                 "a StartAction that is not a string",
                 format!(r#"{{"Version":"2019-10-30","StartAction":7,"Actions":[{action}]}}"#),
-                false,
+                paths(&["StartAction"]),
             ),
-        ];
+            (
+                "several offending properties at once",
+                format!(
+                    r#"{{"Version":"2019-10-30","StartAction":"nowhere","Actions":[{{"Identifier":"a1"}},7,{action}]}}"#
+                ),
+                paths(&[
+                    "Actions[0].Type",
+                    "Actions[1]",
+                    "Actions[2].Identifier",
+                    "StartAction",
+                ]),
+            ),
+        ]
+    }
 
-        for (case, content, accepted) in cases {
-            let problem = flow_content_problem(&content);
+    /// A document of the flow language is accepted, and anything else is refused with the
+    /// PATH of every property it is wrong at — taken from the submitted content, one path per
+    /// offending property, in the order the document declares them.
+    #[test]
+    fn the_reported_paths_are_the_offending_properties_of_the_content() {
+        for (case, content, expected) in cases() {
+            let reported = flow_content_problem_paths(&content);
             assert_eq!(
-                problem.is_ok(),
-                accepted,
-                "case {case:?}: expected accepted={accepted}, got {problem:?}"
+                reported, expected,
+                "case {case:?}: expected the offending paths {expected:?}, got {reported:?}"
             );
-            if let Err(problem) = problem {
+        }
+    }
+
+    /// Every problem a refused content reports is Connect's fixed invalid-property sentence
+    /// followed by that property's path, and the list a refusal carries stays inside the
+    /// bounds the modelled `Problems` (1..=50) and `ProblemMessageString` (1..=256) declare.
+    #[test]
+    fn every_problem_states_the_invalid_property_sentence_for_its_path() {
+        for (case, content, expected) in cases() {
+            let problems = flow_content_problems(&content);
+            assert_eq!(
+                problems.len(),
+                expected.len(),
+                "case {case:?}: expected one problem per offending property {expected:?}, got \
+                 {problems:?}"
+            );
+            if expected.is_empty() {
+                continue;
+            }
+            assert!(
+                (1..=MAX_PROBLEMS).contains(&problems.len()),
+                "case {case:?}: expected 1..={MAX_PROBLEMS} problems, got {}",
+                problems.len()
+            );
+            for (path, problem) in expected.iter().zip(&problems) {
+                let message = problem.message.clone().unwrap_or_default();
+                assert_eq!(
+                    message,
+                    format!("Invalid property value. Path: {path}"),
+                    "case {case:?}: expected the invalid-property sentence for {path:?}, got \
+                     {message:?}"
+                );
                 assert!(
-                    !problem.is_empty(),
-                    "case {case:?}: a refusal reports a problem, got {problem:?}"
+                    (1..=256).contains(&message.chars().count()),
+                    "case {case:?}: expected a message of 1..=256 characters, got {} in \
+                     {message:?}",
+                    message.chars().count()
                 );
             }
+        }
+    }
+
+    /// A content wrong at more properties than the modelled `Problems` list can carry reports
+    /// the first [`MAX_PROBLEMS`] of them, so the refusal stays inside the list's `@length`.
+    #[test]
+    fn the_reported_problems_stop_at_the_modelled_maximum() {
+        for action_count in [MAX_PROBLEMS - 1, MAX_PROBLEMS, MAX_PROBLEMS + 7, 500] {
+            // Each action declares an Identifier and no Type, so every action contributes
+            // exactly one offending property.
+            let actions: Vec<String> = (0..action_count)
+                .map(|index| format!(r#"{{"Identifier":"a{index}"}}"#))
+                .collect();
+            let content = format!(
+                r#"{{"Version":"2019-10-30","StartAction":"a0","Actions":[{}]}}"#,
+                actions.join(",")
+            );
+            let problems = flow_content_problems(&content);
+            let expected = action_count.min(MAX_PROBLEMS);
+            assert_eq!(
+                problems.len(),
+                expected,
+                "case {action_count} actions: expected {expected} problems, got {}",
+                problems.len()
+            );
+            assert_eq!(
+                problems.first().and_then(|problem| problem.message.clone()),
+                Some("Invalid property value. Path: Actions[0].Type".to_string()),
+                "case {action_count} actions: the first problem names the first offending \
+                 property, got {problems:?}"
+            );
         }
     }
 

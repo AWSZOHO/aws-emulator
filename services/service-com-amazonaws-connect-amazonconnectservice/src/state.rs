@@ -141,11 +141,13 @@ pub use tagging::{
     TAGS_PER_RESOURCE_MAXIMUM,
 };
 
-/// A flow's content — the checksum a read reports for it and the rule a published one is
-/// held to: one concern of its own, so its own file, re-exported so a handler reaches it
-/// through `crate::state` like everything else here.
+/// A flow's content — the checksum a read reports for it, the rule a published one is held
+/// to, and the problem details a content that breaks it is refused with: one concern of its
+/// own, so its own file, re-exported so a handler reaches it through `crate::state` like
+/// everything else here. A handler needs the problems themselves; how a path is worded and
+/// which properties one content is wrong at stay inside the module that states the rule.
 mod contact_flow_content;
-pub use contact_flow_content::{flow_content_problem, flow_content_sha256};
+pub use contact_flow_content::{flow_content_problems, flow_content_sha256};
 
 /// A flow's metadata and the one rule both of its mutations follow: one concern of its own,
 /// so its own file, re-exported so a handler reaches it through `crate::state` like

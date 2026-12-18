@@ -178,17 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The PUBLISHED status will initiate validation on the content. SAVED does not
         // initiate validation of the content" (the model's `ContactFlowStatus`): the content
-        // a write publishes is held to the rule `crate::state::flow_content_problem` states,
+        // a write publishes is held to the rule `crate::state::flow_content_problems` states,
         // the same rule `CreateContactFlow` applies, and a content that fails it is refused
-        // before anything is written.
+        // before anything is written — with one problem detail per offending property of the
+        // submitted content, worded where that rule lives.
         if flow.status == crate::state::CONTACT_FLOW_STATUS_PUBLISHED {
-            if let Err(problem) = crate::state::flow_content_problem(&input.content) {
+            let problems = crate::state::flow_content_problems(&input.content);
+            if !problems.is_empty() {
                 return Err(
                     UpdateContactFlowContentErrorModeled::InvalidContactFlowException(
                         InvalidContactFlowException {
-                            problems: Some(vec![ProblemDetail {
-                                message: Some(problem),
-                            }]),
+                            problems: Some(problems),
                         },
                     )
                     .into(),
