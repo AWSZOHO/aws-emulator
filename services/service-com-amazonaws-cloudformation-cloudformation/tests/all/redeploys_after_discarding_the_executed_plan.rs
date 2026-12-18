@@ -4,14 +4,24 @@
 //! deploy carried out, plan the next one under the SAME change-set name, execute it, and read
 //! the stack back.
 //!
-//! RULE: `DeleteChangeSet` discards a PLAN, not the stack. A change set whose execution has
-//! CONCLUDED — a terminal `ExecutionStatus` — is discarded like any other record: the call is
-//! answered HTTP 200 with the empty `DeleteChangeSetResult`, the name it was created under
-//! addresses no plan afterwards, and the stack that execution changed keeps exactly the
-//! configuration it left in force. So the next plan under that freed name resolves
-//! `Parameter$UsePreviousValue` — "during a stack update, use the existing parameter value that
-//! the stack is using for a given parameter key" — against the values the LAST execution
-//! deployed, and every deploy's `Outputs` are the ones its own parameter values resolve to.
+//! RULE: `DeleteChangeSet` discards a PLAN, not the stack. The plan of the stack's own CREATION
+//! is discarded once its execution has concluded — the call is answered HTTP 200 with the empty
+//! `DeleteChangeSetResult` and the name it was created under addresses no plan afterwards — while
+//! the record of an execution carried out onto a stack that already existed is a plan no longer
+//! and the call is refused on the `ExecutionStatus` it is in. Neither answer touches the stack:
+//! it keeps exactly the configuration its execution left in force, and the name is free for the
+//! next plan either way, because the execution carried the last one out. So the next plan under
+//! that name resolves `Parameter$UsePreviousValue` — "during a stack update, use the existing
+//! parameter value that the stack is using for a given parameter key" — against the values the
+//! LAST execution deployed, and every deploy's `Outputs` are the ones its own parameter values
+//! resolve to.
+//!
+//! The rounds below are the table: one `CREATE` deploy followed by three `UPDATE` deploys under
+//! one name, so the rule is held over a name re-used more than once, over both change-set types,
+//! and over each form an entry of `Parameters` takes — a stated value, a value asked for with
+//! `UsePreviousValue`, and both forms side by side in one request — with the stack read back
+//! after the delete as well as after the deploy, so a delete that took anything of the stack
+//! with it would show.
 //!
 //! The rounds below are the table: one `CREATE` deploy followed by three `UPDATE` deploys under
 //! one name, so the rule is held over a name re-used more than once, over both change-set types,
@@ -26,8 +36,9 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{execution_statu
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    assert_empty_delete_result, awaiting_execution_status, create_change_set, delete_change_set,
-    describe_change_set, execute_change_set, settle_the_store, stack_once_settled,
+    assert_empty_delete_result, assert_refused_delete, awaiting_execution_status,
+    create_change_set, delete_change_set, describe_change_set, execute_change_set,
+    settle_the_store, stack_once_settled,
 };
 use crate::harness::{member, router_with_engine, refusal, xml_blocks, xml_text};
 
@@ -206,18 +217,25 @@ async fn settled(
 }
 
 #[tokio::test]
-async fn each_deploy_discards_the_plan_the_last_one_executed_and_keeps_the_stacks_configuration() {
+async fn each_deploy_tidies_up_the_plan_the_last_one_executed_and_keeps_the_stacks_configuration() {
     let (router, engine) = router_with_engine();
     let stack = "redeployed-through-one-plan-name";
     // What the round before this one left in force, so the delete can be asserted to leave it
     // exactly there.
     let mut in_force: Option<(&str, &str)> = None;
+    // Whether the plan the round before this one executed was the stack's own CREATION, which is
+    // what decides whether its record is discardable.
+    let mut last_deploy_created_the_stack = false;
 
     for round in rounds() {
         let case = round.case;
 
-        // Every round after the first starts by discarding the plan the last one carried out,
-        // which is the record that name addresses and which reports a CONCLUDED execution.
+        // Every round after the first begins with the tidy-up delete of the plan the last one
+        // carried out, which is the record that name addresses and which reports a CONCLUDED
+        // execution. What that delete answers is what the plan WAS: the plan of the stack's own
+        // creation is taken away, while the record of a change the stack's revision took is kept
+        // and the call refused on the execution status it carried out in. Either way the name is
+        // free for this round's plan, because the execution carried the last one out.
         if in_force.is_some() {
             let (code, described) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
             assert_eq!(
@@ -229,19 +247,31 @@ async fn each_deploy_discards_the_plan_the_last_one_executed_and_keeps_the_stack
                 "case {case:?}: the name must address the plan the last deploy carried out, got \
                  {code} {described}"
             );
+            let addressed = xml_text(&described, "ChangeSetId").unwrap_or_default();
             let (code, body) = delete_change_set(&router, DEPLOY_SET, Some(stack)).await;
-            assert_empty_delete_result(case, code, &body);
-            let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
-            assert_eq!(
-                (code, refusal(&body).0),
-                (404, "ChangeSetNotFound".to_string()),
-                "case {case:?}: the discarded record must leave the name addressing no change \
-                 set, got {code} {body}"
-            );
+            if last_deploy_created_the_stack {
+                assert_empty_delete_result(case, code, &body);
+                let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
+                assert_eq!(
+                    (code, refusal(&body).0),
+                    (404, "ChangeSetNotFound".to_string()),
+                    "case {case:?}: the discarded record must leave the name addressing no \
+                     change set, got {code} {body}"
+                );
+            } else {
+                assert_refused_delete(case, code, &body, execution_status::EXECUTE_COMPLETE);
+                let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
+                assert_eq!(
+                    (code, xml_text(&body, "ChangeSetId").unwrap_or_default()),
+                    (200, addressed),
+                    "case {case:?}: a refused delete must leave the record the name addresses \
+                     exactly where it was, got {code} {body}"
+                );
+            }
         }
 
-        // ...and the delete took nothing of the STACK with it: whatever the last deploy left in
-        // force is still what the stack reports.
+        // ...and neither the delete nor the refusal took anything of the STACK with it: whatever
+        // the last deploy left in force is still what the stack reports.
         if let Some(previous) = in_force {
             let body = settled(case, &router, &engine, stack).await;
             assert_eq!(
@@ -317,5 +347,6 @@ async fn each_deploy_discards_the_plan_the_last_one_executed_and_keeps_the_stack
             "case {case:?}: expected the outputs those values resolve to, got {body}"
         );
         in_force = Some(round.deployed);
+        last_deploy_created_the_stack = round.change_set_type == "CREATE";
     }
 }

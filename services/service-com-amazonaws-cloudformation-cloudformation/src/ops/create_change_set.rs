@@ -1637,6 +1637,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stack_id: stack_id.clone(),
             stack_name,
             change_set_type: stored_change_set_type.to_string(),
+            // Whether this plan is what brings the stack into existence: the stack it names is
+            // in review until something executes it, so the record of its creation is this
+            // change set's own ([`crate::state::StoredChangeSet::created_its_stack`]).
+            created_its_stack: creates_the_stack,
             description: input.description.clone(),
             template_body,
             processed_template,

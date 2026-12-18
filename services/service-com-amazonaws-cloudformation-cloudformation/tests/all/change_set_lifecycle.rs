@@ -277,6 +277,28 @@ pub(crate) fn assert_empty_delete_result(case: &str, http_status: u16, body: &st
     }
 }
 
+/// Assert one answer is the refusal `DeleteChangeSet` owes a record CloudFormation will NOT
+/// discard: HTTP 400, the modelled `InvalidChangeSetStatus` and `Cannot delete ChangeSet in
+/// execution status <ExecutionStatus>` — fixed text followed by the execution status read off
+/// this service's own state.
+///
+/// The companion of [`assert_empty_delete_result`]: the suites that read what a refused delete
+/// answers ask the same thing of it, so none of them can disagree about what the refusal is.
+pub(crate) fn assert_refused_delete(case: &str, http_status: u16, body: &str, execution: &str) {
+    assert_eq!(
+        (http_status, refusal(body)),
+        (
+            400,
+            (
+                "InvalidChangeSetStatus".to_string(),
+                format!("Cannot delete ChangeSet in execution status {execution}"),
+            ),
+        ),
+        "case {case:?}: expected the modelled refusal naming the execution status, got \
+         {http_status} {body}"
+    );
+}
+
 /// The `Scope` entries a response carries, across every `ResourceChange` in it.
 ///
 /// `Scope` is a list whose entries are `<member>` elements, so they are read out of each

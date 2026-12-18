@@ -5,16 +5,18 @@
 //! executed — and plan the next deployment under that same name.
 //!
 //! The rule every case here holds the service to: `DeleteChangeSet` discards a change-set record
-//! whenever CloudFormation has no operation
-//! of its own in flight on it, so a record in a TERMINAL execution status — one whose execution
-//! was carried out among them — is answered with the operation's own empty result: HTTP 200, the
+//! that is still only a PLAN, so the plan of the stack's own creation, once its execution has
+//! concluded, is answered with the operation's own empty result: HTTP 200, the
 //! `DeleteChangeSetResponse` envelope carrying a `RequestId` and no member of its own (the
-//! modelled output shape declares none), and no error. The call takes nothing but the change set
-//! it addressed — by its own ARN or by the name it was created under, both of which address that
-//! one record: the stack the executed plan changed stays in the status that execution left it
-//! and keeps every resource it applied, a request that addresses no record at all is the same
-//! empty success, and discarding a record a second time changes nothing — so the plan, execute
-//! and discard cycle runs again over the same stack under the very same name.
+//! modelled output shape declares none), and no error. The record of a change an EXISTING stack's
+//! revision took is a plan no longer, so that call is refused with the modelled
+//! `InvalidChangeSetStatus` naming the execution status instead, and the record stays. Either way
+//! the call takes nothing but the change set it addressed — by its own ARN or by the name it was
+//! created under, both of which address that one record: the stack the executed plan changed
+//! stays in the status that execution left it and keeps every resource it applied, a request that
+//! addresses no record at all is the same empty success, and asking twice changes nothing — so
+//! the plan, execute and tidy-up cycle runs again over the same stack under the very same name,
+//! which the execution itself freed.
 //!
 //! Both forms reach the record of the execution: a bare name addresses the record it was created
 //! under for as long as that record is there, so the record a delete discarded reads back as the
@@ -37,7 +39,8 @@ use service_com_amazonaws_cloudformation_cloudformation::state::execution_status
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    create_change_set, describe_change_set, execute_change_set, settle_the_store,
+    assert_refused_delete, create_change_set, describe_change_set, execute_change_set,
+    settle_the_store,
 };
 use crate::harness::{call, member, refusal, router_with_engine, xml_text, xml_texts};
 use crate::stack_lifecycle::describe_stack;
@@ -241,34 +244,69 @@ async fn every_deploy_discards_the_plan_its_execution_carried_out() {
             // The delete the tool issues straight after the execution settles, in the form it
             // addresses the change set by. Either form addresses the record of that execution —
             // its own ARN, and the name it was created under beside its stack, both of which go
-            // on addressing the record for as long as it is there — so either is the
-            // operation's own empty result.
+            // on addressing the record for as long as it is there. What it ANSWERS is what the
+            // plan was: the plan of the stack's own creation is taken away with the operation's
+            // own empty result, while the record of a change the stack's revision took is kept
+            // and the call refused on the execution status it carried out in.
             let addressed = match addressed_by {
                 AddressedBy::Arn => arn.as_str(),
                 AddressedBy::NameAndStack => DEPLOY_SET,
             };
+            // Only the first round's plan is the stack's own creation.
+            let discardable = round == 0;
             let (code, body) = delete_change_set(&router, addressed, &stack).await;
-            assert_empty_result(&case, code, &body);
-            // ...and discarding what this call already discarded changes nothing: the same
-            // request is the same empty success, now addressing no record at all.
-            let (code, body) = delete_change_set(&router, addressed, &stack).await;
-            assert_empty_result(&format!("{case} repeated"), code, &body);
+            if discardable {
+                assert_empty_result(&case, code, &body);
+                // ...and discarding what this call already discarded changes nothing: the same
+                // request is the same empty success, now addressing no record at all.
+                let (code, body) = delete_change_set(&router, addressed, &stack).await;
+                assert_empty_result(&format!("{case} repeated"), code, &body);
 
-            // The record the delete took away is gone whichever form addressed it: a read of it
-            // is the modelled not-found.
-            let (code, body) = describe_change_set(&router, &arn, None).await;
-            assert_eq!(
-                (code, refusal(&body)),
-                (
-                    404,
+                // The record the delete took away is gone whichever form addressed it: a read
+                // of it is the modelled not-found.
+                let (code, body) = describe_change_set(&router, &arn, None).await;
+                assert_eq!(
+                    (code, refusal(&body)),
                     (
-                        "ChangeSetNotFound".to_string(),
-                        format!("ChangeSet [{arn}] does not exist"),
+                        404,
+                        (
+                            "ChangeSetNotFound".to_string(),
+                            format!("ChangeSet [{arn}] does not exist"),
+                        ),
                     ),
-                ),
-                "case {case:?}: expected the discarded record to read back as not found, got \
-                 {code} {body}"
-            );
+                    "case {case:?}: expected the discarded record to read back as not found, got \
+                     {code} {body}"
+                );
+            } else {
+                assert_refused_delete(&case, code, &body, execution_status::EXECUTE_COMPLETE);
+                // ...and the refusal is the same answer however often it is asked for, having
+                // written nothing either time.
+                let (code, body) = delete_change_set(&router, addressed, &stack).await;
+                assert_refused_delete(
+                    &format!("{case} repeated"),
+                    code,
+                    &body,
+                    execution_status::EXECUTE_COMPLETE,
+                );
+
+                // The record the refusal kept is exactly where it was, reporting the execution
+                // it carried out.
+                let (code, body) = describe_change_set(&router, &arn, None).await;
+                assert_eq!(
+                    (
+                        code,
+                        xml_text(&body, "ChangeSetId").unwrap_or_default(),
+                        xml_text(&body, "ExecutionStatus").unwrap_or_default(),
+                    ),
+                    (
+                        200,
+                        arn.clone(),
+                        execution_status::EXECUTE_COMPLETE.to_string(),
+                    ),
+                    "case {case:?}: a refused delete leaves the record exactly where it was, got \
+                     {code} {body}"
+                );
+            }
 
             // Either way the stack holds no plan, so the next round plans under the same name...
             let names = listed(&case, &router, &stack).await;

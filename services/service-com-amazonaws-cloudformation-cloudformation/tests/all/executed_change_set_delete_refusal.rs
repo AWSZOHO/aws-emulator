@@ -4,22 +4,23 @@
 //! whole way over the awsQuery wire.
 //!
 //! The rule every case here holds the service to: **`DeleteChangeSet` takes away the PLAN. A
-//! change set nothing has executed is taken away outright, and one whose execution has been
-//! carried out has no plan left to take away: the call succeeds, no read of the stack's change
-//! sets reports the record any more — `DescribeChangeSet` for it answers the modelled
-//! `ChangeSetNotFound` — and the one thing the delete makes sure of is that nobody executes
-//! that plan again, so `ExecuteChangeSet` for it is still answered on the execution it carried
-//! out. The only change set CloudFormation will not discard is one it has an operation of its
-//! own in flight on, which it refuses with HTTP 400, the modelled `InvalidChangeSetStatus` and
+//! change set nothing has executed is taken away outright, and so is the plan of a stack's own
+//! CREATION once its execution has concluded: the stack is the record of what that plan did, so
+//! the call succeeds, no read of the stack's change sets reports the record any more —
+//! `DescribeChangeSet` for it answers the modelled `ChangeSetNotFound` — and the one thing the
+//! delete makes sure of is that nobody executes that plan again, so `ExecuteChangeSet` for it is
+//! still answered on the execution it carried out. What CloudFormation will not discard is a
+//! record that is a plan no longer: one it has an operation of its own in flight on, and one
+//! whose execution was CARRIED OUT onto a stack that already existed — the record of the revision
+//! that stack took. Each is refused with HTTP 400, the modelled `InvalidChangeSetStatus` and
 //! `Cannot delete ChangeSet in execution status <ExecutionStatus>` — fixed text followed by the
 //! status read off this service's own state. A refusal writes nothing, and a delete that
 //! succeeds takes only the change set it addressed: the stack whose change the executed plan
 //! carried out is left exactly where that execution left it.**
 //!
 //! A record whose plan has been carried out is addressed BOTH ways for as long as it is there:
-//! by its own ARN and by the name it was created under, so a delete addressed either way
-//! discards that record and a request to execute it again is answered on the execution it
-//! carried out.
+//! by its own ARN and by the name it was created under, so a delete addressed either way reaches
+//! that record and a request to execute it again is answered on the execution it carried out.
 //!
 //! `change_set_status_refusals.rs` holds the same rule over every `ExecutionStatus` the model
 //! declares, by putting a change set in each; this suite reaches the one the REAL path produces
@@ -155,11 +156,13 @@ async fn awaiting_execution_status(
 
 /// The rule over the statuses the real path reaches, for each change-set type whose execution
 /// changes a stack and each way a request may address the change set: the execution still being
-/// applied is refused and stays readable, the record of the execution that was carried out is
-/// discarded and reads back as the modelled not-found, and so is a plan nothing executed —
-/// while the stack that execution changed is left exactly where it was.
+/// applied is refused and stays readable, the record of an execution carried out onto a stack
+/// that already existed is refused and stays readable too, the plan of the stack's own creation
+/// is discarded once its execution has concluded and reads back as the modelled not-found, and so
+/// is a plan nothing executed — while the stack that execution changed is left exactly where it
+/// was.
 #[tokio::test]
-async fn an_executed_change_sets_record_is_discarded_once_its_execution_has_concluded() {
+async fn what_becomes_of_an_executed_change_sets_record_follows_what_its_plan_was() {
     for addressed_by in [AddressedBy::Arn, AddressedBy::NameAndStack] {
         // Both change-set types whose execution changes a stack: the one that brings the stack
         // into existence, and the one that updates a stack that already exists.
@@ -234,9 +237,11 @@ async fn an_executed_change_sets_record_is_discarded_once_its_execution_has_conc
                  got {code} {body}"
             );
 
-            // Once the stack has carried the change through, the record of that execution is
-            // discardable like any other — by its own ARN and by the name it was created
-            // under, both of which go on addressing the record for as long as it is there.
+            // Once the stack has carried the change through, what becomes of the record is what
+            // its plan WAS: the plan of the stack's own creation is discardable — by its own ARN
+            // and by the name it was created under, both of which go on addressing the record for
+            // as long as it is there — while the record of a change an existing stack's revision
+            // took is kept, and that delete is refused on the execution status it carried out in.
             awaiting_execution_status(
                 &case,
                 &router,
@@ -247,43 +252,77 @@ async fn an_executed_change_sets_record_is_discarded_once_its_execution_has_conc
             .await;
             let (_, before) = describe_stack(&router, &stack_name).await;
             let stack_status_before = xml_text(&before, "StackStatus").unwrap_or_default();
-            if addressed_by == AddressedBy::NameAndStack {
+            // Only the plan of the stack's own creation is one the delete takes away.
+            let discardable = change_set_type == "CREATE";
+            if !discardable {
+                // Either form addresses the record, and either is refused — naming the status
+                // the change set is in and leaving the record exactly where it was.
                 let (code, body) = delete_change_set(&router, &addressed, stack).await;
                 assert_eq!(
-                    code, 200,
-                    "case {case:?}: the record of a concluded execution is discardable by the \
-                     name it was created under, got {code} {body}"
+                    code, 400,
+                    "case {case:?}: the record of the change the stack took must be kept, got \
+                     {code} {body}"
+                );
+                assert_eq!(
+                    refused(&body),
+                    cannot_delete(execution_status::EXECUTE_COMPLETE),
+                    "case {case:?}: expected the modelled refusal naming the execution status, \
+                     got {body}"
                 );
                 let (code, body) = describe_change_set(&router, &applied_arn, None).await;
                 assert_eq!(
-                    (code, refused(&body).0),
-                    (404, "ChangeSetNotFound".to_string()),
-                    "case {case:?}: that delete discarded the record of the execution, got \
+                    (
+                        code,
+                        xml_text(&body, "ChangeSetId").unwrap_or_default(),
+                        xml_text(&body, "ExecutionStatus").unwrap_or_default(),
+                    ),
+                    (
+                        200,
+                        applied_arn.clone(),
+                        execution_status::EXECUTE_COMPLETE.to_string(),
+                    ),
+                    "case {case:?}: a refused delete leaves the record exactly where it was, got \
                      {code} {body}"
                 );
-            }
-            let (code, body) = delete_change_set(&router, &applied_arn, None).await;
-            assert_eq!(
-                code, 200,
-                "case {case:?}: the record of a concluded execution is discardable, got {code} \
-                 {body}"
-            );
-            let (code, body) = describe_change_set(&router, &applied_arn, None).await;
-            assert_eq!(
-                (code, refused(&body)),
-                (
-                    404,
+            } else {
+                if addressed_by == AddressedBy::NameAndStack {
+                    let (code, body) = delete_change_set(&router, &addressed, stack).await;
+                    assert_eq!(
+                        code, 200,
+                        "case {case:?}: the record of the stack's own creation is discardable by \
+                         the name it was created under, got {code} {body}"
+                    );
+                    let (code, body) = describe_change_set(&router, &applied_arn, None).await;
+                    assert_eq!(
+                        (code, refused(&body).0),
+                        (404, "ChangeSetNotFound".to_string()),
+                        "case {case:?}: that delete discarded the record of the execution, got \
+                         {code} {body}"
+                    );
+                }
+                let (code, body) = delete_change_set(&router, &applied_arn, None).await;
+                assert_eq!(
+                    code, 200,
+                    "case {case:?}: the record of the stack's own creation is discardable, got \
+                     {code} {body}"
+                );
+                let (code, body) = describe_change_set(&router, &applied_arn, None).await;
+                assert_eq!(
+                    (code, refused(&body)),
                     (
-                        "ChangeSetNotFound".to_string(),
-                        format!("ChangeSet [{applied_arn}] does not exist"),
+                        404,
+                        (
+                            "ChangeSetNotFound".to_string(),
+                            format!("ChangeSet [{applied_arn}] does not exist"),
+                        ),
                     ),
-                ),
-                "case {case:?}: expected the discarded record to read back as not found, got \
-                 {body}"
-            );
+                    "case {case:?}: expected the discarded record to read back as not found, got \
+                     {body}"
+                );
+            }
             // ...and what the delete made sure of is that nobody executes that plan again: a
-            // request to execute the discarded record is answered on the execution it carried
-            // out rather than as a change set that never existed.
+            // request to execute the record is answered on the execution it carried out rather
+            // than as a change set that never existed.
             let (code, body) = execute_change_set(&router, &applied_arn, None).await;
             assert_eq!(
                 (code, refused(&body)),

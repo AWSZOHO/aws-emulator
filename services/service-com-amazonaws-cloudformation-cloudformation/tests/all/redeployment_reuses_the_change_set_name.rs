@@ -7,7 +7,8 @@
 //! RULE: a change set is a PLAN the stack holds until it is carried out or discarded. Executing
 //! it carries it out — the plan becomes the stack's revision, so the stack holds that record no
 //! longer and the name it deployed under is free for the next deployment to plan under, with no
-//! delete in between; `DeleteChangeSet` is what frees the name of a plan nothing executed. Every
+//! delete in between; `DeleteChangeSet` is what frees the name of a plan nothing executed, and it
+//! refuses the record of an execution carried out onto a stack that already existed. Every
 //! round therefore reads back as a change set of its own (its own ARN, its own plan), the stack
 //! keeps every change its executions carried out, and the record of each round's execution stays
 //! addressable by its OWN ARN — and by the shared NAME until the next round plans under it, which
@@ -90,22 +91,53 @@ async fn a_redeployment_plans_under_the_name_the_last_one_deployed_under() {
     for round in 0..3usize {
         let case = format!("round {round}");
         // Every round after the first plans under the name the round before it deployed under,
-        // with no delete in between: the execution carried that plan out, so the stack holds
-        // the record no longer and a delete of the name is a no-op that succeeds.
+        // with no delete in between: the execution carried that plan out, so the stack holds the
+        // record no longer and the name is free. What the tidy-up delete of that record answers
+        // is what the plan WAS — the plan of the stack's own creation is taken away, while the
+        // record of a change the stack's revision took is kept and the call refused on the
+        // execution status it carried out in.
         if round > 0 {
+            // Only the first round's plan was the stack's own creation.
+            let created_the_stack = round == 1;
             let (code, body) = delete_change_set(&router, DEPLOY_SET, stack).await;
-            assert_eq!(
-                code, 200,
-                "case {case:?}: the name of the plan the last round carried out must be \
-                 deletable, got {code} {body}"
-            );
-            let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
-            assert_eq!(
-                (code, refusal(&body).0),
-                (404, "ChangeSetNotFound".to_string()),
-                "case {case:?}: the name must address no plan the stack holds, got {code} \
-                 {body}"
-            );
+            if created_the_stack {
+                assert_eq!(
+                    code, 200,
+                    "case {case:?}: the plan of the stack's own creation must be deletable, got \
+                     {code} {body}"
+                );
+                let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
+                assert_eq!(
+                    (code, refusal(&body).0),
+                    (404, "ChangeSetNotFound".to_string()),
+                    "case {case:?}: the name must address no record once it was discarded, got \
+                     {code} {body}"
+                );
+            } else {
+                assert_eq!(
+                    (code, refusal(&body)),
+                    (
+                        400,
+                        (
+                            "InvalidChangeSetStatus".to_string(),
+                            format!(
+                                "Cannot delete ChangeSet in execution status {}",
+                                execution_status::EXECUTE_COMPLETE
+                            ),
+                        ),
+                    ),
+                    "case {case:?}: expected the record of the change the stack took to be kept, \
+                     got {code} {body}"
+                );
+                let previous = arns.last().expect("a round before this one deployed");
+                let (code, body) = describe_change_set(&router, DEPLOY_SET, Some(stack)).await;
+                assert_eq!(
+                    (code, xml_text(&body, "ChangeSetId").unwrap_or_default()),
+                    (200, previous.clone()),
+                    "case {case:?}: a refused delete leaves the record the name addresses alone, \
+                     got {code} {body}"
+                );
+            }
         }
 
         let change_set_type = if round == 0 { "CREATE" } else { "UPDATE" };

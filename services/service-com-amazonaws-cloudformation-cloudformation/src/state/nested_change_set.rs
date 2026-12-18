@@ -537,8 +537,10 @@ fn record(
         change_set_name,
         stack_id: stack_id.to_string(),
         stack_name: stack_name.to_string(),
-        // The child stack exists, so its nested change set is a plan of an update of it.
+        // The child stack exists, so its nested change set is a plan of an update of it, and
+        // nothing of the child stack's own existence is this record's doing.
         change_set_type: super::change_set_type::UPDATE.to_string(),
+        created_its_stack: false,
         description: None,
         template_body: child.body.clone(),
         processed_template: child.processed.clone(),

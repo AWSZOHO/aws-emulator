@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The deploy CYCLE a deployment tool repeats against a stack whose template declares NESTED
-//! stacks: plan the whole hierarchy under one fixed change-set name, execute that plan, then
-//! discard the change set the deploy just executed and plan the next deployment under the very
-//! same name.
+//! stacks: plan the whole hierarchy under one fixed change-set name, execute that plan, issue the
+//! tidy-up delete of the change set the deploy just executed, and plan the next deployment under
+//! the very same name.
 //!
-//! RULE: `DeleteChangeSet` discards the change-set RECORD its request addressed whenever
-//! CloudFormation has no operation of its own in flight on it — a record whose execution has
-//! already CONCLUDED among them — together with every nested change set of the hierarchy below
-//! it, and answers the operation's own empty result (HTTP 200, the `DeleteChangeSetResponse`
-//! envelope, no member of its own). The stacks that execution changed are not touched, so no
-//! stack of the hierarchy reports a change set any more, the name the discarded plan deployed
-//! under is free for the next plan, and the next round updates the same stacks and the same
-//! resources again.
+//! RULE: `DeleteChangeSet` discards a change-set RECORD that is still a PLAN, and refuses one
+//! that is a plan no longer — the record of an execution CARRIED OUT onto a stack that already
+//! existed among them — with the modelled `InvalidChangeSetStatus` naming the `ExecutionStatus`
+//! it is in. That refusal writes nothing: the root's record and every nested change set of the
+//! hierarchy below it stay addressable and the stacks that execution changed are not touched,
+//! while the root stack holds that plan no longer — its execution carried it out — so the name it
+//! deployed under is free for the next plan and the next round updates the same stacks and the
+//! same resources again.
 //!
-//! The rows differ along what the rule generalises over: the DEPTH of the hierarchy the delete
-//! discards (a child of the root, and a grandchild one level below it) and the two forms
-//! `ChangeSetName` admits for the executed record (its own ARN, and the name it deployed under
-//! beside its stack). Each row runs the cycle twice, so the round a deployment tool diverged on
-//! is one row of that table too.
+//! The rows differ along what the rule generalises over: the DEPTH of the hierarchy below the
+//! record the delete addresses (a child of the root, and a grandchild one level below it) and the
+//! two forms `ChangeSetName` admits for the executed record (its own ARN, and the name it deployed
+//! under beside its stack). Each row runs the cycle twice, so the round a deployment tool diverged
+//! on is one row of that table too.
 //!
 //! `change_set_status_refusals.rs` holds the same guard over every `ExecutionStatus` the model
 //! declares and `executed_plan_discarded_each_deploy.rs` over the repeated cycle on a FLAT
-//! stack; this suite is the hierarchy — the nested records the delete has to take with the root,
-//! and the redeployment of every level under the freed name.
+//! stack; this suite is the hierarchy — the nested records a delete reaches with the root, and
+//! the redeployment of every level under the freed name.
 //!
 //! Nothing is waited out: every status this emulator makes due at an instant is polled for until
 //! it holds.
@@ -38,12 +38,12 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    awaiting_execution_status, create_change_set, delete_change_set, describe_change_set,
-    execute_change_set, settle_the_store,
+    assert_refused_delete, awaiting_execution_status, create_change_set, delete_change_set,
+    describe_change_set, execute_change_set, settle_the_store,
 };
 use crate::harness::{
-    call, create_stack, member, physical_resource_id, refusal, router_with_engine, xml_blocks,
-    xml_text, xml_texts,
+    call, create_stack, member, physical_resource_id, router_with_engine, xml_blocks, xml_text,
+    xml_texts,
 };
 use crate::nested_change_set_execution::{
     leaf_topic_arn, settled_hierarchy, topic_attribute, LEAF_LOGICAL_ID,
@@ -283,32 +283,10 @@ async fn listed_change_sets(case: &str, router: &MultiServiceRouter, stack: &str
     xml_texts(&body, "ChangeSetId")
 }
 
-/// Assert one answer is the delete's own EMPTY result: its envelope, a request id in it and no
-/// error — the modelled `DeleteChangeSetOutput` declares no member at all
-/// (`smithy_query(query="operation",operation="DeleteChangeSet")` reports `output: {}`).
-fn assert_empty_result(case: &str, http_status: u16, body: &str) {
-    assert_eq!(
-        http_status, 200,
-        "case {case:?}: expected the delete to be answered, got {http_status} {body}"
-    );
-    assert!(
-        body.contains("<DeleteChangeSetResponse"),
-        "case {case:?}: expected the DeleteChangeSetResponse envelope, got {body:?}"
-    );
-    assert!(
-        !xml_text(body, "RequestId").unwrap_or_default().is_empty(),
-        "case {case:?}: expected the envelope to carry a RequestId, got {body:?}"
-    );
-    assert!(
-        !body.contains("<Error>"),
-        "case {case:?}: an answered call carries no error element, got {body:?}"
-    );
-}
-
-/// RULE (above): the record of a hierarchy's executed change set is discarded with the nested
-/// change sets below it, and the name it deployed under carries the next round of the cycle.
+/// RULE (above): the record of a hierarchy's executed change set is kept with the nested change
+/// sets below it, and the name it deployed under carries the next round of the cycle.
 #[tokio::test]
-async fn a_hierarchys_executed_change_set_is_discarded_and_its_name_redeployed() {
+async fn a_hierarchys_executed_change_set_is_kept_and_its_name_redeployed() {
     let (router, engine) = router_with_engine();
     create_staging_bucket(&router).await;
 
@@ -442,44 +420,38 @@ async fn a_hierarchys_executed_change_set_is_discarded_and_its_name_redeployed()
                  {applied:?}"
             );
 
-            // The round is done with the plan it executed, so it discards that record — which
-            // CloudFormation answers with the operation's own empty result, whichever form the
-            // request addressed the record by.
+            // The round is done with the plan it executed, and the tidy-up delete it issues is
+            // refused: the record of an execution CARRIED OUT onto a stack that already existed
+            // is a plan no longer, whichever form the request addressed it by.
             let (addressed, stack) = match row.addressed_by {
                 AddressedBy::Arn => (root_id.as_str(), None),
                 AddressedBy::NameAndStack => (DEPLOY_SET, Some(row.stack)),
             };
             let (code, body) = delete_change_set(&router, addressed, stack).await;
-            assert_empty_result(case, code, &body);
+            assert_refused_delete(case, code, &body, execution_status::EXECUTE_COMPLETE);
 
-            // The record is gone, and so is every nested change set of the hierarchy below it:
-            // each reads back as the modelled not-found and no stack of the hierarchy reports a
-            // change set any more.
-            for discarded in std::iter::once(&root_id).chain(nested_ids.iter()) {
-                let (code, body) = describe_change_set(&router, discarded, None).await;
+            // The refusal wrote nothing: the root's record, and every nested change set of the
+            // hierarchy below it, are exactly where they were.
+            for kept in std::iter::once(&root_id).chain(nested_ids.iter()) {
+                let (code, body) = describe_change_set(&router, kept, None).await;
                 assert_eq!(
-                    (code, refusal(&body)),
-                    (
-                        404,
-                        (
-                            "ChangeSetNotFound".to_string(),
-                            format!("ChangeSet [{discarded}] does not exist"),
-                        ),
-                    ),
-                    "case {case:?}: expected the discarded record to read back as absent, got \
-                     {code} {body}"
+                    (code, xml_text(&body, "ChangeSetId").unwrap_or_default()),
+                    (200, kept.clone()),
+                    "case {case:?}: a refused delete leaves the record addressable, got {code} \
+                     {body}"
                 );
             }
-            for (stack_name, _) in &settled {
-                let listed = listed_change_sets(case, &router, stack_name).await;
-                assert!(
-                    listed.is_empty(),
-                    "case {case:?}: expected {stack_name} to report no change set once the \
-                     hierarchy's plan was discarded, got {listed:?}"
-                );
-            }
+            // ...and the ROOT stack holds that plan no longer — its execution carried it out —
+            // so the name it deployed under is free for the next round with no delete at all.
+            let listed = listed_change_sets(case, &router, row.stack).await;
+            assert!(
+                listed.is_empty(),
+                "case {case:?}: expected {} to report no plan once its execution carried the \
+                 plan out, got {listed:?}",
+                row.stack
+            );
 
-            // ...and the delete took nothing but the change set: the stacks the execution
+            // ...and the refused delete took nothing at all: the stacks the execution
             // changed keep the identities and the state that execution left them with.
             let child_after =
                 physical_resource_id(&router, case, row.stack, CHILD_LOGICAL_ID).await;

@@ -3,13 +3,14 @@
 //! The RECOVERY deploy a client makes after a deployment whose execution did NOT carry its
 //! change through, driven end to end over the awsQuery wire.
 //!
-//! RULE: `DeleteChangeSet` refuses only a change set CloudFormation has an operation of its own
-//! in flight on — a creation still computing its plan, and an execution being applied to the
-//! stack right now — so a record in a TERMINAL execution status is discarded whatever became of
-//! the plan it describes, an execution that carried its change through and one that did not
-//! alike, and the name that record deployed under is free for the next plan. A deployment tool
-//! therefore plans every round under one fixed change-set name, discarding the round before it
-//! first, and the stack a failure was PARKED on (`DisableRollback`) takes that next plan: a
+//! RULE: `DeleteChangeSet` refuses a record that is a plan no longer — one CloudFormation has an
+//! operation of its own in flight on (a creation still computing its plan, an execution being
+//! applied to the stack right now), and the record of an execution CARRIED OUT onto a stack that
+//! already existed — so a plan whose execution did NOT carry its change through is discarded like
+//! any other plan, as is the plan of a stack's own creation once that creation has concluded, and
+//! the name such a record deployed under is free for the next plan. A deployment tool therefore
+//! plans every round under one fixed change-set name, tidying up the round before it first, and
+//! the stack a failure was PARKED on (`DisableRollback`) takes that next plan: a
 //! create whose resource failed is fixed forward to `UPDATE_COMPLETE` on the same stack record,
 //! and an update whose resource failed rests in `UPDATE_FAILED` with what it had already applied
 //! in place until a later round corrects it.
