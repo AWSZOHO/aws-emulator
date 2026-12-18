@@ -11,8 +11,8 @@
 //!    service is refused the modelled `ValidationException` (400), carrying the ARN's
 //!    own message, before anything is looked up;
 //! 2. then the resource — a parseable ARN that names no deployment is refused the
-//!    tagging layer's own not-found (404, `state::TAGGING_NOT_FOUND_CODE`) WHATEVER tags
-//!    or tag keys the request carries;
+//!    modelled `ResourceNotFoundException` (404), carrying the fixed message of the kind
+//!    of resource that is missing, WHATEVER tags or tag keys the request carries;
 //! 3. only for a resource that exists is the tag set itself judged against the model
 //!    (`ValidationException`, 400, carrying the set's own message) and written.
 //!
@@ -47,13 +47,15 @@ const INVALID_ARN_CODE: &str = "ValidationException";
 /// See [`INVALID_ARN_CODE`].
 const INVALID_ARN_MESSAGE: &str = "Invalid input resource arn";
 
-/// The error a parseable ARN that names no deployment is refused through, and the fixed
-/// message it carries: the tagging layer's own not-found, which the sibling
-/// `tagging_layer_not_found` suite is about. Read off the service crate so these rows and
-/// the handlers cannot drift apart.
-const NOT_FOUND_CODE: &str = state::TAGGING_NOT_FOUND_CODE;
-/// See [`NOT_FOUND_CODE`].
-const NOT_FOUND_MESSAGE: &str = state::TAGGING_NOT_FOUND_MESSAGE;
+/// The error a parseable ARN that names no deployment is refused through: the modelled
+/// `ResourceNotFoundException` all three tagging operations declare
+/// (`smithy_query(query="operation", operation="TagResource")`: `errorKind: client`,
+/// `httpError: 404`), which `tagging_error_shapes` pins to the model.
+const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+/// The fixed message it carries: the ARN names a DEPLOYMENT, so the message is the one
+/// every deployment lookup of this service answers with. Read off the service crate so
+/// these rows and the handlers cannot drift apart.
+const NOT_FOUND_MESSAGE: &str = state::DEPLOYMENT_NOT_FOUND_MESSAGE;
 
 /// Require the refusal `body` to carry exactly `expected`, so the two 400s a tagging
 /// call can answer — the ARN's and the tag set's — are told apart by what they say.

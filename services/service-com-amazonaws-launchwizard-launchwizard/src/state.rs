@@ -200,6 +200,11 @@ pub const DEPLOYMENT_PATTERN_VERSION_ALREADY_DEPLOYED_MESSAGE: &str =
 /// an id is not disclosed through the error channel), so every handler that resolves
 /// a `deploymentId` answers with this constant rather than a per-request template.
 /// This text is Launch Wizard's recorded wording for a deployment lookup.
+///
+/// "Every handler that resolves a `deploymentId`" includes the resource-tagging
+/// operations: the `resourceArn` they take carries a `deploymentId`
+/// ([`deployment_id_in_arn`]), so a tagging call that resolves no deployment is the same
+/// kind of resource going missing as a deployment read's, however the caller reached it.
 pub const DEPLOYMENT_NOT_FOUND_MESSAGE: &str = "The specified deployment does not exist.";
 
 /// The message a workload-catalogue lookup that finds nothing carries.
@@ -1437,43 +1442,6 @@ pub fn deployment_id_in_arn(arn: &str) -> Option<&str> {
 /// identifier-free like the not-found messages above, so a caller cannot read the ARN it
 /// sent back out of the error channel.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn";
-
-/// The wire error code a resource-tagging call whose `resourceArn` resolves no resource
-/// is answered under.
-///
-/// The three resource-tagging operations (`ListTagsForResource`, `TagResource`,
-/// `UntagResource`) are served by the shared tagging layer rather than by this service's
-/// own resource readers, and that layer answers a resource it cannot resolve with its own
-/// `NotFoundException` — a code this service's model declares no shape for, so it goes out
-/// through [`crate::scaffolded::Scaffolded::unmodeled`]. The service's modelled
-/// `ResourceNotFoundException` stays what the deployment and catalogue READS answer; a
-/// client branching on the wire code therefore sees the tagging layer's code from a
-/// tagging call and the service's own from a resource read, which is what each answers.
-pub const TAGGING_NOT_FOUND_CODE: &str = "NotFoundException";
-
-/// The HTTP status a tagging-layer not-found carries: the resource named does not exist,
-/// so it is the same 404 a resource lookup answers under.
-pub const TAGGING_NOT_FOUND_STATUS: u16 = 404;
-
-/// What the tagging layer's not-found says. The whole sentence is FIXED: it names neither
-/// the ARN, the resource id nor the kind of resource, so it is identifier-free for the
-/// reason every message above is, and carries no variable part to fill.
-pub const TAGGING_NOT_FOUND_MESSAGE: &str = "Resource was not found";
-
-/// The answer a resource-tagging call whose `resourceArn` parses but resolves no resource
-/// of this service gets: HTTP 404 [`TAGGING_NOT_FOUND_CODE`] carrying
-/// [`TAGGING_NOT_FOUND_MESSAGE`].
-///
-/// ONE function for all three tagging operations, so they cannot drift into answering the
-/// same condition three ways — and so the tagging answer stays distinct from the modelled
-/// `ResourceNotFoundException` the deployment reads answer with.
-pub fn tagging_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::unmodeled(
-        TAGGING_NOT_FOUND_CODE,
-        TAGGING_NOT_FOUND_STATUS,
-        TAGGING_NOT_FOUND_MESSAGE,
-    )
-}
 
 /// The wire error code a `dryRun` pre-flight is answered with when the caller holds
 /// the permissions the operation needs.

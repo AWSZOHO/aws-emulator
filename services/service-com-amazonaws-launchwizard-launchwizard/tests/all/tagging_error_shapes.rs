@@ -3,12 +3,13 @@
 //! Cover for the error SHAPE every tagging refusal is answered through, driven over
 //! HTTP through the same router the production emulator serves with.
 //!
-//! The rule under test: an input these operations cannot use is refused through the
-//! error shape their own model declares for it — the modelled `ValidationException`, at
-//! that shape's modelled HTTP status — while a `resourceArn` that resolves no resource is
-//! answered by the TAGGING layer that serves them, under its own not-found code, which
-//! this service's model declares no shape for (the sibling `tagging_layer_not_found`
-//! suite is about that answer).
+//! The rule under test: a failure mode an operation's own model declares an error shape
+//! for is answered THROUGH that shape, at that shape's modelled HTTP status — an input
+//! these operations cannot use through the modelled `ValidationException`, and a
+//! `resourceArn` that resolves no resource through the modelled
+//! `ResourceNotFoundException`, the same answer this service's own resource reads give
+//! for the same missing resource (the sibling `tagging_not_found_is_the_deployments`
+//! suite is about that answer's identity).
 //!
 //! Every assertion is made over a TABLE rather than one recorded call: the rows differ
 //! along the operation making the call (all three tagging APIs, each with its own HTTP
@@ -21,7 +22,6 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_launchwizard_launchwizard::state;
 
 use crate::deployment_lifecycle::ACCOUNT;
 use crate::harness::{Harness, Reply, REGION};
@@ -30,9 +30,9 @@ use crate::resource_tagging::{deployment_arn, deployment_to_tag, model, tags_pat
 /// The three operations this service's model binds to `/tags/{resourceArn}`.
 const TAGGING_OPERATIONS: [&str; 3] = ["ListTagsForResource", "TagResource", "UntagResource"];
 
-/// The error shape a lookup that resolves no resource is answered through by this
-/// service's own resource READS — the tagging APIs answer the tagging layer's code
-/// instead, which is what the rows below require of them.
+/// The error shape a lookup that resolves no resource is answered through — by this
+/// service's resource READS and, for the deployment a `resourceArn` names, by the tagging
+/// APIs too, which is what the rows below require of them.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 /// The error shape an input the service cannot use is answered through.
 const VALIDATION: &str = "ValidationException";
@@ -51,7 +51,7 @@ const INVALID_RESOURCE_ARN: &str = "Invalid input resource arn";
 ///
 /// Read straight off `smithy-model/`, so the expectations below are the model's own
 /// rather than a second copy of it.
-fn declared_errors(model: &Value, operation: &str) -> BTreeMap<String, u16> {
+pub(crate) fn declared_errors(model: &Value, operation: &str) -> BTreeMap<String, u16> {
     let shape = &model["shapes"][format!("com.amazonaws.launchwizard#{operation}")];
     shape["errors"]
         .as_array()
@@ -220,10 +220,10 @@ fn absent_deployment_ids() -> Vec<(&'static str, String)> {
 
 #[tokio::test]
 async fn the_model_declares_the_client_errors_these_operations_list() {
-    // The rule's source: the ARN refusal below expects the modelled `ValidationException`
-    // because the model declares it on the operation, and the not-found rows expect a
-    // code the model declares NO shape for — so a model refresh that changed either fails
-    // here rather than leaving a suite asserting the wrong identity.
+    // The rule's source: the refusals below expect the modelled `ValidationException` and
+    // the modelled `ResourceNotFoundException` because the model declares both on the
+    // operation — so a model refresh that changed either fails here rather than leaving a
+    // suite asserting the wrong identity.
     let model = model();
     for operation in TAGGING_OPERATIONS {
         let declared = declared_errors(&model, operation);
@@ -236,12 +236,6 @@ async fn the_model_declares_the_client_errors_these_operations_list() {
             declared.get(VALIDATION).copied(),
             Some(400),
             "case {operation:?}: the model must declare {VALIDATION} at HTTP 400, got {declared:?}"
-        );
-        assert!(
-            !declared.contains_key(state::TAGGING_NOT_FOUND_CODE),
-            "case {operation:?}: the tagging layer's code {:?} is unmodelled; the model \
-             must not declare it, got {declared:?}",
-            state::TAGGING_NOT_FOUND_CODE
         );
     }
 }
@@ -273,7 +267,7 @@ async fn an_arn_that_cannot_be_parsed_is_the_modelled_validation_error() {
 }
 
 #[tokio::test]
-async fn an_absent_resource_is_the_tagging_layers_not_found_and_not_the_reads() {
+async fn an_absent_resource_is_the_modelled_not_found_the_reads_answer() {
     let harness = Harness::new();
     // A different deployment exists: "not found" is about the resource the ARN names.
     let live = deployment_to_tag(&harness, "not-found-shape-neighbour").await;
@@ -284,7 +278,8 @@ async fn an_absent_resource_is_the_tagging_layers_not_found_and_not_the_reads() 
         let arn = deployment_arn(&id);
         // What the deployment READS answer for the very same absent id: the modelled
         // `ResourceNotFoundException` of this service, read from the service rather than
-        // restated — the answer the tagging APIs must NOT give.
+        // restated — and the answer the tagging APIs must give for it too, because the
+        // resource their ARN names is that same deployment.
         let read = harness
             .call("/getDeployment", &json!({"deploymentId": id}))
             .await;
@@ -303,41 +298,30 @@ async fn an_absent_resource_is_the_tagging_layers_not_found_and_not_the_reads() 
             let declared = declared_errors(&model, operation);
             let case = format!("{operation} with {label}");
             let reply = call(&harness, operation, &arn).await;
+            assert_modelled(
+                &case,
+                operation,
+                &declared,
+                &reply,
+                NOT_FOUND,
+                DEPLOYMENT_NOT_FOUND,
+                &id,
+            );
+            // One kind of missing resource, one answer: a client branching on the wire
+            // code and reading the message is told the same thing by a tagging call and by
+            // a deployment read.
             assert_eq!(
-                (reply.status, reply.error_code.as_deref()),
                 (
-                    state::TAGGING_NOT_FOUND_STATUS,
-                    Some(state::TAGGING_NOT_FOUND_CODE)
+                    reply.status,
+                    reply.error_code.as_deref(),
+                    error_message(&reply.body).as_str()
                 ),
-                "case {case:?}: expected HTTP {} {:?} from the tagging layer, got {} {:?} \
-                 with body {}",
-                state::TAGGING_NOT_FOUND_STATUS,
-                state::TAGGING_NOT_FOUND_CODE,
-                reply.status,
-                reply.error_code,
-                reply.body
-            );
-            let actual = error_message(&reply.body);
-            assert_eq!(
-                actual,
-                state::TAGGING_NOT_FOUND_MESSAGE,
-                "case {case:?}: expected the fixed message {:?}, got {actual:?} (body {})",
-                state::TAGGING_NOT_FOUND_MESSAGE,
-                reply.body
-            );
-            // The tagging layer's code is NOT one this operation's model declares, so a
-            // row cannot pass by quietly falling back on the modelled shape.
-            assert!(
-                !declared.contains_key(state::TAGGING_NOT_FOUND_CODE),
-                "case {case:?}: the model must not declare {:?} (declared: {declared:?})",
-                state::TAGGING_NOT_FOUND_CODE
-            );
-            // Same status as the read, different identity: the code and the message a
-            // client branches on are the tagging layer's, not the resource read's.
-            assert_ne!(
-                (reply.error_code.as_deref(), actual.as_str()),
-                (read.error_code.as_deref(), error_message(&read.body).as_str()),
-                "case {case:?}: a tagging call must not answer the resource read's error \
+                (
+                    read.status,
+                    read.error_code.as_deref(),
+                    error_message(&read.body).as_str()
+                ),
+                "case {case:?}: a tagging call must answer the deployment read's error \
                  identity, got body {} against {}",
                 reply.body,
                 read.body
