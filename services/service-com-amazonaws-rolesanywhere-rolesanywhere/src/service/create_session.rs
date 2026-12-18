@@ -23,7 +23,9 @@
 //!
 //! # What is served
 //!
-//! `POST /sessions` with `{profileArn, roleArn, trustAnchorArn}`, the DER certificate
+//! `POST /sessions` with `profileArn`, `roleArn` and `trustAnchorArn` — each of which AWS
+//! binds BOTH to a URI query-string parameter and to a member of the JSON body, so either
+//! form, or a mixture, is a complete request ([`RequestParameters`]) — the DER certificate
 //! base64 in `X-Amz-X509` and the `AWS4-X509-…` `Authorization` header, answers **201**
 //! with one `credentialSet` entry:
 //!
@@ -102,8 +104,20 @@ const CREATED_STATUS: u16 = 201;
 /// The query parameter a caller may ask for a particular role session name in.
 const ROLE_SESSION_NAME_PARAMETER: &str = "roleSessionName";
 
-/// The body member carrying that same request.
+/// The body member carrying that same request, which is also a query parameter of its own.
 const SESSION_NAME_MEMBER: &str = "sessionName";
+
+/// The member naming the profile the session is vended through.
+const PROFILE_ARN_MEMBER: &str = "profileArn";
+
+/// The member naming the role the session is a session of.
+const ROLE_ARN_MEMBER: &str = "roleArn";
+
+/// The member naming the trust anchor the presented certificate is admitted by.
+const TRUST_ANCHOR_ARN_MEMBER: &str = "trustAnchorArn";
+
+/// The member asking for a session length.
+const DURATION_SECONDS_MEMBER: &str = "durationSeconds";
 
 /// The shortest session AWS vends for this call: "valid range: minimum value of 900"
 /// (`CreateSession`, the IAM Roles Anywhere API reference, `durationSeconds`).
@@ -118,6 +132,12 @@ const MAX_DURATION_SECONDS: i64 = 3600;
 /// The body carries three ARNs, a duration and a session name; this ceiling sits far above
 /// any such document and bounds the work one request can ask for before it is parsed.
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+
+/// The most query-string parameters this plane reads off one request URI.
+///
+/// The call binds five parameters; this ceiling sits far above that and bounds the work one
+/// request's query string can ask for, whatever else it carries.
+const MAX_QUERY_PARAMETERS: usize = 64;
 
 /// The characters a role session name may carry, and the lengths it may have:
 /// `@pattern("[\w+=,.@-]*")` with `@length(2, 64)` (`AssumeRoleRequest$RoleSessionName`,
@@ -252,9 +272,11 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
                 .map_err(|_| Refusal::Invalid("the request body is not JSON".to_string()))?
         };
 
+        let asked = RequestParameters::read(req.uri(), asked);
+
         let identity = self.identity(req, body)?;
         let admitted = self.admitted(&asked, &identity, now)?;
-        let served = self.session_for(req, &asked, &identity, &admitted, ctx, now);
+        let served = self.session_for(&asked, &identity, &admitted, ctx, now);
         if served.is_err() {
             let _ = self.record_attempt(&admitted.region, now, &identity, true);
         }
@@ -270,13 +292,13 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
     /// record.
     fn admitted(
         &self,
-        asked: &Value,
+        asked: &RequestParameters,
         identity: &PresentedCertificate,
         now: SystemTime,
     ) -> Result<Admitted, Refusal> {
-        let profile_arn = required_member(asked, "profileArn")?;
-        let role_arn = required_member(asked, "roleArn")?;
-        let trust_anchor_arn = required_member(asked, "trustAnchorArn")?;
+        let profile_arn = asked.required(PROFILE_ARN_MEMBER)?;
+        let role_arn = asked.required(ROLE_ARN_MEMBER)?;
+        let trust_anchor_arn = asked.required(TRUST_ANCHOR_ARN_MEMBER)?;
         let (profile, trust_anchor) = self.resolved(&profile_arn, &trust_anchor_arn)?;
         let issued = trust_anchor.enabled
             && match trust_anchor.source.source_data.as_ref() {
@@ -307,8 +329,7 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
     /// The session the request asks for, for an identity this account admits.
     fn session_for(
         &self,
-        req: &RtRequest,
-        asked: &Value,
+        asked: &RequestParameters,
         identity: &PresentedCertificate,
         admitted: &Admitted,
         ctx: &OperationContext<'_>,
@@ -321,7 +342,7 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
         } = admitted;
 
         // The session name, as the PROFILE admits it.
-        let session_name = self.session_name(req, asked, profile, identity)?;
+        let session_name = self.session_name(asked, profile, identity)?;
 
         // WHAT MAY BE ASSUMED: an enabled profile that lists the role, a role this account
         // holds, and a trust policy that lets this service assume it.
@@ -500,17 +521,11 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
     /// accept one vends under the certificate's name whatever the request asked for.
     fn session_name(
         &self,
-        req: &RtRequest,
-        asked: &Value,
+        asked: &RequestParameters,
         profile: &ProfileRecord,
         identity: &PresentedCertificate,
     ) -> Result<String, Refusal> {
-        let requested = query_parameter(req.uri(), ROLE_SESSION_NAME_PARAMETER).or_else(|| {
-            asked
-                .get(SESSION_NAME_MEMBER)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        let requested = asked.string(SESSION_NAME_MEMBER, &[ROLE_SESSION_NAME_PARAMETER]);
         match requested.filter(|_| profile.accept_role_session_name) {
             Some(name) => {
                 if !names_a_session(&name) {
@@ -624,15 +639,104 @@ fn response(status: u16, error_code: Option<&str>, body: &Value) -> RtResponse {
     answer
 }
 
-/// The value of one required string member of the request body.
-fn required_member(asked: &Value, member: &str) -> Result<String, Refusal> {
-    match asked.get(member).and_then(Value::as_str) {
-        Some(value) if !value.is_empty() => Ok(value.to_string()),
-        _ => Err(Refusal::Invalid(state::validation_message(
-            member,
-            "Member must not be null",
-        ))),
+/// The parameters of ONE native session request, read from both of the places this plane's
+/// request shape binds each of them to.
+///
+/// Every parameter of this call — the three ARNs, the session name and the session length —
+/// is bound BOTH to a URI query-string parameter and to a member of the JSON body, so a
+/// caller may send each in either place: the query-string form with a `{}` body is a
+/// complete request, and so is the body form with no query at all. A parameter is therefore
+/// read from the query string when the URI carries it and from the body otherwise, and is
+/// absent only when NEITHER source supplies it. The query string is the form the X.509
+/// signing flow covers in its canonical query, which is why a client that signs this call
+/// sends it there.
+struct RequestParameters {
+    /// The query string's parameters, names and values percent-decoded, in the order sent.
+    query: Vec<(String, String)>,
+    /// The document the body carried, `Value::Null` when it carried none.
+    body: Value,
+}
+
+impl RequestParameters {
+    /// The parameters of a request addressed to `uri` whose body parsed as `body`.
+    fn read(uri: &str, body: Value) -> Self {
+        let query = uri
+            .parse::<::http::Uri>()
+            .ok()
+            .and_then(|parsed| parsed.query().map(str::to_string))
+            .unwrap_or_default();
+        let query = query
+            .split('&')
+            .filter(|parameter| !parameter.is_empty())
+            .take(MAX_QUERY_PARAMETERS)
+            .map(|parameter| match parameter.split_once('=') {
+                Some((name, value)) => (decoded(name), decoded(value)),
+                None => (decoded(parameter), String::new()),
+            })
+            .collect();
+        Self { query, body }
     }
+
+    /// The value the query string carries for `member` or for one of its `aliases`, or
+    /// `None` when it carries none of those names.
+    fn in_query(&self, member: &str, aliases: &[&str]) -> Option<String> {
+        self.query
+            .iter()
+            .find(|(name, _)| name == member || aliases.contains(&name.as_str()))
+            .map(|(_, value)| value.clone())
+    }
+
+    /// One string parameter: what the query string carries for it, else what the body does.
+    ///
+    /// `aliases` are the other query-parameter names the same parameter is bound to.
+    fn string(&self, member: &str, aliases: &[&str]) -> Option<String> {
+        self.in_query(member, aliases).or_else(|| {
+            self.body
+                .get(member)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+    }
+
+    /// One string parameter the request has to supply, in one place or the other. A member
+    /// neither source carries — or one carried empty, which names nothing — is the null
+    /// member the boundary validator refuses.
+    fn required(&self, member: &str) -> Result<String, Refusal> {
+        match self.string(member, &[]) {
+            Some(value) if !value.is_empty() => Ok(value),
+            _ => Err(Refusal::Invalid(state::validation_message(
+                member,
+                "Member must not be null",
+            ))),
+        }
+    }
+
+    /// One integer parameter, from either source, or `None` when neither carries it. A
+    /// query string carries every value as text, so the text has to read as the integer the
+    /// member is; a value that does not is refused as the wrong type rather than ignored.
+    fn integer(&self, member: &str) -> Result<Option<i64>, Refusal> {
+        let not_an_integer = || {
+            Refusal::Invalid(state::validation_message(member, "Member must be an integer"))
+        };
+        if let Some(text) = self.in_query(member, &[]) {
+            return text.trim().parse::<i64>().map(Some).map_err(|_| not_an_integer());
+        }
+        match self.body.get(member) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value.as_i64().map(Some).ok_or_else(not_an_integer),
+        }
+    }
+}
+
+/// One query-string name or value with its RFC 3986 percent-escapes resolved, which is the
+/// encoding an AWS client applies to a query parameter it signs — an ARN's `:` and `/` reach
+/// this plane as `%3A` and `%2F`. Decoded by the crate that implements that encoding rather
+/// than by hand; a sequence that is not valid UTF-8 once decoded is left as it was sent.
+fn decoded(raw: &str) -> String {
+    ::percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .map(|decoded| decoded.into_owned())
+        .unwrap_or_else(|_| raw.to_string())
 }
 
 /// The session duration this request vends for: what it asked for, else the profile's own
@@ -643,20 +747,14 @@ fn required_member(asked: &Value, member: &str) -> Result<String, Refusal> {
 /// profile's default, and the profile is the ceiling: a profile vends no session longer
 /// than it was created for. A request asking outside the published range is refused rather
 /// than quietly clamped.
-fn duration_seconds(asked: &Value, profile: &ProfileRecord) -> Result<i32, Refusal> {
+fn duration_seconds(asked: &RequestParameters, profile: &ProfileRecord) -> Result<i32, Refusal> {
     let profile_duration = i64::from(profile.duration_seconds);
-    let requested = match asked.get("durationSeconds") {
-        None | Some(Value::Null) => profile_duration,
-        Some(value) => {
-            let asked = value.as_i64().ok_or_else(|| {
-                Refusal::Invalid(state::validation_message(
-                    "durationSeconds",
-                    "Member must be an integer",
-                ))
-            })?;
+    let requested = match asked.integer(DURATION_SECONDS_MEMBER)? {
+        None => profile_duration,
+        Some(asked) => {
             if !(MIN_DURATION_SECONDS..=MAX_DURATION_SECONDS).contains(&asked) {
                 return Err(Refusal::Invalid(state::validation_message(
-                    "durationSeconds",
+                    DURATION_SECONDS_MEMBER,
                     &format!(
                         "Member must have value greater than or equal to \
                          {MIN_DURATION_SECONDS}, Member must have value less than or equal \
@@ -682,16 +780,4 @@ fn names_a_session(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_+=,.@-".contains(c))
-}
-
-/// The value of one query parameter of `uri`, or `None` when the URI carries none of that
-/// name. The query is split by the `http` crate's own URI parse rather than by hand.
-fn query_parameter(uri: &str, parameter: &str) -> Option<String> {
-    let parsed = uri.parse::<::http::Uri>().ok()?;
-    parsed
-        .query()?
-        .split('&')
-        .filter_map(|field| field.split_once('='))
-        .find(|(name, _)| *name == parameter)
-        .map(|(_, value)| value.to_string())
 }

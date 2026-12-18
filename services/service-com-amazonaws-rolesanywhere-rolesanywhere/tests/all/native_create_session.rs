@@ -20,8 +20,10 @@
 //! encoding carries a leading zero byte), the host the request is addressed to (this
 //! emulator's own address and the AWS one, which resolve this service by different means),
 //! the session name the request asks for and whether the profile accepts one, the duration
-//! asked for (each published bound and one past each), which gate refuses the request, and
-//! how the signature is wrong.
+//! asked for (each published bound and one past each), where each parameter of the request
+//! travels (the query string, the body, a mixture of the two, or neither) and how its
+//! query-string form is escaped, which gate refuses the request, and how the signature is
+//! wrong.
 //!
 //! The certificates are written by `rcgen` and the request signatures by `aws-lc-rs` /
 //! `ring`, so the bytes under test are produced by something other than the code under
@@ -1403,4 +1405,358 @@ async fn the_session_duration_and_name_follow_the_request_and_the_profile() {
             "case {case:?}: expected the session to be named {expected:?}, got {assumed:?}"
         );
     }
+}
+
+/// RULE: every parameter of a session request is bound BOTH to a URI query-string parameter
+/// and to a member of the JSON body, so each may arrive in either place — the query-string
+/// form with a `{}` body is a complete request — and a parameter is null only when NEITHER
+/// source carries it.
+///
+/// The rows differ along where each parameter travels (the query string, the body, a mixture
+/// of the two, or neither), whether the query-string values carry the percent-escapes an AWS
+/// client writes for a signed query parameter, and which parameter a refused row leaves out.
+#[tokio::test]
+async fn session_parameters_arrive_in_the_query_string_or_the_body() {
+    /// Where one parameter of a session request travels.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Sent {
+        /// As a URI query-string parameter, which is what the X.509 signature covers in its
+        /// canonical query.
+        Query,
+        /// As a member of the JSON body.
+        Body,
+        /// Nowhere: the request carries it in neither place.
+        Nowhere,
+    }
+
+    /// One row: where each parameter travels, and the answer that follows.
+    struct Binding {
+        case: &'static str,
+        profile: Sent,
+        role: Sent,
+        anchor: Sent,
+        /// The role session name the request asks for, and where it asks.
+        name: Option<(Sent, &'static str)>,
+        /// The session length the request asks for, as the text a query string carries it
+        /// as; a row that puts it in the body states a value that reads as an integer.
+        duration: Option<(Sent, &'static str)>,
+        /// Whether the query-string values are percent-encoded, as an AWS client encodes a
+        /// parameter it signs.
+        encoded: bool,
+        status: u16,
+        /// The member and the constraint a refused row's `ValidationException` names.
+        refusal: Option<(&'static str, String)>,
+        /// The name the vended session carries; `None` means the certificate's own serial.
+        vended_as: Option<&'static str>,
+        /// How long the vended session lasts.
+        lasts: Option<i32>,
+    }
+
+    // The published range `durationSeconds` is refused outside, worded as the boundary
+    // validator words it.
+    let out_of_range = format!(
+        "Member must have value greater than or equal to {MIN_DURATION}, Member must have \
+         value less than or equal to {MAX_DURATION}"
+    );
+
+    let rows = [
+        Binding {
+            case: "every parameter in the query string, an empty body",
+            profile: Sent::Query,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: None,
+            duration: None,
+            encoded: true,
+            status: 201,
+            refusal: None,
+            vended_as: None,
+            lasts: Some(3600),
+        },
+        Binding {
+            case: "every parameter in the query string, left unescaped",
+            profile: Sent::Query,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: None,
+            duration: None,
+            encoded: false,
+            status: 201,
+            refusal: None,
+            vended_as: None,
+            lasts: Some(3600),
+        },
+        Binding {
+            case: "every parameter in the body",
+            profile: Sent::Body,
+            role: Sent::Body,
+            anchor: Sent::Body,
+            name: None,
+            duration: None,
+            encoded: true,
+            status: 201,
+            refusal: None,
+            vended_as: None,
+            lasts: Some(3600),
+        },
+        Binding {
+            case: "the profile in the query string, the role and the trust anchor in the body",
+            profile: Sent::Query,
+            role: Sent::Body,
+            anchor: Sent::Body,
+            name: None,
+            duration: None,
+            encoded: true,
+            status: 201,
+            refusal: None,
+            vended_as: None,
+            lasts: Some(3600),
+        },
+        Binding {
+            case: "the trust anchor in the query string, the profile and the role in the body",
+            profile: Sent::Body,
+            role: Sent::Body,
+            anchor: Sent::Query,
+            name: None,
+            duration: None,
+            encoded: true,
+            status: 201,
+            refusal: None,
+            vended_as: None,
+            lasts: Some(3600),
+        },
+        Binding {
+            case: "the session name and the duration in the query string too",
+            profile: Sent::Query,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: Some((Sent::Query, "audit-run-1")),
+            duration: Some((Sent::Query, "900")),
+            encoded: true,
+            status: 201,
+            refusal: None,
+            vended_as: Some("audit-run-1"),
+            lasts: Some(900),
+        },
+        Binding {
+            case: "a session name in the query string carrying characters an escape covers, \
+                   the duration in the body",
+            profile: Sent::Query,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: Some((Sent::Query, "batch.worker@2")),
+            duration: Some((Sent::Body, "1800")),
+            encoded: true,
+            status: 201,
+            refusal: None,
+            vended_as: Some("batch.worker@2"),
+            lasts: Some(1800),
+        },
+        Binding {
+            case: "the profile in neither the query string nor the body",
+            profile: Sent::Nowhere,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: None,
+            duration: None,
+            encoded: true,
+            status: 400,
+            refusal: Some(("profileArn", "Member must not be null".to_string())),
+            vended_as: None,
+            lasts: None,
+        },
+        Binding {
+            case: "the trust anchor in neither the query string nor the body",
+            profile: Sent::Body,
+            role: Sent::Query,
+            anchor: Sent::Nowhere,
+            name: None,
+            duration: None,
+            encoded: true,
+            status: 400,
+            refusal: Some(("trustAnchorArn", "Member must not be null".to_string())),
+            vended_as: None,
+            lasts: None,
+        },
+        Binding {
+            case: "a query-string duration one second under the shortest published session",
+            profile: Sent::Query,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: None,
+            duration: Some((Sent::Query, "899")),
+            encoded: true,
+            status: 400,
+            refusal: Some(("durationSeconds", out_of_range.clone())),
+            vended_as: None,
+            lasts: None,
+        },
+        Binding {
+            case: "a query-string duration that is not a number at all",
+            profile: Sent::Query,
+            role: Sent::Query,
+            anchor: Sent::Query,
+            name: None,
+            duration: Some((Sent::Query, "nine hundred")),
+            encoded: true,
+            status: 400,
+            refusal: Some(("durationSeconds", "Member must be an integer".to_string())),
+            vended_as: None,
+            lasts: None,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let role_arn = emulator.given_role(ROLE, ROLE_ID, Some(trust_policy(SERVICE_PRINCIPAL)));
+        let authority = new_authority(KeyKind::EcdsaP256, "workload-authority");
+        let identity = new_identity(&authority, KeyKind::EcdsaP256, "workload-leaf", &[0x5a, 0x5b]);
+        let (trust_anchor_arn, _) =
+            given_trust_anchor(&emulator, case, &authority.bundle, true).await;
+        let (profile_arn, _) = given_profile(
+            &emulator,
+            case,
+            &[&role_arn],
+            json!({ "acceptRoleSessionName": true }),
+        )
+        .await;
+
+        let mut body = json!({});
+        let mut query: Vec<(&str, String)> = Vec::new();
+        let mut place = |member: &'static str, sent: Sent, value: String, body: &mut Value| {
+            match sent {
+                Sent::Query => query.push((member, value)),
+                Sent::Body => body[member] = json!(value),
+                Sent::Nowhere => {}
+            }
+        };
+        place("profileArn", row.profile, profile_arn.clone(), &mut body);
+        place("roleArn", row.role, role_arn.clone(), &mut body);
+        place(
+            "trustAnchorArn",
+            row.anchor,
+            trust_anchor_arn.clone(),
+            &mut body,
+        );
+        if let Some((sent, name)) = row.name {
+            match sent {
+                // The query parameter AWS binds the role session name to.
+                Sent::Query => query.push(("roleSessionName", name.to_string())),
+                Sent::Body => body["sessionName"] = json!(name),
+                Sent::Nowhere => {}
+            }
+        }
+        if let Some((sent, seconds)) = row.duration {
+            match sent {
+                Sent::Query => query.push(("durationSeconds", seconds.to_string())),
+                Sent::Body => {
+                    body["durationSeconds"] = json!(seconds
+                        .parse::<i64>()
+                        .expect("a row's body duration reads as an integer"))
+                }
+                Sent::Nowhere => {}
+            }
+        }
+        let query = canonical_query_of(&query, row.encoded);
+        let mut call = SessionCall::new(&identity, EMULATOR_HOST, &body);
+        call.query = &query;
+
+        let answer = emulator.create_session(&call).await;
+        assert_eq!(
+            answer.status, row.status,
+            "case {case:?}: expected HTTP {} from POST /sessions?{query}, got {answer:?}",
+            row.status
+        );
+        if let Some((member, constraint)) = row.refusal.as_ref() {
+            assert_eq!(
+                answer.error_code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {answer:?}"
+            );
+            let message = answer
+                .body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(
+                message,
+                format!(
+                    "1 validation error detected: Value at '{member}' failed to satisfy \
+                     constraint: {constraint}"
+                ),
+                "case {case:?}: expected the refusal to name {member:?}, got {message:?}"
+            );
+            continue;
+        }
+
+        let vended = answer.credential_set(case);
+        assert_eq!(
+            vended.get("roleArn").and_then(Value::as_str),
+            Some(role_arn.as_str()),
+            "case {case:?}: expected the credential set to name the role, got {vended:?}"
+        );
+        let expected = row.vended_as.unwrap_or(&identity.serial_hex);
+        let expected_arn = format!("arn:aws:sts::{}:assumed-role/{ROLE}/{expected}", account());
+        let assumed = vended
+            .pointer("/assumedRoleUser/arn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            assumed, expected_arn,
+            "case {case:?}: expected the session to be named {expected:?}, got {assumed:?}"
+        );
+        let access_key_id = vended
+            .pointer("/credentials/accessKeyId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let lasts = row.lasts.expect("a served row states how long its session lasts");
+        assert_eq!(
+            emulator.session_duration(&access_key_id),
+            lasts,
+            "case {case:?}: expected a session of {lasts} seconds"
+        );
+
+        // The credential a query-string request vends is a REAL session: the service that
+        // owns that question answers it.
+        let (status, identity_document) = emulator.caller_identity(&access_key_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected GetCallerIdentity to answer 200 under the vended \
+             credential, got {status} with {identity_document}"
+        );
+        let named = element(&identity_document, "Arn");
+        assert_eq!(
+            named, expected_arn,
+            "case {case:?}: expected GetCallerIdentity to name the assumed role, got {named:?}"
+        );
+    }
+}
+
+/// `parameters` as one query string: each value percent-encoded the way an AWS client
+/// encodes a query parameter it signs when `encoded`, left literal otherwise, and the fields
+/// in the sorted order SigV4's canonical query puts them in.
+fn canonical_query_of(parameters: &[(&str, String)], encoded: bool) -> String {
+    /// Every character outside RFC 3986's unreserved set, which is the set AWS's canonical
+    /// query string escapes ("Create a signed AWS API request", AWS General Reference).
+    const RESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+
+    let mut fields: Vec<String> = parameters
+        .iter()
+        .map(|(name, value)| {
+            let value = if encoded {
+                percent_encoding::utf8_percent_encode(value, RESERVED).to_string()
+            } else {
+                value.clone()
+            };
+            format!("{name}={value}")
+        })
+        .collect();
+    fields.sort();
+    fields.join("&")
 }

@@ -26,6 +26,9 @@ sha2 = { workspace = true }
 # Hex codec for the minted ids, the opaque list `nextToken`, and the hex signature the
 # native session plane's authorization header carries.
 hex = { workspace = true }
+# RFC 3986 percent-decoding of the query-string parameters a native `CreateSession` may
+# carry instead of body members: an AWS client encodes an ARN's `:` and `/` there.
+percent-encoding = "2"
 # Reads the end-entity certificate a native `CreateSession` presents and the CA bundle a
 # trust anchor holds. DER/ASN.1 and PEM are parsed by this crate, never by hand.
 x509-cert = { version = "0.2", features = ["pem"] }
