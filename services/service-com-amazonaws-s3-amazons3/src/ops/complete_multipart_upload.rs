@@ -411,6 +411,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             ));
         }
 
+        // The `ChecksumType` this completion states for the assembled object has to be one the
+        // member publishes: a value outside the set names no composition S3 performs, refused
+        // through the one reading every call that binds the header shares
+        // ([`crate::service::object_write::rejected_checksum_header`], which is also what
+        // withholds such a value from the codec), before the upload is assembled.
+        if let Some(refusal) = crate::service::object_write::rejected_checksum_header(
+            ctx.parts(),
+            super::types::COMPLETE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+
         // The CUSTOMER-PROVIDED key this completion presents, read through the one rule every
         // call of this service reads the three members by
         // ([`crate::state::requested_customer_key`]); whether it is the upload's own is judged
@@ -667,6 +679,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             .map(str::to_string);
 
         let mut assembled: Vec<&crate::state::StoredBytes> = Vec::with_capacity(named_parts.len());
+        // What this list stated about the parts that only their BYTES can answer, noted as the
+        // list is walked and judged once the guard is released ([`StatedPartDigest`]): the
+        // digests it stated under an algorithm the part does not hold a checksum under, and the
+        // first part whose own checksum a composed upload requires and the list left out.
+        let mut stated_part_digests: Vec<StatedPartDigest> = Vec::new();
+        let mut unstated_part_checksum: Option<(String, i32)> = None;
         for (position, named) in named_parts.iter().enumerate() {
             let number = named.part_number.unwrap_or_default();
             let named_etag = crate::state::etag_value(named.e_tag.as_deref().unwrap_or_default());
@@ -684,6 +702,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             if named_etag != crate::state::etag_value(&held.etag) {
                 return Err(invalid_part());
             }
+            // Every checksum this list states for the part has to BE a digest before any of
+            // them says anything about the bytes: a value that is not Base64 of the width the
+            // algorithm's digest has cannot be the digest of anything, and a part stating
+            // several of them states more than the one checksum a part carries — either is a
+            // bad ARGUMENT of the request ([`INVALID_PART_CHECKSUM_MESSAGE`]), refused before
+            // the comparison below and before the composition requirement further down, which
+            // is the order S3 answers a list that gets two of them wrong in
+            // (`crate::service::object_write`'s own header states that order for a write's
+            // headers, and a part's members are judged by the same rule). The shape itself is
+            // the one every declared checksum of this service is judged by
+            // ([`crate::state::verify_declared_checksum_shape`]).
+            let stated = part_checksums(named);
+            let invalid_part_checksum = |algorithm: &str, value: &str| {
+                crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::INVALID_ARGUMENT_CODE,
+                    crate::state::INVALID_ARGUMENT_STATUS,
+                    INVALID_PART_CHECKSUM_MESSAGE,
+                )
+                .naming(crate::scaffolded::ErrorDetail::Argument {
+                    name: part_checksum_member(algorithm),
+                    value: Some(value.to_string()),
+                })
+            };
+            for (algorithm, declared) in stated.pairs() {
+                let Some(declared) = declared else { continue };
+                if stated.declared_count() > 1
+                    || crate::state::verify_declared_checksum_shape(algorithm, declared).is_err()
+                {
+                    return Err(invalid_part_checksum(algorithm, declared));
+                }
+            }
             // And by the DIGEST that part upload answered, where this list states one: a
             // part's checksum member carries "the Base64 encoded … checksum of the part"
             // (`CompletedPart$ChecksumCRC32` and its nine siblings), so a value that is not
@@ -695,6 +744,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             if part_checksum_mismatched(part_checksums(named), held.checksum.as_ref()) {
                 return Err(invalid_part());
             }
+            // A value stated under ANOTHER algorithm is a digest of the same bytes too — "the
+            // Base64 encoded … checksum of the part" says nothing about which algorithm the
+            // upload was initiated under — so it is computed over the part this upload holds
+            // and compared, whichever member carried it. The COMPARISON needs every byte of
+            // that part, so it is not made here: the value is noted and judged below, with the
+            // store's guard released, off the runtime worker and after the assembled-size
+            // ceiling, exactly as every other digest of this completion is.
+            for (algorithm, declared) in stated.pairs() {
+                let Some(declared) = declared else { continue };
+                if held
+                    .checksum
+                    .as_ref()
+                    .is_some_and(|held| held.algorithm == algorithm)
+                {
+                    continue;
+                }
+                stated_part_digests.push(StatedPartDigest {
+                    position,
+                    algorithm,
+                    declared: declared.to_string(),
+                    part_number: number,
+                });
+            }
             // Each named part carries its OWN checksum when the upload's checksum is
             // composed of them: the value has to be IN the request, because the composition
             // the completion answers is over the parts' digests. A part whose member for
@@ -702,14 +774,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             // S3 refuses `InvalidRequest` (400) with the sentence below
             // ([`missing_part_checksum_message`]) — before anything is assembled, so the
             // upload and every part it holds are still there for the caller to re-send the
-            // completion with the checksums it left out.
+            // completion with the checksums it left out. Noted rather than answered here: a
+            // digest this list DID state and that does not describe its part is answered
+            // first, and that comparison is made below.
             if let Some(algorithm) = required_part_checksum.as_deref() {
-                if part_checksums(named).for_algorithm(algorithm).is_none() {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        missing_part_checksum_message(algorithm, number),
-                    ));
+                if part_checksums(named).for_algorithm(algorithm).is_none()
+                    && unstated_part_checksum.is_none()
+                {
+                    unstated_part_checksum = Some((algorithm.to_string(), number));
                 }
             }
             // "Part size: 5 MiB to 5 GiB. There is no minimum size limit on the last part of
@@ -766,6 +838,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         let upload = upload.clone();
         let into_a_directory_bucket = bucket_record.is_directory();
         drop(store);
+        // What the list stated about the parts' BYTES, judged now that the guard is released
+        // and the assembled-size ceiling has been asked: every digest it stated under an
+        // algorithm the part holds no checksum under is computed over that part and compared —
+        // a value that is not that digest says the bytes are not the bytes the client hashed,
+        // which is the `BadDigest` every declared checksum of this service that does not
+        // describe its bytes earns, named for the algorithm and the part it was stated for
+        // ([`mismatched_part_checksum_message`]). Taken OFF the thread the runtime is serving
+        // other requests on, for the reason every other digest of this completion is
+        // ([`crate::service::digest_work::off_the_worker`]): the work is as many bytes as that
+        // ceiling admits, so taking it on the request's own worker would leave a timeout, a
+        // cancellation and a shutdown nowhere to land. Nothing is assembled or written until it
+        // holds, so a refused completion leaves the upload and every part it holds as they
+        // were.
+        let mismatched_part_digest = crate::service::digest_work::off_the_worker(|| {
+            stated_part_digests.iter().find_map(|stated| {
+                let part = parts_bodies.get(stated.position)?;
+                let computed = crate::state::full_object_checksum(stated.algorithm, part)?;
+                (computed != stated.declared)
+                    .then(|| mismatched_part_checksum_message(stated.algorithm, stated.part_number))
+            })
+        });
+        if let Some(message) = mismatched_part_digest {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::BAD_DIGEST_CODE,
+                crate::state::BAD_DIGEST_STATUS,
+                message,
+            ));
+        }
+        // And the composition requirement the list did not meet, answered after the digests it
+        // DID state: a part whose own checksum a composed upload requires and this list left
+        // out leaves the composition unstated for that part
+        // ([`missing_part_checksum_message`]).
+        if let Some((algorithm, part_number)) = unstated_part_checksum {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                missing_part_checksum_message(&algorithm, part_number),
+            ));
+        }
         // The object's bytes, its entity tag, its checksum and the record of how it was
         // assembled, taken OFF the thread the runtime is serving other requests on
         // ([`crate::service::digest_work::off_the_worker`]): each of them walks every byte of
@@ -1142,6 +1253,51 @@ const MALFORMED_XML_STATUS: u16 = 400;
 /// the code has to attach a manifest in the one case and correct the one it attached in the
 /// other.
 const MISSING_PART_LIST_MESSAGE: &str = "You must specify at least one part";
+
+/// One digest a completion's parts list stated for a part under an algorithm that part holds
+/// no checksum under — noted while the list is walked under the store's guard and compared
+/// once that guard is released, because the comparison walks every byte of the part.
+struct StatedPartDigest {
+    /// Where in the list the part sits, which is where its bytes sit in the assembly.
+    position: usize,
+    /// The `ChecksumAlgorithm` value whose member carried it.
+    algorithm: &'static str,
+    /// The value that member carried.
+    declared: String,
+    /// The part number the list named it for, which the refusal states.
+    part_number: i32,
+}
+
+/// The `<Message>` S3 refuses a completion whose list states, for one part, a checksum that is
+/// not a digest at all — text that is not Base64, or Base64 of a width the named algorithm's
+/// digest does not have — or states several of them for one part.
+///
+/// FIXED text: it names neither the part, nor the member, nor the value, so what says which
+/// one the caller must fix is the `<ArgumentName>` / `<ArgumentValue>` pair beside it.
+const INVALID_PART_CHECKSUM_MESSAGE: &str = "Invalid Base64 or multiple checksums present in request";
+
+/// The `<Message>` S3 refuses a completion that states, for one part, a well-formed digest
+/// that is not the digest of the bytes that part holds.
+///
+/// The fixed text is "The ", " you specified for part " and " did not match what we
+/// received."; the two variable parts come from the request — the algorithm whose member
+/// carried the value, rendered LOWER case (the spelling the `x-amz-checksum-*` member names
+/// carry it in, as [`missing_part_checksum_message`] renders the same value), and the number of
+/// the part it was stated for.
+fn mismatched_part_checksum_message(algorithm: &str, part_number: i32) -> String {
+    format!(
+        "The {} you specified for part {part_number} did not match what we received.",
+        algorithm.to_ascii_lowercase()
+    )
+}
+
+/// The `CompletedPart` member the `ChecksumAlgorithm` value `algorithm` arrives in, as the
+/// model spells it (`smithy_query(query="shape",shape="CompletedPart")` reports `ChecksumCRC32`,
+/// `ChecksumCRC64NVME`, `ChecksumXXHASH128` and the rest) — `Checksum` followed by the
+/// algorithm, which is what a refusal about one of them names as its argument.
+fn part_checksum_member(algorithm: &str) -> String {
+    format!("Checksum{algorithm}")
+}
 
 /// The code S3 answers a completion naming a part it cannot match: `InvalidPart`, HTTP 400.
 ///

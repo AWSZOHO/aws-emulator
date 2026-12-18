@@ -782,6 +782,57 @@ fn violation_is_about_the_document_itself(violation: &Violation) -> bool {
     )
 }
 
+/// The refusal the BOUNDARY would have answered the value of `header` with, made where the
+/// handler answers it instead, or `None` for a value the operation's own member publishes and
+/// for a header the request did not send.
+///
+/// The same envelope either way — the code and the sentence [`s3_refusal`] chooses from the
+/// published table, and the `<ArgumentName>` / `<ArgumentValue>` pair [`refused_argument`]
+/// names the field with — built from the one [`Violation`] the validating walk would have
+/// recorded ([`wire::unpublished_header_violation`]). Only the MOMENT differs: such a value is
+/// withheld from the codec ([`wire::HEADERS_JUDGED_IN_THE_WRITE_ORDER`]) so that an object
+/// write can refuse it in the order S3 judges its request headers in
+/// ([`object_write`]'s own header states that order), which the boundary — handed the
+/// violations alone, before any handler runs — cannot do.
+pub(crate) fn withheld_header_refusal<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+    header: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let violation = wire::unpublished_header_violation(parts, input_schema, header)?;
+    let refused = s3_refusal(&violation);
+    let refusal = crate::scaffolded::Scaffolded::unmodeled(
+        header_refusal_code(&refused.code),
+        crate::state::INVALID_ARGUMENT_STATUS,
+        refused.message,
+    );
+    Some(match refused_argument(&violation) {
+        Some(detail) => refusal.naming(detail),
+        None => refusal,
+    })
+}
+
+/// `code` as the one published constant it is, for the codes a refusal of a request HEADER's
+/// value carries.
+///
+/// Two of them, and they are ALL of them: every arm of [`published_refusal`] that words a value
+/// bound to a header of [`wire::HEADERS_JUDGED_IN_THE_WRITE_ORDER`], and the generic clause
+/// those fall through to, state either the invalid-ARGUMENT code (a value S3 cannot use) or the
+/// invalid-REQUEST one (a value naming something S3 does not implement). The lookup exists
+/// because those arms state the code as the TEXT a response carries and the unmodelled channel
+/// names it as the constant it came from; a code outside the two keeps the invalid-argument
+/// one, which is what the boundary answers a header value with when nothing more specific is
+/// published for it.
+fn header_refusal_code(code: &str) -> &'static str {
+    [
+        crate::state::INVALID_ARGUMENT_CODE,
+        crate::state::INVALID_REQUEST_CODE,
+    ]
+    .into_iter()
+    .find(|published| *published == code)
+    .unwrap_or(crate::state::INVALID_ARGUMENT_CODE)
+}
+
 /// The S3 error code and message for one boundary refusal.
 ///
 /// S3 is a restXml service: every refusal it answers carries an S3 error code in an
@@ -910,7 +961,7 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             crate::state::INVALID_BUCKET_NAME_MESSAGE.to_string(),
         ),
         // The `ChecksumAlgorithm` an operation binds as a PARAMETER of its own — the
-        // `x-amz-checksum-algorithm` of the two copies and the multipart initiation, which
+        // `x-amz-checksum-algorithm` of the copy and the multipart initiation, which
         // names the algorithm S3 is to compute and store for the OBJECT: S3 publishes its
         // OWN refusal for a value outside the set it implements, naming every algorithm it
         // does ([`crate::state::unsupported_checksum_algorithm_message`]), which is the only
@@ -920,11 +971,18 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         // ([`crate::state::INVALID_REQUEST_CODE`]), which a client branches on separately
         // from a bad argument.
         //
+        // Both operations that bind the member judge the value THEMSELVES, in the order a write
+        // judges its request headers in
+        // (`crate::service::object_write::rejected_object_checksum_algorithm`), so such a value
+        // is withheld from the codec ([`wire::OBJECT_CHECKSUM_ALGORITHM_HEADER`]) and reaches
+        // this clause only through a request document; it is worded here so the boundary and
+        // those handlers cannot word one refusal two ways.
+        //
         // The `x-amz-sdk-checksum-algorithm` of the request-checksum writes never reaches
-        // here: that value is the CLIENT's choice of which checksum to compute rather than a
-        // parameter of the operation, so a value outside the set is withheld from the codec
-        // ([`wire::CLIENT_CHOSEN_CHECKSUM_HEADERS`]) and the request is judged on the checksum
-        // it actually carried.
+        // here either: that value is the CLIENT's choice of which checksum to compute rather
+        // than a parameter of the operation, so a value outside the set is withheld from the
+        // codec ([`wire::CLIENT_CHOSEN_CHECKSUM_HEADERS`]) and the request is judged on the
+        // checksum it actually carried.
         "checksumAlgorithm" if matches!(violation.kind, ViolationKind::EnumValue(_)) => (
             crate::state::INVALID_REQUEST_CODE,
             crate::state::unsupported_checksum_algorithm_message(),
@@ -940,7 +998,10 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         // handlers' own guards answer such a value with
         // (`crate::service::object_write::unsupported_encryption_method`), so the boundary and
         // a handler cannot word one refusal two ways — rather than in the generic enum clause,
-        // which names the modelled member path and the model's value list.
+        // which names the modelled member path and the model's value list. Every operation
+        // binding the header judges the value itself, in the order a write judges its request
+        // headers in (`crate::service::object_write`'s own header), so such a value is withheld
+        // from the codec and reaches this clause only through a request document.
         "serverSideEncryption" if matches!(violation.kind, ViolationKind::EnumValue(_)) => (
             crate::state::INVALID_ARGUMENT_CODE,
             crate::state::UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE.to_string(),
@@ -1873,14 +1934,22 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
 /// (`smithy_query(query="operation",operation="CopyObject,UploadPartCopy")`).
 const COPY_SOURCE_MEMBER: &str = "copySource";
 
-/// The headers `CopyObject` binds its two directives from
+/// The headers `CopyObject` binds its three directives from
 /// (`smithy_query(query="operation",operation="CopyObject")` reports
-/// `MetadataDirective: {httpHeader: "x-amz-metadata-directive"}` and
-/// `TaggingDirective: {httpHeader: "x-amz-tagging-directive"}`) — the names S3's document
-/// reports as the argument it rejected.
-const METADATA_DIRECTIVE_HEADER: &str = "x-amz-metadata-directive";
+/// `MetadataDirective: {httpHeader: "x-amz-metadata-directive"}`,
+/// `TaggingDirective: {httpHeader: "x-amz-tagging-directive"}` and
+/// `AnnotationDirective: {httpHeader: "x-amz-object-annotation-directive"}`) — the names S3's
+/// document reports as the argument it rejected.
+///
+/// `pub(crate)` for the copy itself: the directives are ARGUMENTS the copy states, so a value
+/// outside a directive's published set is refused in the order a write judges its request
+/// headers in ([`object_write`]'s own header) and therefore by the operation
+/// ([`wire::HEADERS_JUDGED_IN_THE_WRITE_ORDER`] is what withholds such a value from the codec).
+pub(crate) const METADATA_DIRECTIVE_HEADER: &str = "x-amz-metadata-directive";
 /// See [`METADATA_DIRECTIVE_HEADER`].
-const TAGGING_DIRECTIVE_HEADER: &str = "x-amz-tagging-directive";
+pub(crate) const TAGGING_DIRECTIVE_HEADER: &str = "x-amz-tagging-directive";
+/// See [`METADATA_DIRECTIVE_HEADER`].
+pub(crate) const ANNOTATION_DIRECTIVE_HEADER: &str = "x-amz-object-annotation-directive";
 
 /// The operations this service serves from a table of its OWN — the AUDITED ones, and the
 /// ones behind a FRONT DOOR — and why each is.

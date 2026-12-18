@@ -512,29 +512,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             return Err(refusal.scaffolded());
         }
 
-        // The canned ACL this copy asks the destination object to be stored with has to be
-        // one the `ACL` member publishes. The value is judged HERE rather than at the
-        // boundary because the refusal carries members of its own — see
-        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own
-        // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
-        // the envelope S3 answers it with. Answered before anything about either bucket is
-        // read: the header is unusable whatever the copy would have done.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
-            ctx.parts(),
-            super::types::COPY_OBJECT_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        // The canned ACL this copy asks the destination object to be stored with is judged
+        // with the other arguments it states, in the order this service judges them in
+        // ([`crate::service::object_write`]'s own header) — below, after the tag set.
+
+        // Every header this copy binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes — judged with the arguments this copy states, in the order this
+        // service judges them in ([`crate::service::object_write`]'s own header): below, after
+        // the directives.
+
+        // The REDIRECT the website endpoint would answer for the destination object, judged
+        // before anything is read or written and before every other argument this copy states:
+        // the member carries the same rule here as on a single-request write — "redirects
+        // requests for this object to another object in the same bucket or to an external URL"
+        // (`CopyObjectRequest$WebsiteRedirectLocation`) — so a value that addresses neither is
+        // refused through the one reading every write of the member shares
+        // ([`crate::state::website_redirect_location_is_addressable`]), leaving the
+        // destination key exactly as it was. Its place in the order every write of this service
+        // judges its request headers in is [`crate::service::object_write`]'s own header.
+        if let Some(location) = input.website_redirect_location.as_deref() {
+            if !crate::state::website_redirect_location_is_addressable(location) {
+                return Err(crate::scaffolded::Scaffolded::invalid_redirect_location());
+            }
+        }
+
+        // Each DIRECTIVE this copy states has to name a value its own member publishes: a value
+        // outside the set names no directive a copy could follow, refused in the envelope the
+        // boundary would have worded it with
+        // ([`crate::service::withheld_header_refusal`], which is also where such a value is
+        // withheld from the codec so that it is answered in the order this service judges a
+        // write's request headers in — [`crate::service::object_write`]'s own header).
+        if let Some(refusal) = [
+            crate::service::METADATA_DIRECTIVE_HEADER,
+            crate::service::TAGGING_DIRECTIVE_HEADER,
+            crate::service::ANNOTATION_DIRECTIVE_HEADER,
+        ]
+        .into_iter()
+        .find_map(|header| {
+            crate::service::withheld_header_refusal(
+                ctx.parts(),
+                super::types::COPY_OBJECT_INPUT_SCHEMA,
+                header,
+            )
+        }) {
+            return Err(refusal);
         }
 
         // Every header this copy binds a BOOLEAN member from has to carry one of the two
-        // forms a boolean takes — judged HERE for the reason the canned ACL above is, through
-        // the one reading of such a value and the one envelope S3 answers it with
-        // ([`crate::service::wire::rejected_boolean_header`] and
+        // forms a boolean takes, through the one reading of such a value and the one envelope
+        // S3 answers it with ([`crate::service::wire::rejected_boolean_header`] and
         // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every write
-        // of this service judges its boolean headers by). AHEAD of the class below, which is
-        // the order THIS operation answers a copy that breaks both rules in: recorded
-        // behaviour, and the one-shot write beside it answers the class first
-        // (`crate::ops::put_object`), so the order each carries is its own.
+        // of this service judges its boolean headers by). AFTER the directives above, because
+        // a value a published rule rejects is answered before one nothing can read at all, and
+        // AHEAD of the class below, which is the order THIS operation answers a copy that
+        // breaks both rules in: recorded behaviour, and the one-shot write beside it answers
+        // the class first (`crate::ops::put_object`), so the order each carries is its own.
         if let Some(header) = crate::service::wire::rejected_boolean_header(
             ctx.parts(),
             super::types::COPY_OBJECT_INPUT_SCHEMA,
@@ -585,20 +617,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             Err(fault) => return Err(crate::scaffolded::Scaffolded::invalid_copy_source(fault)),
         };
 
-        // `ServerSideEncryption` is an enum member, so the boundary refuses a value
-        // outside the published set before this handler runs; this guard is what keeps a
-        // STORED algorithm inside that set, the way `PutObject`'s does. "Unrecognized or
-        // unsupported values won't write a destination object and will receive a 400 Bad
-        // Request response" (`CopyObjectRequest$ServerSideEncryption`), which is the
+        // The ARGUMENTS this copy states, each judged before anything is read or written and
+        // in the one order every write of this service judges them in
+        // ([`crate::service::object_write`]'s own header holds it): the redirect and the class
+        // above, then the CHECKSUM headers, then the tag set, then the encryption, then the
+        // lock — and only after all of them what the copy says about the state it writes into,
+        // the preconditions it carries included.
+        //
+        // A PUBLISHED class the destination bucket cannot host is the other half of the class
+        // rule and belongs with it, so it is taken HERE — under a lock of its own, ahead of
+        // every other value this copy names — rather than where the destination is resolved
+        // for the copy itself. A bucket this emulator does not hold is answered about its
+        // ABSENCE by that resolution, whatever class the request asked for.
+        {
+            let store = state.lock();
+            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::storage_class_refusal(
+                    bucket,
+                    input.storage_class.as_deref(),
+                )
+            }) {
+                return Err(refusal);
+            }
+        }
+
+        // The CHECKSUM headers this copy states for the destination object's own checksum —
+        // the algorithm it is computed under and the type it is composed as — each have to
+        // name a value the model publishes: one outside the set names an algorithm or a type S3
+        // does not implement, refused through the one reading every write that binds those
+        // headers shares ([`crate::service::object_write::rejected_checksum_header`], which is
+        // also what withholds such a value from the codec so that it is answered HERE rather
+        // than ahead of the arguments above).
+        if let Some(refusal) = crate::service::object_write::rejected_checksum_header(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+
+        // "Specifies whether the metadata is copied from the source object or replaced
+        // with metadata that's provided in the request … If this header isn't specified,
+        // COPY is the default behavior" (`CopyObjectRequest$MetadataDirective`), and the
+        // same for the tag set with "The default value is COPY"
+        // (`CopyObjectRequest$TaggingDirective`). Both are enum members, so the only
+        // other value that reaches here is `REPLACE`.
+        let replaces_metadata = input.metadata_directive.as_deref() == Some(DIRECTIVE_REPLACE);
+        let replaces_tags = input.tagging_directive.as_deref() == Some(DIRECTIVE_REPLACE);
+        // "Specifies whether you want to copy annotations from the source object or exclude
+        // them. If this header isn't specified, COPY is the default behavior"
+        // (`CopyObjectRequest$AnnotationDirective`) — an enum member, so the only other
+        // value that reaches here is `COPY`, which is also what a request naming nothing
+        // gets.
+        let excludes_annotations = input.annotation_directive.as_deref() == Some(DIRECTIVE_EXCLUDE);
+
+        // The TAG SET this copy states in its `x-amz-tagging` header — "the tag-set must be
+        // encoded as URL Query parameters" — judged against the same published object limits
+        // `PutObject` judges its header against, and before anything is read or written, so a
+        // refused copy leaves the destination key as it was and the source object is never
+        // even resolved.
+        //
+        // Judged whenever the HEADER is there, whatever the directive says: what the header
+        // encodes is a property of the header, so one encoding no tag set at all is a bad
+        // argument of the request either way. WHICH set the destination is stored with is the
+        // directive's answer — `REPLACE` writes the set stated here, and a copy stating no
+        // directive carries the SOURCE's over, which is resolved with that source below.
+        let stated_tags = match input.tagging.as_deref() {
+            Some(header) => {
+                // The GRAMMAR that header is declared to be in comes first, through the
+                // one rule every write delivering a tag set in a header is judged by
+                // ([`crate::state::inline_tagging_header_is_well_formed`]).
+                if !crate::state::inline_tagging_header_is_well_formed(header) {
+                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
+                }
+                match crate::state::tag_set_from_header(
+                    header,
+                    crate::state::OBJECT_TAG_SET_LIMITS,
+                    crate::state::tag_key_origin(ctx),
+                    // The destination's tag set is stated whole by this copy, so there is
+                    // no set in force for it to leave a reserved key as it is.
+                    &[],
+                ) {
+                    Ok(tags) => tags,
+                    Err(rejection) => {
+                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+
+        // The canned ACL this copy asks the destination object to be stored with has to be
+        // one the `ACL` member publishes. The value is judged HERE rather than at the
+        // boundary because the refusal carries members of its own — see
+        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own
+        // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
+        // the envelope S3 answers it with — and after the tag set, which S3 answers for a copy
+        // carrying both. Answered before anything about either bucket is read: the header is
+        // unusable whatever the copy would have done.
+        if let Some(value) = crate::service::wire::rejected_canned_acl(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        }
+
+        // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
+        // it is outside the published set, so this is where such a value is answered, the way
+        // `PutObject`'s own does. "Unrecognized or unsupported values won't write a destination
+        // object and will receive a 400 Bad Request response"
+        // (`CopyObjectRequest$ServerSideEncryption`), which is the
         // `InvalidArgument` S3 publishes for an encryption method it does not support —
         // answered through the one envelope every write and the boundary itself refuse such a
-        // value with ([`crate::service::object_write::unsupported_encryption_method`]).
-        if let Some(algorithm) = input.server_side_encryption.as_deref() {
-            if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(
-                    crate::service::object_write::unsupported_encryption_method(algorithm),
-                );
-            }
+        // value with ([`crate::service::object_write::rejected_encryption_method`]), and
+        // after the class, the tag set and the redirect above, which S3 answers for a copy
+        // carrying both.
+        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
         }
 
         // WHETHER the destination bucket serves a CUSTOMER-PROVIDED key at all comes first: a
@@ -693,22 +830,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             ));
         }
 
-        // "Specifies whether the metadata is copied from the source object or replaced
-        // with metadata that's provided in the request … If this header isn't specified,
-        // COPY is the default behavior" (`CopyObjectRequest$MetadataDirective`), and the
-        // same for the tag set with "The default value is COPY"
-        // (`CopyObjectRequest$TaggingDirective`). Both are enum members, so the only
-        // other value that reaches here is `REPLACE`.
-        let replaces_metadata = input.metadata_directive.as_deref() == Some(DIRECTIVE_REPLACE);
-        let replaces_tags = input.tagging_directive.as_deref() == Some(DIRECTIVE_REPLACE);
-        // "Specifies whether you want to copy annotations from the source object or exclude
-        // them. If this header isn't specified, COPY is the default behavior"
-        // (`CopyObjectRequest$AnnotationDirective`) — an enum member, so the only other
-        // value that reaches here is `COPY`, which is also what a request naming nothing
-        // gets.
-        let excludes_annotations = input.annotation_directive.as_deref() == Some(DIRECTIVE_EXCLUDE);
-
-        // The Object Lock this copy asks for the DESTINATION version to be stored with, read
+        // The Object Lock this copy asks for the DESTINATION version to be stored with — the
+        // LAST argument a write states, so a value no mode or hold names is answered here, in
+        // the envelope the boundary would have worded it with
+        // ([`crate::service::object_write::rejected_object_lock_header`]).
+        if let Some(refusal) = crate::service::object_write::rejected_object_lock_header(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+        // And the period those members describe, read
         // off the members that carry it through the one rule every write in this service
         // reads them by ([`crate::state::requested_object_lock`]), and refused through the one
         // place those refusals are built
@@ -738,6 +870,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 }))
             }
         };
+
+        // S3 refuses a copy of an object onto ITSELF that would change nothing about it:
+        // the request names no new metadata, no new tag set, no storage class, no website
+        // redirect location and no encryption, so the write would replace the object with
+        // itself. `InvalidRequest` (400) is the code, and the `<Message>` is the sentence S3
+        // publishes for THIS condition
+        // ([`crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE`]) rather than the generic one
+        // the shape carries for any invalid parameter — the condition is computed here, so
+        // the refusal states it, and a client can tell an illegal self-copy from a malformed
+        // request. It therefore travels through the unmodelled channel, which is what carries
+        // a message of the handler's own. A self-copy that DOES change one of those
+        // attributes is the documented way to change it in place, and is served — the
+        // ANNOTATION directive is not one of them: it states which of the source's
+        // annotations the copy carries over, and a self-copy's source and destination are one
+        // object, so the object it would write is the object that is there.
+        //
+        // Judged with the ARGUMENTS this copy states and before anything about either object
+        // is read, because it is a property of the request alone: the headers it carries name
+        // the object they address and change nothing about it, whatever the store holds — so
+        // it is answered ahead of the preconditions the request carries, the order
+        // [`crate::service::object_write`]'s own header states.
+        let onto_itself =
+            source.bucket == input.bucket && source.key == input.key && source.version_id.is_none();
+        let changes_nothing = !replaces_metadata
+            && !replaces_tags
+            && input.storage_class.is_none()
+            && input.website_redirect_location.is_none()
+            && requested.names_no_member();
+        if onto_itself && changes_nothing {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE,
+            ));
+        }
 
         // The role the DESTINATION bucket replicates under was resolved against IAM before
         // this was called, so that in-process hop is never made while this service's own
@@ -880,16 +1047,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 ACCESS_DENIED_STATUS,
                 message,
             ));
-        }
-
-        // The CLASS this copy asks the destination object to be stored in has to be one a
-        // write may name, and one the destination bucket can host — the same two rules a
-        // `PutObject` into it is judged by.
-        if let Some(refusal) = crate::service::object_write::storage_class_refusal(
-            destination,
-            input.storage_class.as_deref(),
-        ) {
-            return Err(refusal);
         }
 
         // The SOURCE object, copied out of the store so the write below can borrow it
@@ -1217,81 +1374,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // Taken again for the write, now that the cross-service decision above is made.
         let mut store = state.lock();
 
-        // The REDIRECT the website endpoint would answer for the destination object, judged
-        // before anything is written: the member carries the same rule here as on a
-        // single-request write — "redirects requests for this object to another object in the
-        // same bucket or to an external URL"
-        // (`CopyObjectRequest$WebsiteRedirectLocation`) — so a value that addresses neither is
-        // refused through the one reading every write of the member shares
-        // ([`crate::state::website_redirect_location_is_addressable`]), leaving the
-        // destination key exactly as it was.
-        if let Some(location) = input.website_redirect_location.as_deref() {
-            if !crate::state::website_redirect_location_is_addressable(location) {
-                return Err(crate::scaffolded::Scaffolded::invalid_redirect_location());
-            }
-        }
-
-        // S3 refuses a copy of an object onto ITSELF that would change nothing about it:
-        // the request names no new metadata, no new tag set, no storage class, no website
-        // redirect location and no encryption, so the write would replace the object with
-        // itself. `InvalidRequest` (400) is the code, and the `<Message>` is the sentence S3
-        // publishes for THIS condition
-        // ([`crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE`]) rather than the generic one
-        // the shape carries for any invalid parameter — the condition is computed here, so
-        // the refusal states it, and a client can tell an illegal self-copy from a malformed
-        // request. It therefore travels through the unmodelled channel, which is what carries
-        // a message of the handler's own. A self-copy that DOES change one of those
-        // attributes is the documented way to change it in place, and is served — the
-        // ANNOTATION directive is not one of them: it states which of the source's
-        // annotations the copy carries over, and a self-copy's source and destination are one
-        // object, so the object it would write is the object that is there.
-        let onto_itself =
-            source.bucket == input.bucket && source.key == input.key && source.version_id.is_none();
-        let changes_nothing = !replaces_metadata
-            && !replaces_tags
-            && input.storage_class.is_none()
-            && input.website_redirect_location.is_none()
-            && requested.names_no_member();
-        if onto_itself && changes_nothing {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE,
-            ));
-        }
-
-        // `REPLACE` takes the tag set from the request's `x-amz-tagging` header — "the
-        // tag-set must be encoded as URL Query parameters" — judged against the same
-        // published object limits `PutObject` judges its header against, and before
-        // anything is written, so a refused copy leaves the destination key as it was. A
-        // `REPLACE` naming no header at all replaces the tag set with the empty one.
-        let tags = if replaces_tags {
-            match input.tagging.as_deref() {
-                Some(header) => {
-                    // The GRAMMAR that header is declared to be in comes first, through the
-                    // one rule every write delivering a tag set in a header is judged by
-                    // ([`crate::state::inline_tagging_header_is_well_formed`]).
-                    if !crate::state::inline_tagging_header_is_well_formed(header) {
-                        return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
-                    }
-                    match crate::state::tag_set_from_header(
-                        header,
-                        crate::state::OBJECT_TAG_SET_LIMITS,
-                        crate::state::tag_key_origin(ctx),
-                        // The destination's tag set is stated whole by this copy, so there is
-                        // no set in force for it to leave a reserved key as it is.
-                        &[],
-                    ) {
-                        Ok(tags) => tags,
-                        Err(rejection) => {
-                            return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
-                        }
-                    }
-                }
-                None => Vec::new(),
-            }
-        } else {
-            source_object.tags.clone()
+        // The tag set the destination object is stored with: the one this copy STATED, judged
+        // against the published object limits before anything was read ([`stated_tags`]), or —
+        // for a copy whose directive does not replace it — the SOURCE object's own, carried
+        // over as the directive's default `COPY` asks.
+        let tags = match replaces_tags {
+            true => stated_tags,
+            false => source_object.tags.clone(),
         };
 
         // A copy into a DIRECTORY bucket may write no tags at all: "for directory buckets in a

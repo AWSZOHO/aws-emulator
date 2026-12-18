@@ -7,6 +7,42 @@
 //! Every rule here is the bucket's and the key's rather than one operation's, so every write
 //! that names a key or a class — `PutObject`, `CopyObject`, `CreateMultipartUpload` — is
 //! judged by the same functions here and answers the same code for the same value.
+//!
+//! # The order a write's request headers are judged in
+//!
+//! A write that carries two headers S3 would each refuse earns exactly ONE refusal, and which
+//! of them it names is a fixed property of the operation rather than of the request. Recorded
+//! behaviour across `PutObject`, `CopyObject`, `CreateMultipartUpload` and `UploadPart` puts
+//! the ARGUMENTS the request states in this order:
+//!
+//! 1. the WEBSITE REDIRECT LOCATION
+//!    (`crate::state::website_redirect_location_is_addressable`), then
+//! 2. the DIRECTIVES a copy states about what it carries over from the source
+//!    (`crate::service::METADATA_DIRECTIVE_HEADER` and its two siblings), then
+//! 3. the STORAGE CLASS it names ([`rejected_storage_class`] for a value the member does not
+//!    publish, [`storage_class_refusal`] for a published one the bucket cannot host), then
+//! 4. the validity of its CHECKSUM headers — the algorithm named for the object and the type
+//!    it is to be composed as ([`rejected_checksum_header`]), the pair's own compatibility
+//!    (`crate::state::settle_multipart_checksum_type`) and the shape of a declared
+//!    digest (`crate::state::declared_integrity_shape`) — then
+//! 5. the TAG SET it states (`crate::state::inline_tagging_header_is_well_formed`, and the
+//!    limits `crate::state::tag_set_from_header` judges the set against), then
+//! 6. the canned ACL it asks the object to be stored with
+//!    (`crate::service::wire::rejected_canned_acl`), then
+//! 7. the ENCRYPTION it asks for ([`rejected_encryption_method`] and the members that
+//!    qualify it), then
+//! 8. the OBJECT LOCK it asks for ([`rejected_object_lock_header`] for a value outside a
+//!    published set, `crate::state::requested_object_lock` for the period the members
+//!    describe).
+//!
+//! Only after all of them come the statements a write makes about its PAYLOAD and about the
+//! state it writes into: the comparison of a declared digest against the bytes received
+//! (`crate::state::declared_integrity_digests`) and the evaluation of the preconditions the
+//! request carries (`crate::state::unmet_copy_source_precondition`,
+//! `crate::state::unmet_write_precondition`).
+//!
+//! Stated here once and followed by each handler in that order, so a client repairing one
+//! header at a time is told about the header S3 would name.
 
 use crate::state::{self, Bucket};
 
@@ -186,6 +222,65 @@ pub fn unsupported_encryption_method<E>(requested: &str) -> crate::scaffolded::S
         Some(requested),
         state::UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE,
     )
+}
+
+/// The refusal the CHECKSUM headers of an object write earn, or `None` when each names a
+/// value the operation's own member publishes — step 4 of the order this module's header
+/// states, for the two headers whose VALUE SET the model states: the algorithm an object's
+/// checksum is to be computed under and the type it is to be composed as.
+///
+/// The envelope is the boundary's own ([`crate::service::withheld_header_refusal`] builds it
+/// from the published table), so only the moment the refusal is made is the handler's.
+pub fn rejected_checksum_header<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    [
+        crate::service::wire::OBJECT_CHECKSUM_ALGORITHM_HEADER,
+        crate::service::wire::CHECKSUM_TYPE_HEADER,
+    ]
+    .into_iter()
+    .find_map(|header| crate::service::withheld_header_refusal(parts, input_schema, header))
+}
+
+/// The refusal the ENCRYPTION a write asks for earns for naming a method S3 does not
+/// implement, or `None` for a published one — step 7 of the order this module's header states.
+///
+/// "Unrecognized or unsupported values won't write a destination object and will receive a 400
+/// Bad Request response" (`CopyObjectRequest$ServerSideEncryption`), in the envelope
+/// [`unsupported_encryption_method`] builds — the one the boundary words such a value with too
+/// (`crate::service::published_refusal`), so the two cannot disagree. What the handler adds is
+/// WHEN: the value is withheld from the codec (`crate::service::wire`) so that a write naming
+/// an earlier argument wrong as well is told about that one instead.
+pub fn rejected_encryption_method<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let violation = crate::service::wire::unpublished_header_violation(
+        parts,
+        input_schema,
+        state::SERVER_SIDE_ENCRYPTION_HEADER,
+    )?;
+    Some(unsupported_encryption_method(
+        violation.value.as_deref().unwrap_or_default(),
+    ))
+}
+
+/// The refusal the OBJECT LOCK headers of a write earn for naming a mode or a hold S3 does not
+/// publish, or `None` when each names a published one — the first half of step 8 of the order
+/// this module's header states, the half that is about the VALUE SET of a header rather than
+/// about the period the pair describes (`crate::state::requested_object_lock` judges that).
+pub fn rejected_object_lock_header<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    [
+        state::OBJECT_LOCK_MODE_HEADER,
+        crate::service::wire::OBJECT_LOCK_LEGAL_HOLD_HEADER,
+        crate::service::wire::OBJECT_LOCK_EVENT_HOLD_HEADER,
+    ]
+    .into_iter()
+    .find_map(|header| crate::service::withheld_header_refusal(parts, input_schema, header))
 }
 
 /// The refusal a write that names an SSE-KMS-only member beside no SSE-KMS algorithm earns,

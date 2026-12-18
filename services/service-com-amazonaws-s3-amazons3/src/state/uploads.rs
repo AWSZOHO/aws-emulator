@@ -2070,10 +2070,10 @@ pub const CONTENT_MD5_MISMATCH_MESSAGE: &str =
 ///
 /// ONE rule for every write that accepts them, so the code and the sentence a client
 /// branches on are the same whichever operation and whichever header carried the value:
-/// each value's SHAPE is judged first — a digest of the wrong width cannot be the digest of
-/// anything, so it is refused before any comparison — and only then is it compared against
-/// the digest of the payload actually received. `Content-MD5` is judged first because it is
-/// the integrity check HTTP itself defines over the body.
+/// every value's SHAPE is judged first ([`declared_integrity_shape`]) — a digest of the wrong
+/// width cannot be the digest of anything, so NONE of them is compared while one of them is
+/// unreadable — and only then is each compared against the digest of the payload actually
+/// received ([`declared_integrity_digests`]).
 ///
 /// A declared algorithm this emulator cannot compute ([`checksum_digest`] implements every
 /// value the model's `ChecksumAlgorithm` publishes) is left unjudged rather than refused: no
@@ -2082,6 +2082,21 @@ pub fn verify_declared_integrity(
     content_md5: Option<&str>,
     checksums: &DeclaredChecksums<'_>,
     body: &[u8],
+) -> Result<(), IntegrityRejection> {
+    declared_integrity_shape(content_md5, checksums)?;
+    declared_integrity_digests(content_md5, checksums, body)
+}
+
+/// Whether the integrity values one write declared could be a digest of ANY bytes — the half
+/// of [`verify_declared_integrity`] that reads the request alone and never the payload.
+///
+/// Separate from the comparison because a write is judged on the two in that order whichever
+/// header carried the value: a value that cannot be a digest at all is a header the request
+/// could not state, while a well-formed digest that differs from the payload's is a statement
+/// about the BYTES, which S3 answers only once every value it was handed was readable.
+pub fn declared_integrity_shape(
+    content_md5: Option<&str>,
+    checksums: &DeclaredChecksums<'_>,
 ) -> Result<(), IntegrityRejection> {
     // One write declares ONE checksum type: "you can only specify one checksum algorithm per
     // request" (`PutObjectRequest$ChecksumAlgorithm` names the single algorithm a write's
@@ -2096,11 +2111,28 @@ pub fn verify_declared_integrity(
         // "The Base64 encoded 128-bit MD5 digest of the data" (`PutObjectRequest$ContentMD5`)
         // — so a value that is not Base64 at all, or is Base64 of anything other than 16
         // bytes, is not a digest the header may carry.
-        let decoded = ::aws_smithy_types::base64::decode(declared.trim())
-            .map_err(|_| IntegrityRejection::MalformedContentMd5)?;
+        let decoded = decoded_digest(declared).ok_or(IntegrityRejection::MalformedContentMd5)?;
         if decoded.len() != MD5_DIGEST_BYTES {
             return Err(IntegrityRejection::MalformedContentMd5);
         }
+    }
+    for (algorithm, declared) in checksums.pairs() {
+        let Some(declared) = declared else { continue };
+        verify_declared_checksum_shape(algorithm, declared)?;
+    }
+    Ok(())
+}
+
+/// Whether the integrity values one write declared are the digests of `body` — the half of
+/// [`verify_declared_integrity`] that reads the PAYLOAD, made once every one of them was
+/// readable ([`declared_integrity_shape`]).
+pub fn declared_integrity_digests(
+    content_md5: Option<&str>,
+    checksums: &DeclaredChecksums<'_>,
+    body: &[u8],
+) -> Result<(), IntegrityRejection> {
+    if let Some(declared) = content_md5 {
+        let decoded = decoded_digest(declared).ok_or(IntegrityRejection::MalformedContentMd5)?;
         if decoded != Md5::digest(body).as_slice() {
             return Err(IntegrityRejection::ContentMd5Mismatch);
         }
@@ -2110,6 +2142,13 @@ pub fn verify_declared_integrity(
         verify_declared_checksum(algorithm, declared, body)?;
     }
     Ok(())
+}
+
+/// The raw bytes a declared Base64 digest decodes to, or `None` for text that is not Base64
+/// at all — the one reading of such a value, so a shape judgement and the comparison that
+/// follows it read the same bytes out of the same header.
+fn decoded_digest(declared: &str) -> Option<Vec<u8>> {
+    ::aws_smithy_types::base64::decode(declared.trim()).ok()
 }
 
 /// Whether the Base64 checksum `declared` under the `ChecksumAlgorithm` value `algorithm`
@@ -2134,25 +2173,53 @@ pub fn verify_declared_checksum(
     declared: &str,
     body: &[u8],
 ) -> Result<(), IntegrityRejection> {
+    verify_declared_checksum_shape(algorithm, declared)?;
     let Some(expected) = checksum_digest(algorithm, body) else {
         return Ok(());
     };
-    let decoded = ::aws_smithy_types::base64::decode(declared.trim()).map_err(|_| {
-        IntegrityRejection::MalformedChecksum {
-            algorithm: algorithm.to_string(),
-        }
+    let decoded = decoded_digest(declared).ok_or_else(|| IntegrityRejection::MalformedChecksum {
+        algorithm: algorithm.to_string(),
     })?;
-    if decoded.len() != expected.len() {
-        return Err(IntegrityRejection::MalformedChecksum {
-            algorithm: algorithm.to_string(),
-        });
-    }
     if decoded != expected {
         return Err(IntegrityRejection::ChecksumMismatch {
             algorithm: algorithm.to_string(),
         });
     }
     Ok(())
+}
+
+/// Whether the Base64 checksum `declared` under the `ChecksumAlgorithm` value `algorithm`
+/// could be the digest of ANY bytes: text that is not Base64 at all, or Base64 of a width that
+/// algorithm's digest does not have, is [`IntegrityRejection::MalformedChecksum`].
+///
+/// The SHAPE half of [`verify_declared_checksum`], made without the payload so that every
+/// value a write declared can be read before any of them is compared.
+pub fn verify_declared_checksum_shape(
+    algorithm: &str,
+    declared: &str,
+) -> Result<(), IntegrityRejection> {
+    let Some(width) = checksum_digest_bytes(algorithm) else {
+        return Ok(());
+    };
+    let malformed = || IntegrityRejection::MalformedChecksum {
+        algorithm: algorithm.to_string(),
+    };
+    let decoded = decoded_digest(declared).ok_or_else(malformed)?;
+    if decoded.len() != width {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
+/// How many bytes wide the digest of the `ChecksumAlgorithm` value `algorithm` is, or `None`
+/// for a value this emulator has no implementation of.
+///
+/// Derived from the implementation itself rather than tabulated — the digest of the EMPTY
+/// payload has the width every digest under that algorithm has — so an algorithm added to
+/// [`checksum_digest`] needs no second list to state how wide its values are.
+pub fn checksum_digest_bytes(algorithm: &str) -> Option<usize> {
+    const NO_BYTES: &[u8] = &[];
+    checksum_digest(algorithm, NO_BYTES).map(|digest| digest.len())
 }
 
 /// How many bytes an MD5 digest is wide: "the Base64 encoded 128-bit MD5 digest of the

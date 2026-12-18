@@ -213,11 +213,14 @@ impl CustomerKeyRejection {
 /// The customer key the three SSE-C members carry, `None` for a request that carries none of
 /// them, or why the ones it carries cannot be used.
 ///
-/// The order is the headers' own: the algorithm, which says the request is an SSE-C one at
-/// all; then the key, which that algorithm takes; then the digest of it, which is the
-/// integrity check the third header is for; and last what the request asks of S3's own
-/// encryption (`server_side_encryption`, the `x-amz-server-side-encryption` value it
-/// carried), which a request supplying its own key may not also name.
+/// The KEY comes first — recorded behaviour, where a request that gets both the key and the
+/// algorithm wrong is told about the key: the member carries the secret the request is asking
+/// S3 to encrypt with, so a request that supplies none usable is told to supply one whatever
+/// else it named. Then the algorithm, which says the request is an SSE-C one at all; then the
+/// digest of the key, which is the integrity check the third header is for; and last what the
+/// request asks of S3's own encryption (`server_side_encryption`, the
+/// `x-amz-server-side-encryption` value it carried), which a request supplying its own key may
+/// not also name.
 pub fn requested_customer_key(
     algorithm: Option<&str>,
     key: Option<&str>,
@@ -231,9 +234,6 @@ pub fn requested_customer_key(
     if algorithm.is_none() && key.is_none() && key_md5.is_none() {
         return Ok(None);
     }
-    let Some(SSE_CUSTOMER_ALGORITHM) = algorithm else {
-        return Err(CustomerKeyRejection::Algorithm);
-    };
     let key = key.ok_or(CustomerKeyRejection::Key)?;
     if key.len() > SSE_CUSTOMER_KEY_BASE64_CHARS {
         return Err(CustomerKeyRejection::Key);
@@ -244,6 +244,9 @@ pub fn requested_customer_key(
     if decoded.len() != SSE_CUSTOMER_KEY_BYTES {
         return Err(CustomerKeyRejection::Key);
     }
+    let Some(SSE_CUSTOMER_ALGORITHM) = algorithm else {
+        return Err(CustomerKeyRejection::Algorithm);
+    };
     let stated = key_md5.ok_or(CustomerKeyRejection::MissingDigest)?;
     let computed = key_digest(&decoded);
     if computed != stated {

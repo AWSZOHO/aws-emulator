@@ -765,13 +765,17 @@ async fn an_sse_c_header_set_missing_its_key_says_which_of_the_two_values_is_mis
 
     // And a set that names no algorithm S3 serves is missing the ALGORITHM, which is the
     // other sentence — so the pair is about which value was wrong rather than about the
-    // family.
+    // family. The key it carries is a usable one (the Base64 of 32 zero bytes), because the
+    // KEY is the half S3 answers for first when both are wrong.
     let answer = copy_object(
         &router,
         bucket_name,
         "sse-c-destination.txt",
         &format!("/{bucket_name}/{key}"),
-        &[("x-amz-server-side-encryption-customer-key", "c2hvcnQ=")],
+        &[(
+            "x-amz-server-side-encryption-customer-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        )],
     )
     .await;
     assert_refusal(

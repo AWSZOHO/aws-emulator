@@ -398,17 +398,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             return Err(refusal.scaffolded());
         }
 
-        // The canned ACL this write asks the object to be stored with has to be one the
-        // `ACL` member publishes. The value is judged HERE rather than at the boundary
-        // because the refusal carries members of its own — see
-        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own
-        // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
-        // the envelope S3 answers it with.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
-            ctx.parts(),
-            super::types::PUT_OBJECT_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        // The canned ACL this write asks the object to be stored with is judged with the other
+        // arguments it states, in the order this service judges them in
+        // ([`crate::service::object_write`]'s own header) — below, after the tag set.
+
+        // The REDIRECT the website endpoint would answer for this object, judged before
+        // anything is stored and before every other argument this write states: "redirects
+        // requests for this object to another object in the same bucket or to an external URL"
+        // (`PutObjectRequest$WebsiteRedirectLocation`), so a value that addresses neither is
+        // one no redirect could be built from — refused with the code and the fixed sentence
+        // S3 answers it with ([`crate::state::website_redirect_location_is_addressable`]),
+        // which leaves the key uncreated. Its place in the order every write of this service
+        // judges its request headers in is [`crate::service::object_write`]'s own header.
+        if let Some(location) = input.website_redirect_location.as_deref() {
+            if !crate::state::website_redirect_location_is_addressable(location) {
+                return Err(crate::scaffolded::Scaffolded::invalid_redirect_location());
+            }
         }
 
         // The storage class it asks the object to be stored under has to be one the
@@ -468,6 +473,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 )
             }) {
                 return Err(refusal);
+            }
+        }
+
+        // The ARGUMENTS this write states, each judged before anything is stored and in the
+        // one order every write of this service judges them in
+        // ([`crate::service::object_write`]'s own header holds it): the redirect and the class
+        // above, then the CHECKSUM headers, then the tag set, then the canned ACL, then the
+        // encryption, then the lock — and only after all of them what the write says about its
+        // PAYLOAD and about the state it writes into.
+        //
+        // The SHAPE of every integrity value it declared is the checksum step here:
+        // `Content-MD5` is "a message integrity check to verify that the request body was not
+        // corrupted in transit" (`PutObjectRequest$ContentMD5`) and each `Checksum*` member is
+        // the client's digest of the same bytes under one algorithm, so a value that cannot be
+        // a digest of ANY bytes is a header the request could not state — refused here, before
+        // the tag set below, and before the COMPARISON of those same values against the
+        // payload, which is made once they have all been read
+        // ([`crate::state::declared_integrity_shape`] and
+        // [`crate::state::declared_integrity_digests`] are the two halves, so every write that
+        // accepts these headers refuses the same value the same way).
+        let declared_checksums = declared_checksums(&input);
+        crate::state::declared_integrity_shape(input.content_md5.as_deref(), &declared_checksums)
+            .map_err(integrity_refusal)?;
+
+        // "The tag-set for the object. The tag-set must be encoded as URL Query
+        // parameters. (For example, "Key1=Value1")" (`PutObjectRequest$Tagging`) — so the
+        // header is read as the URL-encoded query string it is declared to be, and the
+        // object is stored WITH that tag set: a write that carries its tags is the normal
+        // way to stage a tagged object, and `GetObjectTagging` reports the same set a
+        // `PutObjectTagging` of it would have stored.
+        //
+        // Judged against the OBJECT's published tag-set limits, the same ones
+        // `PutObjectTagging` judges its container against — "Amazon S3 limits the maximum
+        // number of tags to 10 tags per object", with the shared key and value character
+        // bounds and the key-uniqueness a tag set has. The envelope is the one every
+        // tag-set write answers with ([`crate::scaffolded::Scaffolded::tag_set`]) —
+        // `BadRequest` for a set past the
+        // count an object may hold, `InvalidTag` for a tag that does not pass input
+        // validation — and the refusal is decided BEFORE anything is written, so a
+        // refused write leaves whatever was at the key exactly as it was. The parse and
+        // that judgement are one seam, so a header naming more pairs than an object may
+        // hold is refused without this process holding a tag set it would never store.
+        let tags = match input.tagging.as_deref() {
+            Some(header) => {
+                // The GRAMMAR that header is declared to be in comes first: a header that is
+                // not a URL query string of UTF-8 naming each tag once carries no tag set at
+                // all, which S3 refuses for the HEADER
+                // ([`crate::state::inline_tagging_header_is_well_formed`]) rather than as a
+                // tag whose key or value is not storable.
+                if !crate::state::inline_tagging_header_is_well_formed(header) {
+                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
+                }
+                match crate::state::tag_set_from_header(
+                    header,
+                    crate::state::OBJECT_TAG_SET_LIMITS,
+                    crate::state::tag_key_origin(ctx),
+                    // A write states the whole tag set of the object it writes, so there is
+                    // no set in force for it to leave a reserved key as it is.
+                    &[],
+                ) {
+                    Ok(tags) => tags,
+                    Err(rejection) => {
+                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+
+        // The canned ACL this write asks the object to be stored with has to be one the
+        // `ACL` member publishes. The value is judged HERE rather than at the boundary
+        // because the refusal carries members of its own — see
+        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own
+        // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
+        // the envelope S3 answers it with — and after the tag set, which S3 answers for a
+        // write carrying both.
+        if let Some(value) = crate::service::wire::rejected_canned_acl(
+            ctx.parts(),
+            super::types::PUT_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        }
+
+        // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
+        // it is outside the published set, so this is where such a value is answered: an
+        // algorithm this emulator recorded and reported back without S3 knowing it would be
+        // a value no later reader could make sense of. "The value of the parameter is not
+        // valid" is `InvalidArgument` (400), answered through the one envelope every write
+        // and the boundary itself refuse an unsupported encryption method with
+        // ([`crate::service::object_write::rejected_encryption_method`]), and
+        // `PutBucketEncryption` holds a default rule's `SSEAlgorithm` to the same published
+        // set. After the tag set and the ACL above, which S3 answers for a write carrying
+        // both.
+        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
+            ctx.parts(),
+            super::types::PUT_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+        // And the MEMBER itself, for the write that does not arrive as a request header at
+        // all: the browser-form upload fills this input from a form FIELD and performs the
+        // same write (`crate::service::post_object`), so a form naming a method outside the
+        // published set reaches here with the member set and no header to read. Judged through
+        // the same envelope ([`crate::service::object_write::unsupported_encryption_method`]),
+        // so one refusal is worded one way whichever way the value arrived.
+        if let Some(algorithm) = input.server_side_encryption.as_deref() {
+            if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
+                return Err(
+                    crate::service::object_write::unsupported_encryption_method(algorithm),
+                );
             }
         }
 
@@ -566,7 +681,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
 
         // The Object Lock this write asks for the version it stores to be locked under, read
         // off the members that carry it through the one rule every write in this service
-        // reads them by ([`crate::state::requested_object_lock`]). Half a retention describes
+        // reads them by ([`crate::state::requested_object_lock`]) — the LAST argument a write
+        // states, so a value no mode or hold names is answered here too, in the envelope the
+        // boundary would have worded it with
+        // ([`crate::service::object_write::rejected_object_lock_header`]).
+        if let Some(refusal) = crate::service::object_write::rejected_object_lock_header(
+            ctx.parts(),
+            super::types::PUT_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+        // Half a retention describes
         // no period, so it is refused for the ARGUMENTS it names, under the sentence stating
         // that the mode and the date are supplied together; a date outside the range this
         // platform holds names no instant, which is a parameter that is not valid for the
@@ -602,16 +727,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             }
         };
 
-        // The integrity values this write DECLARED, judged before anything is stored:
-        // `Content-MD5` is "a message integrity check to verify that the request body was
-        // not corrupted in transit" (`PutObjectRequest$ContentMD5`) and each `Checksum*`
-        // member is the client's digest of the same bytes under one algorithm, so each is
-        // checked against the payload actually received — first for its SHAPE, then against
-        // the digest. The codes and the sentences are the store's
-        // ([`crate::state::verify_declared_integrity`]), so every write that accepts these
+        // And the COMPARISON of those integrity values against the payload actually received,
+        // made here — after every argument the request states has been judged, which is the
+        // order S3 answers a write that gets one of them wrong AND carries a digest that does
+        // not describe its bytes in. The codes and the sentences are the store's
+        // ([`crate::state::declared_integrity_digests`]), so every write that accepts these
         // headers refuses the same value the same way.
-        let declared_checksums = declared_checksums(&input);
-        crate::state::verify_declared_integrity(
+        crate::state::declared_integrity_digests(
             input.content_md5.as_deref(),
             &declared_checksums,
             &input.body,
@@ -660,82 +782,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             .or_else(|| {
                 crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts())
             });
-
-        // "The tag-set for the object. The tag-set must be encoded as URL Query
-        // parameters. (For example, "Key1=Value1")" (`PutObjectRequest$Tagging`) — so the
-        // header is read as the URL-encoded query string it is declared to be, and the
-        // object is stored WITH that tag set: a write that carries its tags is the normal
-        // way to stage a tagged object, and `GetObjectTagging` reports the same set a
-        // `PutObjectTagging` of it would have stored.
-        //
-        // Judged against the OBJECT's published tag-set limits, the same ones
-        // `PutObjectTagging` judges its container against — "Amazon S3 limits the maximum
-        // number of tags to 10 tags per object", with the shared key and value character
-        // bounds and the key-uniqueness a tag set has. The envelope is the one every
-        // tag-set write answers with ([`crate::scaffolded::Scaffolded::tag_set`]) —
-        // `BadRequest` for a set past the
-        // count an object may hold, `InvalidTag` for a tag that does not pass input
-        // validation — and the refusal is decided BEFORE anything is written, so a
-        // refused write leaves whatever was at the key exactly as it was. The parse and
-        // that judgement are one seam, so a header naming more pairs than an object may
-        // hold is refused without this process holding a tag set it would never store.
-        let tags = match input.tagging.as_deref() {
-            Some(header) => {
-                // The GRAMMAR that header is declared to be in comes first: a header that is
-                // not a URL query string of UTF-8 naming each tag once carries no tag set at
-                // all, which S3 refuses for the HEADER
-                // ([`crate::state::inline_tagging_header_is_well_formed`]) rather than as a
-                // tag whose key or value is not storable.
-                if !crate::state::inline_tagging_header_is_well_formed(header) {
-                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
-                }
-                match crate::state::tag_set_from_header(
-                    header,
-                    crate::state::OBJECT_TAG_SET_LIMITS,
-                    crate::state::tag_key_origin(ctx),
-                    // A write states the whole tag set of the object it writes, so there is
-                    // no set in force for it to leave a reserved key as it is.
-                    &[],
-                ) {
-                    Ok(tags) => tags,
-                    Err(rejection) => {
-                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
-                    }
-                }
-            }
-            None => Vec::new(),
-        };
-
-        // `ServerSideEncryption` is an enum member, so the boundary refuses a value outside
-        // the published set before this handler runs; this guard is what keeps a STORED
-        // algorithm inside that set if a request ever parses to something else — an
-        // algorithm this emulator recorded and reported back without S3 knowing it would be
-        // a value no later reader could make sense of. "The value of the parameter is not
-        // valid" is `InvalidArgument` (400), answered through the one envelope every write
-        // and the boundary itself refuse an unsupported encryption method with
-        // ([`crate::service::object_write::unsupported_encryption_method`]), and
-        // `PutBucketEncryption` holds a default rule's `SSEAlgorithm` to the same published
-        // set.
-        if let Some(algorithm) = input.server_side_encryption.as_deref() {
-            if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(
-                    crate::service::object_write::unsupported_encryption_method(algorithm),
-                );
-            }
-        }
-
-        // The REDIRECT the website endpoint would answer for this object, judged before
-        // anything is stored: "redirects requests for this object to another object in the
-        // same bucket or to an external URL"
-        // (`PutObjectRequest$WebsiteRedirectLocation`), so a value that addresses neither is
-        // one no redirect could be built from — refused with the code and the fixed sentence
-        // S3 answers it with ([`crate::state::website_redirect_location_is_addressable`]),
-        // which leaves the key uncreated.
-        if let Some(location) = input.website_redirect_location.as_deref() {
-            if !crate::state::website_redirect_location_is_addressable(location) {
-                return Err(crate::scaffolded::Scaffolded::invalid_redirect_location());
-            }
-        }
 
         // The encryption configuration this write ASKED for, taken from the modelled
         // members the request carried: `ServerSideEncryption` and the three that qualify

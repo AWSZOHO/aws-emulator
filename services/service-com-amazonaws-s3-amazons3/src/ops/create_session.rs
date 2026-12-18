@@ -245,6 +245,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The METHOD the session asks new objects to be protected under has to be one the
+        // `ServerSideEncryption` member publishes: a value outside it names no method S3
+        // implements, which is the `InvalidArgument` every call of this service that binds the
+        // header answers such a value with
+        // ([`crate::service::object_write::rejected_encryption_method`], which is also where
+        // the request's own header is read, the value being withheld from the codec — see
+        // `crate::service::wire`). Judged before anything is recorded, so a session is never
+        // established under an encryption no later write could be served under.
+        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
+            ctx.parts(),
+            super::types::CREATE_SESSION_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+
         // The context a session is created under has to be the MAP that member carries, judged
         // before anything is recorded and by the one rule every write that accepts the header is
         // judged by ([`crate::state::sse_kms::malformed_encryption_context`]): a session's

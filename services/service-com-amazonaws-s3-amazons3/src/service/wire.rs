@@ -1627,13 +1627,103 @@ const ACKNOWLEDGEMENT_HEADERS: [&str; 1] = [REQUEST_PAYER_HEADER];
 /// member unset, which is what ignoring the hint amounts to: the digest the request carried is
 /// what such a call is judged by.
 ///
-/// NOT the `x-amz-checksum-algorithm` the two copies and the multipart initiation bind: that
-/// member names the algorithm S3 is to COMPUTE and store for the OBJECT, a parameter of the
-/// operation, so a value outside the published set names an algorithm S3 does not implement
-/// and is refused with the sentence S3 publishes for one
-/// ([`crate::service::published_refusal`]).
+/// NOT the `x-amz-checksum-algorithm` the copy and the multipart initiation bind: that member
+/// names the algorithm S3 is to COMPUTE and store for the OBJECT, a parameter of the
+/// operation, which the operation itself judges ([`HEADERS_JUDGED_IN_THE_WRITE_ORDER`]).
 const REQUEST_CHECKSUM_ALGORITHM_HEADERS: [&str; 1] =
     [crate::service::request_checksum::SDK_CHECKSUM_ALGORITHM_HEADER];
+
+/// The request header naming the algorithm an OBJECT's own checksum is to be computed and
+/// stored under, and the three that follow it, WITHHELD from the codec when the value is
+/// outside the value set the model publishes for it, because the OPERATION judges that value
+/// itself — not for a WORDING of its own, but for its PLACE in the order a write judges its
+/// request headers in (`crate::service::object_write`'s own header states that order).
+///
+/// Each of them is refused with the code and the sentence [`super::published_refusal`] words
+/// such a value with, which is the boundary's own table — the handler answers THE SAME
+/// envelope, built from that table through
+/// [`super::withheld_header_refusal`], so nothing is worded twice and only
+/// the moment the refusal is made differs:
+///
+/// * `x-amz-checksum-algorithm` and `x-amz-checksum-type` — the algorithm `CopyObject` and
+///   `CreateMultipartUpload` ask S3 to compute an object's checksum under and the type
+///   `CreateMultipartUpload` and `CompleteMultipartUpload` ask it to be composed as
+///   (`smithy_query(query="operation",operation="CopyObject,CreateMultipartUpload,CompleteMultipartUpload")`
+///   reports the bindings);
+/// * `x-amz-metadata-directive`, `x-amz-tagging-directive` and
+///   `x-amz-object-annotation-directive` — the three directives a `CopyObject` states about
+///   what it carries over from the source;
+/// * `x-amz-server-side-encryption` — the method `PutObject`, `CopyObject`,
+///   `CreateMultipartUpload` and `CreateSession` ask the object to be protected under:
+///   "unrecognized or unsupported values won't write a destination object and will receive a
+///   400 Bad Request response" (`CopyObjectRequest$ServerSideEncryption`);
+/// * `x-amz-object-lock-mode`, `x-amz-object-lock-legal-hold` and
+///   `x-amz-object-lock-event-hold` — the lock the three object writes ask the version they
+///   store to be stored with, which is the LAST argument of a write S3 judges.
+///
+/// NOT the `x-amz-sdk-checksum-algorithm` of the request-checksum writes: that value is the
+/// CLIENT's choice of which checksum to compute rather than a parameter of the operation, and
+/// it is withheld for a reason of its own ([`REQUEST_CHECKSUM_ALGORITHM_HEADERS`]).
+const HEADERS_JUDGED_IN_THE_WRITE_ORDER: [&str; 9] = [
+    OBJECT_CHECKSUM_ALGORITHM_HEADER,
+    CHECKSUM_TYPE_HEADER,
+    super::METADATA_DIRECTIVE_HEADER,
+    super::TAGGING_DIRECTIVE_HEADER,
+    super::ANNOTATION_DIRECTIVE_HEADER,
+    crate::state::SERVER_SIDE_ENCRYPTION_HEADER,
+    crate::state::OBJECT_LOCK_MODE_HEADER,
+    OBJECT_LOCK_LEGAL_HOLD_HEADER,
+    OBJECT_LOCK_EVENT_HOLD_HEADER,
+];
+
+/// The header the algorithm an OBJECT's checksum is computed under arrives on — see
+/// [`HEADERS_JUDGED_IN_THE_WRITE_ORDER`].
+pub(crate) const OBJECT_CHECKSUM_ALGORITHM_HEADER: &str = "x-amz-checksum-algorithm";
+
+/// The header the TYPE that checksum is composed as arrives on
+/// (`smithy_query(query="operation",operation="CreateMultipartUpload")` reports
+/// `ChecksumType: {httpHeader: "x-amz-checksum-type"}`).
+pub(crate) const CHECKSUM_TYPE_HEADER: &str = "x-amz-checksum-type";
+
+/// The header a write asks for a LEGAL HOLD on the version it stores in
+/// (`smithy_query(query="operation",operation="PutObject")` reports
+/// `ObjectLockLegalHoldStatus: {httpHeader: "x-amz-object-lock-legal-hold"}`).
+pub(crate) const OBJECT_LOCK_LEGAL_HOLD_HEADER: &str = "x-amz-object-lock-legal-hold";
+
+/// The header a write asks for an EVENT HOLD on it in
+/// (`smithy_query(query="operation",operation="PutObject")` reports
+/// `ObjectLockEventHold: {httpHeader: "x-amz-object-lock-event-hold"}`).
+pub(crate) const OBJECT_LOCK_EVENT_HOLD_HEADER: &str = "x-amz-object-lock-event-hold";
+
+/// The [`Violation`] the validating walk would have recorded for the value `parts` carried in
+/// `header`, or `None` for a value the operation's own member publishes, a header the request
+/// did not send, and a header `input_schema` binds no value-bounded member from.
+///
+/// The one place a WITHHELD header value is turned back into the fact the boundary would have
+/// reported ([`HEADERS_JUDGED_IN_THE_WRITE_ORDER`] is what withholds it), so the refusal a
+/// handler answers it with is worded by the boundary's own table rather than by a second copy
+/// of it (`crate::service::withheld_header_refusal` is what words it).
+pub(crate) fn unpublished_header_violation(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+    header: &str,
+) -> Option<Violation> {
+    let value = parts
+        .headers
+        .get(header)
+        .and_then(|value| value.to_str().ok())?;
+    let member = header_member(input_schema, header)?;
+    let permitted = permitted_values(member)?;
+    if permitted.contains(&value) {
+        return None;
+    }
+    Some(Violation {
+        path: path::member(member.member_name()?),
+        kind: ViolationKind::EnumValue(permitted.iter().map(|value| value.to_string()).collect()),
+        value: Some(value.to_string()),
+        sensitive: false,
+    })
+}
 
 /// The header a requester confirms it accepts the charges for the request in — the
 /// `@httpHeader` every operation that binds `RequestPayer` carries it on
@@ -2510,8 +2600,10 @@ fn states_a_date_condition(name: &str) -> bool {
 /// * a CONDITION whose date is no date at all is dropped, the way HTTP says a recipient
 ///   treats one ([`CONDITIONAL_DATE_HEADERS`]);
 /// * a value the OPERATION judges is withheld ([`HEADERS_JUDGED_BY_THE_HANDLER`]), as is one
-///   that only ACKNOWLEDGES something ([`ACKNOWLEDGEMENT_HEADERS`]) and the one naming the
-///   algorithm of a REQUEST-PAYLOAD checksum ([`REQUEST_CHECKSUM_ALGORITHM_HEADERS`]).
+///   that only ACKNOWLEDGES something ([`ACKNOWLEDGEMENT_HEADERS`]), the one naming the
+///   algorithm of a REQUEST-PAYLOAD checksum ([`REQUEST_CHECKSUM_ALGORITHM_HEADERS`]) and the
+///   ones a write judges in an order of its own
+///   ([`HEADERS_JUDGED_IN_THE_WRITE_ORDER`]).
 ///
 /// The rules are applied over ONE pass of the headers, in place, in that order, so a request
 /// that needs several is served and one that needs none allocates nothing beyond the pairs
@@ -2554,7 +2646,8 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
         } else if ((HEADERS_JUDGED_BY_THE_HANDLER
             .iter()
             .chain(ACKNOWLEDGEMENT_HEADERS.iter())
-            .chain(REQUEST_CHECKSUM_ALGORITHM_HEADERS.iter()))
+            .chain(REQUEST_CHECKSUM_ALGORITHM_HEADERS.iter())
+            .chain(HEADERS_JUDGED_IN_THE_WRITE_ORDER.iter()))
         .any(|judged| judged.eq_ignore_ascii_case(name))
             && permitted_values(member).is_some_and(|permitted| !permitted.contains(&value.as_str())))
             || unreadable_header_value(member, name, value)

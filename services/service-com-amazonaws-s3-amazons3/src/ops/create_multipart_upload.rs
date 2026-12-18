@@ -328,17 +328,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The canned ACL this initiation names has to be one the `ACL` member publishes. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
-        // where the request's own header is read, and
-        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
-        // answers it with.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
-            ctx.parts(),
-            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        // The canned ACL this initiation asks the finished object to be stored with is judged
+        // with the other arguments it states, in the order this service judges them in
+        // ([`crate::service::object_write`]'s own header) — below, after the tag set.
+
+        // The REDIRECT the website endpoint would answer for the object this upload becomes,
+        // judged before the upload is recorded and before every other argument this initiation
+        // states: the member carries the same rule here as on a single-request write —
+        // "redirects requests for this object to another object in the same bucket or to an
+        // external URL" (`CreateMultipartUploadRequest$WebsiteRedirectLocation`) — so a value
+        // that addresses neither is refused through the one reading every write of the member
+        // shares ([`crate::state::website_redirect_location_is_addressable`]), and no upload is
+        // initiated. Its place in the order every write of this service judges its request
+        // headers in is [`crate::service::object_write`]'s own header.
+        if let Some(location) = input.website_redirect_location.as_deref() {
+            if !crate::state::website_redirect_location_is_addressable(location) {
+                return Err(crate::scaffolded::Scaffolded::invalid_redirect_location());
+            }
         }
 
         // The storage class it asks the finished object to be stored under has to be one the
@@ -408,20 +414,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal.scaffolded());
         }
 
-        // `ServerSideEncryption` is an enum member, so the boundary refuses a value
-        // outside the published set before this handler runs; this guard is what keeps a
-        // RECORDED algorithm inside that set if a request ever parses to something else,
-        // exactly as `PutObject`'s own does — through the one envelope every write and the
-        // boundary itself refuse an unsupported encryption method with
-        // ([`crate::service::object_write::unsupported_encryption_method`]).
-        if let Some(algorithm) = input.server_side_encryption.as_deref() {
-            if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(
-                    crate::service::object_write::unsupported_encryption_method(algorithm),
-                );
-            }
-        }
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store the upload cannot be recorded at all, and no modelled
             // error says that, so the documented code for "we could not carry out the
@@ -433,6 +425,150 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the shared S3 store is unreachable from this engine",
             ));
         };
+
+        // The ARGUMENTS this initiation states, each judged before any upload is registered
+        // and in the one order every write of this service judges them in
+        // ([`crate::service::object_write`]'s own header holds it): the redirect and the class
+        // above, then the CHECKSUM headers, then the tag set, then the encryption, then the
+        // lock — and only after all of them what the initiation says about the state it is
+        // registered in.
+        //
+        // A PUBLISHED class the addressed bucket cannot host is the other half of the class
+        // rule the value withheld from the codec above states, so it is taken HERE, under a
+        // lock of its own: "when you initiate a multipart upload, you specify the options you
+        // want on the finished object", so a class the bucket cannot hold is refused at the
+        // initiation rather than at the completion. A bucket this emulator does not hold is
+        // answered by the initiation below instead, whatever class the request asked for.
+        {
+            let store = state.lock();
+            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::storage_class_refusal(
+                    bucket,
+                    input.storage_class.as_deref(),
+                )
+            }) {
+                return Err(refusal);
+            }
+        }
+
+        // The CHECKSUM headers this initiation states for the finished object's own checksum —
+        // the algorithm it is computed under and the type it is composed as — each have to
+        // name a value the model publishes: one outside the set names an algorithm or a type S3
+        // does not implement, refused through the one reading every write that binds those
+        // headers shares ([`crate::service::object_write::rejected_checksum_header`], which is
+        // also what withholds such a value from the codec so that it is answered HERE rather
+        // than ahead of the arguments above).
+        if let Some(refusal) = crate::service::object_write::rejected_checksum_header(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+
+        // The `ChecksumType` this upload is SETTLED with, decided here — at the one request
+        // that settles it — from the algorithm the initiation named and the type it asked
+        // for ([`crate::state::settle_multipart_checksum_type`]). An initiation naming a
+        // type the algorithm does not admit (a full-object checksum of a multipart object
+        // under an algorithm whose part checksums do not combine into one, or a composition
+        // under the algorithm that is always a full-object checksum) names a parameter that is
+        // not valid for the request, which is `InvalidRequest` (400) — carrying the sentence
+        // S3 publishes for THAT pair
+        // ([`crate::state::incompatible_checksum_pair_message`]), which names the type and the
+        // algorithm the request stated and so says which of the two headers has to change.
+        // This operation declares no error shapes, so it goes out through the unmodelled
+        // channel, and nothing is recorded.
+        //
+        // A `ChecksumType` outside the two values the enum publishes is no pair to word that
+        // sentence from — it names no type at all — so it keeps the generic sentence the
+        // modelled shape states for any invalid parameter.
+        //
+        // An initiation that named no algorithm settles no type: no checksum is computed for
+        // such an upload at all (`crate::state::multipart_checksum`), so reporting a type
+        // would describe a computation nothing performed.
+        let checksum_type = match input.checksum_algorithm.as_deref() {
+            Some(algorithm) => {
+                let Some(settled) = crate::state::settle_multipart_checksum_type(
+                    algorithm,
+                    input.checksum_type.as_deref(),
+                ) else {
+                    let requested = input.checksum_type.as_deref().unwrap_or_default();
+                    let message = if crate::ops::types::CHECKSUM_TYPE_VALUES.contains(&requested) {
+                        crate::state::incompatible_checksum_pair_message(requested, algorithm)
+                    } else {
+                        crate::state::INVALID_REQUEST_MESSAGE.to_string()
+                    };
+                    return Err(crate::scaffolded::Scaffolded::unmodeled(
+                        crate::state::INVALID_REQUEST_CODE,
+                        crate::state::INVALID_REQUEST_STATUS,
+                        message,
+                    ));
+                };
+                Some(settled.to_string())
+            }
+            None => None,
+        };
+
+        // "The tag-set for the object. The tag-set must be encoded as URL query
+        // parameters" (`CreateMultipartUploadRequest$Tagging`) — read as the URL-encoded
+        // query string it is declared to be and judged against an OBJECT's published
+        // tag-set limits, the same seam `PutObject` judges its own header through, so one
+        // header cannot mean two different things. AWS refuses these with `InvalidTag`, a
+        // code this service's model declares no shape for, so the refusal is the one every
+        // tag-set write answers with ([`crate::scaffolded::Scaffolded::tag_set`]) through
+        // the unmodelled channel — and is decided BEFORE anything is recorded, so a refused
+        // initiation leaves the bucket's uploads untouched.
+        let tags = match input.tagging.as_deref() {
+            Some(header) => {
+                // The GRAMMAR that header is declared to be in comes first, through the one
+                // rule every write delivering a tag set in a header is judged by
+                // ([`crate::state::inline_tagging_header_is_well_formed`]).
+                if !crate::state::inline_tagging_header_is_well_formed(header) {
+                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
+                }
+                match crate::state::tag_set_from_header(
+                    header,
+                    crate::state::OBJECT_TAG_SET_LIMITS,
+                    crate::state::tag_key_origin(ctx),
+                    // A write states the whole tag set of a NEW object, so there is no set
+                    // in force for it to leave a reserved key as it is.
+                    &[],
+                ) {
+                    Ok(tags) => tags,
+                    Err(rejection) => {
+                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+
+        // The canned ACL this initiation names has to be one the `ACL` member publishes. The
+        // value is judged HERE rather than at the boundary because the refusal carries
+        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
+        // where the request's own header is read, and
+        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
+        // answers it with — and after the tag set, which S3 answers for an initiation carrying
+        // both.
+        if let Some(value) = crate::service::wire::rejected_canned_acl(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        }
+
+        // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
+        // it is outside the published set, so this is where such a value is answered, exactly
+        // as `PutObject`'s own does — through the one envelope every write and the
+        // boundary itself refuse an unsupported encryption method with
+        // ([`crate::service::object_write::rejected_encryption_method`]), and after the
+        // class, the checksum headers, the tag set and the redirect above, which S3 answers
+        // for an initiation carrying two of them.
+        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
 
         // WHETHER the bucket this upload addresses serves a CUSTOMER-PROVIDED key at all, asked
         // before the key's own members are judged: a DIRECTORY bucket does not serve that
@@ -516,98 +652,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "The tag-set for the object. The tag-set must be encoded as URL Query
-        // parameters" (`CreateMultipartUploadRequest$Tagging`) — read as the URL-encoded
-        // query string it is declared to be and judged against an OBJECT's published
-        // tag-set limits, the same seam `PutObject` judges its own header through, so one
-        // header cannot mean two different things. AWS refuses these with `InvalidTag`, a
-        // code this service's model declares no shape for, so the refusal is the one every
-        // tag-set write answers with ([`crate::scaffolded::Scaffolded::tag_set`]) through
-        // the unmodelled channel — and is decided BEFORE anything is recorded, so a refused
-        // initiation leaves the bucket's uploads untouched.
-        let tags = match input.tagging.as_deref() {
-            Some(header) => {
-                // The GRAMMAR that header is declared to be in comes first, through the one
-                // rule every write delivering a tag set in a header is judged by
-                // ([`crate::state::inline_tagging_header_is_well_formed`]).
-                if !crate::state::inline_tagging_header_is_well_formed(header) {
-                    return Err(crate::scaffolded::Scaffolded::inline_tagging_header(header));
-                }
-                match crate::state::tag_set_from_header(
-                    header,
-                    crate::state::OBJECT_TAG_SET_LIMITS,
-                    crate::state::tag_key_origin(ctx),
-                    // A write states the whole tag set of a NEW object, so there is no set
-                    // in force for it to leave a reserved key as it is.
-                    &[],
-                ) {
-                    Ok(tags) => tags,
-                    Err(rejection) => {
-                        return Err(crate::scaffolded::Scaffolded::tag_set(&rejection))
-                    }
-                }
-            }
-            None => Vec::new(),
-        };
-
-        // The REDIRECT the website endpoint would answer for the object this upload becomes,
-        // judged before the upload is recorded: the member carries the same rule here as on a
-        // single-request write — "redirects requests for this object to another object in the
-        // same bucket or to an external URL"
-        // (`CreateMultipartUploadRequest$WebsiteRedirectLocation`) — so a value that addresses
-        // neither is refused through the one reading every write of the member shares
-        // ([`crate::state::website_redirect_location_is_addressable`]), and no upload is
-        // initiated.
-        if let Some(location) = input.website_redirect_location.as_deref() {
-            if !crate::state::website_redirect_location_is_addressable(location) {
-                return Err(crate::scaffolded::Scaffolded::invalid_redirect_location());
-            }
+        // The Object Lock this initiation asks the finished object to be stored with — the
+        // LAST argument a write states, so a value no mode or hold names is answered here, in
+        // the envelope the boundary would have worded it with
+        // ([`crate::service::object_write::rejected_object_lock_header`]).
+        if let Some(refusal) = crate::service::object_write::rejected_object_lock_header(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
         }
-
-        // The `ChecksumType` this upload is SETTLED with, decided here — at the one request
-        // that settles it — from the algorithm the initiation named and the type it asked
-        // for ([`crate::state::settle_multipart_checksum_type`]). An initiation naming a
-        // type the algorithm does not admit (a full-object checksum of a multipart object
-        // under an algorithm whose part checksums do not combine into one, or a composition
-        // under the algorithm that is always a full-object checksum) names a parameter that is
-        // not valid for the request, which is `InvalidRequest` (400) — carrying the sentence
-        // S3 publishes for THAT pair
-        // ([`crate::state::incompatible_checksum_pair_message`]), which names the type and the
-        // algorithm the request stated and so says which of the two headers has to change.
-        // This operation declares no error shapes, so it goes out through the unmodelled
-        // channel, and nothing is recorded.
-        //
-        // A `ChecksumType` outside the two values the enum publishes is no pair to word that
-        // sentence from — it names no type at all — so it keeps the generic sentence the
-        // modelled shape states for any invalid parameter.
-        //
-        // An initiation that named no algorithm settles no type: no checksum is computed for
-        // such an upload at all (`crate::state::multipart_checksum`), so reporting a type
-        // would describe a computation nothing performed.
-        let checksum_type = match input.checksum_algorithm.as_deref() {
-            Some(algorithm) => {
-                let Some(settled) = crate::state::settle_multipart_checksum_type(
-                    algorithm,
-                    input.checksum_type.as_deref(),
-                ) else {
-                    let requested = input.checksum_type.as_deref().unwrap_or_default();
-                    let message = if crate::ops::types::CHECKSUM_TYPE_VALUES.contains(&requested) {
-                        crate::state::incompatible_checksum_pair_message(requested, algorithm)
-                    } else {
-                        crate::state::INVALID_REQUEST_MESSAGE.to_string()
-                    };
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        message,
-                    ));
-                };
-                Some(settled.to_string())
-            }
-            None => None,
-        };
-
-        // The Object Lock this initiation asks the finished object to be stored with, read
+        // And the period those members describe, read
         // off the members that carry it through the one rule every write in this service
         // reads them by ([`crate::state::requested_object_lock`]). Half a retention
         // describes no period and a date outside the range this platform holds names no
@@ -675,14 +730,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requested.clone()
         };
 
-        // The CLASS the finished object will be stored in has to be one a write may name, and
-        // one the addressed bucket can host — the same two rules a one-shot write into it is
-        // judged by: "when you initiate a multipart upload, you specify the options you want
-        // on the finished object", so a class the bucket cannot hold, or one no write may ask
-        // for, is refused here rather than at the completion. A bucket this emulator does not
-        // hold is answered by the initiation below instead.
-        //
-        // And, for a DIRECTORY bucket, the ENCRYPTION the initiation names has to be the one
+        // For a DIRECTORY bucket, the ENCRYPTION the initiation names has to be the one
         // its session was established with: "in the Zonal endpoint API calls (except
         // CopyObject and UploadPartCopy) … the encryption request headers must match the
         // encryption settings that are specified in the CreateSession request"
@@ -690,18 +738,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lives ([`crate::service::object_write::session_encryption_refusal`]) so an
         // initiation and a one-shot write of the same bytes are refused alike — and before any
         // upload is registered, so no part can be uploaded under an encryption the object
-        // cannot be stored with.
-        {
-            let store = state.lock();
-            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
-                crate::service::object_write::storage_class_refusal(
-                    bucket,
-                    input.storage_class.as_deref(),
-                )
-            }) {
-                return Err(refusal);
-            }
-        }
+        // cannot be stored with. The CLASS the finished object will be stored in was judged
+        // with the other arguments this initiation states, above.
 
         // And the ACL this initiation asks the finished object to be stored with has to be one
         // the addressed bucket's Object Ownership setting admits — the same rule a one-shot
