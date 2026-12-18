@@ -400,13 +400,20 @@ pub const USER_AUTH_FLOWS: [&str; 1] = ["ALLOW_USER_AUTH"];
 pub const CLIENT_TOKEN_AUTH_FLOW: &str = "ALLOW_CLIENT_TOKEN_AUTH";
 
 /// The message an app-client configuration owes when its `ExplicitAuthFlows`
-/// breaks the exclusivity rule [`CLIENT_TOKEN_AUTH_FLOW`] carries: the rule as
-/// `GetClientToken` states it in this service's model, word for word. It names no
-/// value from the request, so every such refusal carries this one sentence.
+/// breaks the exclusivity rule [`CLIENT_TOKEN_AUTH_FLOW`] carries.
+///
+/// The whole sentence is fixed text for this refusal: its only names are the
+/// modelled identifiers — the flow value [`CLIENT_TOKEN_AUTH_FLOW`] and the member
+/// `ExplicitAuthFlow` that carries it — and no value of the request appears in it,
+/// so every such refusal, on the create path and on the update path alike, carries
+/// this one sentence. The rule the sentence states is the one `GetClientToken`
+/// documents in this service's model ("mutually exclusive with user authentication
+/// flows"); the wording here is the service's own for that error class, which is
+/// what a client matching on the message to tell this `InvalidParameterException`
+/// apart from the operation's other ones reads.
 pub const EXCLUSIVE_AUTH_FLOW_MESSAGE: &str =
-    "The ALLOW_CLIENT_TOKEN_AUTH flow is mutually exclusive with user authentication \
-     flows. It must be the only authentication flow that you configure for the app \
-     client.";
+    "ALLOW_CLIENT_TOKEN_AUTH is not a permitted ExplicitAuthFlow when user auth-flows \
+     are enabled.";
 
 /// [`EXCLUSIVE_AUTH_FLOW_MESSAGE`] when `flows` breaks that rule, and `None` when
 /// it configures an app client the service accepts.

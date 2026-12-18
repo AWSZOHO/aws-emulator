@@ -19,8 +19,10 @@
 //!   which "is mutually exclusive with user authentication flows. It must be the
 //!   only authentication flow that you configure for the app client"
 //!   (`GetClientToken` in this service's model) — is refused with
-//!   `InvalidParameterException` when a request names it beside any other flow,
-//!   and a refused update leaves the stored app client as it was.
+//!   `InvalidParameterException`, HTTP 400 and ONE fixed sentence
+//!   ([`EXCLUSIVITY_MESSAGE`]) when a request names it beside any other flow,
+//!   whatever the other flow, its position or how many there are, on both
+//!   operations, and a refused update leaves the stored app client as it was.
 //! * A value the enum does NOT declare is still refused, with the accepted set in
 //!   the message.
 //!
@@ -63,11 +65,12 @@ const MODELLED_AUTH_FLOWS: &[&str] = &[
 /// hold (`GetClientToken` in this service's model).
 const EXCLUSIVE_FLOW: &str = "ALLOW_CLIENT_TOKEN_AUTH";
 
-/// The message a configuration that breaks that documented exclusivity owes: the
-/// rule as `GetClientToken` states it in the service model, word for word.
-const EXCLUSIVITY_MESSAGE: &str = "The ALLOW_CLIENT_TOKEN_AUTH flow is mutually exclusive with \
-     user authentication flows. It must be the only authentication flow that you configure for \
-     the app client.";
+/// The message a configuration that breaks that documented exclusivity owes: ONE
+/// fixed sentence for this error class, whose only names are the modelled
+/// identifiers — the flow value and the `ExplicitAuthFlow` member that carries it —
+/// so it does not vary with the request.
+const EXCLUSIVITY_MESSAGE: &str = "ALLOW_CLIENT_TOKEN_AUTH is not a permitted ExplicitAuthFlow \
+     when user auth-flows are enabled.";
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -464,6 +467,11 @@ async fn the_exclusive_flow_is_refused_beside_any_other_flow() {
         assert_eq!(
             status, 400,
             "case {case:?}: UpdateUserPoolClient must answer 400, got {status} with {payload}"
+        );
+        assert!(
+            error_code(&payload).ends_with("InvalidParameterException"),
+            "case {case:?}: expected InvalidParameterException, got {:?} ({payload})",
+            error_code(&payload)
         );
         assert_eq!(
             error_message(&payload),
