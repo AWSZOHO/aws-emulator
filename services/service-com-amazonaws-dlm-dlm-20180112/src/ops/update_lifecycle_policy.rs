@@ -271,10 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             body: input.default_policy_only_body_parameters(),
             details: input.policy_details.as_ref(),
             // The class of the policy ADDRESSED: an update declares no
-            // `PolicyClass` member, so the class is the one the create fixed.
-            multi_availability_zone: crate::state::multi_availability_zone_policy(
-                policy.policy_class.as_deref(),
-            ),
+            // `PolicyClass` member, so the class is the one the create fixed,
+            // read where that fact about a record lives
+            // ([`crate::state::LifecyclePolicyRecord::multi_availability_zone`]),
+            // which is also where the read path and the materialization read it.
+            multi_availability_zone: policy.multi_availability_zone(),
             // An update's request body declares no resource-type member: it may
             // not change the resource type at all.
             ..Default::default()
@@ -295,9 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the policy holds, after the lookup and before the first write, so a
         // refused update leaves the stored policy exactly as it was.
         if let Some(refusal) = (crate::state::MultiAvailabilityZoneOnlyRequest {
-            multi_availability_zone: crate::state::multi_availability_zone_policy(
-                policy.policy_class.as_deref(),
-            ),
+            multi_availability_zone: policy.multi_availability_zone(),
             body: input.cross_region_copy_configuration.is_some(),
             details: input.policy_details.as_ref(),
         })
@@ -397,10 +396,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // And the other kind of policy that holds its target rather than
             // stating it: the class the addressed policy carries, which an update
             // cannot change, fixes the target of a MultiAvailabilityZone policy
-            // at `VOLUME`.
-            multi_availability_zone: crate::state::multi_availability_zone_policy(
-                policy.policy_class.as_deref(),
-            ),
+            // at `VOLUME`. Read through the record's own accessor, as above.
+            multi_availability_zone: policy.multi_availability_zone(),
             body_exclusions: input.exclusions.as_ref(),
             details: input.policy_details.as_ref(),
             // A request stating no replacement configuration asks for no change
