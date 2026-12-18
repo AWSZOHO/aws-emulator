@@ -1036,6 +1036,426 @@ async fn create_template_on_a_connector_that_does_not_exist_is_resource_not_foun
     }
 }
 
+/// `ListTemplates` for `connector_arn`, with `extra` appended to the query string.
+///
+/// The connector this listing is scoped to is a QUERY parameter rather than a path
+/// label (`smithy_query(query="operation",operation="ListTemplates")`), so its ARN
+/// is escaped the way an SDK escapes a query value.
+async fn list_templates(
+    router: &MultiServiceRouter,
+    connector_arn: &str,
+    extra: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "GET",
+        &format!(
+            "/templates?ConnectorArn={}{extra}",
+            encode_label(connector_arn)
+        ),
+        None,
+    )
+    .await
+}
+
+/// The `Arn` of every summary in a `ListTemplates` response, in the order the
+/// service returned them.
+fn listed_template_arns(listed: &Value) -> Vec<String> {
+    listed["Templates"]
+        .as_array()
+        .map(|summaries| {
+            summaries
+                .iter()
+                .filter_map(|summary| summary["Arn"].as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One parent of the template-listing table: the connector it is built from and the
+/// templates hung off it. The rows span an empty collection, a single child and
+/// several — what a parent-scoped listing generalises over — with names spanning the
+/// modelled `TemplateName` character class (letters, digits, a space, a dash, a dot).
+struct TemplateListingCase {
+    connector: &'static ConnectorCase,
+    template_names: &'static [&'static str],
+}
+
+fn template_listing_cases() -> Vec<TemplateListingCase> {
+    vec![
+        TemplateListingCase {
+            connector: &CONNECTOR_CASES[0],
+            template_names: &["WebServer", "Workstation Auth-2", "Code.Signing 3"],
+        },
+        TemplateListingCase {
+            connector: &CONNECTOR_CASES[1],
+            template_names: &["DomainController"],
+        },
+        TemplateListingCase {
+            connector: &CONNECTOR_CASES[2],
+            template_names: &[],
+        },
+    ]
+}
+
+#[tokio::test]
+async fn list_templates_reports_only_the_templates_of_the_connector_it_addresses() {
+    let router = router();
+
+    // Every parent is created before any listing, so each answer below comes out of
+    // a store that also holds the other parents' templates.
+    let mut parents: Vec<(&'static str, String, Vec<String>)> = Vec::new();
+    for case in template_listing_cases() {
+        let connector_arn = create_connector(&router, &case.connector.body()).await;
+        let mut created = Vec::new();
+        for name in case.template_names {
+            let (status, parsed) =
+                create_template(&router, &connector_arn, name, &template_v2()).await;
+            assert_eq!(
+                status, 200,
+                "case {}: CreateTemplate must answer the modelled 200, got {status} / {parsed}",
+                case.connector.name
+            );
+            created.push(
+                parsed["TemplateArn"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {}: no TemplateArn: {parsed}", case.connector.name)
+                    })
+                    .to_string(),
+            );
+        }
+        parents.push((case.connector.name, connector_arn, created));
+    }
+
+    for (case, (name, connector_arn, created)) in
+        template_listing_cases().iter().zip(parents.iter())
+    {
+        let (status, parsed) = list_templates(&router, connector_arn, "").await;
+        assert_eq!(
+            status, 200,
+            "case {name}: ListTemplates must answer 200 for a connector this service \
+             holds, got {status} / {parsed}"
+        );
+        assert_eq!(
+            &listed_template_arns(&parsed),
+            created,
+            "case {name}: the listing must report this connector's templates, in creation \
+             order, and no other connector's — got {parsed}"
+        );
+        assert!(
+            parsed["NextToken"].is_null(),
+            "case {name}: a page that exhausts the collection carries no token, got {parsed}"
+        );
+
+        let summaries = parsed["Templates"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {name}: no Templates member: {parsed}"));
+        for (index, summary) in summaries.iter().enumerate() {
+            assert_eq!(
+                summary["ConnectorArn"].as_str(),
+                Some(connector_arn.as_str()),
+                "case {name}: a summary must name the connector it was listed under, \
+                 got {summary}"
+            );
+            assert_eq!(
+                summary["Name"].as_str(),
+                Some(case.template_names[index]),
+                "case {name}: expected the name the create carried, got {summary}"
+            );
+            // The listing reports the record the implemented reader reports: every
+            // member the two shapes share is read back through `GetTemplate`.
+            let (status, read) = get_template(&router, &created[index]).await;
+            assert_eq!(
+                status, 200,
+                "case {name}: GetTemplate must answer 200 for a listed template, \
+                 got {status} / {read}"
+            );
+            for member in [
+                "Arn",
+                "ConnectorArn",
+                "Definition",
+                "Name",
+                "ObjectIdentifier",
+                "PolicySchema",
+                "Status",
+                "Revision",
+                "CreatedAt",
+                "UpdatedAt",
+            ] {
+                assert_eq!(
+                    &read["Template"][member], &summary[member],
+                    "case {name}: the listing and GetTemplate must report {member} alike, \
+                     got {summary} against {read}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn list_templates_pages_through_every_template_of_one_connector_once() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    // A second connector whose templates must never appear in the pages below.
+    let other_arn = create_connector(&router, &CONNECTOR_CASES[1].body()).await;
+
+    let mut created = Vec::new();
+    for name in ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"] {
+        let (status, parsed) =
+            create_template(&router, &connector_arn, name, &template_v2()).await;
+        assert_eq!(
+            status, 200,
+            "setup {name}: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+        );
+        created.push(parsed["TemplateArn"].as_str().unwrap_or_default().to_string());
+        let (status, parsed) =
+            create_template(&router, &other_arn, &format!("Other {name}"), &template_v2()).await;
+        assert_eq!(
+            status, 200,
+            "setup {name}: the other connector's template must be created, \
+             got {status} / {parsed}"
+        );
+    }
+
+    // The page sizes span "divides evenly", "leaves a remainder", "equals the
+    // collection" and "larger than it", up to the modelled maximum.
+    for page_size in [1usize, 2, 4, 6, 1000] {
+        let mut seen = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let extra = match &token {
+                Some(token) => format!(
+                    "&MaxResults={page_size}&NextToken={}",
+                    encode_label(token)
+                ),
+                None => format!("&MaxResults={page_size}"),
+            };
+            let (status, parsed) = list_templates(&router, &connector_arn, &extra).await;
+            assert_eq!(
+                status, 200,
+                "case page_size={page_size}: ListTemplates must answer 200, \
+                 got {status} / {parsed}"
+            );
+            let page = parsed["Templates"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case page_size={page_size}: no Templates: {parsed}"));
+            assert!(
+                !page.is_empty() && page.len() <= page_size,
+                "case page_size={page_size}: a page holds 1..={page_size} items, got {}",
+                page.len()
+            );
+            seen.extend(listed_template_arns(&parsed));
+            pages += 1;
+            assert!(
+                pages <= created.len() + 1,
+                "case page_size={page_size}: paging did not terminate after {pages} pages"
+            );
+            match parsed["NextToken"].as_str() {
+                Some(next) => token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(
+            seen, created,
+            "case page_size={page_size}: paging must yield every template of this connector \
+             exactly once in creation order"
+        );
+        assert_eq!(
+            seen.iter().collect::<BTreeSet<_>>().len(),
+            created.len(),
+            "case page_size={page_size}: paging must not duplicate a template, got {seen:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_templates_on_a_connector_that_does_not_exist_is_resource_not_found() {
+    let router = router();
+    // A connector that DOES exist and carries a template, so every refusal below is a
+    // populated store answering about the connector it does not hold.
+    let held = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let (status, parsed) = create_template(&router, &held, "WebServer", &template_v2()).await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+    );
+
+    // A connector this store held until it was deleted: its ARN is absent in the same
+    // way one that was never minted is.
+    let deleted = create_connector(&router, &CONNECTOR_CASES[1].body()).await;
+    let (status, parsed) = create_template(&router, &deleted, "WebServer", &template_v2()).await;
+    assert_eq!(
+        status, 200,
+        "setup: the template of the connector to delete must be created, \
+         got {status} / {parsed}"
+    );
+    let (status, parsed) = call(
+        &router,
+        "DELETE",
+        &format!("/connectors/{}", encode_label(&deleted)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup: DeleteConnector must answer the modelled 202, got {status} / {parsed}"
+    );
+
+    // The rows span the ways a pattern-valid connector ARN can name nothing this
+    // service holds: never created, another Region, another partition, and deleted.
+    let absent = [
+        (
+            "never created",
+            format!(
+                "{}99999999-8888-7777-6666-555555555555",
+                connector_arn_prefix()
+            ),
+        ),
+        (
+            "another Region",
+            format!(
+                "arn:aws:pca-connector-ad:eu-west-1:{ACCOUNT}:connector/\
+                 11111111-2222-3333-4444-555555555555"
+            ),
+        ),
+        (
+            "another partition",
+            format!(
+                "arn:aws-us-gov:pca-connector-ad:{REGION}:{ACCOUNT}:connector/\
+                 11111111-2222-3333-4444-555555555555"
+            ),
+        ),
+        ("deleted", deleted.clone()),
+    ];
+
+    for (case, arn) in absent {
+        let (status, parsed) = list_templates(&router, &arn, "").await;
+        assert_eq!(
+            status, 404,
+            "case {case}: a parent this service does not hold is a 404, not an empty page, \
+             got {status} / {parsed}"
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case}: expected ResourceNotFoundException, got {parsed}"
+        );
+        // This service's one wording for an absent resource
+        // (`state::not_found_message`): the type, the identifier the request
+        // supplied, then a full stop.
+        let expected = format!("Connector was not found: {arn}.");
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {case}: expected message {expected:?}, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceId"].as_str(),
+            Some(arn.as_str()),
+            "case {case}: the refusal must name the identifier as supplied, got {parsed}"
+        );
+        assert_eq!(
+            parsed["ResourceType"].as_str(),
+            Some("Connector"),
+            "case {case}: the refusal must name the resource type, got {parsed}"
+        );
+    }
+
+    // The refusal is about an ABSENT parent only: the connector this store holds is
+    // still listed.
+    let (status, parsed) = list_templates(&router, &held, "").await;
+    assert_eq!(
+        status, 200,
+        "case the held connector: it must still be listed, got {status} / {parsed}"
+    );
+    assert_eq!(
+        listed_template_arns(&parsed).len(),
+        1,
+        "case the held connector: its one template must be reported, got {parsed}"
+    );
+}
+
+#[tokio::test]
+async fn list_templates_refuses_a_next_token_it_never_issued() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    for name in ["First", "Second"] {
+        let (status, parsed) =
+            create_template(&router, &connector_arn, name, &template_v2()).await;
+        assert_eq!(
+            status, 200,
+            "setup {name}: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+        );
+    }
+
+    // The same foreign tokens the account-wide listing is refused for: the rule is
+    // the service's, so a listing scoped to a parent reads a cursor no differently.
+    let foreign = [
+        "YWJj",
+        "AAAA",
+        "pcad",
+        "pcad00000000000000010000",
+        "pcadzzzzzzzzzzzzzzzz",
+        "pcaD0000000000000001",
+        "0000000000000001",
+    ];
+    for token in foreign {
+        let (status, parsed) = list_templates(
+            &router,
+            &connector_arn,
+            &format!("&NextToken={}", encode_label(token)),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {token}: a token this service never issued is a 400, got {status} / {parsed}"
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ValidationException"),
+            "case {token}: expected ValidationException, got {parsed}"
+        );
+        assert!(
+            parsed["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Pagination token exception in operation 'ListTemplates': "),
+            "case {token}: the refusal must read as a pagination-token failure of this \
+             operation, got {parsed}"
+        );
+    }
+
+    // A token this read DID hand out still continues the listing it came from.
+    let (status, first) = list_templates(&router, &connector_arn, "&MaxResults=1").await;
+    assert_eq!(
+        status, 200,
+        "case an issued token: the first page must be served, got {status} / {first}"
+    );
+    let issued = first["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case an issued token: a truncated page carries one: {first}"))
+        .to_string();
+    let (status, second) = list_templates(
+        &router,
+        &connector_arn,
+        &format!("&MaxResults=1&NextToken={}", encode_label(&issued)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case an issued token: it must be accepted, got {status} / {second}"
+    );
+    assert_ne!(
+        listed_template_arns(&second),
+        listed_template_arns(&first),
+        "case an issued token: the next page must start past the record the first page \
+         ended at, got {first} then {second}"
+    );
+}
+
 /// `GetTemplate` for `template_arn` — the read every update below is proved through.
 async fn get_template(router: &MultiServiceRouter, template_arn: &str) -> (u16, Value) {
     call(

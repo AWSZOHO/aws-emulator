@@ -639,6 +639,22 @@ impl ComAmazonawsPcaconnectoradPcaconnectoradState {
             .find(|template| template.connector_arn == connector_arn && template.name == name)
     }
 
+    /// Every template of `connector_arn` whose `seq` is past `after`, in creation
+    /// order — the page a listing of ONE connector's templates is served from.
+    ///
+    /// Scoped to the parent: `TemplateRecord::connector_arn` is the parent link, so a
+    /// template of another connector is not a record of this collection at all, and
+    /// the cursor is compared inside the scope the caller addressed.
+    pub fn templates_after(&self, connector_arn: &str, after: u64) -> Vec<&TemplateRecord> {
+        let mut found: Vec<&TemplateRecord> = self
+            .templates
+            .values()
+            .filter(|template| template.connector_arn == connector_arn && template.seq > after)
+            .collect();
+        found.sort_by_key(|template| template.seq);
+        found
+    }
+
     /// How many templates `connector_arn` already carries, against
     /// [`MAX_TEMPLATES_PER_CONNECTOR`].
     pub fn template_count(&self, connector_arn: &str) -> usize {
