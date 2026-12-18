@@ -25,6 +25,10 @@
 //! of this crate mount theirs — rather than growing the router's own test binary, which is at its
 //! link ceiling.
 //!
+//! The `DryRun` flag asks about the CALLER rather than about the work, so it is answered ahead of
+//! that standing: a dry run is answered 412 `DryRunOperation` from every standing alike and
+//! performs nothing, and only the request behind it is answered by where the account stands.
+//!
 //! The rows differ along what the rule generalises over: the standing itself (none, a member of
 //! another account's organization, the management account of one, and an account that managed one
 //! and then deleted it — the standing is read at the moment of the call, not cached), the feature
@@ -48,6 +52,11 @@ const TRUSTED_ACCESS_DISABLED: &str = "CapacityManager.OrganizationTrustedAccess
 /// The sentence that refusal carries.
 const TRUSTED_ACCESS_DISABLED_MESSAGE: &str = "This account can't access Capacity Manager with \
      AWS Organizations. Enable trusted access or use account mode.";
+
+/// The code and the sentence EC2 answers a request that carries the `DryRun` flag and would have
+/// been served. Spelled out here, like the refusal above, because the wording IS the requirement.
+const DRY_RUN_OPERATION: &str = "DryRunOperation";
+const DRY_RUN_OPERATION_MESSAGE: &str = "Request would have succeeded, but DryRun flag is set.";
 
 /// Where the calling account stands in an organization when the widening is asked for.
 #[derive(Debug, Clone, Copy)]
@@ -262,6 +271,102 @@ async fn the_organization_wide_scope_is_the_management_accounts_to_set() {
                 "case {case:?}: expected the refused widening to store nothing"
             );
         }
+    }
+}
+
+/// The `DryRun` short-circuit stands AHEAD of the standing: a dry run asks whether the CALLER
+/// may make the request, so it is answered 412 `DryRunOperation` from every standing alike — the
+/// standing decides only what the request behind it is answered — and it performs nothing, so the
+/// scope a later read reports is the one the account already held whichever way the real call
+/// would have gone.
+#[tokio::test]
+async fn a_dry_run_is_answered_ahead_of_the_standing() {
+    /// One row: the standing, and whether the real widening behind the dry run is served for it.
+    struct Row {
+        standing: Standing,
+        served: bool,
+    }
+    let rows = [
+        Row {
+            standing: Standing::NoOrganization,
+            served: false,
+        },
+        Row {
+            standing: Standing::MemberOfAnothersOrganization,
+            served: false,
+        },
+        Row {
+            standing: Standing::ManagementAccount,
+            served: true,
+        },
+        Row {
+            standing: Standing::ManagedThenDeleted,
+            served: false,
+        },
+    ];
+    // The organization behind a standing holds one of the model's own `OrganizationFeatureSet`
+    // values; this scope turns none of them on, and the suite above drives every one of them, so
+    // one is enough here.
+    let feature_set = organizations::ops::types::ORGANIZATION_FEATURE_SET_VALUES[0];
+    let region = "us-east-1";
+
+    for Row { standing, served } in rows {
+        let case = format!("a dry-run widening as {standing:?}");
+        let (router, engine) = emulator();
+        take_standing(&router, &engine, &case, standing, feature_set).await;
+        enable_capacity_manager(&router, &case, region).await;
+
+        let (status, body) = call(
+            &router,
+            region,
+            "UpdateCapacityManagerOrganizationsAccess",
+            &[
+                param("OrganizationsAccess", "true"),
+                param("DryRun", "true"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 412,
+            "case {case:?}: expected the dry run to be answered 412, got {status} with body {body}"
+        );
+        assert_eq!(
+            (error_code(&body), error_message(&body)),
+            (
+                DRY_RUN_OPERATION.to_string(),
+                DRY_RUN_OPERATION_MESSAGE.to_string()
+            ),
+            "case {case:?}: expected the dry-run answer, got {body}"
+        );
+        assert_eq!(
+            reported_scope(&router, &case, region).await,
+            "false",
+            "case {case:?}: expected the dry run to perform nothing"
+        );
+
+        // The real call behind it is answered by where the account stands.
+        let (status, body) = update_scope(&router, region, "true").await;
+        let expected_status = if served { 200 } else { 400 };
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected the widening behind the dry run to be answered \
+             {expected_status}, got {status} with body {body}"
+        );
+        if !served {
+            assert_eq!(
+                (error_code(&body), error_message(&body)),
+                (
+                    TRUSTED_ACCESS_DISABLED.to_string(),
+                    TRUSTED_ACCESS_DISABLED_MESSAGE.to_string()
+                ),
+                "case {case:?}: expected the no-standing refusal, got {body}"
+            );
+        }
+        assert_eq!(
+            reported_scope(&router, &case, region).await,
+            if served { "true" } else { "false" },
+            "case {case:?}: expected the stored organizationsAccess to follow the standing"
+        );
     }
 }
 
