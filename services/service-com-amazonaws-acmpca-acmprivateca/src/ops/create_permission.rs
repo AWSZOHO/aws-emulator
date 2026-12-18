@@ -193,27 +193,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one the request names by ARN, not one derived from the signed region.
         let _ = ctx;
 
-        // A grant has to name every action the renewals a permission exists for take: a
-        // request that leaves any of them out is refused at the front door — before the CA
-        // is resolved and before anything is written.
-        if !crate::state::grants_every_renewal_action(&input.actions) {
-            return Err(CreatePermissionError::validation(
-                crate::state::INCOMPLETE_PERMISSION_ACTIONS_MESSAGE,
-            ));
-        }
-
-        // And a permission can only be HELD by a service principal this service grants to —
-        // "at this time, the only valid principal is acm.amazonaws.com"
-        // (`CreatePermissionRequest$Principal`) — so a request naming any other principal is
-        // refused at the front door as well, before the CA is resolved and before anything is
-        // written. The member's modelled constraints admit any text, so the supported set is
-        // this service's own ([`crate::state::SUPPORTED_PERMISSION_PRINCIPALS`]).
-        if !crate::state::grants_to_principal(&input.principal) {
-            return Err(CreatePermissionError::validation(
-                crate::state::UNSUPPORTED_PRINCIPAL_MESSAGE,
-            ));
-        }
-
         let arn = input.certificate_authority_arn;
         if crate::state::parse_certificate_authority_arn(&arn).is_none() {
             return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE.to_string()));
@@ -245,6 +224,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = state.certificate_authority_mut(&arn, now) else {
             return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE.to_string()));
         };
+
+        // The grant the request asks FOR is judged once the CA it would be held on has
+        // resolved: what a request naming an authority this service does not hold is refused
+        // for is that authority's absence, whatever else the request also got wrong. Both
+        // checks below are still ahead of every write, so a refused grant records nothing.
+        //
+        // A grant has to name every action the renewals a permission exists for take, so a
+        // request that leaves any of them out is refused.
+        if !crate::state::grants_every_renewal_action(&input.actions) {
+            return Err(CreatePermissionError::validation(
+                crate::state::INCOMPLETE_PERMISSION_ACTIONS_MESSAGE,
+            ));
+        }
+
+        // And a permission can only be HELD by a service principal this service grants to —
+        // "at this time, the only valid principal is acm.amazonaws.com"
+        // (`CreatePermissionRequest$Principal`) — so a request naming any other principal is
+        // refused too. The member's modelled constraints admit any text, so the supported set
+        // is this service's own ([`crate::state::SUPPORTED_PERMISSION_PRINCIPALS`]).
+        if !crate::state::grants_to_principal(&input.principal) {
+            return Err(CreatePermissionError::validation(
+                crate::state::UNSUPPORTED_PRINCIPAL_MESSAGE,
+            ));
+        }
 
         // A deleted CA is waiting to be restored or permanently deleted: the set of grants
         // it holds is not writable in that status, which is what the modelled

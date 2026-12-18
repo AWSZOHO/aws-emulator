@@ -190,23 +190,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::parse_certificate_authority_arn(&primary_arn).is_none() {
             return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE));
         }
-        // "If the request is not valid, for example because the primary CA is not ACTIVE,
-        // the operation returns an error and creates no replicas." (this operation's docs.)
-        // A Region that is the primary's own, and a Region named twice, make the REQUEST
-        // invalid rather than one entry of it, so both are judged over every entry before
-        // anything is created.
-        let mut named: ::std::collections::HashSet<&str> =
-            ::std::collections::HashSet::with_capacity(input.replicas.len());
-        for entry in &input.replicas {
-            if let Some(reason) =
-                crate::state::replica_region_fault(&primary_arn, &entry.replica_region)
-            {
-                return Err(invalid_args(reason));
-            }
-            if !named.insert(entry.replica_region.as_str()) {
-                return Err(invalid_args(crate::state::REPLICA_REGION_REPEATED_MESSAGE));
-            }
-        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(not_found(
@@ -222,6 +205,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if let Some(fault) = crate::state::primary_replication_fault(&state, &primary_arn) {
             return Err(primary_refusal(fault));
+        }
+
+        // "If the request is not valid, for example because the primary CA is not ACTIVE,
+        // the operation returns an error and creates no replicas." (this operation's docs.)
+        // A Region that is the primary's own, and a Region named twice, make the REQUEST
+        // invalid rather than one entry of it, so both are judged over every entry before
+        // anything is created — and after the CA the replicas are OF has resolved, since what
+        // a request naming an authority this service does not hold is refused for is that
+        // authority's absence, whatever else the request also got wrong.
+        let mut named: ::std::collections::HashSet<&str> =
+            ::std::collections::HashSet::with_capacity(input.replicas.len());
+        for entry in &input.replicas {
+            if let Some(reason) =
+                crate::state::replica_region_fault(&primary_arn, &entry.replica_region)
+            {
+                return Err(invalid_args(reason));
+            }
+            if !named.insert(entry.replica_region.as_str()) {
+                return Err(invalid_args(crate::state::REPLICA_REGION_REPEATED_MESSAGE));
+            }
         }
 
         // "Amazon Web Services Private CA processes each Region independently and lists the

@@ -196,8 +196,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // What the request ASKS FOR is judged before any CA is read, so a request this
-        // operation cannot carry out writes nothing whichever CA it named.
+        // The CA the request names is resolved BEFORE what the request asks for is judged:
+        // what a request naming an authority this service does not hold is refused for is
+        // that authority's absence, whatever else the request also got wrong. The guard is
+        // taken and released here so the bucket lookup further down, which calls another
+        // service, still holds no lock; the CA is resolved again under the guard that writes.
+        {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(not_found(
+                    "the private CA store is unavailable, so no certificate authority can be \
+                     updated",
+                ));
+            };
+            let mut state = state.lock();
+            if state
+                .certificate_authority_mut(&arn, ::std::time::SystemTime::now())
+                .is_none()
+            {
+                return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE.to_string()));
+            }
+        }
+
+        // What the request ASKS FOR is judged next, so a request this operation cannot carry
+        // out writes nothing to the CA it named.
         //
         // "You can disable a private CA that is in the ACTIVE state or make a CA that is
         // in the DISABLED state active again": those two transitions are the whole of

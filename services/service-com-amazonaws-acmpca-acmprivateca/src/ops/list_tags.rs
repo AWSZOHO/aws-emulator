@@ -199,17 +199,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@`-joined listing name.
         let listing = arn.as_str();
 
-        // Decoded before the store is reached: a token that is not a continuation of
-        // THIS CA's tag listing — another listing's cursor, and this listing's cursor over
-        // another CA's tags among them — is refused whether or not the CA it names still
-        // exists, never read as "start again from the beginning".
-        let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(
-                crate::state::decode_page_token(listing, token).ok_or_else(invalid_next_token)?,
-            ),
-            None => None,
-        };
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListTagsErrorModeled::RequestFailedException(
                 RequestFailedException {
@@ -233,6 +222,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        };
+
+        // The continuation token is judged only once the CA the listing is OF has resolved:
+        // what a request naming an authority this service does not hold is refused for is
+        // that authority's absence, whatever else the request also got wrong. A token that
+        // IS judged and is not a continuation of this CA's tag listing — another listing's
+        // cursor, and this listing's cursor over another CA's tags among them — is refused,
+        // never read as "start again from the beginning".
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_page_token(listing, token).ok_or_else(invalid_next_token)?,
+            ),
+            None => None,
         };
 
         // One page of the CA's tags, in key order (see [`ordered_tags`]), resuming after

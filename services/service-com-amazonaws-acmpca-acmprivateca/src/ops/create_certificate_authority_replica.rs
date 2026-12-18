@@ -196,13 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::parse_certificate_authority_arn(&primary_arn).is_none() {
             return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE));
         }
-        // A replica lives in a Region of its own, which is judged before the store is read:
-        // the rule is about the two Regions the request names, whatever the CA is.
-        if let Some(reason) =
-            crate::state::replica_region_fault(&primary_arn, &input.replica_region)
-        {
-            return Err(invalid_args(reason));
-        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(not_found(
@@ -221,6 +214,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CA rather than about any Region the request named.
         if let Some(fault) = crate::state::primary_replication_fault(&state, &primary_arn) {
             return Err(primary_refusal(fault));
+        }
+
+        // A replica lives in a Region of its own ("Specify a Region other than the Region of
+        // the primary CA", `CreateCertificateAuthorityReplicaRequest$ReplicaRegion`), judged
+        // once the CA it would replicate has resolved: what a request naming an authority
+        // this service does not hold is refused for is that authority's absence, whatever
+        // else the request also got wrong.
+        if let Some(reason) =
+            crate::state::replica_region_fault(&primary_arn, &input.replica_region)
+        {
+            return Err(invalid_args(reason));
         }
 
         // Creating the replica goes through the one path both replica operations create one

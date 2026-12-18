@@ -188,12 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let resume_after = input
-            .next_token
-            .as_deref()
-            .map(|token| decode_next_token(token, &arn))
-            .transpose()?;
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListPermissionsErrorModeled::RequestFailedException(
                 RequestFailedException {
@@ -210,13 +204,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) =
             state.certificate_authority_mut(&arn, ::std::time::SystemTime::now())
         else {
-            return Err(ListPermissionsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::CA_NOT_FOUND_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            return Err(ca_not_found());
         };
+
+        // The continuation token is judged only once the CA the listing is OF has resolved:
+        // what a request naming an authority this service does not hold is refused for is
+        // that authority's absence, whatever else the request also got wrong.
+        let resume_after = input
+            .next_token
+            .as_deref()
+            .map(|token| decode_next_token(token, &arn))
+            .transpose()?;
 
         // Every grant the CA holds, in the one order a page is cut and resumed in.
         let ordered = record.permissions_in_order();
@@ -264,6 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             permissions: Some(permissions),
         })
     }
+}
+
+/// "A resource such as a private CA, S3 bucket, certificate, audit report, or policy
+/// cannot be found." — the authority the request named is not one this service holds.
+fn ca_not_found() -> ListPermissionsError {
+    ListPermissionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::CA_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// Where a page stopped: the (principal, source account) pair of the last grant it

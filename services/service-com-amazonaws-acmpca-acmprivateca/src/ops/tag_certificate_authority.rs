@@ -200,17 +200,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The rules every tag set this service reads is held to, refused before the CA
-        // is touched so a bad request writes nothing.
-        if let Some(reason) = crate::state::invalid_tag_reason(&input.tags) {
-            return Err(TagCertificateAuthorityErrorModeled::InvalidTagException(
-                InvalidTagException {
-                    message: Some(reason),
-                },
-            )
-            .into());
-        }
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(not_found(
                 "the private CA store is unavailable, so no certificate authority can be read",
@@ -225,6 +214,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE.to_string()));
         };
+
+        // The rules every tag set this service reads is held to, judged once the CA the tags
+        // would be written to has resolved: what a request naming an authority this service
+        // does not hold is refused for is that authority's absence, whatever else the request
+        // also got wrong. The check is still ahead of every write, so a bad tag set writes
+        // nothing.
+        if let Some(reason) = crate::state::invalid_tag_reason(&input.tags) {
+            return Err(TagCertificateAuthorityErrorModeled::InvalidTagException(
+                InvalidTagException {
+                    message: Some(reason),
+                },
+            )
+            .into());
+        }
 
         // A deleted CA is waiting to be restored or permanently deleted: its tag set is
         // not writable in that status, which is what the modelled `InvalidStateException`

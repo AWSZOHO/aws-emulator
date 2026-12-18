@@ -180,17 +180,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &arn,
         );
 
-        // A cursor is one of THIS listing's own tokens or it is not a cursor at all: a
-        // token this service did not issue for this listing — another listing's cursor and
-        // another CA's association cursor among them — is refused, never read as "start
-        // again from the beginning", which would silently serve a page to a caller that
-        // asked to resume elsewhere.
-        let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(
-                crate::state::decode_page_token(&listing, token).ok_or_else(invalid_next_token)?,
-            ),
-            None => None,
-        };
+        // A cursor is one of THIS listing's own tokens or it is not a cursor at all, which
+        // is judged once the CA the listing is OF has resolved below.
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(not_found(
@@ -206,6 +197,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.certificate_authority_mut(&arn, ::std::time::SystemTime::now())
         else {
             return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE));
+        };
+
+        // The continuation token is judged only once the CA the listing is OF has resolved:
+        // what a request naming an authority this service does not hold is refused for is
+        // that authority's absence, whatever else the request also got wrong. A token that
+        // IS judged and that this service did not issue for this listing — another listing's
+        // cursor and another CA's association cursor among them — is refused, never read as
+        // "start again from the beginning", which would silently serve a page to a caller
+        // that asked to resume elsewhere.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_page_token(&listing, token).ok_or_else(invalid_next_token)?,
+            ),
+            None => None,
         };
 
         // Every resource associated with this CA, in the one order a page is cut and resumed
