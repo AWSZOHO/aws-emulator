@@ -167,12 +167,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the gateway to patch; an
-        // id the account does not hold is the modelled 404, worded by the one helper every
-        // gateway-addressing operation refuses through.
+        // id the account does not hold is the modelled 404, worded as THIS operation words
+        // it — the readers' sentence in lower case — because the refusal text belongs to
+        // the operation that answers it, not to the resource kind it is about.
         let gateway = store.wireless_gateways.get_mut(&input.id).ok_or_else(|| {
             UpdateWirelessGatewayError::from(
                 UpdateWirelessGatewayErrorModeled::ResourceNotFoundException(
-                    crate::state::wireless_gateway_not_found(),
+                    crate::state::wireless_gateway_update_not_found(),
                 ),
             )
         })?;

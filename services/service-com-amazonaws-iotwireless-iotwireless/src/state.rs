@@ -1390,16 +1390,62 @@ pub fn existing_active_wireless_gateway_task(
     }
 }
 
+/// The sentence a gateway READ — and every other gateway-addressing operation that words
+/// this error class the same way — carries when the account holds no such gateway.
+///
+/// RECORDED: `GetWirelessGateway` for an identifier the account does not hold is answered
+/// `ResourceNotFoundException` with exactly this sentence. The gateway's PATCH and DELETE
+/// word the same error class differently
+/// ([`WIRELESS_GATEWAY_UPDATE_NOT_FOUND_MESSAGE`], [`wireless_gateway_delete_not_found`]),
+/// so the wording belongs to the operation that refuses rather than to the resource kind.
+pub const WIRELESS_GATEWAY_NOT_FOUND_MESSAGE: &str = "Wireless Gateway doesn't exist";
+
+/// The sentence `UpdateWirelessGateway` carries when the gateway its `Id` addresses is not
+/// one the account holds — the same words as [`WIRELESS_GATEWAY_NOT_FOUND_MESSAGE`] in
+/// LOWER CASE, which is what this operation answers.
+///
+/// RECORDED: a patch addressed to a deleted or never-minted gateway id is answered
+/// `ResourceNotFoundException` with exactly this sentence, which, like the read's,
+/// interpolates nothing from the request.
+pub const WIRELESS_GATEWAY_UPDATE_NOT_FOUND_MESSAGE: &str = "wireless gateway doesn't exist";
+
 /// The `ResourceNotFoundException` body for a wireless gateway the account does not
-/// hold.
+/// hold, as the operations that word it [`WIRELESS_GATEWAY_NOT_FOUND_MESSAGE`] refuse it.
 ///
 /// Unlike the resource kinds [`resource_not_found`] serves, this refusal is one wholly
 /// fixed sentence that interpolates nothing and leaves both optional members unset. One
-/// function, so every operation that addresses a gateway — the task operations among
-/// them — refuses a missing one with the same body.
+/// function, so every operation that addresses a gateway with THIS wording — the task
+/// operations among them — refuses a missing one with the same body; an operation AWS
+/// words differently takes its own ([`wireless_gateway_update_not_found`]).
 pub fn wireless_gateway_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some("Wireless Gateway doesn't exist".to_string()),
+        message: Some(WIRELESS_GATEWAY_NOT_FOUND_MESSAGE.to_string()),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The `ResourceNotFoundException` body `UpdateWirelessGateway` refuses an `Id` the account
+/// does not hold with: this operation's own wording, with both optional members left unset
+/// for the same reason the read's body leaves them unset — the sentence names no resource.
+pub fn wireless_gateway_update_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(WIRELESS_GATEWAY_UPDATE_NOT_FOUND_MESSAGE.to_string()),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The `ResourceNotFoundException` body `DeleteWirelessGateway` refuses an `Id` the account
+/// does not hold with — a gateway already deleted among them.
+///
+/// RECORDED: a delete addressed to a gateway id the account does not hold is answered
+/// `ResourceNotFoundException` with this sentence, the one gateway refusal with a variable
+/// part: the id THE REQUEST addressed, and nothing else from the request or the store. The
+/// optional members stay unset, as they do in the read's and the patch's bodies.
+pub fn wireless_gateway_delete_not_found(wireless_gateway_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Resource {wireless_gateway_id} not found")),
         resource_id: None,
         resource_type: None,
     }
@@ -2815,9 +2861,9 @@ impl ComAmazonawsIotwirelessIotwirelessState {
             .iter()
             .any(|id| !self.wireless_gateways.contains_key(id.as_str()))
         {
-            // Every operation that addresses a gateway refuses a missing one with this
-            // one fixed sentence, so a tracked gateway that does not resolve is refused
-            // with it too rather than with a second wording.
+            // A tracked gateway that does not resolve is refused with the gateway readers'
+            // sentence rather than a wording of its own; only `UpdateWirelessGateway`, which
+            // AWS words differently, carries its own.
             return Some(wireless_gateway_not_found());
         }
         if let Some(id) = multicast_groups

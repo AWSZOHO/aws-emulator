@@ -21,8 +21,11 @@
 //!   read through any modelled identifier kind, patch, delete or task read of that id is
 //!   the modelled 404, the `GatewayEui` it held is free for another gateway to claim, and
 //!   the gateways that were not deleted keep resolving unchanged;
-//! * an id the account does not hold is refused identically by the read, the patch and
-//!   the delete, with this service's one fixed sentence for a missing gateway.
+//! * an id the account does not hold is refused by the read, the patch and the delete
+//!   alike with 404 `ResourceNotFoundException`, each carrying the sentence ITS OWN
+//!   operation words that error class with — the patch's being the read's words in lower
+//!   case, the delete's naming the addressed id — whatever the identifier looks like and
+//!   whatever the patch carries.
 //!
 //! The wire harness is the one the sibling suites already have: `tests/all/*.rs` are
 //! modules of ONE test target, so `call`, `error_code`, `router` and `call_with_headers`
@@ -169,11 +172,28 @@ fn gateway_eui(index: usize) -> String {
     format!("{:016x}", 0x0a00_0000_0000_0000_u64 + index as u64)
 }
 
-/// The refusal every wireless-gateway-addressing operation gives for an identifier the
+/// The sentence `GetWirelessGateway` and the gateway's task reader refuse an identifier
+/// the account does not hold with.
+/// Source: the recorded `ResourceNotFoundException` message of a gateway read.
+const GATEWAY_NOT_FOUND: &str = "Wireless Gateway doesn't exist";
+
+/// `UpdateWirelessGateway`'s own sentence for the same condition — the read's words in
+/// lower case, since the refusal text belongs to the operation that answers it.
+/// Source: the recorded `ResourceNotFoundException` message of a gateway patch.
+const GATEWAY_UPDATE_NOT_FOUND: &str = "wireless gateway doesn't exist";
+
+/// `DeleteWirelessGateway`'s own sentence for the same condition — the one of the three
+/// with a variable part, the gateway id the request addressed.
+/// Source: the recorded `ResourceNotFoundException` message of a second gateway delete.
+fn gateway_delete_not_found(identifier: &str) -> String {
+    format!("Resource {identifier} not found")
+}
+
+/// The refusal a wireless-gateway-addressing operation gives for an identifier the
 /// account does not hold: 404 `ResourceNotFoundException`, the shape named in
-/// `x-amzn-errortype`, and this service's one fixed sentence for a missing gateway, which
-/// interpolates nothing and carries neither optional member.
-fn assert_gateway_not_found(case: &str, operation: &str, answered: &Answer) {
+/// `x-amzn-errortype`, and the sentence THAT operation words this error class with, with
+/// neither optional member carried.
+fn assert_gateway_not_found(case: &str, operation: &str, expected_message: &str, answered: &Answer) {
     assert_eq!(
         answered.status,
         StatusCode::NOT_FOUND,
@@ -195,8 +215,9 @@ fn assert_gateway_not_found(case: &str, operation: &str, answered: &Answer) {
     );
     assert_eq!(
         answered.body["Message"].as_str(),
-        Some("Wireless Gateway doesn't exist"),
-        "case {case:?}: expected the missing-gateway sentence from {operation}, got {}",
+        Some(expected_message),
+        "case {case:?}: expected the missing-gateway sentence {expected_message:?} from \
+         {operation}, got {}",
         answered.body
     );
     for member in ["ResourceId", "ResourceType"] {
@@ -582,13 +603,22 @@ async fn deleting_a_gateway_is_observable_by_the_next_caller() {
             assert_gateway_not_found(
                 case,
                 &format!("GetWirelessGateway by {identifier_type}"),
+                GATEWAY_NOT_FOUND,
                 &answered,
             );
         }
 
-        for (operation, method) in [
-            ("UpdateWirelessGateway", Method::PATCH),
-            ("DeleteWirelessGateway", Method::DELETE),
+        for (operation, method, expected_message) in [
+            (
+                "UpdateWirelessGateway",
+                Method::PATCH,
+                GATEWAY_UPDATE_NOT_FOUND.to_string(),
+            ),
+            (
+                "DeleteWirelessGateway",
+                Method::DELETE,
+                gateway_delete_not_found(&id),
+            ),
         ] {
             let payload = (method == Method::PATCH).then(|| json!({ "Name": "after-delete" }));
             let answered = call_with_headers(
@@ -598,7 +628,7 @@ async fn deleting_a_gateway_is_observable_by_the_next_caller() {
                 payload,
             )
             .await;
-            assert_gateway_not_found(case, operation, &answered);
+            assert_gateway_not_found(case, operation, &expected_message, &answered);
         }
 
         // The gateway's task reader addresses the gateway too, so it stops resolving with
@@ -610,7 +640,7 @@ async fn deleting_a_gateway_is_observable_by_the_next_caller() {
             None,
         )
         .await;
-        assert_gateway_not_found(case, "GetWirelessGatewayTask", &answered);
+        assert_gateway_not_found(case, "GetWirelessGatewayTask", GATEWAY_NOT_FOUND, &answered);
 
         // The deleted gateway's `GatewayEui` identified it alone, so it is free for
         // another gateway to claim — which is a DIFFERENT gateway, under a fresh id.
@@ -640,9 +670,9 @@ async fn deleting_a_gateway_is_observable_by_the_next_caller() {
     }
 }
 
-/// An identifier the account does not hold is refused identically by the read, the patch
-/// and the delete — whatever the identifier looks like — and the gateway the store does
-/// hold keeps resolving.
+/// An identifier the account does not hold is refused by the read, the patch and the
+/// delete — whatever the identifier looks like, each with its own operation's sentence —
+/// and the gateway the store does hold keeps resolving.
 #[tokio::test]
 async fn an_identifier_nothing_holds_is_refused_by_every_operation() {
     let router = router();
@@ -667,7 +697,7 @@ async fn an_identifier_nothing_holds_is_refused_by_every_operation() {
             None,
         )
         .await;
-        assert_gateway_not_found(&case, "GetWirelessGateway", &answered);
+        assert_gateway_not_found(&case, "GetWirelessGateway", GATEWAY_NOT_FOUND, &answered);
 
         let answered = call_with_headers(
             &router,
@@ -676,7 +706,12 @@ async fn an_identifier_nothing_holds_is_refused_by_every_operation() {
             Some(json!({ "Name": "nothing-to-patch" })),
         )
         .await;
-        assert_gateway_not_found(&case, "UpdateWirelessGateway", &answered);
+        assert_gateway_not_found(
+            &case,
+            "UpdateWirelessGateway",
+            GATEWAY_UPDATE_NOT_FOUND,
+            &answered,
+        );
 
         let answered = call_with_headers(
             &router,
@@ -685,7 +720,12 @@ async fn an_identifier_nothing_holds_is_refused_by_every_operation() {
             None,
         )
         .await;
-        assert_gateway_not_found(&case, "DeleteWirelessGateway", &answered);
+        assert_gateway_not_found(
+            &case,
+            "DeleteWirelessGateway",
+            &gateway_delete_not_found(&unknown),
+            &answered,
+        );
 
         let (status, fetched) = get_gateway_by_id(&router, &id).await;
         assert_eq!(
@@ -697,6 +737,116 @@ async fn an_identifier_nothing_holds_is_refused_by_every_operation() {
             fetched["Name"].as_str(),
             Some("survivor"),
             "case {case:?}: the stored gateway must be unchanged, got {fetched}"
+        );
+    }
+}
+
+/// Each gateway-addressing operation words its own missing-gateway refusal: whatever
+/// identifier it addresses — a deleted gateway's id, an id nothing ever minted, a value
+/// that is not a uuid, one at the published length ceiling — and whatever members a patch
+/// carries, the patch is refused with its lower-case sentence and the delete with the one
+/// that names the addressed id, while a read of the same identifier keeps the read's, so a
+/// client that branches on the text of a gateway refusal can tell the operations apart
+/// instead of seeing one shared sentence.
+#[tokio::test]
+async fn each_gateway_operation_words_its_missing_gateway_refusal_in_its_own_words() {
+    let router = router();
+
+    // One of the identifiers under test addressed a real gateway a moment ago, so the
+    // rule is exercised on a gateway that was deleted as well as on ids nothing minted.
+    let deleted = seed_gateway(
+        &router,
+        json!({ "Name": "to-delete", "LoRaWAN": seed_lorawan(&gateway_eui(0)) }),
+    )
+    .await;
+    let (status, answered) = delete_gateway(&router, &deleted).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deleting the gateway must succeed, got {status} {answered}"
+    );
+
+    // (case, the identifier the call addresses) — spanning what a client can send for a
+    // gateway that is not there.
+    let identifiers: Vec<(&str, String)> = vec![
+        ("a deleted gateway's id", deleted.clone()),
+        (
+            "an id nothing minted",
+            "11111111-2222-3333-4444-555555555555".to_string(),
+        ),
+        ("an identifier that is not a uuid", "not-a-uuid".to_string()),
+        (
+            "an identifier at the published length ceiling",
+            "z".repeat(NAME_MAX_LEN),
+        ),
+    ];
+
+    // (case, the body the patch carries) — spanning this operation's whole input: nothing
+    // at all, one top-level member, one member of the stored `LoRaWAN` block at the top of
+    // its published range, and every patchable member at once.
+    let payloads: Vec<(&str, Value)> = vec![
+        ("no member at all", json!({})),
+        ("Description only", json!({ "Description": "after delete" })),
+        (
+            "MaxEirp at the top of its range",
+            json!({ "MaxEirp": MAX_EIRP_MAX }),
+        ),
+        (
+            "every patchable member",
+            json!({
+                "Name": "after-delete",
+                "Description": "after delete",
+                "JoinEuiFilters": [["0000000000000001", "00000000000000ff"]],
+                "NetIdFilters": ["000002"],
+                "MaxEirp": MAX_EIRP_MIN,
+            }),
+        ),
+    ];
+
+    for (identifier_case, identifier) in &identifiers {
+        for (payload_case, payload) in &payloads {
+            let case = format!("{identifier_case} patched with {payload_case}");
+            let answered = call_with_headers(
+                &router,
+                Method::PATCH,
+                &format!("/wireless-gateways/{identifier}"),
+                Some(payload.clone()),
+            )
+            .await;
+            assert_gateway_not_found(
+                &case,
+                "UpdateWirelessGateway",
+                GATEWAY_UPDATE_NOT_FOUND,
+                &answered,
+            );
+        }
+
+        // The SAME identifier read back and deleted again: the reader's wording is
+        // untouched by the patch's, and the delete carries the identifier the request
+        // addressed, which is what makes the three refusals distinguishable.
+        let case = format!("{identifier_case} read back");
+        let answered = call_with_headers(
+            &router,
+            Method::GET,
+            &format!("/wireless-gateways/{identifier}?identifierType=WirelessGatewayId"),
+            None,
+        )
+        .await;
+        assert_gateway_not_found(&case, "GetWirelessGateway", GATEWAY_NOT_FOUND, &answered);
+
+        let case = format!("{identifier_case} deleted");
+        let answered = call_with_headers(
+            &router,
+            Method::DELETE,
+            &format!("/wireless-gateways/{identifier}"),
+            None,
+        )
+        .await;
+        assert_gateway_not_found(
+            &case,
+            "DeleteWirelessGateway",
+            &gateway_delete_not_found(identifier),
+            &answered,
         );
     }
 }

@@ -154,11 +154,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — refuses the identifier from the next call on, and the `GatewayEui` it held is
         // free for another gateway to claim.
         if store.remove_wireless_gateway(&input.id).is_none() {
-            // The one body every operation that addresses a gateway refuses a missing one
-            // with, so two refusals of the same condition cannot drift apart.
+            // This operation words a missing gateway itself: the sentence names the id the
+            // request addressed, which neither the gateway's read nor its patch does, so
+            // the refusal text follows the operation rather than the resource kind.
             return Err(
                 DeleteWirelessGatewayErrorModeled::ResourceNotFoundException(
-                    crate::state::wireless_gateway_not_found(),
+                    crate::state::wireless_gateway_delete_not_found(&input.id),
                 )
                 .into(),
             );
