@@ -3,12 +3,11 @@
 //! The CURSOR every paginated listing of this service pages with, and the instants a
 //! record reports.
 //!
-//! A cursor is the row a listing resumes at, rendered so byte order over cursors IS the
-//! order the listing is sorted in — which is what lets a page resume at "the first row at
-//! or after this cursor" even when the row the previous page ended on has since been
-//! deleted. It lives in its own file because every listing of this service pages with the
-//! same one, and because what it renders has to stay inside `PaginationToken`'s own
-//! constraint (`^\S*$`).
+//! A cursor is a row's POSITION in the order a listing is sorted in, rendered so byte order
+//! over cursors IS that order — which is what lets a page resume relative to a cursor even
+//! when the row the previous page ended on has since been deleted. It lives in its own file
+//! because every listing of this service pages with the same one, and because what it
+//! renders has to stay inside `PaginationToken`'s own constraint (`^\S*$`).
 
 use super::*;
 
@@ -106,6 +105,44 @@ pub fn cursor_belongs(token: &str) -> bool {
     instant.len() == CURSOR_INSTANT_DIGITS
         && instant.bytes().all(|byte| byte.is_ascii_digit())
         && !arn.is_empty()
+}
+
+/// Whether the row at `cursor` belongs to the page a request carrying `token` asks for: the
+/// row comes STRICTLY AFTER the row the page that handed `token` back ended on.
+///
+/// A token names the LAST row its page reported ([`page_continuation_token`]), so the next
+/// page starts at the first row after it — which is what makes the pages partition the
+/// listing with neither a gap nor a repeat, and still does when that row has since been
+/// deleted, because the cursor names its POSITION in the order rather than the row itself.
+#[must_use]
+pub fn resumes_after(cursor: &str, token: &str) -> bool {
+    cursor > token
+}
+
+/// The `nextToken` a page hands back: the cursor of the LAST row the page reported when the
+/// page is FULL, and nothing when it carries fewer rows than the caller asked for.
+///
+/// A FULL page is one the listing cannot report as the last: the caller asked for
+/// `page_size` rows and got `page_size` rows, so the position reached is handed back and
+/// whether anything follows is what the NEXT page answers — a page shorter than `page_size`
+/// is the last one there can be, so it ends the walk by carrying no token. RECORDED
+/// behaviour of this control plane: the `simparity-wire-aws-v1` wire corpus has a policy
+/// listing hand back a token on a page that exactly exhausts the revisions it reports, so a
+/// token is NOT a promise that a further row exists; it is the position the walk resumes
+/// at. A walk therefore ends on a short page, which may be empty.
+///
+/// `last_cursor` is the cursor of the last row the page reports and `reported` how many rows
+/// it carries, so a page of nothing hands back nothing whatever its size.
+#[must_use]
+pub fn page_continuation_token(
+    last_cursor: Option<&str>,
+    reported: usize,
+    page_size: usize,
+) -> Option<String> {
+    if reported < page_size {
+        return None;
+    }
+    last_cursor.map(ToString::to_string)
 }
 
 /// The trailing half of the cursor of a PUBLISHED row of a listing: its position in the

@@ -16,8 +16,9 @@
 //!    same, and a read after it is unchanged.
 //! 2. **The listing is ordered by `(createdAt, policyArn)` and its pages partition it**:
 //!    over page sizes from 1 to past the whole listing, the pages concatenate to that one
-//!    order with neither a gap nor a repeat, and `nextToken` is present exactly while rows
-//!    remain.
+//!    order with neither a gap nor a repeat, and `nextToken` is present exactly on a page
+//!    the caller's `maxResults` filled (the boundary itself is
+//!    `automated_reasoning_policy_listing_page_boundary.rs`).
 //! 3. **A `policyArn` filter selects the revisions of the one policy it names**: an
 //!    unversioned ARN lists that policy's draft and every version cut from it, and a
 //!    versioned ARN lists exactly that version — for policies carrying 0, 1 and 3 versions.
@@ -449,6 +450,7 @@ async fn the_pages_partition_the_listing_in_creation_order() {
                 rows.len(),
                 page.body
             );
+            let reported = rows.len();
             walked.extend(rows);
             pages += 1;
             assert!(
@@ -466,10 +468,10 @@ async fn the_pages_partition_the_listing_in_creation_order() {
                     break;
                 }
                 Value::String(next) => {
-                    assert!(
-                        walked.len() < expected.len(),
-                        "case {case}: a nextToken is issued only while rows remain, got \
-                         {next:?} after {walked:?}"
+                    assert_eq!(
+                        reported, page_size,
+                        "case {case}: a nextToken is issued only by a page the caller's \
+                         maxResults filled, got {next:?} on a page of {reported} rows"
                     );
                     token = Some(next);
                 }

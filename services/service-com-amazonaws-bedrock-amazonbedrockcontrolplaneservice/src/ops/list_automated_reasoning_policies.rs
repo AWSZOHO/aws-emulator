@@ -27,9 +27,14 @@
 //! ([`crate::state::AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND`]).
 //!
 //! The listing is ordered by `(createdAt, policyArn)` — a TOTAL order, which is what lets
-//! its pages partition the revisions — and `nextToken` is the cursor of the row the next
-//! page starts on, so the pages carry neither a gap nor a repeat. This operation only
-//! REPORTS (`@readonly`): it writes nothing.
+//! its pages partition the revisions — and `nextToken` is the cursor of the LAST row the
+//! page reported, so the next page resumes after it and the pages carry neither a gap nor a
+//! repeat. A page carries that token whenever it is FULL
+//! ([`crate::state::page_continuation_token`]): a page holding the `maxResults` rows the
+//! caller asked for is not a page this listing can call the last, so the walk learns from
+//! the NEXT page whether anything followed, and ends on the first page shorter than
+//! `maxResults` — which may be empty. This operation only REPORTS (`@readonly`): it writes
+//! nothing.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -300,8 +305,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             // A well-formed cursor names a POSITION in that order, so a page resumes at the
-            // first revision at or after it whatever happened in between.
-            rows.retain(|(cursor, _)| cursor.as_str() >= token);
+            // first revision AFTER the row the previous page ended on, whatever happened to
+            // that row in between.
+            rows.retain(|(cursor, _)| crate::state::resumes_after(cursor, token));
         }
 
         // An absent `maxResults` arrives as the member's own modelled default, and anything
@@ -310,10 +316,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = usize::try_from(input.max_results)
             .unwrap_or(DEFAULT_PAGE_SIZE)
             .clamp(1, MAX_PAGE_SIZE);
-        // The revision the next page starts on IS the next page's cursor, so the pages
-        // partition the listing with neither a gap nor a repeat.
-        let next_token = rows.get(page_size).map(|(cursor, _)| cursor.clone());
+        // The revision the page ENDS on is the position the next page resumes after, so the
+        // pages partition the listing with neither a gap nor a repeat — handed back whenever
+        // this page is full, because a full page is not one this listing can report as the
+        // last.
         rows.truncate(page_size);
+        let next_token = crate::state::page_continuation_token(
+            rows.last().map(|(cursor, _)| cursor.as_str()),
+            rows.len(),
+            page_size,
+        );
 
         Ok(ListAutomatedReasoningPoliciesOutput {
             automated_reasoning_policy_summaries: rows

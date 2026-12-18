@@ -1338,13 +1338,17 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         NO_FEATURES,
         "2026-03-03T00:00:00Z",
     )),
+    // The OpenAI GPT-5.6 and GPT-6 lines are published with PROMPT CACHING: each line's
+    // models appear in that feature's own supported-models table, while the GPT-5.4 and
+    // GPT-5.5 lines above it do not — support for a feature is published per model, so a
+    // line gaining it leaves the earlier lines as they were.
     inference_profile_only(text_model(
         "openai.gpt-5.6-luna",
         "GPT-5.6 Luna",
         "OpenAI",
         "GPT-5.6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         GPT_5_6_LAUNCH,
     )),
     inference_profile_only(text_model(
@@ -1353,7 +1357,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-5.6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         GPT_5_6_LAUNCH,
     )),
     inference_profile_only(text_model(
@@ -1362,7 +1366,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-5.6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         GPT_5_6_LAUNCH,
     )),
     inference_profile_only(text_model(
@@ -1371,7 +1375,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         "2026-09-08T17:00:00Z",
     )),
     inference_profile_only(text_model(
@@ -1380,7 +1384,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         "2026-09-08T17:00:00Z",
     )),
     inference_profile_only(text_model(
@@ -1389,7 +1393,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         "2026-09-08T17:00:00Z",
     )),
     inference_profile_only(text_model(
@@ -1398,7 +1402,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "OpenAI",
         "GPT-6",
         IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
+        CACHING_ONLY,
         "2026-11-10T00:00:00Z",
     )),
     text_model(

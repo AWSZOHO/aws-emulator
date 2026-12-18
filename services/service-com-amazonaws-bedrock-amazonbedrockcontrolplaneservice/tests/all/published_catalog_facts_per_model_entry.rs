@@ -178,7 +178,8 @@ const CASES: &[Case] = &[
     Case {
         model_id: "openai.gpt-6-astra",
         note: "a model whose entry publishes the GRADED reasoning efforts, offered through a \
-               cross-region inference profile alone",
+               cross-region inference profile alone, and whose line prompt caching is \
+               published for",
         model_family: "GPT-6",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
@@ -186,7 +187,7 @@ const CASES: &[Case] = &[
         job_in_region: false,
         job_cross_region: false,
         count_tokens: false,
-        prompt_caching: false,
+        prompt_caching: true,
         reasoning_embedded: Some(false),
         request_fields_schema: Some(REASONING_EFFORT),
         takes_an_image: true,
@@ -202,7 +203,7 @@ const CASES: &[Case] = &[
         job_in_region: false,
         job_cross_region: false,
         count_tokens: false,
-        prompt_caching: false,
+        prompt_caching: true,
         reasoning_embedded: Some(false),
         request_fields_schema: Some(REASONING_EFFORT_WITH_NONE),
         takes_an_image: true,
