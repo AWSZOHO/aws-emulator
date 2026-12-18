@@ -40,6 +40,12 @@ mod goals;
 /// a caller may not set.
 mod tags;
 
+/// The association plane: what a stored service association is, and which roles the
+/// configuration it carries this service has to be able to assume.
+mod associations;
+
+pub use associations::*;
+
 pub use bundle::*;
 pub use builtin_assets::*;
 pub use goals::*;
@@ -1131,6 +1137,12 @@ pub struct AgentSpaceRecord {
     /// The Operator App configured for this AgentSpace, absent until an
     /// authentication flow is enabled for it.
     pub operator_app: Option<OperatorAppRecord>,
+    /// The service associations of this AgentSpace, keyed by their minted
+    /// `associationId`. An association is reachable only through its space, so deleting
+    /// the space takes its associations with it. Held in a `BTreeMap` because the
+    /// identifiers ARE the order a listing reports them in, which is what a page cursor
+    /// names a position in.
+    pub associations: BTreeMap<String, AssociationRecord>,
     /// Whether this AgentSpace's AWS source configuration targets one account or
     /// an Organization. Always held: a create that names no mode configures the
     /// single-account one ([`AWS_SOURCE_MODE_STANDALONE`]), which is what the
@@ -2418,6 +2430,17 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     /// renders exactly that and hands no value out twice.
     pub fn mint_agent_space_id(&mut self) -> String {
         self.identifiers.next(AGENT_SPACE_IDENTIFIER_CONTEXT)
+    }
+
+    /// Mint a fresh `associationId`.
+    ///
+    /// `AssociationId` is permissive (`^[a-zA-Z0-9-]+$`, 1..255), so the form comes from
+    /// the service's own behaviour: an opaque lowercase UUID drawn from this store's
+    /// [`OpaqueIdentifierMint`] under the association plane's own context, which carries
+    /// neither a counter nor anything the request supplied and cannot coincide with a draw
+    /// for another kind of resource.
+    pub fn mint_association_id(&mut self) -> String {
+        self.identifiers.next(ASSOCIATION_IDENTIFIER_CONTEXT)
     }
 
     /// Mint a fresh goal identifier: [`GOAL_ID_PREFIX`] and an opaque UUID body, so

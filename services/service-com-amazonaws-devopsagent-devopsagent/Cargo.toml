@@ -57,6 +57,13 @@ rand = "0.9"
 # value on the tag plane's routes, so the suite that drives them encodes both with the
 # shared encoder rather than by hand. Test-only: nothing in `src/` builds a URI.
 percent-encoding = "2.3"
+# IAM is mounted beside DevOps Agent on one engine in the association role-trust suite,
+# because the role an association's configuration names exists only if IAM answers for it,
+# and the trust document that decides the write is the one a client's `CreateRole` left on
+# the role. The roles that suite creates are created through IAM's own operations, over
+# this client.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+aws-sdk-iam = { version = "1", default-features = false }
 
 [lints]
 workspace = true

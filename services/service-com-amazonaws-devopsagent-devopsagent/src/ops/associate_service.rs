@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateService
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateService`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateService::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A service association of one AgentSpace: this operation writes it, and every role the
+//! configuration it carries names is resolved against the account's IAM records first.
 //!
 //! ## Shape of an operation
 //!
@@ -96,9 +89,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-devopsagent-devopsagent
 // here — hence the `AssociateServiceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.devopsagent#AssociateService")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.devopsagent#AssociateService",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum AssociateServiceErrorModeled {
+    // Widened in through `extra_errors`: the SERVICE declares `AccessDeniedException`
+    // (HTTP 403) as a common error, which is what an operation addressed to a resource
+    // INSIDE an agent space answers for a space the caller cannot reach.
+    AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     InvalidParameterException(InvalidParameterException),
@@ -158,18 +158,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateService` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateServiceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateService"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateServiceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+        let region = crate::state::region_of(ctx);
+
+        // An association lives inside the agent space that owns it, and the caller is
+        // authorised against that space before anything inside it can be known or
+        // written, so an `agentSpaceId` that resolves to no space fails CLOSED rather
+        // than disclosing which spaces exist.
+        if !state
+            .lock()
+            .agent_spaces
+            .contains_key(&input.agent_space_id)
+        {
+            return Err(AssociateServiceErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // The configuration names the roles this service would ASSUME to interact with the
+        // associated service for this agent space, so each of them is resolved against the
+        // account's IAM records BEFORE anything is stored: a role whose stored trust
+        // policy does not grant this service that assume is a configuration the
+        // association could never work under. Asked with no store guard held — it is an
+        // in-process hop to IAM.
+        if let Some(message) = crate::state::unassumable_role_refusal(
+            ctx,
+            &region,
+            &input.agent_space_id,
+            &input.configuration,
+        )
+        .await
+        {
+            return Err(AssociateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException { message },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let (existing, association_count) = {
+            let space = store
+                .agent_spaces
+                .get(&input.agent_space_id)
+                .ok_or_else(|| {
+                    AssociateServiceErrorModeled::AccessDeniedException(AccessDeniedException {
+                        message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    })
+                })?;
+            // "It overwrites the existing association of the same service": a second
+            // association of one service in one space replaces the first rather than
+            // standing beside it, under the identifier and the creation time that
+            // association already has.
+            let existing = space
+                .associations
+                .values()
+                .find(|association| association.service_id == input.service_id)
+                .map(|association| (association.association_id.clone(), association.created_at));
+            (existing, space.associations.len())
+        };
+        let (association_id, created_at) = match existing {
+            Some((association_id, created_at)) => (association_id, created_at),
+            None => {
+                // Every association is a stored record under its agent space, and the
+                // `serviceId` one is keyed by is the caller's own value, so the number of
+                // them one space can hold is bounded: past the quota this operation
+                // answers the service's `ServiceQuotaExceededException` (HTTP 402) instead
+                // of growing the space without end.
+                if association_count >= crate::state::MAX_ASSOCIATIONS_PER_AGENT_SPACE {
+                    return Err(
+                        AssociateServiceErrorModeled::ServiceQuotaExceededException(
+                            ServiceQuotaExceededException {
+                                message: crate::state::association_quota_message(
+                                    &input.agent_space_id,
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                (store.mint_association_id(), now)
+            }
+        };
+        let record = crate::state::AssociationRecord {
+            association_id: association_id.clone(),
+            agent_space_id: input.agent_space_id.clone(),
+            service_id: input.service_id,
+            configuration: input.configuration,
+            capabilities: input.capabilities,
+            notification_policy: input.notification_policy,
+            // Every role the configuration names was resolved above, so the association
+            // this call stores is one whose configuration this service validated.
+            status: crate::state::VALIDATION_STATUS_VALID.to_string(),
+            created_at,
+            updated_at: now,
+        };
+        let space = store
+            .agent_spaces
+            .get_mut(&input.agent_space_id)
+            .ok_or_else(|| {
+                AssociateServiceErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                })
+            })?;
+        space.associations.insert(association_id.clone(), record);
+
+        // Read the response back out of the store, so what the caller sees is what was
+        // persisted.
+        let stored = space.associations.get(&association_id).ok_or_else(|| {
+            AssociateServiceErrorModeled::InternalServerException(InternalServerException {
+                message: format!("association {association_id} was not persisted"),
+            })
+        })?;
+        Ok(AssociateServiceOutput {
+            association: stored.to_api(),
+            // `webhook` reports the INBOUND webhook an association of a service that calls
+            // back into this one carries; an AWS-account association is reached outbound,
+            // under the roles resolved above, so it carries none.
+            webhook: None,
+        })
     }
 }

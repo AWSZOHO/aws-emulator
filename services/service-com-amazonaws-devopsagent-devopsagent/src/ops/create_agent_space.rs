@@ -291,6 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             assets,
             recommendations: ::std::collections::HashMap::new(),
             chats: ::std::collections::BTreeMap::new(),
+            associations: ::std::collections::BTreeMap::new(),
             operator_app: None,
             // A create that names no source mode configures the single-account one,
             // which is what every later read of the space reports.

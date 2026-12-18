@@ -25,7 +25,9 @@
 //!
 //! A service that AUTHORIZES one assume, rather than validating a trust relationship, asks
 //! [`grants_service_principal`] instead: the same rule plus the statement's `Condition`,
-//! decided against the keys that request carries. A trust policy is a resource-based policy,
+//! decided against the keys that request carries — and
+//! [`grants_service_principal_actions`] where that assume performs further STS actions on the
+//! role as well. A trust policy is a resource-based policy,
 //! so that reading is [`super::iam_authorization`]'s one evaluation of a policy document
 //! against a request rather than a second one written here. A service that assumes a role on
 //! a CALLER's behalf asks [`grants_any_principal`], which is that same reading over every
@@ -169,17 +171,68 @@ pub fn grants_any_principal(
     role_arn: &str,
     context: &[(String, String)],
 ) -> Option<bool> {
+    grants_principals_actions(
+        document,
+        principals,
+        role_arn,
+        context,
+        &[ASSUME_ROLE_ACTION],
+    )
+}
+
+/// Whether `document` grants the service principal `principal` EVERY action in `actions` on
+/// the role `role_arn` it is attached to, for the request whose condition keys `context`
+/// states.
+///
+/// [`grants_service_principal`] is this asked about [`ASSUME_ROLE_ACTION`] alone, which is all
+/// a service that just assumes the role performs, and [`admits_service_principal_actions`] is
+/// this asked about several actions WITHOUT a request to decide a statement's `Condition`
+/// against. A service that assumes a role WITH session tags or a source identity performs
+/// those further STS actions on it in the same call (`sts:TagSession`,
+/// `sts:SetSourceIdentity`), and makes that call FOR one of its resources, so a document that
+/// withholds any one of those actions — or narrows the grant to another resource — is a role
+/// that service cannot act as. Both halves of that reading are asked at once here, so a
+/// caller needing them does not evaluate one document twice.
+///
+/// The rule per action, the evaluation and what each answer means are
+/// [`grants_service_principal`]'s. An empty `actions` asks nothing of the document, so every
+/// policy grants it.
+pub fn grants_service_principal_actions(
+    document: &str,
+    principal: &str,
+    role_arn: &str,
+    context: &[(String, String)],
+    actions: &[&str],
+) -> Option<bool> {
+    grants_principals_actions(
+        document,
+        &[principal.to_string()],
+        role_arn,
+        context,
+        actions,
+    )
+}
+
+/// The ONE context-aware evaluation every reading above is: whether `document` grants any of
+/// `principals` each action of `actions` on `role_arn` for the request `context` describes.
+fn grants_principals_actions(
+    document: &str,
+    principals: &[String],
+    role_arn: &str,
+    context: &[(String, String)],
+    actions: &[&str],
+) -> Option<bool> {
     // Whether this is a policy AT ALL is the one thing the evaluator does not report back
     // (it holds a document it cannot read as stating nothing), so it is asked here — and the
     // document itself is handed on AS IT STANDS, in whichever of the two forms a store
     // returned it, because the evaluator reads it through this same parse.
     parse_policy(document)?;
-    let request = super::iam_authorization::Request::new(ASSUME_ROLE_ACTION, role_arn, principals)
-        .with_context(context);
-    Some(
+    Some(actions.iter().all(|action| {
+        let request =
+            super::iam_authorization::Request::new(action, role_arn, principals).with_context(context);
         super::iam_authorization::resource_decision(document, &request)
-            == super::iam_authorization::Decision::Allowed,
-    )
+            == super::iam_authorization::Decision::Allowed
+    }))
 }
 
 /// The policy `document` carries, in either of the two forms a store hands one back in.
@@ -557,6 +610,87 @@ mod tests {
         for (case, document, expected) in rows {
             let granted =
                 grants_service_principal(&document, "bedrock.amazonaws.com", ROLE_ARN, &context);
+            assert_eq!(
+                granted, expected,
+                "case {case:?}: expected {expected:?}, got {granted:?} for {document}"
+            );
+        }
+    }
+
+    /// RULE: a service whose assume performs further STS actions on the role, FOR one of its
+    /// resources, is granted it only by a document that grants every one of those actions and
+    /// whose conditions the assume satisfies — the two halves read at once.
+    #[test]
+    fn a_grant_covers_a_session_assume_only_where_every_action_and_condition_holds() {
+        // The actions a service that assumes a role WITH session tags and a source identity
+        // performs on it, beside the assume itself.
+        let actions = [ASSUME_ROLE_ACTION, "sts:SetSourceIdentity", "sts:TagSession"];
+        let context = [(
+            "aws:SourceAccount".to_string(),
+            "000000000000".to_string(),
+        )];
+        /// One statement granting `action` to this service, carrying `condition`.
+        fn granting(action: &str, condition: &str) -> String {
+            let element = if condition.is_empty() {
+                String::new()
+            } else {
+                format!(",\"Condition\":{condition}")
+            };
+            format!(
+                "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+                 \"Principal\":{{\"Service\":\"bedrock.amazonaws.com\"}},\
+                 \"Action\":{action}{element}}}]}}"
+            )
+        }
+        // The rows differ along what the rule generalises over: which of the actions the
+        // document names, the wildcard IAM admits in their place, and whether the condition
+        // the request carries satisfies the clause the grant is narrowed by.
+        let rows: [(&str, String, Option<bool>); 6] = [
+            (
+                "every action, unconditioned",
+                granting(
+                    "[\"sts:AssumeRole\",\"sts:SetSourceIdentity\",\"sts:TagSession\"]",
+                    "",
+                ),
+                Some(true),
+            ),
+            (
+                "every action under a clause the request satisfies",
+                granting(
+                    "[\"sts:AssumeRole\",\"sts:SetSourceIdentity\",\"sts:TagSession\"]",
+                    "{\"StringEquals\":{\"aws:SourceAccount\":\"000000000000\"}}",
+                ),
+                Some(true),
+            ),
+            (
+                "a service wildcard covering them all",
+                granting("\"sts:*\"", ""),
+                Some(true),
+            ),
+            (
+                "the assume alone, without the session actions",
+                granting("\"sts:AssumeRole\"", ""),
+                Some(false),
+            ),
+            (
+                "every action under a clause the request does not satisfy",
+                granting(
+                    "[\"sts:AssumeRole\",\"sts:SetSourceIdentity\",\"sts:TagSession\"]",
+                    "{\"StringEquals\":{\"aws:SourceAccount\":\"210987654321\"}}",
+                ),
+                Some(false),
+            ),
+            ("not a policy at all", "this is not json".to_string(), None),
+        ];
+
+        for (case, document, expected) in rows {
+            let granted = grants_service_principal_actions(
+                &document,
+                "bedrock.amazonaws.com",
+                ROLE_ARN,
+                &context,
+                &actions,
+            );
             assert_eq!(
                 granted, expected,
                 "case {case:?}: expected {expected:?}, got {granted:?} for {document}"

@@ -440,13 +440,52 @@ pub async fn held_role_assume_is_unauthorized(
     service_principal: &str,
     context: &[(String, String)],
 ) -> bool {
+    held_role_assume_of_actions_is_unauthorized(
+        ctx,
+        region,
+        role_arn,
+        service_principal,
+        context,
+        &[crate::iam_trust_policy::ASSUME_ROLE_ACTION],
+    )
+    .await
+}
+
+/// Whether IAM ANSWERED that `role_arn` is a role it HOLDS whose trust policy does not grant
+/// `service_principal` EVERY action of `actions` for the assume the request `context`
+/// describes.
+///
+/// [`held_role_assume_is_unauthorized`] is this asked about the assume alone, which is all a
+/// service that just takes the role on performs. A service that assumes it WITH session tags
+/// or a source identity performs those further STS actions on the role in the same call, and a
+/// trust policy that withholds any one of them is a role that service cannot act as — so each
+/// action the assume performs is asked about here
+/// ([`crate::iam_trust_policy::grants_service_principal_actions`]), over the same one
+/// `GetRole` hop and against the same request keys.
+///
+/// The rule over one document, the grounds and the non-answers are
+/// [`held_role_assume_is_unauthorized`]'s: `false` — do not refuse — for a value that names no
+/// role of this account, a role this account's IAM holds nothing under, an answer this
+/// emulator could not read, and an emulator with no IAM mounted at all.
+pub async fn held_role_assume_of_actions_is_unauthorized(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+    service_principal: &str,
+    context: &[(String, String)],
+    actions: &[&str],
+) -> bool {
     let Some(role_name) = role_name(role_arn) else {
         return false;
     };
     match role_answer(ctx.callback(), region, role_name).await {
-        RoleAnswer::Held(document) => {
-            grant_withholds(document.as_deref(), service_principal, role_arn, context)
-        }
+        RoleAnswer::Held(document) => grant_of_actions_withholds(
+            document.as_deref(),
+            service_principal,
+            role_arn,
+            context,
+            actions,
+        ),
         RoleAnswer::Absent | RoleAnswer::Unknown => false,
     }
 }
@@ -569,12 +608,33 @@ fn grant_withholds(
     role_arn: &str,
     context: &[(String, String)],
 ) -> bool {
+    grant_of_actions_withholds(
+        document,
+        service_principal,
+        role_arn,
+        context,
+        &[crate::iam_trust_policy::ASSUME_ROLE_ACTION],
+    )
+}
+
+/// Whether the trust document IAM reported for a role it HOLDS withholds `service_principal`
+/// any of the `actions` the ONE assume `context` describes performs: the reading
+/// [`grant_withholds`] is the assume-only case of, so a role IAM answered about is judged the
+/// same way however many actions the asking service performs on it.
+fn grant_of_actions_withholds(
+    document: Option<&str>,
+    service_principal: &str,
+    role_arn: &str,
+    context: &[(String, String)],
+    actions: &[&str],
+) -> bool {
     !document.is_some_and(|document| {
-        crate::iam_trust_policy::grants_service_principal(
+        crate::iam_trust_policy::grants_service_principal_actions(
             document,
             service_principal,
             role_arn,
             context,
+            actions,
         )
         .unwrap_or(false)
     })
