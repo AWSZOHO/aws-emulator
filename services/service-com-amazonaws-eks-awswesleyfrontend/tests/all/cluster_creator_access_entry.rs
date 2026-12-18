@@ -11,9 +11,10 @@
 //! with the server-generated ARN and instants) and one cluster-scoped association of
 //! the `cluster-admin` access policy, both readable through the ordinary access-entry
 //! readers; a create that turns the flag off leaves the cluster with no entry of the
-//! creator's at all. Beside it either way stands the entry every access-entry-serving
-//! cluster holds for the service-linked role Amazon EKS reaches it as, which is the
-//! subject of `tests/all/service_linked_role_access_entry.rs`.
+//! creator's at all. Amazon EKS files no entry of its own beside it: the
+//! service-linked role it reaches the cluster as is not a customer-visible access
+//! entry, which is the subject of
+//! `tests/all/service_linked_role_access_entry.rs`.
 //!
 //! The rows span what the rule generalises over: how the flag is expressed (absent
 //! `accessConfig`, an `accessConfig` without the flag, the flag set either way) and
@@ -30,7 +31,7 @@
 //! body comes from `cluster_lifecycle`: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_entry_authentication_mode_refusal, access_policy_arn, eks_service_linked_role_arn,
+    access_entry_authentication_mode_refusal, access_policy_arn,
     ACCESS_ENTRY_AUTHENTICATION_MODES, ACCESS_ENTRY_TYPE_STANDARD, ACCESS_SCOPE_TYPE_CLUSTER,
     CLUSTER_ADMIN_ACCESS_POLICY_NAME,
 };
@@ -48,12 +49,11 @@ fn caller_arn() -> String {
 }
 
 /// What a cluster serving the access-entry API holds BESIDE the bootstrap entry:
-/// the entry for the service-linked role Amazon EKS assumes to reach the cluster,
-/// which every such cluster has (see
-/// `tests/all/service_linked_role_access_entry.rs`). It sorts before the caller's
-/// own principal, so the listings below name it first.
-fn intrinsic_principal() -> String {
-    eks_service_linked_role_arn()
+/// nothing. Amazon EKS grants its own service-linked role no access entry (see
+/// `tests/all/service_linked_role_access_entry.rs`), so the bootstrap grant is the
+/// whole of a freshly created cluster's listing.
+fn intrinsic_principals() -> Vec<String> {
+    Vec::new()
 }
 
 async fn create_cluster(
@@ -158,9 +158,9 @@ async fn assert_bootstrap_entry(router: &MultiServiceRouter, case: &str, cluster
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, vec![intrinsic_principal(), principal.clone()]),
-        "case {case:?}: the creating principal must be the cluster's access entry beside \
-         the service-linked role's, got {listed:?}"
+        (200, vec![principal.clone()]),
+        "case {case:?}: the creating principal must be the cluster's one access entry, \
+         got {listed:?}"
     );
 
     let described = describe_entry(router, cluster, &principal).await;
@@ -244,7 +244,7 @@ async fn assert_no_bootstrap_entry(router: &MultiServiceRouter, case: &str, clus
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, vec![intrinsic_principal()]),
+        (200, intrinsic_principals()),
         "case {case:?}: a create that turns the flag off must leave no entry of the \
          creator's, got {listed:?}"
     );
@@ -467,8 +467,8 @@ async fn the_bootstrap_entry_is_an_access_entry_like_any_other() {
         "the bootstrap association must name a published access policy, got {published:?}"
     );
 
-    // And it is removable, like any entry: once it is gone the cluster holds only
-    // its intrinsic entry, and the principal can be given an entry again.
+    // And it is removable, like any entry: once it is gone the cluster holds no
+    // entry at all, and the principal can be given an entry again.
     let deleted = delete_entry(&router, cluster, &principal).await;
     assert_eq!(
         deleted.status, 200,
@@ -477,7 +477,7 @@ async fn the_bootstrap_entry_is_an_access_entry_like_any_other() {
     let listed = list_entries(&router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, vec![intrinsic_principal()]),
+        (200, intrinsic_principals()),
         "the cluster must hold no entry of the creator's once it is deleted, got {listed:?}"
     );
     let recreated = create_entry(&router, cluster, &principal).await;

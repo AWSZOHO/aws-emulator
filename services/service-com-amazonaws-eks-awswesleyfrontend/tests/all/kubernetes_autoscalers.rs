@@ -1337,3 +1337,96 @@ async fn an_autoscaler_reports_a_target_it_cannot_measure_or_cannot_reach() {
         "case {case:?}: the sentence names the kind it has no scale for, got {able:?}"
     );
 }
+
+/// RULE: `status.currentReplicas` is the count the controller OBSERVED of the target
+/// ("current number of replicas of pods managed by this autoscaler, as last seen by
+/// the autoscaler"), and the group version declares that member OPTIONAL while
+/// `desiredReplicas` is required — so an autoscaler no sync has reached yet reports
+/// the required count alone and NO observed count, and once a sync has reached it the
+/// observed count is the replicas the target really stands at. A client that polls
+/// for the observed count therefore waits for the controller rather than reading a
+/// zero as an observation of a target that is running pods.
+///
+/// The rows differ along the count the target stands at, which is what the observed
+/// count must follow.
+#[tokio::test]
+async fn an_autoscaler_reports_no_observed_count_until_a_sync_has_observed_its_target() {
+    let (_router, _engine, config) = cluster_with_nodes("hpa-observation").await;
+    // The upper bound every row states, which no idle target is taken to.
+    const MAXIMUM: u64 = 4;
+    // (the case, the replicas the target declares — which is also the lower bound the
+    // autoscaler holds it at, since an idle target measures nothing and settles on
+    // that bound)
+    let rows: [(&str, u64); 3] = [
+        ("a target standing at one replica", 1),
+        ("a target standing at two replicas", 2),
+        ("a target standing at three replicas", 3),
+    ];
+    for (case, replicas) in rows {
+        let target = format!("observed-{replicas}");
+        let name = format!("{target}-hpa");
+        let mut manifest = deployment(&target, true, IDLE_PROGRAM);
+        manifest["spec"]["replicas"] = json!(replicas);
+        let created = dial(&config, case, "POST", &deployments_path(), Some(&manifest)).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the target Deployment must be created, got {created:?}"
+        );
+
+        let created = dial(
+            &config,
+            case,
+            "POST",
+            &autoscalers_path(),
+            Some(&autoscaler(
+                &name,
+                &target,
+                Some(replicas),
+                Some(MAXIMUM),
+                vec![resource_metric("cpu", "Utilization", json!(50))],
+            )),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected 201 Created, got {created:?}"
+        );
+        // The create is answered BEFORE the controller's first sync of the object, so
+        // the status it carries is the one of an autoscaler nothing has observed: the
+        // required count alone, no observed count, and no conditions.
+        assert_eq!(
+            created.body["status"],
+            json!({ "desiredReplicas": 0 }),
+            "case {case:?}: an autoscaler no sync has reached reports the required count \
+             alone, got {created:?}"
+        );
+        assert!(
+            condition(&created, "ScalingActive").is_none(),
+            "case {case:?}: nothing has been decided yet, so no condition is reported, got \
+             {created:?}"
+        );
+
+        // Once a sync HAS observed the target, the observed count is the replicas it
+        // really stands at — and the count the decision chose is that same bound,
+        // because an idle target measures nothing.
+        let observed = autoscaler_until(
+            &config,
+            case,
+            &name,
+            &format!("the controller to observe the target standing at {replicas} replicas"),
+            |read| read.body["status"]["currentReplicas"] == json!(replicas),
+        )
+        .await;
+        assert_eq!(
+            observed.body["status"]["desiredReplicas"],
+            json!(replicas),
+            "case {case:?}: the count the decision chose is the bound an idle target is \
+             held at, got {observed:?}"
+        );
+        assert_eq!(
+            deployment_replicas(&config, case, &target).await,
+            json!(replicas),
+            "case {case:?}: the observed count is the target's own, got {observed:?}"
+        );
+    }
+}

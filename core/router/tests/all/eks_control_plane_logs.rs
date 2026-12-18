@@ -66,12 +66,18 @@ const POLL_WAIT: Duration = Duration::from_millis(100);
 const POLL_ATTEMPTS: usize = 60;
 
 /// The two services over ONE shared engine, as `router/src/lib.rs` mounts them.
-struct Emulator {
+///
+/// This is the ONE copy of the EKS-and-CloudWatch-Logs harness for this crate's
+/// control-plane-logging suites: the sibling suites that read the same export drive it from
+/// here rather than each compiling a copy of it, because this crate's one integration-test
+/// target links every service crate of the workspace and its compiled code has to stay
+/// inside the link budget.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These rows exercise handler behaviour, not request signing.
@@ -125,12 +131,12 @@ impl Emulator {
     }
 
     /// One EKS call (restJson1), with the status it answered.
-    async fn eks(&self, method: &str, uri: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn eks(&self, method: &str, uri: &str, body: Value) -> (u16, Value) {
         self.dispatch(EKS, method, uri, None, body).await
     }
 
     /// One CloudWatch Logs call that must succeed.
-    async fn logs(&self, operation: &str, body: Value, case: &str) -> Value {
+    pub(crate) async fn logs(&self, operation: &str, body: Value, case: &str) -> Value {
         let (status, parsed) = self
             .dispatch(
                 LOGS,
@@ -148,7 +154,7 @@ impl Emulator {
     }
 
     /// Create a cluster, with `logging` when the row carries one.
-    async fn create_cluster(&self, cluster: &str, logging: Option<Value>, case: &str) {
+    pub(crate) async fn create_cluster(&self, cluster: &str, logging: Option<Value>, case: &str) {
         let mut body = json!({
             "name": cluster,
             "roleArn": format!("arn:aws:iam::{}:role/eksClusterRole", engine::emulator_account_id()),
@@ -164,9 +170,10 @@ impl Emulator {
         );
     }
 
-    /// Wait for the cluster's owed `CREATING` -> `ACTIVE` move to be materialised by a
-    /// read, which is what `UpdateClusterConfig` needs before it accepts a change.
-    async fn wait_until_active(&self, cluster: &str, case: &str) {
+    /// The cluster as `DescribeCluster` reports it, once the clock's owed `CREATING` ->
+    /// `ACTIVE` (or `UPDATING` -> `ACTIVE`) move has been materialised by a read — which is
+    /// also what `UpdateClusterConfig` needs before it accepts the next change.
+    pub(crate) async fn cluster_when_active(&self, cluster: &str, case: &str) -> Value {
         for _ in 0..POLL_ATTEMPTS {
             let (status, parsed) = self
                 .eks("GET", &format!("/clusters/{cluster}"), json!({}))
@@ -176,37 +183,43 @@ impl Emulator {
                 "case {case:?}: the cluster must be readable, got {status} with {parsed}"
             );
             if parsed["cluster"]["status"] == json!("ACTIVE") {
-                return;
+                return parsed["cluster"].clone();
             }
             tokio::time::sleep(POLL_WAIT).await;
         }
         panic!("case {case:?}: the cluster never reached ACTIVE");
     }
 
-    /// Turn log types on (or off) through `UpdateClusterConfig`.
-    async fn update_logging(&self, cluster: &str, logging: Value, case: &str) -> Value {
+    /// One `UpdateClusterConfig` call, which must be accepted and report `expected_type`.
+    pub(crate) async fn update_config(
+        &self,
+        cluster: &str,
+        body: Value,
+        expected_type: &str,
+        case: &str,
+    ) {
         let (status, parsed) = self
             .eks(
                 "POST",
                 &format!("/clusters/{cluster}/update-config"),
-                json!({ "logging": logging }),
+                body.clone(),
             )
             .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: UpdateClusterConfig must answer 200, got {status} with {parsed}"
+            "case {case:?}: UpdateClusterConfig {body} must answer 200, got {status} with \
+             {parsed}"
         );
         assert_eq!(
             parsed["update"]["type"],
-            json!("LoggingUpdate"),
-            "case {case:?}: a logging change is a LoggingUpdate, got {parsed}"
+            json!(expected_type),
+            "case {case:?}: expected a {expected_type}, got {parsed}"
         );
-        parsed
     }
 
     /// Whether CloudWatch Logs holds the cluster's log group, as a client finds it:
     /// `DescribeLogGroups` narrowed to that name.
-    async fn holds_log_group(&self, cluster: &str, case: &str) -> bool {
+    pub(crate) async fn holds_log_group(&self, cluster: &str, case: &str) -> bool {
         let group = cluster_log_group(cluster);
         let answer = self
             .logs(
@@ -224,7 +237,7 @@ impl Emulator {
     }
 
     /// The log streams the cluster's group holds, by name.
-    async fn log_streams(&self, cluster: &str, case: &str) -> Vec<String> {
+    pub(crate) async fn log_streams(&self, cluster: &str, case: &str) -> Vec<String> {
         let answer = self
             .logs(
                 "DescribeLogStreams",
@@ -242,7 +255,7 @@ impl Emulator {
     }
 
     /// The messages one stream of the cluster's group holds.
-    async fn log_events(&self, cluster: &str, stream: &str, case: &str) -> Vec<String> {
+    pub(crate) async fn log_events(&self, cluster: &str, stream: &str, case: &str) -> Vec<String> {
         let answer = self
             .logs(
                 "GetLogEvents",
@@ -264,17 +277,17 @@ impl Emulator {
 }
 
 /// The log group a cluster's control plane logs are exported to.
-fn cluster_log_group(cluster: &str) -> String {
+pub(crate) fn cluster_log_group(cluster: &str) -> String {
     format!("/aws/eks/{cluster}/cluster")
 }
 
 /// One `logging` payload enabling `types`, as a client writes it.
-fn enabling(types: &[&str]) -> Value {
+pub(crate) fn enabling(types: &[&str]) -> Value {
     json!({ "clusterLogging": [{ "types": types, "enabled": true }] })
 }
 
 /// One `logging` payload disabling `types`.
-fn disabling(types: &[&str]) -> Value {
+pub(crate) fn disabling(types: &[&str]) -> Value {
     json!({ "clusterLogging": [{ "types": types, "enabled": false }] })
 }
 
@@ -464,19 +477,31 @@ async fn enabling_a_log_type_after_the_fact_creates_the_group_and_its_stream() {
         // Nothing exports yet: the create enabled no type.
         assert_no_export(&emulator, cluster, case).await;
 
-        emulator.wait_until_active(cluster, case).await;
+        emulator.cluster_when_active(cluster, case).await;
         emulator
-            .update_logging(cluster, enabling(&first), case)
+            .update_config(
+                cluster,
+                json!({ "logging": enabling(&first) }),
+                "LoggingUpdate",
+                case,
+            )
             .await;
         assert_exports(&emulator, cluster, &first, case).await;
 
         // Each type is independent: turning the next one on adds its stream and leaves the
         // first one's in place. The request carries BOTH, which is the configuration the
         // cluster is to end up with.
-        emulator.wait_until_active(cluster, case).await;
+        emulator.cluster_when_active(cluster, case).await;
         let mut both = first.clone();
         both.extend(second.iter().copied());
-        emulator.update_logging(cluster, enabling(&both), case).await;
+        emulator
+            .update_config(
+                cluster,
+                json!({ "logging": enabling(&both) }),
+                "LoggingUpdate",
+                case,
+            )
+            .await;
         assert_exports(&emulator, cluster, &both, case).await;
     }
 }

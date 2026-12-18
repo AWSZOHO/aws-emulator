@@ -1407,16 +1407,25 @@ fn decided_conditions(verdict: &AutoscalerVerdict, at: SystemTime) -> Vec<Autosc
 /// One autoscaler's `status` as a client reads it: what the last decision chose,
 /// what it measured, and the conditions it reported.
 ///
-/// An autoscaler no decision has reached yet reports the counts a status nothing has
-/// been decided for carries and no conditions at all, which is what Kubernetes
-/// answers a create with.
+/// `currentReplicas` is "current number of replicas of pods managed by this
+/// autoscaler, as last seen by the autoscaler", and the group version declares it
+/// OPTIONAL while `desiredReplicas` is required — so a count of none is LEFT OUT of
+/// the document, exactly as that member serialises, and the required one is reported
+/// whatever it stands at. An autoscaler no decision has reached yet therefore reports
+/// the required count alone and no conditions at all, which is what Kubernetes answers
+/// a create with, and a client polling for the observed count waits for the controller
+/// rather than reading a zero as one.
 #[must_use]
 fn status_json(status: &AutoscalerStatus) -> ::serde_json::Value {
     let mut rendered = ::serde_json::Map::new();
-    rendered.insert(
-        "currentReplicas".to_string(),
-        ::serde_json::json!(status.current_replicas),
-    );
+    // Omitted at none, which is the member's own serialisation and not a test of
+    // whether a sync has run.
+    if status.current_replicas > 0 {
+        rendered.insert(
+            "currentReplicas".to_string(),
+            ::serde_json::json!(status.current_replicas),
+        );
+    }
     rendered.insert(
         "desiredReplicas".to_string(),
         ::serde_json::json!(status.desired_replicas),

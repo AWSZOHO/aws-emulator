@@ -26,27 +26,16 @@
 //! beside a disabling one), and whether the same configuration is applied once or twice.
 //! Walking to `Successful` is what the suites beside this one (`eks_control_plane_logs.rs`,
 //! `eks_control_plane_log_suppression.rs`) do not do: they read the export straight after
-//! the accepted call. The harness is this suite's own, as theirs are: `eks_wire.rs` drives
-//! only the protocols those suites need and carries no `X-Amz-Target` driver, which is how
-//! CloudWatch Logs is reached.
+//! the accepted call. The EKS-and-CloudWatch-Logs harness is the ONE copy
+//! [`crate::eks_control_plane_logs`] owns — `eks_wire.rs` drives only the protocols the
+//! other suites need and carries no `X-Amz-Target` driver, which is how CloudWatch Logs is
+//! reached — and what this suite adds to it is the walk to `Successful`.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every request here is signed for.
-const REGION: &str = "us-west-2";
-
-/// The two signing names, which is how the router picks the service serving each request.
-const EKS: &str = "eks";
-const LOGS: &str = "logs";
-
-/// The `X-Amz-Target` prefix CloudWatch Logs names an operation under: its service shape's
-/// name. (EKS is `restJson1` and carries none.)
-const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
+use crate::eks_control_plane_logs::{cluster_log_group, enabling, Emulator};
 
 /// The `UpdateStatus` an update still running reports, and the terminal one a configuration
 /// change that was applied settles on (`smithy_query(query="shape",shape="UpdateStatus")`).
@@ -72,241 +61,96 @@ const POLL_WAIT: Duration = Duration::from_millis(100);
 /// what these rows assert on.
 const POLL_ATTEMPTS: usize = 200;
 
-/// The two services over ONE shared engine, as `router/src/lib.rs` mounts them.
-struct Emulator {
-    router: MultiServiceRouter,
+/// One EKS call (restJson1) that must succeed.
+async fn eks_ok(emulator: &Emulator, method: &str, uri: &str, body: Value, case: &str) -> Value {
+    let (status, parsed) = emulator.eks(method, uri, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected eks {method} {uri} to answer 200, got {status} with {parsed}"
+    );
+    parsed
 }
 
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        // These rows exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(
-            service_com_amazonaws_eks_awswesleyfrontend::EmulatedService::new(Arc::clone(&engine)),
-        );
-        router.register_service(
-            service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
-        );
-        Self { router }
-    }
+/// Create a cluster carrying NO logging configuration — the starting point of the
+/// turn-it-on-afterwards workflow — and wait for it to report `ACTIVE`.
+async fn create_active_cluster(emulator: &Emulator, cluster: &str, case: &str) {
+    emulator.create_cluster(cluster, None, case).await;
+    wait_until_active(emulator, cluster, case).await;
+}
 
-    async fn dispatch(
-        &self,
-        signing_name: &str,
-        method: &str,
-        uri: &str,
-        target: Option<String>,
-        body: Value,
-    ) -> (u16, Value) {
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/{signing_name}/aws4_request, \
-             SignedHeaders=host, Signature=0000"
-        );
-        let mut request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://localhost:9297{uri}"))
-            .header("host", "localhost:9297")
-            .header("authorization", authorization)
-            .header("content-type", "application/x-amz-json-1.1");
-        if let Some(target) = target {
-            request = request.header("x-amz-target", target);
+/// Wait for the cluster to report `ACTIVE`, the status `UpdateClusterConfig` needs — the
+/// status a create, and the completion of an earlier update, each owe it.
+async fn wait_until_active(emulator: &Emulator, cluster: &str, case: &str) {
+    for _ in 0..POLL_ATTEMPTS {
+        if describe_cluster(emulator, cluster, case).await["status"] == json!("ACTIVE") {
+            return;
         }
-        let response = self
-            .router
-            .dispatch(
-                request
-                    .body(Bytes::from(body.to_string()))
-                    .expect("a well-formed request"),
-            )
-            .await;
-        let status = response.status().as_u16();
-        let raw = response.into_body();
-        let parsed = if raw.is_empty() {
-            json!({})
-        } else {
-            serde_json::from_slice(&raw).unwrap_or(Value::Null)
-        };
-        (status, parsed)
+        tokio::time::sleep(POLL_WAIT).await;
     }
+    panic!("case {case:?}: the cluster never reached ACTIVE");
+}
 
-    /// One EKS call (restJson1) that must succeed.
-    async fn eks(&self, method: &str, uri: &str, body: Value, case: &str) -> Value {
-        let (status, parsed) = self.dispatch(EKS, method, uri, None, body).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected eks {method} {uri} to answer 200, got {status} with {parsed}"
-        );
-        parsed
-    }
+/// The cluster as `DescribeCluster` reports it.
+async fn describe_cluster(emulator: &Emulator, cluster: &str, case: &str) -> Value {
+    eks_ok(
+        emulator,
+        "GET",
+        &format!("/clusters/{cluster}"),
+        json!({}),
+        case,
+    )
+    .await["cluster"]
+        .clone()
+}
 
-    /// One CloudWatch Logs call that must succeed.
-    async fn logs(&self, operation: &str, body: Value, case: &str) -> Value {
-        let (status, parsed) = self
-            .dispatch(
-                LOGS,
-                "POST",
-                "/",
-                Some(format!("{LOGS_TARGET_PREFIX}.{operation}")),
-                body,
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected logs {operation} to answer 200, got {status} with {parsed}"
-        );
-        parsed
-    }
+/// Start a `logging` change and answer the id of the update it minted.
+async fn update_logging(emulator: &Emulator, cluster: &str, logging: Value, case: &str) -> String {
+    let answer = eks_ok(
+        emulator,
+        "POST",
+        &format!("/clusters/{cluster}/update-config"),
+        json!({ "logging": logging }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        answer["update"]["type"],
+        json!("LoggingUpdate"),
+        "case {case:?}: a logging change is a LoggingUpdate, got {answer}"
+    );
+    answer["update"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the update must carry an id, got {answer}"))
+        .to_string()
+}
 
-    /// Create a cluster carrying NO logging configuration — the starting point of the
-    /// turn-it-on-afterwards workflow — and wait for it to report `ACTIVE`.
-    async fn create_active_cluster(&self, cluster: &str, case: &str) {
-        let body = json!({
-            "name": cluster,
-            "roleArn": format!("arn:aws:iam::{}:role/eksClusterRole", engine::emulator_account_id()),
-            "resourcesVpcConfig": { "subnetIds": ["subnet-0a1b2c3d", "subnet-1a2b3c4d"] },
-        });
-        self.eks("POST", "/clusters", body, case).await;
-        self.wait_until_active(cluster, case).await;
-    }
-
-    /// Wait for the cluster to report `ACTIVE`, the status `UpdateClusterConfig` needs — the
-    /// status a create, and the completion of an earlier update, each owe it.
-    async fn wait_until_active(&self, cluster: &str, case: &str) {
-        for _ in 0..POLL_ATTEMPTS {
-            if self.describe_cluster(cluster, case).await["status"] == json!("ACTIVE") {
-                return;
-            }
-            tokio::time::sleep(POLL_WAIT).await;
-        }
-        panic!("case {case:?}: the cluster never reached ACTIVE");
-    }
-
-    /// The cluster as `DescribeCluster` reports it.
-    async fn describe_cluster(&self, cluster: &str, case: &str) -> Value {
-        self.eks("GET", &format!("/clusters/{cluster}"), json!({}), case)
-            .await["cluster"]
-            .clone()
-    }
-
-    /// Start a `logging` change and answer the id of the update it minted.
-    async fn update_logging(&self, cluster: &str, logging: Value, case: &str) -> String {
-        let answer = self
-            .eks(
-                "POST",
-                &format!("/clusters/{cluster}/update-config"),
-                json!({ "logging": logging }),
-                case,
-            )
-            .await;
-        assert_eq!(
-            answer["update"]["type"],
-            json!("LoggingUpdate"),
-            "case {case:?}: a logging change is a LoggingUpdate, got {answer}"
-        );
-        answer["update"]["id"]
+/// Poll `DescribeUpdate` until the update leaves `InProgress` and answer the status it
+/// settled on — the step a client performs before it goes looking for the logs.
+async fn update_status_when_settled(
+    emulator: &Emulator,
+    cluster: &str,
+    update_id: &str,
+    case: &str,
+) -> String {
+    for _ in 0..POLL_ATTEMPTS {
+        let answer = eks_ok(
+            emulator,
+            "GET",
+            &format!("/clusters/{cluster}/updates/{update_id}"),
+            json!({}),
+            case,
+        )
+        .await;
+        let status = answer["update"]["status"]
             .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: the update must carry an id, got {answer}"))
-            .to_string()
-    }
-
-    /// Poll `DescribeUpdate` until the update leaves `InProgress` and answer the status it
-    /// settled on — the step a client performs before it goes looking for the logs.
-    async fn update_status_when_settled(
-        &self,
-        cluster: &str,
-        update_id: &str,
-        case: &str,
-    ) -> String {
-        for _ in 0..POLL_ATTEMPTS {
-            let answer = self
-                .eks(
-                    "GET",
-                    &format!("/clusters/{cluster}/updates/{update_id}"),
-                    json!({}),
-                    case,
-                )
-                .await;
-            let status = answer["update"]["status"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            if status != UPDATE_IN_PROGRESS {
-                return status;
-            }
-            tokio::time::sleep(POLL_WAIT).await;
+            .unwrap_or_default()
+            .to_string();
+        if status != UPDATE_IN_PROGRESS {
+            return status;
         }
-        panic!("case {case:?}: update {update_id} never left {UPDATE_IN_PROGRESS}");
+        tokio::time::sleep(POLL_WAIT).await;
     }
-
-    /// Whether CloudWatch Logs serves the cluster's log group, found as a client finds it:
-    /// `DescribeLogGroups` narrowed to that name as a prefix.
-    async fn holds_log_group(&self, cluster: &str, case: &str) -> bool {
-        let group = cluster_log_group(cluster);
-        let answer = self
-            .logs(
-                "DescribeLogGroups",
-                json!({ "logGroupNamePrefix": &group }),
-                case,
-            )
-            .await;
-        answer["logGroups"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .any(|held| held["logGroupName"] == json!(group))
-    }
-
-    /// The streams the cluster's log group holds, by name.
-    async fn log_streams(&self, cluster: &str, case: &str) -> Vec<String> {
-        let answer = self
-            .logs(
-                "DescribeLogStreams",
-                json!({ "logGroupName": cluster_log_group(cluster) }),
-                case,
-            )
-            .await;
-        answer["logStreams"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|stream| stream["logStreamName"].as_str().map(str::to_owned))
-            .collect()
-    }
-
-    /// The messages one stream of the cluster's log group holds.
-    async fn log_events(&self, cluster: &str, stream: &str, case: &str) -> Vec<String> {
-        let answer = self
-            .logs(
-                "GetLogEvents",
-                json!({
-                    "logGroupName": cluster_log_group(cluster),
-                    "logStreamName": stream,
-                }),
-                case,
-            )
-            .await;
-        answer["events"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|event| event["message"].as_str().map(str::to_owned))
-            .collect()
-    }
-}
-
-/// The log group a cluster's control plane logs are exported to.
-fn cluster_log_group(cluster: &str) -> String {
-    format!("/aws/eks/{cluster}/cluster")
-}
-
-/// One `logging` payload enabling `types` in a single entry, as a client writes it.
-fn enabling(types: &[&str]) -> Value {
-    json!({ "clusterLogging": [{ "types": types, "enabled": true }] })
+    panic!("case {case:?}: update {update_id} never left {UPDATE_IN_PROGRESS}");
 }
 
 /// The component a log type's stream is named after.
@@ -489,16 +333,12 @@ async fn a_logging_update_that_reports_successful_has_exported_its_types() {
 
     for row in rows {
         let case = row.case;
-        emulator.create_active_cluster(row.cluster, case).await;
+        create_active_cluster(&emulator, row.cluster, case).await;
         // Nothing exports before the change: the create carried no logging at all.
         assert_no_export(&emulator, row.cluster, case).await;
 
-        let update_id = emulator
-            .update_logging(row.cluster, row.logging.clone(), case)
-            .await;
-        let status = emulator
-            .update_status_when_settled(row.cluster, &update_id, case)
-            .await;
+        let update_id = update_logging(&emulator, row.cluster, row.logging.clone(), case).await;
+        let status = update_status_when_settled(&emulator, row.cluster, &update_id, case).await;
         assert_eq!(
             status, UPDATE_SUCCESSFUL,
             "case {case:?}: the logging update must settle on {UPDATE_SUCCESSFUL}, got {status:?}"
@@ -506,7 +346,8 @@ async fn a_logging_update_that_reports_successful_has_exported_its_types() {
 
         // What the cluster reports and what CloudWatch Logs serves agree, and both are the
         // types the configuration enabled.
-        let reported = reported_enabled_types(&emulator.describe_cluster(row.cluster, case).await);
+        let reported =
+            reported_enabled_types(&describe_cluster(&emulator, row.cluster, case).await);
         let expected: Vec<String> = row
             .exporting
             .iter()
@@ -530,17 +371,13 @@ async fn applying_the_same_logging_configuration_again_adds_no_second_stream() {
     let case = "the same type enabled twice over";
     let cluster = "logging-update-repeated";
 
-    emulator.create_active_cluster(cluster, case).await;
+    create_active_cluster(&emulator, cluster, case).await;
     for _ in 0..2 {
         // The second pass needs the cluster back out of `UPDATING`, which the completion of
         // the first update owes it.
-        emulator.wait_until_active(cluster, case).await;
-        let update_id = emulator
-            .update_logging(cluster, enabling(&["api"]), case)
-            .await;
-        let status = emulator
-            .update_status_when_settled(cluster, &update_id, case)
-            .await;
+        wait_until_active(&emulator, cluster, case).await;
+        let update_id = update_logging(&emulator, cluster, enabling(&["api"]), case).await;
+        let status = update_status_when_settled(&emulator, cluster, &update_id, case).await;
         assert_eq!(
             status, UPDATE_SUCCESSFUL,
             "case {case:?}: each logging update must settle on {UPDATE_SUCCESSFUL}, got \

@@ -14,8 +14,12 @@
 //! update changes.
 //!
 //! The other half of the rule — what an ENABLED type exports — is pinned by
-//! `eks_control_plane_logs.rs` beside this file. This suite pins the negative half, which
-//! a client can only observe as an absence, so every row that asserts an absence is read
+//! `eks_control_plane_logs.rs` beside this file, which also owns the ONE copy of the
+//! EKS-and-CloudWatch-Logs harness both halves drive ([`crate::eks_control_plane_logs`]):
+//! this suite calls it rather than compiling a second copy, because this crate's one
+//! integration-test target links every service crate of the workspace and its compiled
+//! code has to stay inside the link budget. This suite pins the negative half, which a
+//! client can only observe as an absence, so every row that asserts an absence is read
 //! BESIDE a cluster of the same account that does export: a log group missing because the
 //! service exported nothing is only meaningful when the service's export is working.
 //!
@@ -25,24 +29,9 @@
 //! (create or update), and WHAT ELSE an update changes (a logging-free update changes no
 //! export at all).
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every request here is signed for.
-const REGION: &str = "us-west-2";
-
-/// The two signing names, which is how the router picks the service that serves each
-/// request.
-const EKS: &str = "eks";
-const LOGS: &str = "logs";
-
-/// The `X-Amz-Target` prefix CloudWatch Logs names an operation under: its service shape's
-/// name. (EKS is `restJson1` and carries none.)
-const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
+use crate::eks_control_plane_logs::{cluster_log_group, disabling, enabling, Emulator};
 
 /// Every member of `LogType`, as the EKS model declares them.
 const EVERY_LOG_TYPE: &[&str] = &[
@@ -52,206 +41,6 @@ const EVERY_LOG_TYPE: &[&str] = &[
     "controllerManager",
     "scheduler",
 ];
-
-/// How long this suite waits between polls for a cluster's owed `CREATING` -> `ACTIVE` (or
-/// `UPDATING` -> `ACTIVE`) move to fall due.
-const POLL_WAIT: Duration = Duration::from_millis(100);
-
-/// How many times it polls for that move, which bounds the wait.
-const POLL_ATTEMPTS: usize = 60;
-
-/// The two services over ONE shared engine, as `router/src/lib.rs` mounts them.
-struct Emulator {
-    router: MultiServiceRouter,
-}
-
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        // These rows exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(
-            service_com_amazonaws_eks_awswesleyfrontend::EmulatedService::new(Arc::clone(&engine)),
-        );
-        router.register_service(
-            service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
-        );
-        Self { router }
-    }
-
-    async fn dispatch(
-        &self,
-        signing_name: &str,
-        method: &str,
-        uri: &str,
-        target: Option<String>,
-        body: Value,
-    ) -> (u16, Value) {
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/{signing_name}/aws4_request, \
-             SignedHeaders=host, Signature=0000"
-        );
-        let mut request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://localhost:9297{uri}"))
-            .header("host", "localhost:9297")
-            .header("authorization", authorization)
-            .header("content-type", "application/x-amz-json-1.1");
-        if let Some(target) = target {
-            request = request.header("x-amz-target", target);
-        }
-        let response = self
-            .router
-            .dispatch(
-                request
-                    .body(Bytes::from(body.to_string()))
-                    .expect("a well-formed request"),
-            )
-            .await;
-        let status = response.status().as_u16();
-        let raw = response.into_body();
-        let parsed = if raw.is_empty() {
-            json!({})
-        } else {
-            serde_json::from_slice(&raw).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// One EKS call (restJson1), with the status it answered.
-    async fn eks(&self, method: &str, uri: &str, body: Value) -> (u16, Value) {
-        self.dispatch(EKS, method, uri, None, body).await
-    }
-
-    /// One CloudWatch Logs call that must succeed.
-    async fn logs(&self, operation: &str, body: Value, case: &str) -> Value {
-        let (status, parsed) = self
-            .dispatch(
-                LOGS,
-                "POST",
-                "/",
-                Some(format!("{LOGS_TARGET_PREFIX}.{operation}")),
-                body,
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected logs {operation} to answer 200, got {status} with {parsed}"
-        );
-        parsed
-    }
-
-    /// Create a cluster, with the `logging` the row carries (when it carries one).
-    async fn create_cluster(&self, cluster: &str, logging: Option<Value>, case: &str) {
-        let mut body = json!({
-            "name": cluster,
-            "roleArn": format!("arn:aws:iam::{}:role/eksClusterRole", engine::emulator_account_id()),
-            "resourcesVpcConfig": { "subnetIds": ["subnet-0a1b2c3d", "subnet-1a2b3c4d"] },
-        });
-        if let Some(logging) = logging {
-            body["logging"] = logging;
-        }
-        let (status, parsed) = self.eks("POST", "/clusters", body).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: the cluster must be created, got {status} with {parsed}"
-        );
-    }
-
-    /// The cluster as `DescribeCluster` reports it, once the clock's owed move to `ACTIVE`
-    /// has been materialised by a read — which is also what `UpdateClusterConfig` needs
-    /// before it accepts the next change.
-    async fn cluster_when_active(&self, cluster: &str, case: &str) -> Value {
-        for _ in 0..POLL_ATTEMPTS {
-            let (status, parsed) = self
-                .eks("GET", &format!("/clusters/{cluster}"), json!({}))
-                .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: the cluster must be readable, got {status} with {parsed}"
-            );
-            if parsed["cluster"]["status"] == json!("ACTIVE") {
-                return parsed["cluster"].clone();
-            }
-            tokio::time::sleep(POLL_WAIT).await;
-        }
-        panic!("case {case:?}: the cluster never reached ACTIVE");
-    }
-
-    /// One `UpdateClusterConfig` call, which must be accepted and report `expected_type`.
-    async fn update_config(&self, cluster: &str, body: Value, expected_type: &str, case: &str) {
-        let (status, parsed) = self
-            .eks(
-                "POST",
-                &format!("/clusters/{cluster}/update-config"),
-                body.clone(),
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: UpdateClusterConfig {body} must answer 200, got {status} with \
-             {parsed}"
-        );
-        assert_eq!(
-            parsed["update"]["type"],
-            json!(expected_type),
-            "case {case:?}: expected a {expected_type}, got {parsed}"
-        );
-    }
-
-    /// Whether CloudWatch Logs holds the cluster's log group, as a client finds it:
-    /// `DescribeLogGroups` narrowed to that name.
-    async fn holds_log_group(&self, cluster: &str, case: &str) -> bool {
-        let group = cluster_log_group(cluster);
-        let answer = self
-            .logs(
-                "DescribeLogGroups",
-                json!({ "logGroupNamePrefix": &group }),
-                case,
-            )
-            .await;
-        answer["logGroups"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .any(|held| held["logGroupName"] == json!(group))
-    }
-
-    /// The log streams the cluster's group holds, by name.
-    async fn log_streams(&self, cluster: &str, case: &str) -> Vec<String> {
-        let answer = self
-            .logs(
-                "DescribeLogStreams",
-                json!({ "logGroupName": cluster_log_group(cluster) }),
-                case,
-            )
-            .await;
-        answer["logStreams"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|stream| stream["logStreamName"].as_str().map(str::to_owned))
-            .collect()
-    }
-}
-
-/// The log group a cluster's control plane logs are exported to.
-fn cluster_log_group(cluster: &str) -> String {
-    format!("/aws/eks/{cluster}/cluster")
-}
-
-/// One `logging` payload enabling `types`, as a client writes it.
-fn enabling(types: &[&str]) -> Value {
-    json!({ "clusterLogging": [{ "types": types, "enabled": true }] })
-}
-
-/// One `logging` payload disabling `types`.
-fn disabling(types: &[&str]) -> Value {
-    json!({ "clusterLogging": [{ "types": types, "enabled": false }] })
-}
 
 /// The types a cluster REPORTS as exporting, read off the `LogSetup` groups
 /// `Cluster$logging` carries.
