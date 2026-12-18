@@ -157,6 +157,14 @@ const EVENT_CATEGORIES: &[(&str, &[&str])] = &[
         "zero-etl",
         &["creation", "deletion", "failure", "notification"],
     ),
+    // The source types the front door has grown since those: a DB cluster parameter group,
+    // an Amazon S3 Tables integration, and a snapshot of a DB cluster parameter group.
+    ("db-cluster-group", &["notification", "failure", "backup"]),
+    (
+        "integration-s3tables",
+        &["creation", "deletion", "failure", "notification"],
+    ),
+    ("db-cluster-group-snapshot", &["backup", "failure"]),
 ];
 
 /// One published Amazon DocumentDB engine version: the version, its major line, its

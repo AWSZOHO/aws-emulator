@@ -22,8 +22,7 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table; this service returns `Some` for the operations its
-//!   dispatcher fronts (see below).
+//!   generated routing table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -43,26 +42,19 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! TWO seams are taken here.
+//! ONE seam is taken here.
 //!
-//! - `override_operation` is taken for the reason named in [`response_media_type`]: this
-//!   service's recorded wire has two announcers, so which of them answered decides the
-//!   media type a response announces. The operations the dashboard and scheduled-report
-//!   dispatcher fronts are served through the shared
-//!   [`ResponseMediaTypeOperation`], which serves the modelled operation the generated
-//!   routing table names and then announces the dispatcher's media type on the responses
-//!   that dispatcher produced. Everything else keeps the media type the model's
-//!   `awsJson1_0` protocol trait implies and the framework already stamps: a refusal that
-//!   reports the request as invalid, every response of a resource-tagging operation, an
-//!   unroutable request, a transport-level failure, the authentication refusal. Routing
-//!   stays the model's throughout — a request the routing table cannot serve is declined
-//!   here, so the framework answers it as the unroutable request it is.
-//! - `override_refusal` is taken for a different reason: a boundary refusal of a
+//! - `override_refusal`: a boundary refusal of a
 //!   `@pattern`-constrained member quotes the expression the service publishes rather than
 //!   the anchored spelling the model wraps it in, and a refusal of a NUMBER outside its
 //!   member's declared `@range` states the member and the bound without the number. Routing,
 //!   status, codes, the envelope, the member paths and every other requirement stay with the
 //!   framework. That choice lives in [`validation`].
+//!
+//! The media type every response of this service announces is the one the model's
+//! `aws.protocols#awsJson1_0` protocol trait implies, `application/x-amz-json-1.0`, which
+//! the framework's own renderers stamp: this service re-announces nothing, so nothing here
+//! touches it. [`response_media_type`] names that value once, with its source.
 //!
 //! One step that is NOT a seam lives here too: [`authorization`], the IAM decision every
 //! operation whose model declares `AccessDeniedException` takes before it reads or writes
@@ -73,13 +65,7 @@ pub mod authorization;
 pub mod response_media_type;
 pub mod validation;
 
-use response_media_type::{
-    fronted_by_the_dispatcher, produced_by_the_dispatcher, DISPATCHER_RESPONSE_MEDIA_TYPE,
-};
-use service_common::response_media_type::ResponseMediaTypeOperation;
-use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
-};
+use smithy_server_runtime::{http, ErasedServiceDefinition, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// The `com-amazonaws-bcmdashboards-awsbcmdashboardsservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -89,11 +75,6 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The wrapper the operations of the dashboard and scheduled-report dispatcher are
-    /// served through, which announces that dispatcher's media type on the responses it
-    /// produced (see [`response_media_type`]). Held in a field, built once, because
-    /// `override_operation` hands back a reference to it.
-    dispatcher: ResponseMediaTypeOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -103,10 +84,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            dispatcher: ResponseMediaTypeOperation::announcing(
-                DISPATCHER_RESPONSE_MEDIA_TYPE,
-                produced_by_the_dispatcher,
-            ),
         }
     }
 }
@@ -127,26 +104,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
         }
-    }
-
-    fn override_operation(
-        &self,
-        req: &aws_smithy_runtime_api::http::Request,
-    ) -> Option<&dyn ErasedOperation> {
-        // A request for an operation the dispatcher fronts is served through the shared
-        // wrapper, which delegates to that same routing-table entry and then announces the
-        // dispatcher's media type on what it produced (see [`response_media_type`]). A
-        // resource-tagging request is declined here and resolves through the generated
-        // routing table unchanged, so it keeps the media type the framework stamps. Either
-        // way the routing is the model's: a request the table cannot serve is declined too,
-        // so the framework answers it as the unroutable request it is.
-        let definition: &dyn ErasedServiceDefinition = &self.entry;
-        let routing_key = definition.protocol().routing_key(req).ok()?;
-        if !fronted_by_the_dispatcher(routing_key) {
-            return None;
-        }
-        service_common::response_media_type::routes(definition, req)
-            .then_some(&self.dispatcher as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

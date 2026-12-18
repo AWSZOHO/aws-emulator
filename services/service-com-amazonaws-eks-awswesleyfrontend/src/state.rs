@@ -1911,7 +1911,8 @@ impl IdentityProviderConfigRecord {
 /// controller and its job runs) and Amazon SageMaker HyperPod (its cluster and
 /// controller access, its inference, space and space-template components, the
 /// system namespaces its orchestration owns, its training jobs and the
-/// cluster-wide access a HyperPod user is granted).
+/// cluster-wide access a HyperPod user is granted, and the admin and non-admin
+/// access its compute configuration is granted).
 /// The catalogue is what a caller discovers
 /// through `ListAccessPolicies` INSTEAD of hardcoding ARNs, so a policy missing
 /// here is a policy no caller can associate.
@@ -1980,9 +1981,12 @@ pub const ACCESS_POLICY_NAMES: &[&str] = &[
     "AmazonEMRClusterPolicy",
     "AmazonEMRJobPolicy",
     // Amazon SageMaker HyperPod, whose orchestration runs on an EKS cluster: the
-    // cluster- and controller-scoped access its control plane is granted, plus the
+    // cluster- and controller-scoped access its control plane is granted, the
+    // admin and non-admin access its compute configuration is granted, plus the
     // access the inference, space and space-template components are granted.
     "AmazonSagemakerHyperpodClusterPolicy",
+    "AmazonSagemakerHyperpodComputeConfigurationAdminPolicy",
+    "AmazonSagemakerHyperpodComputeConfigurationPolicy",
     "AmazonSagemakerHyperpodControllerPolicy",
     "AmazonSagemakerHyperpodInferencePolicy",
     "AmazonSagemakerHyperpodSpacePolicy",

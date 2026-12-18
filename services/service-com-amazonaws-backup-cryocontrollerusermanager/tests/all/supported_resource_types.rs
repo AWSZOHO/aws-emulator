@@ -20,6 +20,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
+use service_com_amazonaws_backup_cryocontrollerusermanager::state::BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{call, create_vault, router, start_job, string_at};
@@ -67,12 +68,26 @@ const NEWER_RESOURCE_TYPES: &[(&str, &str)] = &[
     ("Redshift Serverless", "Amazon Redshift Serverless"),
 ];
 
+/// The EXTERNALLY BACKED resource types, in the order the catalog publishes
+/// them: the workloads AWS Backup protects through its external-resource plane
+/// rather than through an AWS service's own API. The member documentation
+/// predates them too, so the gloss is the workload each token names.
+const EXTERNAL_RESOURCE_TYPES: &[(&str, &str)] = &[
+    ("BackupExternal-MSSQL_DATABASE", "an external SQL Server database"),
+    ("BackupExternal-NAS_FILESYSTEM", "an external NAS file system"),
+    ("BackupExternal-ORACLEDB_DATABASE", "an external Oracle database"),
+    ("BackupExternal-SERVER_FILESYSTEM", "an external server file system"),
+    ("BackupExternal-VMWARE_VM", "an external VMware virtual machine"),
+];
+
 /// Every type the catalog must advertise: the modelled rows plus the newer
-/// ones, which is what `state::SUPPORTED_RESOURCE_TYPES` holds.
+/// ones and the externally backed family, which is what
+/// `state::SUPPORTED_RESOURCE_TYPES` holds.
 fn expected_resource_types() -> Vec<(&'static str, &'static str)> {
     MODELLED_RESOURCE_TYPES
         .iter()
         .chain(NEWER_RESOURCE_TYPES)
+        .chain(EXTERNAL_RESOURCE_TYPES)
         .copied()
         .collect()
 }
@@ -223,6 +238,54 @@ async fn the_catalog_is_reported_for_every_request() {
         names,
         vec!["catalog-vault".to_string()],
         "reading the catalog must not change what a later caller sees, got {names:?}"
+    );
+}
+
+/// The externally backed family is published, and it is published AFTER the
+/// native types, so a client reading the list by position finds the native
+/// entries where they have always been.
+///
+/// The rows differ along the workload each externally backed token names — the
+/// whole family rather than a chosen few — and the last two rows are the
+/// position check: the first externally backed entry sits directly after the
+/// last native one, and nothing native follows it.
+#[tokio::test]
+async fn the_externally_backed_types_are_published_after_the_native_ones() {
+    let router = router();
+    let listed = supported_resource_types(&router, "the published catalog", PATH).await;
+
+    for (resource_type, workload) in EXTERNAL_RESOURCE_TYPES {
+        assert!(
+            listed.iter().any(|entry| entry == resource_type),
+            "case {workload:?}: expected the externally backed type {resource_type:?} to be \
+             advertised, got {listed:?}"
+        );
+    }
+
+    let externally_backed: Vec<&String> = listed
+        .iter()
+        .filter(|entry| entry.starts_with(BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX))
+        .collect();
+    let expected_tail: Vec<&str> = EXTERNAL_RESOURCE_TYPES
+        .iter()
+        .map(|(resource_type, _)| *resource_type)
+        .collect();
+    assert_eq!(
+        externally_backed, expected_tail,
+        "case {:?}: expected the externally backed types in the published order, got {:?}",
+        "the externally backed family in order", externally_backed
+    );
+
+    let first_external = listed
+        .iter()
+        .position(|entry| entry.starts_with(BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX))
+        .unwrap_or_default();
+    assert_eq!(
+        first_external,
+        listed.len() - expected_tail.len(),
+        "case {:?}: expected the externally backed family to be the tail of the catalog, \
+         got {listed:?}",
+        "the family is the tail"
     );
 }
 

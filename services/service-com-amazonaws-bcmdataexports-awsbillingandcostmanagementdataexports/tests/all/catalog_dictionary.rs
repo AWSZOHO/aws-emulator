@@ -230,6 +230,8 @@ const PUBLISHED_PROPERTIES: &[(&str, &[PropertyRow])] = &[
                 Some("FALSE"),
             ),
             ("BILLING_VIEW_ARN", &[], Some(PRIMARY_BILLING_VIEW)),
+            // Published with no default: in force only for a request that names it.
+            ("INCLUDE_STANDARDIZED_COST_AND_RATE", &["TRUE", "FALSE"], None),
             (
                 "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY",
                 &["TRUE", "FALSE"],
@@ -660,4 +662,50 @@ async fn a_free_form_property_accepts_a_value_no_list_enumerates() {
         (400, "ValidationException"),
         "case \"INCLUDE_ALL_RECOMMENDATIONS={{}}\": an enumerated property refuses a value outside its list, got {body}"
     );
+}
+
+/// Every table property the dictionary publishes is a property a request may SET: the
+/// catalog `ListTables` reports is the same one property resolution is measured against,
+/// so discovery and acceptance cannot disagree.
+///
+/// The rows are every `(table, property, value)` the dictionary publishes an enumerated
+/// value list for — each published value of each such property, not a chosen few — so a
+/// property that is published but not accepted fails here.
+#[tokio::test]
+async fn every_published_property_value_is_accepted_on_its_table() {
+    let client = Client::new();
+
+    for (table, properties) in PUBLISHED_PROPERTIES {
+        for (property, valid_values, _) in *properties {
+            for value in *valid_values {
+                // The wildcard stands for "any value"; it is not a value to send.
+                if *value == "*" {
+                    continue;
+                }
+                let case = format!("{table}/{property}={value}");
+                let (status, body) = client
+                    .call(
+                        "GetTable",
+                        &json!({
+                            "TableName": table,
+                            "TableProperties": { (*property): value },
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a value the dictionary publishes must be accepted, got \
+                     {status} with {body}"
+                );
+                assert_eq!(
+                    body.get("TableProperties")
+                        .and_then(|reported| reported.get(*property))
+                        .and_then(Value::as_str),
+                    Some(*value),
+                    "case {case:?}: the reported properties must carry the requested value, \
+                     got {body}"
+                );
+            }
+        }
+    }
 }

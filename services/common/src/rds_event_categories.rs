@@ -41,7 +41,13 @@
 /// table, after the type the report names last, each with the categories the recorded report
 /// publishes for it: the categories of a source type are recorded behavior, and a source
 /// type this report leaves out is one a client concludes does not exist and cannot subscribe
-/// to.
+/// to. The three source types the front door has grown SINCE those (`db-cluster-group`,
+/// `integration-s3tables`, `db-cluster-group-snapshot` — three of the types the refusal of
+/// an unknown `SourceType` names, [`crate::rds_event_source_types::EVENT_SOURCE_TYPES`])
+/// follow them at the end of the table, each with the categories the recorded report
+/// publishes for it. The remaining types that refusal names (`data-group`, `branch`) are
+/// published no map, which is what its "Feature may be disabled." clause says about a type
+/// named as valid and still not reported.
 pub const EVENT_CATEGORIES: &[(&str, &[&str])] = &[
     (
         "db-snapshot",
@@ -122,6 +128,14 @@ pub const EVENT_CATEGORIES: &[(&str, &[&str])] = &[
         "zero-etl",
         &["creation", "deletion", "failure", "notification"],
     ),
+    // The source types the front door has grown since: a DB cluster parameter group, an
+    // Amazon S3 Tables integration, and a snapshot of a DB cluster parameter group.
+    ("db-cluster-group", &["notification", "failure", "backup"]),
+    (
+        "integration-s3tables",
+        &["creation", "deletion", "failure", "notification"],
+    ),
+    ("db-cluster-group-snapshot", &["backup", "failure"]),
 ];
 
 /// The event categories of `source_type`, or `None` when it names no published source
@@ -198,7 +212,7 @@ mod tests {
                 "{source_type}: a published map carries at least one category"
             );
         }
-        for absent in ["db-cluster-group", "db-shard", "DB-CLUSTER", ""] {
+        for absent in ["data-group", "branch", "db-shard", "DB-CLUSTER", ""] {
             assert_eq!(
                 event_categories_of(absent),
                 None,

@@ -316,6 +316,13 @@ const PUBLISHED_CATALOG: &[(&str, &[&str])] = &[
         "zero-etl",
         &["creation", "deletion", "failure", "notification"],
     ),
+    // The source types the front door has grown since those.
+    ("db-cluster-group", &["notification", "failure", "backup"]),
+    (
+        "integration-s3tables",
+        &["creation", "deletion", "failure", "notification"],
+    ),
+    ("db-cluster-group-snapshot", &["backup", "failure"]),
 ];
 
 #[tokio::test]

@@ -403,6 +403,16 @@ async fn the_published_event_categories_are_the_documented_ones() {
             "zero-etl",
             vec!["creation", "deletion", "failure", "notification"],
         ),
+        // The source types the front door has grown since those: a DB cluster parameter
+        // group, an Amazon S3 Tables integration, and a snapshot of a DB cluster
+        // parameter group — each named as valid by the refusal of an unknown
+        // `SourceType` and each publishing its own lifecycle's events.
+        ("db-cluster-group", vec!["notification", "failure", "backup"]),
+        (
+            "integration-s3tables",
+            vec!["creation", "deletion", "failure", "notification"],
+        ),
+        ("db-cluster-group-snapshot", vec!["backup", "failure"]),
     ];
 
     // The whole catalog, so each row is checked both narrowed to its source type and as

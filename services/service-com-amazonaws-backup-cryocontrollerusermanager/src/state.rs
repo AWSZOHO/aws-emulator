@@ -3045,19 +3045,30 @@ impl VaultLock {
 /// `GetSupportedResourceTypes` reports and what every other operation that
 /// names a `ResourceType` is measured against.
 ///
-/// SOURCE, for all but the last two entries: the model's own documentation for
+/// SOURCE, for the native entries: the model's own documentation for
 /// the member being reported —
 /// `smithy_query(query="doc", shape="GetSupportedResourceTypesOutput",
 /// member="ResourceTypes", model_path="services/service-com-amazonaws-backup-cryocontrollerusermanager/smithy-model/com-amazonaws-backup-cryocontrollerusermanager.json")`
 /// — which enumerates each supported type with the service it stands for.
 ///
-/// The last two, `DSQL` (Aurora DSQL) and `Redshift Serverless`, are services
-/// AWS Backup supports whose types that member's documentation predates; AWS
-/// reports them in the list today. Membership is Region- and era-dependent at
-/// AWS — a Region that has a newer service adds its type — so the catalog is a
-/// set this emulator OWNS: it is what this emulator supports, and an operation
-/// that answers for a resource type reads it from here rather than carrying a
-/// list of its own.
+/// `DSQL` (Aurora DSQL) and `Redshift Serverless` are services AWS Backup
+/// supports whose types that member's documentation predates; AWS reports them
+/// in the list today. Membership is Region- and era-dependent at AWS — a Region
+/// that has a newer service adds its type — so the catalog is a set this
+/// emulator OWNS: it is what this emulator supports, and an operation that
+/// answers for a resource type reads it from here rather than carrying a list of
+/// its own.
+///
+/// The `BackupExternal-*` entries are the EXTERNALLY BACKED resource types —
+/// the workloads AWS Backup protects through its external-resource plane rather
+/// than through an AWS service's own API (the sibling
+/// `com.amazonaws.backupexternal` surface). They are published AFTER the native
+/// types, which is the order AWS reports the whole list in, so the native
+/// entries keep the positions they already had.
+///
+/// [`BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX`] names what marks that family, so the
+/// one place that marker is written down is the place a test and a reader both
+/// go to.
 ///
 /// Three of the spellings (`Storage Gateway`, `SAP HANA on Amazon EC2`,
 /// `Redshift Serverless`) contain spaces, which the `ResourceType` shape's own
@@ -3087,7 +3098,19 @@ pub const SUPPORTED_RESOURCE_TYPES: &[&str] = &[
     "Storage Gateway",
     "Timestream",
     "VirtualMachine",
+    "BackupExternal-MSSQL_DATABASE",
+    "BackupExternal-NAS_FILESYSTEM",
+    "BackupExternal-ORACLEDB_DATABASE",
+    "BackupExternal-SERVER_FILESYSTEM",
+    "BackupExternal-VMWARE_VM",
 ];
+
+/// What the name of an EXTERNALLY BACKED resource type begins with: the
+/// workloads AWS Backup protects through its external-resource plane rather than
+/// through an AWS service's own API all carry this prefix, so it is what tells
+/// that family apart from the native types inside
+/// [`SUPPORTED_RESOURCE_TYPES`].
+pub const BACKUP_EXTERNAL_RESOURCE_TYPE_PREFIX: &str = "BackupExternal-";
 
 /// A backup vault: the logical container `CreateBackupVault` inserts.
 #[derive(Debug, Clone)]

@@ -613,9 +613,6 @@ const RELEASE_WINDOWS_2025: &str = "2.20.0";
 const RELEASE_WINDOWS_2022: &str = "2.18.0";
 /// See [`RELEASE_WINDOWS_2025`].
 const RELEASE_WINDOWS_2019: &str = "2.16.0";
-/// See [`RELEASE_WINDOWS_2025`]: the generation whose branches have deprecated,
-/// which stays at the release it last received.
-const RELEASE_WINDOWS_2016: &str = "2.12.0";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_DOCKER_AL2023: &str = "4.2.0";
 /// See [`RELEASE_DOTNET_AL2023`].
@@ -664,6 +661,13 @@ const RELEASE_TOMCAT_AL2023: &str = "5.4.0";
 /// within each platform, in [`MANAGED_PLATFORM_BRANCHES`]' own order.
 pub const SOLUTION_STACKS: &[SolutionStack] = &[
     // .NET on Linux.
+    SolutionStack {
+        branch_name: ".NET 11 running on 64bit Amazon Linux 2023",
+        platform_version: RELEASE_DOTNET_AL2023,
+        permitted_file_types: &["zip"],
+        platform_category: ".NET Core",
+        programming_languages: &[(".NET", "11")],
+    },
     SolutionStack {
         branch_name: ".NET 10 running on 64bit Amazon Linux 2023",
         platform_version: RELEASE_DOTNET_AL2023,
@@ -724,20 +728,6 @@ pub const SOLUTION_STACKS: &[SolutionStack] = &[
     SolutionStack {
         branch_name: "IIS 10.0 running on 64bit Windows Server Core 2019",
         platform_version: RELEASE_WINDOWS_2019,
-        permitted_file_types: &["zip"],
-        platform_category: ".NET",
-        programming_languages: &[(".NET", "")],
-    },
-    SolutionStack {
-        branch_name: "IIS 10.0 running on 64bit Windows Server 2016",
-        platform_version: RELEASE_WINDOWS_2016,
-        permitted_file_types: &["zip"],
-        platform_category: ".NET",
-        programming_languages: &[(".NET", "")],
-    },
-    SolutionStack {
-        branch_name: "IIS 10.0 running on 64bit Windows Server Core 2016",
-        platform_version: RELEASE_WINDOWS_2016,
         permitted_file_types: &["zip"],
         platform_category: ".NET",
         programming_languages: &[(".NET", "")],
@@ -1008,8 +998,6 @@ impl PlatformBranch {
 /// [`PLATFORM_BRANCH_LIFECYCLE_STATES`].
 pub(super) const SUPPORTED: &str = BRANCH_LIFECYCLE_SUPPORTED;
 /// See [`SUPPORTED`].
-pub(super) const DEPRECATED: &str = BRANCH_LIFECYCLE_DEPRECATED;
-/// See [`SUPPORTED`].
 pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
 
 /// The managed platform branches an account can see in a region, as
@@ -1060,6 +1048,13 @@ pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
 #[allow(clippy::type_complexity)]
 pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] = &[
     // .NET on Linux.
+    (
+        ".NET Core on Linux",
+        ".NET 11 running on 64bit Amazon Linux 2023",
+        SUPPORTED,
+        11400,
+        BOTH_TIERS,
+    ),
     (
         ".NET Core on Linux",
         ".NET 10 running on 64bit Amazon Linux 2023",
@@ -1141,17 +1136,20 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         9900,
         WEB_SERVER_ONLY,
     ),
+    // The IIS 10.0 generations that have reached end of life: Windows Server 2016
+    // and its Server Core edition, which no environment can be launched on any
+    // more, so neither publishes a solution stack.
     (
         ".NET on Windows Server",
         "IIS 10.0 running on 64bit Windows Server 2016",
-        DEPRECATED,
+        RETIRED,
         9800,
         WEB_SERVER_ONLY,
     ),
     (
         ".NET on Windows Server",
         "IIS 10.0 running on 64bit Windows Server Core 2016",
-        DEPRECATED,
+        RETIRED,
         9700,
         WEB_SERVER_ONLY,
     ),

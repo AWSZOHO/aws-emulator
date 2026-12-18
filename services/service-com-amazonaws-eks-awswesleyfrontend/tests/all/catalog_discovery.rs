@@ -54,6 +54,14 @@ const POLICY_FAMILIES: &[(&str, &str)] = &[
     ("SageMaker HyperPod, inference", "AmazonSagemakerHyperpodInferencePolicy"),
     ("SageMaker HyperPod, a space", "AmazonSagemakerHyperpodSpacePolicy"),
     ("SageMaker HyperPod, a space template", "AmazonSagemakerHyperpodSpaceTemplatePolicy"),
+    (
+        "SageMaker HyperPod, its compute configuration",
+        "AmazonSagemakerHyperpodComputeConfigurationPolicy",
+    ),
+    (
+        "SageMaker HyperPod, its compute configuration as an admin",
+        "AmazonSagemakerHyperpodComputeConfigurationAdminPolicy",
+    ),
 ];
 
 /// The ARN form an access policy carries: partition `aws`, service `eks`, no

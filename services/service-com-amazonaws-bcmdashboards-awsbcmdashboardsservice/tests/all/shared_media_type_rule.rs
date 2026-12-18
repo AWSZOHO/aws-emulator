@@ -2,21 +2,19 @@
 
 //! The media type a REQUEST announces, and why it changes no response.
 //!
-//! The media types themselves are the shared crate's two constants rather than strings
-//! spelled here: `service_common::response_media_type::AWS_JSON_1_0` is what this service's
-//! `aws.protocols#awsJson1_0` model implies — the value the framework stamps, and the one
-//! every response answered in front of the dispatcher announces — and `AWS_JSON_1_1` is
-//! the one the dashboard and scheduled-report dispatcher announces. The shared crate is
-//! also where the mechanism lives that this service re-announces with
-//! (`src/service/response_media_type.rs` states only which announcer answers for what).
+//! The media type itself is the service's own statement of it rather than a string spelled
+//! here (`src/service/response_media_type.rs`): the
+//! `application/x-amz-json-1.0` this service's `aws.protocols#awsJson1_0` model implies,
+//! which the framework stamps on every response. The request-side values below are the
+//! shared crate's two constants.
 //!
-//! The rule under test: which announcer produced a response is what decides the media type
-//! it announces, and the media type the REQUEST carried is not re-read — the awsJson `1.0`
-//! and `1.1` codecs are the same JSON over the same `X-Amz-Target` routing key, so a call
-//! sent under either one, under a bare `application/json`, under a parameterised value, or
-//! under no `content-type` at all is understood and answered identically. The rows cross
-//! that request dimension with one call from each announcer: a dispatcher success, a
-//! refusal that reports the request as invalid, and a resource-tagging read.
+//! The rule under test: every response announces that one media type, and the media type
+//! the REQUEST carried is not re-read — the awsJson `1.0` and `1.1` codecs are the same JSON
+//! over the same `X-Amz-Target` routing key, so a call sent under either one, under a bare
+//! `application/json`, under a parameterised value, or under no `content-type` at all is
+//! understood and answered identically. The rows cross that request dimension with one call
+//! from each layer that can answer: a handler success, a refusal that reports the request as
+//! invalid, and a resource-tagging read.
 //! `tests/all/response_media_type.rs` owns the other dimension of the same rule: every
 //! layer that can produce a response.
 
@@ -25,6 +23,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_common::response_media_type::{AWS_JSON_1_0, AWS_JSON_1_1};
+use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::RESPONSE_MEDIA_TYPE;
 
 use super::dashboard_lifecycle::{ok_call, router};
 
@@ -79,9 +78,9 @@ fn media_type(response: &http::Response<Bytes>) -> String {
         .to_string()
 }
 
-/// One call, the announcer that answers it and the status it carries.
+/// One call, the layer that answers it and the status it carries.
 struct Case {
-    /// What the call asks for, and which announcer answers.
+    /// What the call asks for, and which layer answers.
     label: &'static str,
     /// The operation named in `X-Amz-Target`, or `None` for a request carrying none.
     target: Option<&'static str>,
@@ -93,8 +92,8 @@ struct Case {
     media_type: &'static str,
 }
 
-/// Whatever media type the request announced, every response announces the media type of
-/// the announcer that produced it — and the call is understood either way.
+/// Whatever media type the request announced, every response announces the protocol-implied
+/// media type — and the call is understood either way.
 #[tokio::test]
 async fn the_requests_media_type_changes_no_response() {
     // The media types a caller can put on the request: both awsJson versions, the bare
@@ -119,12 +118,12 @@ async fn the_requests_media_type_changes_no_response() {
 
         let cases = [
             Case {
-                label: "the dispatcher: a read of the stored dashboard",
+                label: "a handler: a read of the stored dashboard",
                 target: Some("GetDashboard"),
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: AWS_JSON_1_1,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
             Case {
                 label: "the validator: no @required member in the body",
@@ -132,7 +131,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({}),
                 status: 400,
-                media_type: AWS_JSON_1_0,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
             Case {
                 label: "the tagging family: a tag listing",
@@ -140,7 +139,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"resourceArn": arn.clone()}),
                 status: 200,
-                media_type: AWS_JSON_1_0,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
             Case {
                 label: "before routing: an X-Amz-Target naming no modelled operation",
@@ -148,7 +147,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({}),
                 status: 501,
-                media_type: AWS_JSON_1_0,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
             Case {
                 label: "before routing: no X-Amz-Target to read a routing key from",
@@ -156,7 +155,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({}),
                 status: 400,
-                media_type: AWS_JSON_1_0,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
             Case {
                 label: "before routing: an aws-chunked body that is not framed",
@@ -164,16 +163,16 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: true,
                 body: json!({}),
                 status: 400,
-                media_type: AWS_JSON_1_0,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
             // Last: it removes the fixture the rows above read.
             Case {
-                label: "the dispatcher: a delete of the stored dashboard",
+                label: "a handler: a delete of the stored dashboard",
                 target: Some("DeleteDashboard"),
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: AWS_JSON_1_1,
+                media_type: RESPONSE_MEDIA_TYPE,
             },
         ];
 

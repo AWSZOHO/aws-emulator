@@ -131,6 +131,9 @@ pub const PROPERTY_INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: &str =
     "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY";
 /// Table property: whether the table carries the IAM principal columns.
 pub const PROPERTY_INCLUDE_IAM_PRINCIPAL_DATA: &str = "INCLUDE_IAM_PRINCIPAL_DATA";
+/// Table property: whether the table carries the standardized cost and rate columns.
+pub const PROPERTY_INCLUDE_STANDARDIZED_COST_AND_RATE: &str =
+    "INCLUDE_STANDARDIZED_COST_AND_RATE";
 /// Table property: whether the table is deprecated — published by a preview table the
 /// catalog has superseded.
 pub const PROPERTY_DEPRECATED: &str = "DEPRECATED";
@@ -577,7 +580,8 @@ fn invalid_table_property_value(
 /// publishes them.
 ///
 /// Not every property gates a column: INCLUDE_CAPACITY_RESERVATION_DATA,
-/// INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY, INCLUDE_IAM_PRINCIPAL_DATA and BILLING_VIEW_ARN
+/// INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY, INCLUDE_IAM_PRINCIPAL_DATA,
+/// INCLUDE_STANDARDIZED_COST_AND_RATE and BILLING_VIEW_ARN
 /// change the DATA the table reports (which reservations are covered, how discounts are
 /// expressed, whether the rows carry the principal that made the request, which billing
 /// view the data is scoped to) rather than the set of columns, and the recorded AWS schema
@@ -594,6 +598,15 @@ const COST_AND_USAGE_REPORT_PROPERTIES: &[TablePropertySpec] = &[
         description: "Whether to include capacity reservation data.",
     },
     BILLING_VIEW_ARN_PROPERTY,
+    TablePropertySpec {
+        name: PROPERTY_INCLUDE_STANDARDIZED_COST_AND_RATE,
+        valid_values: BOOLEAN_PROPERTY_VALUES,
+        // The catalog publishes NO default for this property, the same way
+        // INCLUDE_IAM_PRINCIPAL_DATA publishes none: it is in force only for a request
+        // that names it.
+        published_default: PropertyDefault::Unset,
+        description: "Whether to include standardized cost and rate columns.",
+    },
     TablePropertySpec {
         name: PROPERTY_INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY,
         valid_values: BOOLEAN_PROPERTY_VALUES,

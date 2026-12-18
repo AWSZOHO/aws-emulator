@@ -575,6 +575,8 @@ const PUBLISHED_POLICIES: &[&str] = &[
     "AmazonSagemakerHyperpodSystemNamespacePolicy",
     "AmazonSagemakerHyperpodTrainingPolicy",
     "AmazonSagemakerHyperpodUserClusterPolicy",
+    "AmazonSagemakerHyperpodComputeConfigurationAdminPolicy",
+    "AmazonSagemakerHyperpodComputeConfigurationPolicy",
     "AmazonEKSKROPolicy",
     "AmazonEKSAdminViewPolicy",
 ];

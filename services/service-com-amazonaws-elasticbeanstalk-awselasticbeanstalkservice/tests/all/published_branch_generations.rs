@@ -15,8 +15,8 @@
 //!   application server an Amazon Linux Ruby branch is served behind) and the
 //!   operating-system generation, with no distribution code name;
 //! * with the life-cycle state the service publishes for it, so a generation
-//!   still receiving releases reads `Supported`, the one behind it `Deprecated`
-//!   and the ones that have reached end of life `Retired`;
+//!   still receiving releases reads `Supported` and the ones that have reached
+//!   end of life `Retired`;
 //! * with `BranchOrder` — "a larger `BranchOrder` value designates a newer
 //!   platform branch within the platform" — issued per platform in steps of
 //!   100, so an older operating-system generation's branches never outrank a
@@ -67,7 +67,7 @@ const PREVIEWS_A_STEP_BELOW: &[&str] = &["(BETA) Node.js 10 running on 64bit Ama
 /// SOURCE: the "Elastic Beanstalk supported platforms" and "Retired platform
 /// branches" documents — the inventory the real `ListPlatformBranches`
 /// enumerates. The rows span a Windows Server generation older than the IIS
-/// 10.0 ones, the Windows generation that has deprecated but not retired, a
+/// 10.0 ones, the oldest IIS 10.0 generation, which has reached end of life, a
 /// preconfigured-Docker branch on Debian and one on Amazon Linux, the
 /// ECS-managed and multi-container Docker branches, a Java SE branch of each
 /// generation of the one platform that publishes them, a general Amazon Linux 2
@@ -85,7 +85,7 @@ const GENERATION_ROWS: &[CatalogRow] = &[
     CatalogRow {
         platform_name: ".NET on Windows Server",
         branch_name: "IIS 10.0 running on 64bit Windows Server 2016",
-        lifecycle_state: "Deprecated",
+        lifecycle_state: "Retired",
         branch_order: 9800,
         both_tiers: false,
     },
