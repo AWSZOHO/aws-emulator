@@ -31,8 +31,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The HTTP harness every suite in this target shares.
 use super::common::{
-    call, create_cluster, create_control_panel, create_routing_control, enc, error_code,
-    panel_with_controls, router, REGION,
+    call, create_cluster, create_control_panel, create_routing_control, default_control_panel_arn,
+    enc, error_code, panel_with_controls, router, REGION,
 };
 
 /// The account id every emulated ARN carries.
@@ -2265,37 +2265,6 @@ enum Spelling {
     Default,
     /// The member names something else, so the request resolves elsewhere.
     Other,
-}
-
-/// The ARN of the control panel a cluster was created with — the one a routing control
-/// created without a `ControlPanelArn` lands in.
-async fn default_control_panel_arn(router: &MultiServiceRouter, cluster_arn: &str) -> String {
-    let (status, listed) = call(
-        router,
-        "GET",
-        &format!("/controlpanels?ClusterArn={}", enc(cluster_arn)),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case the cluster's panels: expected ListControlPanels 200, got {status} {listed:?}"
-    );
-    let arn = listed["ControlPanels"]
-        .as_array()
-        .and_then(|panels| {
-            panels
-                .iter()
-                .find(|panel| panel["DefaultControlPanel"] == json!(true))
-        })
-        .and_then(|panel| panel["ControlPanelArn"].as_str())
-        .unwrap_or_default()
-        .to_string();
-    assert!(
-        !arn.is_empty(),
-        "case the cluster's default panel: expected one in {listed:?}"
-    );
-    arn
 }
 
 /// A `ClientToken` stands for the request as the create RESOLVES it: an optional member

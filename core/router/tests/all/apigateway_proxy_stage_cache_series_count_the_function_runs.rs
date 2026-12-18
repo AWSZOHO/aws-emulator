@@ -35,14 +35,20 @@
 //! What the neighbouring assembled-router suites pin, and this one does not repeat:
 //! [`crate::apigateway_stage_request_metrics`] and
 //! [`crate::apigateway_rest_stage_metric_keying`] pin the request counters, the latencies, the
-//! per-method dimensions and the keying; [`crate::apigateway_stage_cache_counters`] and
-//! [`crate::apigateway_stage_count_and_cache_cluster_gate`] pin the cache counters and the
-//! cluster gate over `MOCK` methods, which no backend runs; and
-//! [`crate::apigateway_proxy_stage_cache_flush_reinvokes_the_function`] pins which requests reach
-//! the function without reading a single series. What only this suite reaches is the two together:
+//! per-method dimensions and the keying;
+//! [`crate::apigateway_stage_count_and_cache_cluster_gate`] pins the cluster gate over `MOCK`
+//! methods, which no backend runs; and
+//! [`crate::apigateway_stage_cache_stale_until_flush`] pins what a client READS while an entry
+//! is held and after it stops being held, without reading a single series. What only this
+//! suite reaches is the two together:
 //! that the cache counters a Lambda-backed stage publishes AGREE with the runs of the function —
 //! each miss one run, each hit none — so a counter that merely counted requests, or one published
-//! for a stage with no cluster, fails here.
+//! for a stage with no cluster, fails here. It is therefore also where the cache counters
+//! themselves are pinned, since the siblings that used to read them over `MOCK` methods and over
+//! an `AWS_PROXY` function
+//! ([`crate::apigateway_stage_cache_counters`],
+//! [`crate::apigateway_proxy_stage_cache_flush_reinvokes_the_function`]) are retired into this
+//! one.
 //!
 //! The rows differ along what the rule generalises over: the status class the handler's own
 //! envelope carries (a success, a client error, a server error), how MANY requests each row drives

@@ -769,6 +769,25 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
             .count()
     }
 
+    /// How many safety rules are stored under ANY control panel of the cluster
+    /// `cluster_arn` names — the default panel the cluster is created with and removed
+    /// with included.
+    ///
+    /// A safety rule is scoped to a control panel, which is scoped to a cluster, so these
+    /// are the rules the cluster still owns through its panels: what the delete of a
+    /// cluster asks before removing the cluster and the default panel with it, so no rule
+    /// is left behind naming a control panel that is gone.
+    pub fn safety_rules_under_cluster(&self, cluster_arn: &str) -> usize {
+        self.safety_rules
+            .values()
+            .filter(|rule| {
+                self.control_panels
+                    .get(&rule.control_panel_arn)
+                    .is_some_and(|panel| panel.cluster_arn == cluster_arn)
+            })
+            .count()
+    }
+
     /// Whether any stored safety rule references `routing_control_arn` — as a control it
     /// evaluates or as one it gates.
     ///

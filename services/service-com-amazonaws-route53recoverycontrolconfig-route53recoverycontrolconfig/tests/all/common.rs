@@ -230,6 +230,42 @@ pub async fn panel_with_controls(
     (panel_arn, arns)
 }
 
+/// The ARN of the control panel a cluster was created with: the one entry of that cluster's
+/// own `ListControlPanels` page reporting `DefaultControlPanel: true` — the panel a routing
+/// control created without a `ControlPanelArn` lands in, and the panel a cluster is removed
+/// together with.
+///
+/// Here rather than in one suite because several of them resolve the same panel, and how a
+/// cluster's default panel is found must be ONE reading.
+pub async fn default_control_panel_arn(router: &MultiServiceRouter, cluster_arn: &str) -> String {
+    let (status, listed) = call(
+        router,
+        "GET",
+        &format!("/controlpanels?ClusterArn={}", enc(cluster_arn)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the cluster's panels: expected ListControlPanels 200, got {status} {listed:?}"
+    );
+    let arn = listed["ControlPanels"]
+        .as_array()
+        .and_then(|panels| {
+            panels
+                .iter()
+                .find(|panel| panel["DefaultControlPanel"] == serde_json::json!(true))
+        })
+        .and_then(|panel| panel["ControlPanelArn"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !arn.is_empty(),
+        "case the cluster's default panel: expected one in {listed:?}"
+    );
+    arn
+}
+
 /// The `__type` of an error body, without its optional `namespace#` prefix.
 pub fn error_code(body: &Value) -> String {
     let raw = body

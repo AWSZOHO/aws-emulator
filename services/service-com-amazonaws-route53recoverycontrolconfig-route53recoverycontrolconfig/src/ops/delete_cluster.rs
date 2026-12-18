@@ -5,7 +5,8 @@
 //! with it, from [`crate::state`] once nothing else is left under it, so a following
 //! `DescribeCluster` answers 404; an ARN no cluster is stored under is
 //! `ResourceNotFoundException` (404), and a cluster that still holds a control panel the
-//! caller created, or any routing control, is `ValidationException` (400).
+//! caller created, any routing control, or any safety rule scoped to one of its control
+//! panels — the default panel included — is `ValidationException` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -219,6 +220,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::cannot_delete_message(
                         crate::state::CLUSTER_RESOURCE,
                         crate::state::ROUTING_CONTROL_DEPENDENTS,
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The safety rules scoped to the cluster's control panels are dependents of the
+        // cluster too, so the same rule holds for them: the default control panel goes
+        // with the cluster, and removing it while it still holds rules would leave each
+        // rule naming a control panel that is gone. The refusal is the one its sibling
+        // delete states for a panel that still holds rules.
+        if guard.safety_rules_under_cluster(&input.cluster_arn) > 0 {
+            return Err(DeleteClusterErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::cannot_delete_message(
+                        crate::state::CLUSTER_RESOURCE,
+                        crate::state::SAFETY_RULE_DEPENDENTS,
                     ),
                 },
             )

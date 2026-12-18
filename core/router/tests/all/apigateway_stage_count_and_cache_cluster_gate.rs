@@ -37,8 +37,9 @@
 //! What the neighbouring assembled-router suites pin and this one does not repeat:
 //! [`crate::apigateway_stage_request_metrics`] pins the error counters, the latencies and the
 //! per-method dimension set of a stage with no cluster;
-//! [`crate::apigateway_stage_cache_counters`] pins hits, misses and `FlushStageCache` on the one
-//! stage that caches. What only this suite reaches is the GATE: which of two stages of the same
+//! [`crate::apigateway_proxy_stage_cache_series_count_the_function_runs`] pins hits, misses and
+//! `FlushStageCache` on the one stage that caches. What only this suite reaches is the GATE:
+//! which of two stages of the same
 //! api publishes a cache series at all, while both publish their own `Count`.
 //!
 //! Nothing here waits a span out or reads a clock to decide an outcome: a cache cluster coming up
