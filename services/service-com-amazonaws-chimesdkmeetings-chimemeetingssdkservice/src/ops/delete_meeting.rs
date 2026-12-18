@@ -229,7 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|stored| stored.meeting.meeting_arn.as_deref())
         {
-            tags.withdraw(arn, crate::state::ended_meeting_withdrawal());
+            tags.withdraw(arn, crate::state::absent_meeting_refusal());
+            // And the ARN stops being published as one this service holds, the counterpart of
+            // the publication its create made: the withdrawal above is the record of THIS
+            // deletion and the directory bounds how many of those it remembers, so an ARN
+            // whose withdrawal is eventually forgotten must not read as a live meeting again.
+            tags.release_live_resource(arn);
         }
         // Both guards are released here, together: the first caller to reach either store
         // after this call sees the meeting gone AND its ARN withdrawn.

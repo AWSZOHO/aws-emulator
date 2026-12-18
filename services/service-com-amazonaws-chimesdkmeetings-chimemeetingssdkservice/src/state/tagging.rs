@@ -6,8 +6,9 @@
 //! The verdict is two steps, in this order: what THIS service's own store says about an ARN
 //! naming one of its meetings
 //! ([`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::tagging_refusal`]), and then
-//! what the family's shared directory says about an ARN whose OWNING member has deleted the
-//! resource ([`::service_common::chime_tags::ChimeTagDirectory::withdrawn_refusal`]). Both
+//! what the family's shared directory says about an ARN whose OWNING member reports it names
+//! none of its live resources
+//! ([`::service_common::chime_tags::ChimeTagDirectory::withdrawn_refusal`]). Both
 //! steps answer a class of refusal rather than a shape, because each of `TagResource`,
 //! `UntagResource` and `ListTagsForResource` declares its own error enum; this module
 //! resolves the class AND the payload, and the handler only lifts that payload into the
@@ -68,15 +69,24 @@ pub fn lock_store_and_tag_directory<'stores>(
     (store, tags)
 }
 
-/// What a delete of a meeting records in the family's shared directory: the refusal THIS
-/// service serves for a tagging call naming the ARN of a meeting it no longer holds.
+/// What THIS service publishes in the family's shared directory about an ARN of its own
+/// resource type that names none of the meetings it holds: the refusal it serves for a
+/// tagging call naming such an ARN.
+///
+/// ONE value for the two halves of that publication, because it answers one question — this
+/// service holds no meeting under this ARN — however the ARN came to name none: a create
+/// publishes it beside the live ARNs of the meeting type
+/// ([`::service_common::chime_tags::ChimeTagDirectory::publish_live_resource`]), so an ARN of
+/// the type that was NEVER minted earns it, and a delete records it for the ARN it has just
+/// stopped holding
+/// ([`::service_common::chime_tags::ChimeTagDirectory::withdraw`]).
 ///
 /// The class, the `Code` and the sentence are the ones [`invalid_meeting_id`] carries — the
 /// own-store arm of [`tagging_address_refusal`] for exactly that ARN — so what a sibling
 /// serves off the published record is what this service serves out of its own store, the
 /// `Code` a client branches on included.
 #[must_use]
-pub fn ended_meeting_withdrawal() -> ::service_common::chime_tags::Withdrawal {
+pub fn absent_meeting_refusal() -> ::service_common::chime_tags::Withdrawal {
     ::service_common::chime_tags::Withdrawal::new(
         ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
         BAD_REQUEST_CODE,
@@ -112,9 +122,10 @@ pub fn tagging_address_refusal(
             }
         });
     }
-    // An ARN another family member has WITHDRAWN — the resource it named was deleted by the
-    // service that owns it — is refused with that owner's refusal, read from the shared
-    // directory because this store cannot see a sibling's resources. Only the CLASS is
+    // An ARN whose OWNING member says it names none of its live resources — one it deleted,
+    // or one of a resource type it publishes that it never held — is refused with that
+    // owner's refusal, read from the shared directory because this store cannot see a
+    // sibling's resources. Only the CLASS is
     // mapped, onto the shape THIS model declares for it; the `Code` a client branches on and
     // the sentence are the owner's, carried through unchanged.
     directory.withdrawn_refusal(resource_arn).cloned().map(

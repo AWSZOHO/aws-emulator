@@ -6,8 +6,9 @@
 //! `CreateMeeting` and `CreateMeetingWithAttendees` mint the same resource: a `MeetingId`
 //! no meeting holds, a `MeetingArn` DERIVED from it and the Region of the endpoint the
 //! call was signed for, the caller's own members stored as supplied, the idempotency
-//! record that makes a replay of that operation answer with this meeting, and the
-//! create-time tags in the family's shared ARN-keyed directory. The two differ only in
+//! record that makes a replay of that operation answer with this meeting, and — in the
+//! family's shared ARN-keyed directory — that ARN as a LIVE meeting beside the create-time
+//! tags written under it. The two differ only in
 //! which operation's idempotency record is written and in what the call goes on to do with
 //! the meeting, so the record itself is built in one place: a second copy of the `Meeting`
 //! literal would let one create carry a member the other drops, and a second copy of the
@@ -73,8 +74,9 @@ pub struct MeetingCreate {
     pub tags: Option<Vec<Tag>>,
 }
 
-/// Mint the meeting `request` asks for, store it, record its idempotency marker and write
-/// the tags it was created with. Answers the minted `MeetingId`.
+/// Mint the meeting `request` asks for, store it, record its idempotency marker, publish its
+/// ARN as a live meeting of this service's resource type and write the tags it was created
+/// with. Answers the minted `MeetingId`.
 ///
 /// `endpoint_region` is the Region of the ENDPOINT the call was signed for — what the
 /// meeting's ARN names, as against the request's own `MediaRegion`, which scopes its media
@@ -134,6 +136,15 @@ pub fn create_meeting(
             transcription: None,
         },
     );
+
+    // The meeting's ARN is PUBLISHED as one this service now holds, which is what a SIBLING
+    // reads: the family's five members bind the same three tagging routes, a request naming
+    // no family endpoint host is served by whichever one owns that shared space, and that
+    // member cannot read this store — so without the publication it takes every ARN of the
+    // meeting resource type at its word and reports a meeting nothing ever created as a live,
+    // untagged resource, while this service refuses the very same ARN. Publishing the type is
+    // what makes one ARN earn one verdict whichever member serves the call.
+    tags.publish_live_resource(&arn, absent_meeting_refusal());
 
     // The pairs go to the family's shared directory, which is the one place any tagging
     // call reads them from. `Tag$Value` may be empty but a tag always has both members, so

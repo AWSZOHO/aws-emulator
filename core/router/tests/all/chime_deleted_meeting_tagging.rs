@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The tags of a DELETED Chime SDK meeting, across the two services that can serve a
-//! tagging call for it.
+//! The tags of a Chime SDK meeting ARN that names no live meeting, across the two services
+//! that can serve a tagging call for it.
 //!
 //! The Amazon Chime family binds the three generic tagging routes (`GET /tags?arn=…`,
 //! `POST /tags?operation=tag-resource`, `POST /tags?operation=untag-resource`) in five of
@@ -22,6 +22,14 @@
 //! called, which member serves it (addressed by the Chime SDK Meetings endpoint host, and
 //! addressed with no family host at all), whether the meeting carried tags when it was
 //! deleted, and which create minted it.
+//!
+//! The same holds for a meeting that NEVER existed, which
+//! `an_arn_naming_no_live_meeting_is_refused_by_whichever_member_serves_the_tagging_call`
+//! pins: the owner of a resource type publishes the ARNs of the resources of that type it
+//! holds, so a sibling serving the call reads the owner's own refusal for an ARN of the type
+//! that names none of them instead of taking the ARN at its word. Its rows span how an ARN of
+//! the meeting type fails to name a live meeting — an id nothing ever minted, a live id under
+//! another Region, under another account, and after the other id separator.
 
 use std::sync::Arc;
 
@@ -54,6 +62,9 @@ const EMULATOR_HOST: &str = "localhost:9297";
 /// The message a tagging call naming a meeting the Chime SDK Meetings store holds no
 /// meeting under is refused with.
 const INVALID_MEETING_ID: &str = "Invalid meeting id";
+
+/// The `Code` that refusal carries, the `BadRequest` value of each model's `ErrorCode` enum.
+const BAD_REQUEST_CODE: &str = "BadRequest";
 
 /// Chime SDK Identity and Chime SDK Meetings, mounted on ONE engine exactly as
 /// `build_router` mounts them.
@@ -266,5 +277,110 @@ async fn a_deleted_meetings_arn_is_refused_by_whichever_member_serves_the_taggin
                 );
             }
         }
+    }
+}
+
+/// Assert that every tagging route refuses `resource_arn` with the Chime SDK Meetings refusal,
+/// from BOTH members that can serve the call.
+async fn assert_refused_by_both(router: &MultiServiceRouter, case: &str, resource_arn: &str) {
+    for host in [MEETINGS_HOST, EMULATOR_HOST] {
+        for (operation, method, route, body) in tagging_routes(resource_arn) {
+            let reply = call(router, method, host, &route, body.as_ref()).await;
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.code.as_str(),
+                    reply.body["Code"].as_str(),
+                    reply.body["Message"].as_str(),
+                ),
+                (
+                    400,
+                    "BadRequestException",
+                    Some(BAD_REQUEST_CODE),
+                    Some(INVALID_MEETING_ID),
+                ),
+                "case {case:?} ({operation} at {host}, {resource_arn}): expected the modelled \
+                 400 reporting the meeting id as invalid from whichever member serves the \
+                 call, got {} {:?} with {:?}",
+                reply.status,
+                reply.code,
+                reply.body
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_arn_naming_no_live_meeting_is_refused_by_whichever_member_serves_the_tagging_call() {
+    let router = router();
+
+    let created = call(
+        &router,
+        "POST",
+        MEETINGS_HOST,
+        "/meetings",
+        Some(&json!({
+            "ClientRequestToken": "tok-absent",
+            "MediaRegion": "us-east-1",
+            "ExternalMeetingId": "ext-absent",
+            "Tags": [{ "Key": "env", "Value": "dev" }],
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "expected CreateMeeting to answer 200, got {} with {:?}",
+        created.status, created.body
+    );
+    let meeting = created.body["Meeting"].clone();
+    let meeting_id = meeting["MeetingId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no MeetingId in {meeting:?}"))
+        .to_string();
+    let arn = meeting["MeetingArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no MeetingArn in {meeting:?}"))
+        .to_string();
+
+    // While the meeting is live both members serve every tagging route for its OWN ARN, so
+    // each refusal below is about the ARN and not about the route.
+    for host in [MEETINGS_HOST, EMULATOR_HOST] {
+        for (operation, method, route, body) in tagging_routes(&arn) {
+            let reply = call(&router, method, host, &route, body.as_ref()).await;
+            assert!(
+                reply.status < 300,
+                "({operation} at {host}, the live meeting's own ARN): expected it served, got \
+                 {} {:?} with {:?}",
+                reply.status,
+                reply.code,
+                reply.body
+            );
+        }
+    }
+
+    // Values of the meeting resource type that name no live meeting, with that meeting still
+    // there: an id in the modelled `GuidString` form nothing ever minted, the live id under
+    // another Region or account, and the live id after the other id separator an ARN's
+    // resource field is written with.
+    for (case, absent) in [
+        (
+            "an id nothing ever minted",
+            "arn:aws:chime:us-east-1:000000000000:meeting/00000000-0000-4000-8000-000000000000"
+                .to_string(),
+        ),
+        (
+            "the live id under another Region",
+            format!("arn:aws:chime:ap-northeast-1:000000000000:meeting/{meeting_id}"),
+        ),
+        (
+            "the live id under another account",
+            format!("arn:aws:chime:us-east-1:111122223333:meeting/{meeting_id}"),
+        ),
+        (
+            "the live id after the colon separator",
+            format!("arn:aws:chime:us-east-1:000000000000:meeting:{meeting_id}"),
+        ),
+    ] {
+        assert_refused_by_both(&router, case, &absent).await;
     }
 }
