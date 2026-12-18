@@ -9,7 +9,10 @@
 //! is refused `ConflictException` (409) — it would ask them to approve two — while a
 //! request that names none asks them nothing and is served: what it does ask for takes
 //! effect where it was asked for, and the version the team is waiting on keeps its own
-//! configuration, version id and status. The one modelled update action is such a request:
+//! configuration, version id and status. Such a request mints no live version while that
+//! requested version is outstanding, so the team's live version id and `LastUpdateTime`
+//! stay where its approvers left them and the call answers with the version the team
+//! already carries. The one modelled update action is such a request:
 //! it reads each approver's MFA devices back off the identity source, and a device belongs
 //! to the approver's identity, so every record the team holds — its live approvers and the
 //! approvers of the version it is waiting on — is reported `IN_SYNC` afterwards.
@@ -255,24 +258,13 @@ async fn a_request_that_changes_no_configuration_member_is_served_while_a_versio
                 );
 
                 let version_after = text(&updated, "VersionId");
-                if case.synchronizes {
-                    assert_ne!(
-                        version_after, outstanding.live_version,
-                        "case {label}: an applied action records a new live version, got \
-                         {version_after}"
-                    );
-                    assert_ne!(
-                        version_after, outstanding.requested_version,
-                        "case {label}: the applied action must not take the version the \
-                         outstanding change carries, got {version_after}"
-                    );
-                } else {
-                    assert_eq!(
-                        version_after, outstanding.live_version,
-                        "case {label}: a request with nothing to apply leaves the version as \
-                         it was, got {version_after}"
-                    );
-                }
+                assert_eq!(
+                    version_after, outstanding.live_version,
+                    "case {label}: a request served while a version is outstanding mints no \
+                     live version of its own, so it answers with the version the team \
+                     carries ({}), got {version_after}",
+                    outstanding.live_version
+                );
 
                 let (status, after) = harness.get(&outstanding.arn).await;
                 assert_eq!(status, 200, "case {label}: get returned {after:?}");

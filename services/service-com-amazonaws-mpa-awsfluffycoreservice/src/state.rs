@@ -100,7 +100,9 @@
 //! activated takes the change in place ([`ApprovalTeam::bump_version`]): it has no
 //! approved configuration to protect. The handshake protects the CONFIGURATION, so a
 //! request that asks for no configuration member to change is served while a version
-//! waits: it asks the team's approvers nothing.
+//! waits: it asks the team's approvers nothing. What such a request applies takes effect
+//! at once, but it mints no live version while that requested version is outstanding — the
+//! live version id is the approvers' until the version they approved is activated.
 //!
 //! Both instants that handshake runs on are scheduled when the change is RECORDED
 //! ([`update_schedule`]), as a requested deletion's are ([`deletion_schedule`]): the
@@ -1697,14 +1699,17 @@ impl ApprovalTeam {
     ///
     /// This is the change a team whose configuration no approver has approved yet takes —
     /// a team still waiting on its activation, or one no longer active — and the change an
-    /// ACTIVE team takes where the request asks for no configuration member to change at
-    /// all (an update action alone), which its approvers have nothing to approve. Either
-    /// way the caller is answered with the version recorded here. A change to the
-    /// configuration an ACTIVE team's approvers approved goes through
+    /// ACTIVE team with nothing outstanding takes where the request asks for no
+    /// configuration member to change at all (an update action alone), which its approvers
+    /// have nothing to approve. Either way the caller is answered with the version recorded
+    /// here. A change to the configuration an ACTIVE team's approvers approved goes through
     /// [`ApprovalTeam::request_update`] instead, which leaves the live version id and
     /// update time alone: the version that change mints is the one the caller is answered
     /// with, and it becomes live only at its activation
-    /// ([`ApprovalTeam::activate_pending_update`]).
+    /// ([`ApprovalTeam::activate_pending_update`]). While that requested version is
+    /// outstanding the live version id stays where the approvers left it, so nothing
+    /// applied in place meanwhile records one here: the live version moves forward, to the
+    /// requested version at its activation.
     pub fn bump_version(&mut self, now: SystemTime) {
         self.version = self.mint_version();
         self.version_id = self.version.to_string();

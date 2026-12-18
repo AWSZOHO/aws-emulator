@@ -87,7 +87,12 @@
 //! `LastUpdateTime` only ever move to the version a call announced: so where the change is
 //! recorded for the approvers rather than applied, the announced version is the REQUESTED
 //! one and the live version id and `LastUpdateTime` stay as the approvers left them,
-//! whatever else the same request applies in place.
+//! whatever else the same request applies in place. They stay there for as long as that
+//! requested version is outstanding: the live version is the approvers' until the version
+//! they were asked to approve is activated, so a request served WHILE one is outstanding
+//! applies what it asks for, mints no version of its own, and answers with the version id
+//! the team already carries — the live version only ever moves forward, to the requested
+//! version at its activation.
 //!
 //! ## Shape of an operation
 //!
@@ -354,6 +359,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let outstanding_update = team_record
             .outstanding_update()
             .map(|update| update.version_id.clone());
+        // Whether the team is still moving to a version its approvers were asked to
+        // approve. While it is, the live configuration is one they approved and the live
+        // version id is theirs until that requested version is activated.
+        let has_outstanding_version = outstanding_update.is_some();
 
         if status == crate::state::TeamStatus::Deleting {
             return Err(UpdateApprovalTeamErrorModeled::ConflictException(ConflictException {
@@ -547,9 +556,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // A team whose configuration has never been activated — and one that is no longer
-        // active — has no approved configuration to protect, so the change is applied
-        // where it was asked for.
+        // Everything else is applied where it was asked for: a team whose configuration has
+        // never been activated — and one that is no longer active — has no approved
+        // configuration to protect, and a request that asks for no configuration member to
+        // change asks the team's approvers nothing whatever the team's status.
         // Nothing can refuse this request now, so the approver set it produces — and the
         // ids minting it consumes — is built here.
         let new_approvers = requested_approver_set(
@@ -579,7 +589,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             team.synchronize_mfa_devices();
             applied = true;
         }
-        if applied {
+        // The version minted here is the LIVE one, so it is minted only where the live
+        // configuration is this request's to move. A team still moving to a version its
+        // approvers were asked to approve keeps the live version id and `LastUpdateTime`
+        // they left it with: that live version moves to the requested version at its
+        // activation and nowhere else, so minting one here would announce as live a version
+        // the activation then takes back — leaving the team's version lower than one a
+        // response had already reported as its live one. Such a request is answered with
+        // the version the team already carries.
+        if applied && !has_outstanding_version {
             team.bump_version(now);
         }
 
