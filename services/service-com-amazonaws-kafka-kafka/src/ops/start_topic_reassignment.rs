@@ -17,6 +17,11 @@
 //! this call asks for an action on the cluster its `ClusterArn` names, decided on
 //! the ARN as submitted ([`crate::state::authorization`]).
 //!
+//! A `ClusterArn` this endpoint holds no cluster under is answered with the
+//! modelled `NotFoundException` NAMING that cluster
+//! ([`crate::state::cluster_not_found`]), which is what tells this surface's two
+//! absences apart (see `StopTopicReassignment`, which can report either).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -218,10 +223,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // onto — are materialised before this call judges it.
         let Some(cluster) = state.settled_cluster_in(&region, &input.cluster_arn, now) else {
             return Err(
-                StartTopicReassignmentErrorModeled::NotFoundException(NotFoundException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                })
+                StartTopicReassignmentErrorModeled::NotFoundException(
+                    crate::state::cluster_not_found(&input.cluster_arn),
+                )
                 .into(),
             );
         };

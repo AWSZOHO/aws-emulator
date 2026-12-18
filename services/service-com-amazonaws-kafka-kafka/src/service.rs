@@ -150,6 +150,11 @@ fn refusal_message(violations: &[Violation]) -> Option<String> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The operations served through [`BodyMemberEndpoint`], one per
+    /// [`BODY_MEMBER_ENDPOINTS`] entry, each holding the shared engine: the
+    /// endpoint's enum gate reads the CALLING identity, which is resolved from the
+    /// engine's own IAM and STS stores.
+    body_member_endpoints: Vec<BodyMemberEndpoint<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -167,6 +172,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         crate::state::vpc_broker_names::register_as_the_vpc_broker_names(&*engine);
         Self {
+            body_member_endpoints: BODY_MEMBER_ENDPOINTS
+                .iter()
+                .map(|served| BodyMemberEndpoint {
+                    served,
+                    engine: Arc::clone(&engine),
+                })
+                .collect(),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -208,9 +220,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .protocol()
             .routing_key(req)
             .ok()?;
-        BODY_MEMBER_ENDPOINTS
+        self.body_member_endpoints
             .iter()
-            .find(|endpoint| endpoint.routing_key == key)
+            .find(|endpoint| endpoint.served.routing_key == key)
             .map(|endpoint| endpoint as &dyn ErasedOperation)
     }
 
@@ -278,25 +290,46 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// Amazon MSK answers such a value with. It answers the member's OWN rule, naming
 /// the member in `invalidParameter`, so the value has to be judged BEFORE that walk
 /// — which is what this endpoint does, reading exactly the members
-/// [`Self::members`] names off the submitted body and answering their rules itself.
-/// Everything else about the request, and every other rule the model declares, is
-/// the walk's exactly as before.
+/// [`ServedBodyMembers::members`] names off the submitted body and answering their
+/// rules itself. Everything else about the request, and every other rule the model
+/// declares, is the walk's exactly as before.
 ///
-/// Zero-sized and engine-free: the request is served by the operation the
+/// It also answers the enum tokens [`ServedBodyMembers::enums`] names, for which
+/// MSK answers not a value refusal at all but its AUTHORIZATION refusal
+/// ([`Self::denied_enum_token`]) — which is why the endpoint holds the engine: that
+/// refusal names the calling principal, and the identity a request speaks for is
+/// resolved from the engine's own IAM and STS stores.
+///
+/// Engine-bearing but operation-free: the request is served by the operation the
 /// service's own routing table holds, so there is exactly one of each operation and
 /// each keeps the one shared engine.
-pub struct BodyMemberEndpoint {
+pub struct BodyMemberEndpoint<Eng> {
+    /// Which operation this endpoint serves, and what it reads of its body.
+    served: &'static ServedBodyMembers,
+    /// The shared engine, for the one decision that needs it.
+    engine: Arc<Eng>,
+}
+
+/// ONE operation served that way: the members read ahead of the modelled walk and
+/// how the refusals of them are worded.
+struct ServedBodyMembers {
     /// The key the generated routing table holds this operation under — its own
     /// modelled name, which is also the key the protocol resolves for a request
-    /// addressed to it.
+    /// addressed to it, and the API name its IAM action is published under.
     routing_key: &'static str,
     /// The members of the submitted body this endpoint reads, each with the rule
     /// the operation admits its value by.
     members: &'static [BodyMemberRule],
+    /// The members of the submitted body that target a modelled ENUM and whose own
+    /// rule this service states none of, each with that enum's value set.
+    enums: &'static [EnumMemberRule],
     /// This operation's own `BadRequestException`, built by the operation that
     /// answers it, so the refusal this endpoint renders is the operation's rather
     /// than a second spelling of it.
     refusal: fn(&str, String) -> Box<dyn smithy_server_runtime::OperationError>,
+    /// The same for the authorization refusal an unmodelled enum token earns, which
+    /// leaves through that operation's error channel too.
+    denial: fn(String) -> Box<dyn smithy_server_runtime::OperationError>,
 }
 
 /// ONE member of a submitted body and the rule its value is admitted by.
@@ -310,18 +343,31 @@ struct BodyMemberRule {
     rule: fn(&serde_json::Value) -> Option<(&'static str, String)>,
 }
 
+/// ONE member of a submitted body that targets a modelled enum, and the set of
+/// values that enum names.
+struct EnumMemberRule {
+    /// The members leading from the body to the value, as the WIRE spells them.
+    path: &'static [&'static str],
+    /// The enum's value set, read from the GENERATED catalog of this service's
+    /// types (`crate::ops::types`), so a value set this gate judges by can never
+    /// drift from the model.
+    values: &'static [&'static str],
+}
+
 /// Every operation served this way, as the one place that says which they are and
 /// which of their members are read ahead of the modelled walk.
-static BODY_MEMBER_ENDPOINTS: &[BodyMemberEndpoint] = &[
-    BodyMemberEndpoint {
+static BODY_MEMBER_ENDPOINTS: &[ServedBodyMembers] = &[
+    ServedBodyMembers {
         routing_key: "CreateCluster",
         members: &[BodyMemberRule {
             path: &["brokerNodeGroupInfo", "connectivityInfo", "networkType"],
             rule: created_network_type,
         }],
+        enums: CREATE_CLUSTER_ENUM_MEMBERS,
         refusal: crate::ops::create_cluster::erased_bad_request,
+        denial: crate::ops::create_cluster::erased_access_denied,
     },
-    BodyMemberEndpoint {
+    ServedBodyMembers {
         routing_key: "CreateClusterV2",
         members: &[BodyMemberRule {
             path: &[
@@ -332,17 +378,21 @@ static BODY_MEMBER_ENDPOINTS: &[BodyMemberEndpoint] = &[
             ],
             rule: created_network_type,
         }],
+        enums: CREATE_CLUSTER_V2_ENUM_MEMBERS,
         refusal: crate::ops::create_cluster_v2::erased_bad_request,
+        denial: crate::ops::create_cluster_v2::erased_access_denied,
     },
-    BodyMemberEndpoint {
+    ServedBodyMembers {
         routing_key: "UpdateConnectivity",
         members: &[BodyMemberRule {
             path: &["connectivityInfo", "networkType"],
             rule: updated_network_type,
         }],
+        enums: &[],
         refusal: crate::ops::update_connectivity::erased_bad_request,
+        denial: crate::ops::update_connectivity::erased_access_denied,
     },
-    BodyMemberEndpoint {
+    ServedBodyMembers {
         routing_key: "CreateTopic",
         members: &[
             BodyMemberRule {
@@ -354,7 +404,69 @@ static BODY_MEMBER_ENDPOINTS: &[BodyMemberEndpoint] = &[
                 rule: created_replication_factor,
             },
         ],
+        enums: &[],
         refusal: crate::ops::create_topic::erased_bad_request,
+        denial: crate::ops::create_topic::erased_access_denied,
+    },
+];
+
+/// The enum members a V1 cluster create carries, with the value set each one's
+/// enum names — the members of `CreateClusterRequest` and of the structures it
+/// nests whose target is an enum shape
+/// (`smithy_query(query="closure",operation="CreateCluster")`), MINUS
+/// `ConnectivityInfo$NetworkType`, whose own rule this service states and answers
+/// ([`created_network_type`]).
+static CREATE_CLUSTER_ENUM_MEMBERS: &[EnumMemberRule] = &[
+    EnumMemberRule {
+        path: &["enhancedMonitoring"],
+        values: crate::ops::types::ENHANCED_MONITORING_VALUES,
+    },
+    EnumMemberRule {
+        path: &["storageMode"],
+        values: crate::ops::types::STORAGE_MODE_VALUES,
+    },
+    EnumMemberRule {
+        path: &["brokerNodeGroupInfo", "brokerAZDistribution"],
+        values: crate::ops::types::BROKER_A_Z_DISTRIBUTION_VALUES,
+    },
+    EnumMemberRule {
+        path: &["encryptionInfo", "encryptionInTransit", "clientBroker"],
+        values: crate::ops::types::CLIENT_BROKER_VALUES,
+    },
+    EnumMemberRule {
+        path: &["rebalancing", "status"],
+        values: crate::ops::types::REBALANCING_STATUS_VALUES,
+    },
+];
+
+/// The same members of a V2 cluster create, which carries them inside its
+/// `provisioned` block (`ProvisionedRequest`); its `serverless` block targets no
+/// enum but the network type, whose own rule this service states.
+static CREATE_CLUSTER_V2_ENUM_MEMBERS: &[EnumMemberRule] = &[
+    EnumMemberRule {
+        path: &["provisioned", "enhancedMonitoring"],
+        values: crate::ops::types::ENHANCED_MONITORING_VALUES,
+    },
+    EnumMemberRule {
+        path: &["provisioned", "storageMode"],
+        values: crate::ops::types::STORAGE_MODE_VALUES,
+    },
+    EnumMemberRule {
+        path: &["provisioned", "brokerNodeGroupInfo", "brokerAZDistribution"],
+        values: crate::ops::types::BROKER_A_Z_DISTRIBUTION_VALUES,
+    },
+    EnumMemberRule {
+        path: &[
+            "provisioned",
+            "encryptionInfo",
+            "encryptionInTransit",
+            "clientBroker",
+        ],
+        values: crate::ops::types::CLIENT_BROKER_VALUES,
+    },
+    EnumMemberRule {
+        path: &["provisioned", "rebalancing", "status"],
+        values: crate::ops::types::REBALANCING_STATUS_VALUES,
     },
 ];
 
@@ -383,7 +495,7 @@ fn created_replication_factor(submitted: &serde_json::Value) -> Option<(&'static
     )
 }
 
-impl smithy_server_runtime::ErasedOperation for BodyMemberEndpoint {
+impl<Eng: Send + Sync + 'static> smithy_server_runtime::ErasedOperation for BodyMemberEndpoint<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -391,10 +503,10 @@ impl smithy_server_runtime::ErasedOperation for BodyMemberEndpoint {
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
-            if let Some(refused) = self.refused_member(svc, req) {
+            if let Some(refused) = self.refused_body(svc, req, ctx) {
                 return refused;
             }
-            match svc.definition().routing_table().get(self.routing_key) {
+            match svc.definition().routing_table().get(self.served.routing_key) {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 // Unreachable: the generated table holds every modelled operation
                 // of this service under its own name. Answered as a request
@@ -412,31 +524,27 @@ impl smithy_server_runtime::ErasedOperation for BodyMemberEndpoint {
     }
 }
 
-impl BodyMemberEndpoint {
-    /// The refusal the submitted body earns for the FIRST of this endpoint's
-    /// members whose value the operation does not admit — rendered in the protocol
-    /// the request is served in, so it goes out as the same `BadRequestException`
-    /// the operation's own refusals do — or `None` when the body carries nothing
-    /// those rules refuse.
+impl<Eng: Send + Sync + 'static> BodyMemberEndpoint<Eng> {
+    /// The refusal the submitted body earns ahead of the modelled request walk, or
+    /// `None` when it carries nothing this endpoint refuses.
     ///
-    /// Reads exactly the members [`Self::members`] names, at the places the model
-    /// binds them, and only when the body is JSON carrying each in the form its
-    /// rule reads. Everything else about the body is left to the modelled request
-    /// walk, which reads it against the operation's own shape.
-    fn refused_member(
+    /// Two readings, in this order: the members whose own RULE this service states
+    /// ([`Self::refused_member`]), and then the enum tokens it states none for
+    /// ([`Self::denied_enum_token`]). Where a member has a rule of its own, that
+    /// rule is what MSK answers its value with whether or not the value is one the
+    /// member's enum names — so it is asked first, and the enum gate judges only
+    /// the members left.
+    fn refused_body(
         &self,
         svc: &dyn Service,
         req: &aws_smithy_runtime_api::http::Request,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         let submitted: serde_json::Value = serde_json::from_slice(req.body().bytes()?).ok()?;
-        let (parameter, message) = self.members.iter().find_map(|member| {
-            let mut carried = &submitted;
-            for step in member.path {
-                carried = carried.get(step)?;
-            }
-            (member.rule)(carried)
-        })?;
-        let refusal = (self.refusal)(parameter, message);
+        let refusal = match self.refused_member(&submitted) {
+            Some((parameter, message)) => (self.served.refusal)(parameter, message),
+            None => (self.served.denial)(self.denied_enum_token(&submitted, ctx)?),
+        };
         svc.definition()
             .wire_protocol(req)
             .protocol()
@@ -448,4 +556,62 @@ impl BodyMemberEndpoint {
             )
             .ok()
     }
+
+    /// The member at fault and the sentence stating its rule, for the FIRST of this
+    /// endpoint's members whose value the operation does not admit — or `None` when
+    /// the body carries nothing those rules refuse.
+    ///
+    /// Reads exactly the members [`ServedBodyMembers::members`] names, at the places
+    /// the model binds them, and only where the body carries each in the form its
+    /// rule reads. Everything else about the body is left to the modelled request
+    /// walk, which reads it against the operation's own shape.
+    fn refused_member(&self, submitted: &serde_json::Value) -> Option<(&'static str, String)> {
+        self.served.members.iter().find_map(|member| {
+            (member.rule)(carried_at(submitted, member.path)?)
+        })
+    }
+
+    /// The sentence MSK refuses a cluster create carrying an unmodelled ENUM TOKEN
+    /// with, or `None` when every enum member this endpoint reads carries a value
+    /// its enum names.
+    ///
+    /// Such a token is not a value this service judges at all: the request is
+    /// refused ahead of every other check as one nothing AUTHORIZED, naming the
+    /// calling principal, the API's own IAM action and the wildcard an action with
+    /// no resource to scope it is decided against — the refusal
+    /// [`crate::state::authorization`] words every such decision in, so this gate
+    /// cannot drift from the operations that take one. The principal is the one the
+    /// REQUEST's credential speaks for, read through the engine's IAM and STS
+    /// stores.
+    fn denied_enum_token(
+        &self,
+        submitted: &serde_json::Value,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Option<String> {
+        let outside_the_enum = self.served.enums.iter().any(|member| {
+            carried_at(submitted, member.path)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|token| !member.values.contains(&token))
+        });
+        outside_the_enum.then(|| {
+            ::service_common::iam_authorization::not_authorized_to_perform(
+                &crate::state::identity_authorization::calling_principal(&*self.engine, ctx),
+                &crate::state::authorization::control_plane_action(self.served.routing_key),
+                crate::state::authorization::ANY_RESOURCE,
+            )
+        })
+    }
+}
+
+/// The value `path` leads to in `submitted`, as the wire spells those members, or
+/// `None` where the body carries no value there.
+fn carried_at<'body>(
+    submitted: &'body serde_json::Value,
+    path: &[&str],
+) -> Option<&'body serde_json::Value> {
+    let mut carried = submitted;
+    for step in path {
+        carried = carried.get(step)?;
+    }
+    Some(carried)
 }

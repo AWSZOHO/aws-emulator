@@ -1084,9 +1084,20 @@ pub const BAD_REQUEST_MESSAGE: &str = "One or more of the parameters are not val
 /// reported with, for the same reason.
 pub const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
 
-/// The default for `EncryptionInTransit$ClientBroker`, per that member's model
-/// documentation ("The default value is TLS_PLAINTEXT").
+/// The `EncryptionInTransit$ClientBroker` a cluster runs with when its create
+/// SUPPLIED that structure and named no client-broker setting in it, per that
+/// member's own model documentation ("The default value is TLS_PLAINTEXT").
 pub const DEFAULT_CLIENT_BROKER: &str = "TLS_PLAINTEXT";
+/// The `EncryptionInTransit$ClientBroker` a cluster runs with when its create
+/// supplied NO in-transit encryption configuration at all.
+///
+/// Recorded: a create carrying no `EncryptionInfo` brings a cluster up encrypting
+/// client-broker traffic (and publishing a TLS bootstrap string alone), where the
+/// member-level default above applies only to a request that did supply the
+/// `EncryptionInTransit` structure without naming a setting in it. The two are
+/// therefore distinct defaults, and [`resolve_encryption_info`] decides between
+/// them on whether that structure was supplied.
+pub const UNCONFIGURED_CLIENT_BROKER: &str = "TLS";
 /// The default for `EnhancedMonitoring`: the baseline level the enum names.
 pub const DEFAULT_ENHANCED_MONITORING: &str = "DEFAULT";
 /// The default for `StorageMode`: local broker storage, i.e. no tiered storage.
@@ -1174,6 +1185,32 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
     crate::ops::types::NotFoundException {
         invalid_parameter: Some(member.to_string()),
         message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
+/// The message Amazon MSK answers a TOPIC REASSIGNMENT call whose `ClusterArn`
+/// names no cluster this endpoint holds: fixed text (`The cluster ` and
+/// ` doesn't exist.`) around the cluster ARN the request submitted.
+///
+/// The topic-reassignment surface tells the two absences it can report APART by
+/// this sentence: the cluster the request addressed is named here, where a
+/// reassignment OPERATION the cluster does not hold is reported with the service's
+/// one fixed sentence ([`RESOURCE_NOT_FOUND_MESSAGE`]) — the same
+/// `NotFoundException` otherwise, so the text is the only thing a client or a
+/// runbook can tell "the cluster is gone" from "that reassignment id is unknown"
+/// by. The ARN comes from the request, verbatim: no other part of the submitted
+/// value, and nothing of the registry, reaches the text.
+pub fn cluster_not_found_message(cluster_arn: &str) -> String {
+    format!("The cluster {cluster_arn} doesn't exist.")
+}
+
+/// The refusal those calls answer for a cluster ARN this endpoint holds no cluster
+/// under: the modelled `NotFoundException`, naming `ClusterArn` as the parameter at
+/// fault and stating [`cluster_not_found_message`].
+pub fn cluster_not_found(cluster_arn: &str) -> crate::ops::types::NotFoundException {
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(CLUSTER_ARN_MEMBER.to_string()),
+        message: Some(cluster_not_found_message(cluster_arn)),
     }
 }
 
@@ -3976,9 +4013,17 @@ pub fn provisioned_create_input(
 
 /// The submitted `EncryptionInfo` with every default resolved, so the stored
 /// record describes the settings the cluster actually runs with.
+///
+/// The client-broker setting has two defaults, and WHICH one applies is decided by
+/// whether the request supplied an `EncryptionInTransit` structure at all: a
+/// request that supplied one without naming the setting asks for the member's own
+/// documented default ([`DEFAULT_CLIENT_BROKER`]), and a request that configured
+/// nothing in transit asks for [`UNCONFIGURED_CLIENT_BROKER`].
 fn resolve_encryption_info(region: &str, submitted: Option<EncryptionInfo>) -> EncryptionInfo {
     let submitted = submitted.unwrap_or_default();
-    let in_transit = submitted.encryption_in_transit.unwrap_or_default();
+    let in_transit = submitted.encryption_in_transit;
+    let unconfigured = in_transit.is_none();
+    let in_transit = in_transit.unwrap_or_default();
     EncryptionInfo {
         encryption_at_rest: Some(submitted.encryption_at_rest.unwrap_or_else(|| {
             EncryptionAtRest {
@@ -3986,11 +4031,12 @@ fn resolve_encryption_info(region: &str, submitted: Option<EncryptionInfo>) -> E
             }
         })),
         encryption_in_transit: Some(EncryptionInTransit {
-            client_broker: Some(
-                in_transit
-                    .client_broker
-                    .unwrap_or_else(|| DEFAULT_CLIENT_BROKER.to_string()),
-            ),
+            client_broker: Some(in_transit.client_broker.unwrap_or_else(|| {
+                match unconfigured {
+                    true => UNCONFIGURED_CLIENT_BROKER.to_string(),
+                    false => DEFAULT_CLIENT_BROKER.to_string(),
+                }
+            })),
             // Documented default of `EncryptionInTransit$InCluster`: true.
             in_cluster: Some(in_transit.in_cluster.unwrap_or(true)),
         }),

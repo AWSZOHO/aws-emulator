@@ -66,7 +66,10 @@ fn rows() -> Vec<Row> {
                 subnets: vec!["subnet-a"],
                 ..ClusterRequest::named("named-brokers-one")
             },
-            awaited: "bootstrapBrokerString",
+            // A create that configures nothing in transit brings the cluster up
+            // encrypting client-broker traffic, so the TLS string is what it
+            // publishes.
+            awaited: "bootstrapBrokerStringTls",
         },
         Row {
             case: "two broker nodes over two subnets, on both SASL mechanisms",

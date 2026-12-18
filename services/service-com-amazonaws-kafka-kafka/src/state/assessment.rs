@@ -347,17 +347,15 @@ impl ComAmazonawsKafkaKafkaState {
             ::engine::emulator_account_id(),
             cluster.arn
         )));
-        // The cluster's own resource id, so an assessment ARN names the cluster it
-        // belongs to the way every other MSK sub-resource ARN does.
+        // The cluster's own resource id, which is what identifies the cluster an
+        // assessment belongs to: an assessment ARN names that id and the
+        // assessment's own, and never repeats the cluster's name.
         let cluster_id = cluster.arn.split('/').next_back().unwrap_or_default();
         Assessment {
             arn: ::engine::emulator_arn(
                 "kafka",
                 &cluster.region,
-                &format!(
-                    "assessment/{}/{cluster_id}/{assessment_id}",
-                    cluster.name
-                ),
+                &format!("assessment/{cluster_id}/{assessment_id}"),
             ),
             cluster_arn: cluster.arn.clone(),
             region: cluster.region.clone(),
@@ -382,10 +380,12 @@ impl ComAmazonawsKafkaKafkaState {
     /// * HEALTH — the cluster is not in a state an `UpdateBrokerType` is accepted
     ///   from ([`state_gate::cluster_accepts_change`]), which blocks the
     ///   migration until it settles.
-    /// * INFRASTRUCTURE — the target broker type is not one the service offers
-    ///   ([`is_catalogued_broker_instance_type`]), or it is one whose broker
-    ///   category does not offer the Apache Kafka version the cluster runs
-    ///   ([`create_kafka_version_violation`]).
+    /// * INFRASTRUCTURE — the target broker type's category does not offer the
+    ///   Apache Kafka version the cluster runs
+    ///   ([`create_kafka_version_violation`]). A target that is no broker type
+    ///   this assessment can be run against at all is refused by
+    ///   [`assessment_target_instance_type_violation`] before the scan runs, so
+    ///   no finding is minted for one.
     /// * CAPACITY — the request named no target type, so the scan reports the one
     ///   this cluster's size maps to ([`express_instance_type_for`]), which is
     ///   what `AssessmentParameters$TargetInstanceType` documents.
@@ -418,21 +418,6 @@ impl ComAmazonawsKafkaKafkaState {
         }
 
         match target_instance_type {
-            Some(target) if !is_catalogued_broker_instance_type(target) => {
-                findings.push(finding(
-                    FINDING_CATEGORY_INFRASTRUCTURE,
-                    FINDING_SEVERITY_ERROR,
-                    "target-instance-type",
-                    None,
-                    unsupported_instance_type_message(),
-                    Some(FindingRemediation {
-                        action: Some(
-                            "Assess against a broker type Amazon MSK offers.".to_string(),
-                        ),
-                        documentation_url: Some(BROKER_TYPES_DOCUMENTATION_URL.to_string()),
-                    }),
-                ));
-            }
             Some(target) => {
                 if let Some(reason) =
                     create_kafka_version_violation(&cluster.kafka_version, target)

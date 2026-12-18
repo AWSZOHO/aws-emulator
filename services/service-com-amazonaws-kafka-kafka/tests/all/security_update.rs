@@ -241,6 +241,7 @@ fn cases() -> Vec<Case> {
         Case {
             created: ClusterRequest {
                 sasl_scram: Some(true),
+                client_broker: Some("TLS_PLAINTEXT"),
                 ..ClusterRequest::named("scram-off")
             },
             authentication: Some(json!({ "unauthenticated": { "enabled": true } })),

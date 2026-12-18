@@ -226,6 +226,10 @@ async fn active_plugin(router: &MultiServiceRouter, name: &str) -> String {
 /// An Apache Kafka cluster this account really holds, answered with the address Amazon MSK
 /// publishes for it: the first `host:port` of its plaintext bootstrap string, read back the
 /// way a client that is about to point a connector at a cluster reads it.
+///
+/// The create ASKS for the plaintext transport: a cluster whose create configures nothing in
+/// transit comes up encrypting client-broker traffic and publishes the TLS string alone, and a
+/// connector pointed at `bootstrapServers` here dials the plaintext one.
 async fn published_bootstrap(router: &MultiServiceRouter, name: &str) -> String {
     let (status, created) = kafka(
         router,
@@ -238,6 +242,9 @@ async fn published_bootstrap(router: &MultiServiceRouter, name: &str) -> String 
             "brokerNodeGroupInfo": {
                 "instanceType": "kafka.m5.large",
                 "clientSubnets": ["subnet-a", "subnet-b", "subnet-c"],
+            },
+            "encryptionInfo": {
+                "encryptionInTransit": { "clientBroker": "TLS_PLAINTEXT" },
             },
         }),
     )

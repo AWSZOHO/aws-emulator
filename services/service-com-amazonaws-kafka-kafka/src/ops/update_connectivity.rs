@@ -428,3 +428,14 @@ pub(crate) fn erased_bad_request(
 ) -> Box<dyn smithy_server_runtime::OperationError> {
     Box::new(bad_request(parameter, message))
 }
+
+/// The same for the AUTHORIZATION refusal that endpoint answers a body carrying an
+/// unmodelled enum token with: the code and status this service answers such a
+/// decision with ([`crate::state::authorization`]), carrying `message`.
+pub(crate) fn erased_access_denied(
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(crate::state::authorization::access_denied::<
+        UpdateConnectivityErrorModeled,
+    >(message))
+}

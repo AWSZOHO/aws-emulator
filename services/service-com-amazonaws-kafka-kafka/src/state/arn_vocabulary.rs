@@ -587,29 +587,46 @@ pub fn is_channel_arn(value: &str) -> bool {
 }
 
 /// Whether `value` is shaped like an MSK ASSESSMENT ARN —
-/// `arn:<partition>:kafka:<region>:<account>:assessment/<cluster>/<cluster-id>/<id>`,
-/// the form [`ComAmazonawsKafkaKafkaState::scanned_assessment`] mints: an
-/// assessment is a sub-resource of the cluster it was run against, so its ARN
-/// names that cluster and then the assessment.
+/// `arn:<partition>:kafka:<region>:<account>:assessment/<cluster-id>/<id>`, the
+/// form [`ComAmazonawsKafkaKafkaState::scanned_assessment`] mints: an assessment is
+/// identified by the resource id of the cluster it was run against and by its own
+/// id, and its ARN repeats that cluster's NAME nowhere.
 ///
 /// Same division of labour as [`is_cluster_arn`]: a value that is not an ARN of
 /// this kind is a `BadRequestException`, and `NotFoundException` is reserved for
-/// a well-formed ARN no stored assessment holds.
+/// a well-formed ARN no live assessment holds.
 pub fn is_assessment_arn(value: &str) -> bool {
-    is_kafka_cluster_sub_resource_arn(value, ASSESSMENT_RESOURCE_TYPE)
+    let Some(resource) = kafka_arn_resource(value) else {
+        return false;
+    };
+    let mut segments = resource.split('/');
+    matches!(
+        (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next()
+        ),
+        (Some(found), Some(cluster_id), Some(id), None)
+            if found == ASSESSMENT_RESOURCE_TYPE && !cluster_id.is_empty() && !id.is_empty()
+    )
 }
 
 /// Whether `value` is shaped like an MSK TOPIC REASSIGNMENT ARN —
 /// `arn:<partition>:kafka:<region>:<account>:topic-reassignment/<cluster>/<cluster-id>/<id>`,
-/// the form [`ComAmazonawsKafkaKafkaState::start_topic_reassignment`] mints.
-/// Same shape, and the same division of labour, as [`is_assessment_arn`].
+/// the form [`ComAmazonawsKafkaKafkaState::start_topic_reassignment`] mints: a
+/// reassignment operation is a sub-resource of the cluster whose partitions it
+/// moves, so its ARN names that cluster and then the operation.
+///
+/// The same division of labour as [`is_assessment_arn`], over the shape THIS kind
+/// is recorded in: an assessment's ARN carries the cluster's id alone.
 pub fn is_topic_reassignment_arn(value: &str) -> bool {
     is_kafka_cluster_sub_resource_arn(value, TOPIC_REASSIGNMENT_RESOURCE_TYPE)
 }
 
 /// Whether `value`'s resource part is `<kind>/<cluster name>/<cluster id>/<id>` —
-/// the shape every ARN this service mints for a sub-resource OF ONE CLUSTER takes,
-/// so the predicates over those kinds cannot disagree about what a well-formed one
+/// the shape this service mints a sub-resource ARN that NAMES its cluster in, so
+/// the predicates over those kinds cannot disagree about what a well-formed one
 /// is.
 fn is_kafka_cluster_sub_resource_arn(value: &str, kind: &str) -> bool {
     let Some(resource) = kafka_arn_resource(value) else {

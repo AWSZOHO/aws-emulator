@@ -112,7 +112,10 @@ async fn describe_v2_reports_the_stored_cluster_in_the_v2_shape() {
             ),
             (
                 "/provisioned/encryptionInfo/encryptionInTransit/clientBroker",
-                row.client_broker.unwrap_or("TLS_PLAINTEXT"),
+                // A row that states no clientBroker sends no `EncryptionInfo` at
+                // all, and a create that configures nothing in transit brings the
+                // cluster up encrypting client-broker traffic.
+                row.client_broker.unwrap_or("TLS"),
             ),
             (
                 "/provisioned/brokerNodeGroupInfo/instanceType",

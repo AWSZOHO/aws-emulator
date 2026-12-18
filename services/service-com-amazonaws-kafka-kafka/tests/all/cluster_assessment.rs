@@ -14,10 +14,11 @@
 //! registry.
 //!
 //! The rows differ along what the rule generalises over: the broker type the
-//! cluster runs, whether the request names a target instance type (and whether that
-//! type is one the service offers), whether the cluster holds topics below the
-//! replication factor Amazon MSK recommends, and the state the cluster is in when
-//! the scan runs.
+//! cluster runs, whether the request names a target instance type, whether the
+//! cluster holds topics below the replication factor Amazon MSK recommends, and the
+//! state the cluster is in when the scan runs. A target instance type the service
+//! cannot assess against at all is refused rather than scanned, which is
+//! `cluster_create_and_assessment_contracts`'s subject.
 //!
 //! The router, the `Reply` wrapper, the percent-encoder and the `CreateCluster`
 //! request builder come from [`crate::kafka_harness`], the crate's shared harness.
@@ -26,9 +27,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_kafka_kafka::state::{
-    unsupported_instance_type_message, MAX_ASSESSMENTS_PER_CLUSTER, RESOURCE_NOT_FOUND_MESSAGE,
-};
+use service_com_amazonaws_kafka_kafka::state::{MAX_ASSESSMENTS_PER_CLUSTER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::kafka_harness::{pct, poll_until_active, ClusterRequest, Emulator, Reply};
 
@@ -246,25 +245,15 @@ fn rows() -> Vec<Row> {
             ],
             blocking: false,
         },
-        // A target type the service does not offer: an INFRASTRUCTURE finding that
-        // blocks the migration, in the service's own words.
-        Row {
-            case: "unoffered-target-type",
-            instance_type: "kafka.m5.large",
-            brokers: 3,
-            topics: Vec::new(),
-            target_instance_type: Some("express.m7g.32xlarge"),
-            expected: vec![("INFRASTRUCTURE", "ERROR", None)],
-            blocking: true,
-        },
-        // A cluster already running Express brokers, assessed against a Standard
-        // type: nothing is wrong with it, so the scan reports nothing at all.
+        // A cluster already running Express brokers, assessed against the Express
+        // type of its own size: nothing is wrong with it, so the scan reports
+        // nothing at all.
         Row {
             case: "no-findings",
             instance_type: "express.m7g.large",
             brokers: 3,
             topics: Vec::new(),
-            target_instance_type: Some("kafka.m5.large"),
+            target_instance_type: Some("express.m7g.large"),
             expected: Vec::new(),
             blocking: false,
         },
@@ -492,22 +481,6 @@ async fn an_assessment_reports_the_findings_its_cluster_state_implies() {
                 "case {case}: two findings share the id {id}: {findings:?}"
             );
             seen_ids.push(id);
-        }
-
-        // The row that names a type the service does not offer is told so in the
-        // service's own words.
-        if row.target_instance_type == Some("express.m7g.32xlarge") {
-            let message = findings
-                .first()
-                .and_then(|finding| finding.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            assert_eq!(
-                message,
-                unsupported_instance_type_message(),
-                "case {case}: an unoffered target type is refused in the service's own words, \
-                 got {findings:?}"
-            );
         }
 
         // The listing reports the same record the reader does.

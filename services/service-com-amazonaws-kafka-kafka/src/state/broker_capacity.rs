@@ -124,6 +124,38 @@ fn express_instance_types() -> &'static [&'static str] {
     &EXPRESS
 }
 
+/// Whether `value` is a broker type of the EXPRESS category the service offers —
+/// one of the `express.*` entries of [`BROKER_INSTANCE_TYPE_CATALOG`], and so a
+/// type the service could really move a cluster's brokers onto.
+pub fn is_express_instance_type(value: &str) -> bool {
+    express_instance_types().contains(&value)
+}
+
+/// The member an assessment names the broker type it assesses against in, as the
+/// wire spells it (`AssessmentParameters$TargetInstanceType`'s `jsonName`) — what
+/// a refusal of that value reports as the parameter at fault.
+pub const TARGET_INSTANCE_TYPE_MEMBER: &str = "targetInstanceType";
+
+/// What Amazon MSK answers an assessment whose `TargetInstanceType` is not a broker
+/// type it can assess a cluster against: fixed text end to end, naming neither the
+/// submitted value nor the types that are valid.
+pub const INVALID_TARGET_INSTANCE_TYPE_MESSAGE: &str = "The targetInstanceType value is not valid.";
+
+/// Why `target_instance_type` is no broker type an `UPDATE_BROKER_TYPE` assessment
+/// can be run against, or `None` when it is one.
+///
+/// An assessment of that type reports how ready a cluster is to have its brokers
+/// MOVED to the Express category — "the target instance type to assess against (for
+/// example, express.m7g.large)", `AssessmentParameters$TargetInstanceType` — so the
+/// only targets it admits are the Express broker types the service offers
+/// ([`is_express_instance_type`]). Every other value, a Standard broker type
+/// included, names no migration this assessment is about, and is refused from the
+/// REQUEST alone before any record is written.
+pub fn assessment_target_instance_type_violation(target_instance_type: &str) -> Option<String> {
+    (!is_express_instance_type(target_instance_type))
+        .then(|| INVALID_TARGET_INSTANCE_TYPE_MESSAGE.to_string())
+}
+
 /// The EC2 instance SIZES the broker catalog names, smallest first.
 ///
 /// Source: the size segments of [`BROKER_INSTANCE_TYPE_CATALOG`] itself, in the

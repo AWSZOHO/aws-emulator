@@ -358,7 +358,10 @@ async fn every_offered_version_builds_a_cluster_that_settles_and_publishes_its_b
             described.body
         );
         let address = emulator
-            .published_bootstrap(&cluster.arn, "bootstrapBrokerString", case)
+            // A create that configures nothing in transit brings the cluster up
+            // encrypting client-broker traffic, so the TLS string is the address
+            // these creates publish.
+            .published_bootstrap(&cluster.arn, "bootstrapBrokerStringTls", case)
             .await;
         assert!(
             address.contains(':'),

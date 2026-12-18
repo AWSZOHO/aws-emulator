@@ -250,6 +250,17 @@ impl Cluster {
         self.cluster_type == CLUSTER_TYPE_SERVERLESS
     }
 
+    /// Whether this cluster's nodes have COME UP — whether the service has
+    /// finished provisioning it, which is what the endpoints it publishes exist
+    /// from.
+    ///
+    /// Set once, when the clock owes the cluster its first `ACTIVE`
+    /// ([`Self::settle`]), and never cleared: a cluster taken through a later
+    /// update or reboot keeps the nodes it brought up.
+    pub fn has_come_up(&self) -> bool {
+        self.brokers_started
+    }
+
     /// Attach `document` as this cluster's resource-based policy, replacing any
     /// policy it already carries, and hand back the stored record.
     ///
@@ -1077,12 +1088,37 @@ impl Cluster {
             state: Some(self.state.clone()),
             state_info: None,
             tags: Some(self.tags.clone().into_iter().collect()),
-            zookeeper_connect_string: Some(self.zookeeper_connect_string.clone()),
-            zookeeper_connect_string_tls: Some(self.zookeeper_connect_string_tls.clone()),
+            zookeeper_connect_string: self.published_zookeeper_connect_string(),
+            zookeeper_connect_string_tls: self.published_zookeeper_connect_string_tls(),
             storage_mode: Some(self.storage_mode.clone()),
             // No customer action is pending on a cluster this emulator provisions.
             customer_action_status: Some("NONE".to_string()),
         }
+    }
+
+    /// The ZooKeeper connect string this cluster PUBLISHES, and `None` while it
+    /// publishes none.
+    ///
+    /// The member names the ensemble's metadata endpoints, which exist only once
+    /// the cluster's nodes have come up ([`Self::has_come_up`]) — so a cluster the
+    /// service is still provisioning reports no connect string at all, and a client
+    /// that keys off the member's presence learns the endpoints exist exactly when
+    /// they do. A record that holds no ensemble at all (a serverless cluster, whose
+    /// metadata is the service's own) publishes none either.
+    pub(super) fn published_zookeeper_connect_string(&self) -> Option<String> {
+        self.published_ensemble_endpoints(&self.zookeeper_connect_string)
+    }
+
+    /// The same for the TLS port's connect string: one ensemble, so both members
+    /// are published together.
+    pub(super) fn published_zookeeper_connect_string_tls(&self) -> Option<String> {
+        self.published_ensemble_endpoints(&self.zookeeper_connect_string_tls)
+    }
+
+    /// `endpoints` where this cluster publishes its ensemble, `None` where it does
+    /// not.
+    fn published_ensemble_endpoints(&self, endpoints: &str) -> Option<String> {
+        (self.has_come_up() && !endpoints.is_empty()).then(|| endpoints.to_string())
     }
 
     /// The cluster as the `Cluster` shape, which is what the V2 readers
@@ -1126,8 +1162,8 @@ impl Cluster {
             open_monitoring: Some(open_monitoring_effective(&self.open_monitoring)),
             logging_info: self.logging_info.clone(),
             number_of_broker_nodes: self.number_of_broker_nodes,
-            zookeeper_connect_string: Some(self.zookeeper_connect_string.clone()),
-            zookeeper_connect_string_tls: Some(self.zookeeper_connect_string_tls.clone()),
+            zookeeper_connect_string: self.published_zookeeper_connect_string(),
+            zookeeper_connect_string_tls: self.published_zookeeper_connect_string_tls(),
             storage_mode: Some(self.storage_mode.clone()),
             // No customer action is pending on a cluster this emulator provisions.
             customer_action_status: Some("NONE".to_string()),

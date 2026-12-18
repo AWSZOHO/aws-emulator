@@ -798,3 +798,14 @@ pub(crate) fn erased_bad_request(
 ) -> Box<dyn smithy_server_runtime::OperationError> {
     Box::new(bad_request(parameter, message))
 }
+
+/// The AUTHORIZATION refusal that same endpoint answers a body carrying an
+/// unmodelled ENUM TOKEN with, type-erased the same way — the V2 create's own, for
+/// the reason `CreateCluster::erased_access_denied` states.
+pub(crate) fn erased_access_denied(
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(crate::state::authorization::access_denied::<
+        CreateClusterV2ErrorModeled,
+    >(message))
+}

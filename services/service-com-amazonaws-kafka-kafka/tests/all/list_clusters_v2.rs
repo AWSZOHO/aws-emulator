@@ -153,12 +153,13 @@ async fn list_v2_reports_the_stored_cluster_as_the_v2_shape() {
             Some(row.instance_type),
             "case {row:?}: wrong instanceType, got {provisioned}"
         );
-        // The documented default of `EncryptionInTransit$ClientBroker` is
-        // TLS_PLAINTEXT, and of `StorageMode` local storage.
+        // A row that states no clientBroker sends no `EncryptionInfo` at all, and a
+        // create that configures nothing in transit brings the cluster up
+        // encrypting client-broker traffic; `StorageMode` defaults to local storage.
         assert_eq!(
             provisioned.pointer("/encryptionInfo/encryptionInTransit/clientBroker")
                 .and_then(Value::as_str),
-            Some(row.client_broker.unwrap_or("TLS_PLAINTEXT")),
+            Some(row.client_broker.unwrap_or("TLS")),
             "case {row:?}: wrong clientBroker, got {provisioned}"
         );
         assert_eq!(

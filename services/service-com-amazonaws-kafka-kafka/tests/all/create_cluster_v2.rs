@@ -264,7 +264,10 @@ async fn a_provisioned_body_registers_the_record_a_v1_create_registers() {
             ),
             (
                 "/provisioned/encryptionInfo/encryptionInTransit/clientBroker",
-                row.client_broker.unwrap_or("TLS_PLAINTEXT"),
+                // A row that states no clientBroker sends no `EncryptionInfo` at
+                // all, and a create that configures nothing in transit brings the
+                // cluster up encrypting client-broker traffic.
+                row.client_broker.unwrap_or("TLS"),
             ),
         ] {
             assert_eq!(

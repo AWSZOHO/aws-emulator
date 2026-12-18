@@ -105,9 +105,15 @@ impl Case {
 fn cases() -> Vec<Case> {
     vec![
         // Public access turned ON: a service-provided-EIP cluster gains the
-        // public TLS endpoint, and keeps the plaintext and TLS ones.
+        // public TLS endpoint, and keeps the plaintext and TLS ones. The row asks
+        // for TLS_PLAINTEXT explicitly, since that is what opens the plaintext
+        // path: a create that configures nothing in transit brings the cluster up
+        // on TLS alone.
         Case {
-            created: ClusterRequest::named("public-on"),
+            created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
+                ..ClusterRequest::named("public-on")
+            },
             connectivity: Some(json!({ "publicAccess": { "type": "SERVICE_PROVIDED_EIPS" } })),
             zookeeper_access: None,
             expected_bootstrap: &[
@@ -120,6 +126,7 @@ fn cases() -> Vec<Case> {
         // the one the cluster was created with, so the public endpoint goes.
         Case {
             created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
                 public_access: Some("SERVICE_PROVIDED_EIPS"),
                 ..ClusterRequest::named("public-off")
             },
@@ -129,7 +136,10 @@ fn cases() -> Vec<Case> {
         },
         // A different member of the same shape: the network type.
         Case {
-            created: ClusterRequest::named("dual-stack"),
+            created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
+                ..ClusterRequest::named("dual-stack")
+            },
             connectivity: Some(json!({ "networkType": "DUAL" })),
             zookeeper_access: None,
             expected_bootstrap: &[
@@ -192,7 +202,10 @@ fn cases() -> Vec<Case> {
         // ZooKeeper access ALONE: the other member the operation can carry, so
         // the broker access configuration must come out untouched.
         Case {
-            created: ClusterRequest::named("zookeeper-off"),
+            created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
+                ..ClusterRequest::named("zookeeper-off")
+            },
             connectivity: None,
             zookeeper_access: Some(false),
             expected_bootstrap: &["bootstrapBrokerString", "bootstrapBrokerStringTls"],

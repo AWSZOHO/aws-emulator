@@ -128,9 +128,12 @@ async fn an_unresolvable_cluster_reference_names_the_member_that_carried_it() {
 
     // The control: the reference this endpoint DOES hold is served at the same URI, and
     // answers an address rather than a refusal. Waited for by LOOKING AGAIN until the
-    // cluster publishes one, which is the transition its own record owes.
+    // cluster publishes one, which is the transition its own record owes. The member
+    // asked for is the one a cluster created with no encryption configuration at all
+    // publishes: client-broker traffic is then encrypted, so the TLS string is its
+    // bootstrap address.
     let published = emulator
-        .published_bootstrap(&held, "bootstrapBrokerString", "the held cluster")
+        .published_bootstrap(&held, "bootstrapBrokerStringTls", "the held cluster")
         .await;
     assert!(
         !published.is_empty(),

@@ -479,3 +479,18 @@ pub(crate) fn erased_bad_request(
 ) -> Box<dyn smithy_server_runtime::OperationError> {
     Box::new(bad_request(parameter, message))
 }
+
+/// The AUTHORIZATION refusal that same endpoint answers a body carrying an
+/// unmodelled ENUM TOKEN with, type-erased the same way.
+///
+/// Such a token is no value this service judges: Amazon MSK refuses the request as
+/// one nothing authorized, ahead of every other check, so the answer is the code and
+/// status this service words every such decision in
+/// ([`crate::state::authorization`]) carrying `message`.
+pub(crate) fn erased_access_denied(
+    message: String,
+) -> Box<dyn smithy_server_runtime::OperationError> {
+    Box::new(crate::state::authorization::access_denied::<
+        CreateClusterErrorModeled,
+    >(message))
+}

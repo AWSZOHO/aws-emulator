@@ -41,16 +41,19 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "no client authentication at all: unauthenticated traffic is on, and \
-                   `ClientBroker` defaults to TLS_PLAINTEXT",
+            case: "no client authentication at all: unauthenticated traffic is on, and a \
+                   create that configures no encryption in transit brings the cluster up on \
+                   TLS",
             created: ClusterRequest::named("entitle-defaulted"),
-            entitled: &["bootstrapBrokerString", "bootstrapBrokerStringTls"],
+            entitled: &["bootstrapBrokerStringTls"],
         },
         Row {
-            case: "unauthenticated traffic named explicitly, nothing else: the same two \
+            case: "unauthenticated traffic named explicitly, on the TLS_PLAINTEXT the \
+                   member's own default gives a supplied encryptionInTransit: both \
                    anonymous paths",
             created: ClusterRequest {
                 unauthenticated: Some(true),
+                client_broker: Some("TLS_PLAINTEXT"),
                 ..ClusterRequest::named("entitle-unauthenticated")
             },
             entitled: &["bootstrapBrokerString", "bootstrapBrokerStringTls"],
@@ -100,6 +103,7 @@ fn rows() -> Vec<Row> {
             case: "SASL mechanisms turned explicitly OFF: no mechanism is required, so the \
                    anonymous paths are the cluster's",
             created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
                 sasl_scram: Some(false),
                 sasl_iam: Some(false),
                 ..ClusterRequest::named("entitle-sasl-off")
@@ -110,6 +114,7 @@ fn rows() -> Vec<Row> {
             case: "SASL/SCRAM beside unauthenticated traffic turned ON: the SCRAM string and \
                    the anonymous ones together",
             created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
                 sasl_scram: Some(true),
                 unauthenticated: Some(true),
                 ..ClusterRequest::named("entitle-scram-and-unauthenticated")
@@ -207,9 +212,11 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a dual-stack cluster with no authentication: both anonymous paths and \
-                   both of their IPv6 siblings",
+            case: "a dual-stack cluster with no authentication, on the TLS_PLAINTEXT a \
+                   supplied encryptionInTransit defaults to: both anonymous paths and both \
+                   of their IPv6 siblings",
             created: ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
                 network_type: Some("DUAL"),
                 ..ClusterRequest::named("entitle-dual-anonymous")
             },

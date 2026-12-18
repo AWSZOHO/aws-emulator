@@ -3930,7 +3930,12 @@ async fn a_produce_the_broker_cannot_read_is_refused_and_appends_nothing() {
     let case = "an unreadable produce";
     let emulator = Emulator::new();
     let cluster = emulator
-        .create_ok(&ClusterRequest::named("plane-corrupt"))
+        .create_ok(&ClusterRequest {
+            // The plaintext path this case dials is open where the cluster's
+            // client-broker setting admits it.
+            client_broker: Some("PLAINTEXT"),
+            ..ClusterRequest::named("plane-corrupt")
+        })
         .await;
     sleep_past_activation();
     given_topic(&emulator, &cluster, "orders", 1, None).await;
@@ -4166,7 +4171,12 @@ async fn every_advertised_api_version_is_answered() {
     let case = "every advertised api version";
     let emulator = Emulator::new();
     let cluster = emulator
-        .create_ok(&ClusterRequest::named("plane-versions"))
+        .create_ok(&ClusterRequest {
+            // The plaintext path this case dials is open where the cluster's
+            // client-broker setting admits it.
+            client_broker: Some("PLAINTEXT"),
+            ..ClusterRequest::named("plane-versions")
+        })
         .await;
     sleep_past_activation();
     given_topic(&emulator, &cluster, "orders", 1, None).await;

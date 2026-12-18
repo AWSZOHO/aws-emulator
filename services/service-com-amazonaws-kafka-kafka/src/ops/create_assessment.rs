@@ -13,6 +13,12 @@
 //! [`crate::state::Assessment::settle`] moves it to `COMPLETE` once the clock owes
 //! it, so a caller reading it straight afterwards still sees `IN_PROGRESS`.
 //!
+//! `AssessmentParameters$TargetInstanceType` is the broker type the scan assesses
+//! the cluster against, and the one assessment type this API models is the move to
+//! the EXPRESS broker category — so a target outside the Express broker types the
+//! service offers is refused from the request alone, before any record is written
+//! ([`crate::state::assessment_target_instance_type_violation`]).
+//!
 //! Authentication is NOT this handler's business: the emulator verifies every
 //! request signature centrally (see `AGENTS.md`), so the modelled
 //! `UnauthorizedException`/`ForbiddenException` are raised by that path and never
@@ -217,6 +223,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.assessment_type
                 ),
             ));
+        }
+
+        // The broker type the scan assesses the cluster against, judged from the
+        // REQUEST alone and before any record is written: an `UPDATE_BROKER_TYPE`
+        // assessment reports readiness to move a cluster's brokers to the Express
+        // category, so a target outside the Express broker types the service offers
+        // names no migration it could assess
+        // ([`crate::state::assessment_target_instance_type_violation`]).
+        if let Some(target) = input
+            .assessment_parameters
+            .as_ref()
+            .and_then(|parameters| parameters.target_instance_type.as_deref())
+            .filter(|target| !target.is_empty())
+        {
+            if let Some(reason) = crate::state::assessment_target_instance_type_violation(target) {
+                return Err(bad_request(
+                    crate::state::TARGET_INSTANCE_TYPE_MEMBER,
+                    reason,
+                ));
+            }
         }
 
         // The tags the assessment is created with go through the one tag-write

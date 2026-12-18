@@ -162,7 +162,10 @@ async fn describe_reports_exactly_what_was_created() {
             ("/currentBrokerSoftwareInfo/kafkaVersion", row.kafka_version),
             (
                 "/encryptionInfo/encryptionInTransit/clientBroker",
-                row.client_broker.unwrap_or("TLS_PLAINTEXT"),
+                // A row that states no clientBroker sends no `EncryptionInfo` at
+                // all, and a create that configures nothing in transit brings the
+                // cluster up encrypting client-broker traffic.
+                row.client_broker.unwrap_or("TLS"),
             ),
             ("/brokerNodeGroupInfo/instanceType", row.instance_type),
         ] {
@@ -336,9 +339,13 @@ async fn bootstrap_brokers_follow_the_cluster_access_paths() {
     // 14094/14096/14098 over multi-VPC connectivity.
     let rows: Vec<(ClusterRequest, Vec<(&str, u16)>)> = vec![
         (
-            // No encryptionInfo at all: `ClientBroker` defaults to TLS_PLAINTEXT,
-            // so both the plaintext and the TLS path are open.
-            ClusterRequest::named("defaulted"),
+            // An encryptionInTransit supplied with no clientBroker in it: the
+            // member's own default is TLS_PLAINTEXT, so both the plaintext and the
+            // TLS path are open.
+            ClusterRequest {
+                client_broker: Some("TLS_PLAINTEXT"),
+                ..ClusterRequest::named("defaulted")
+            },
             vec![
                 ("bootstrapBrokerString", 9092),
                 ("bootstrapBrokerStringTls", 9094),

@@ -119,16 +119,17 @@ async fn every_refusal_names_the_parameter_by_its_wire_name() {
         format!("arn:aws:kafka:{REGION}:{ACCOUNT}:configuration/absent/{GHOST_ID}");
     let absent_vpc_connection =
         format!("arn:aws:kafka:{REGION}:{ACCOUNT}:vpc-connection/{ACCOUNT}/absent/{GHOST_ID}");
-    // A channel and an assessment of the LIVE cluster that it holds no record of:
-    // both are sub-resources named under their cluster, so the ARN carries the
-    // cluster's own name and id.
+    // A channel and an assessment of the LIVE cluster that it holds no record of.
+    // A channel is named UNDER its cluster, so its ARN carries that cluster's own
+    // name and id; an assessment is identified by the cluster's id alone.
     let live_tail = live
         .split_once(":cluster/")
         .map(|(_, tail)| tail.to_string())
         .unwrap_or_default();
+    let live_id = live.rsplit('/').next().unwrap_or_default();
     let absent_channel = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:channel/{live_tail}/absent");
     let absent_assessment =
-        format!("arn:aws:kafka:{REGION}:{ACCOUNT}:assessment/{live_tail}/absent");
+        format!("arn:aws:kafka:{REGION}:{ACCOUNT}:assessment/{live_id}/absent");
     // A cluster-operation ARN of the LIVE cluster naming an operation it never
     // filed, which the V2 reader answers the same way.
     let absent_operation_of_live =
