@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-configservice-starlingdoveservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.configservice#GetResourceConfigHistoryRequest")]
+// `skip_validation = ["resourceType"]`: this read answers about the resource KEY it was
+// given, and a type name Config holds no configuration item under is a resource it has not
+// discovered rather than a bad enum value — the refusal the operation models for it
+// (`ResourceNotDiscoveredException`, answered by the handler) — so the value set is not
+// checked at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.configservice#GetResourceConfigHistoryRequest",
+    skip_validation = ["resourceType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetResourceConfigHistoryInput {
     pub resource_type: String,

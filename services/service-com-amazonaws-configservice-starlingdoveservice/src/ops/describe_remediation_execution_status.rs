@@ -161,6 +161,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The NAME is judged before anything is resolved, wherever a member carries one:
+        // a value no Config rule name can be written with names no rule this account
+        // could hold either ([`crate::state::config_rule_name_refusal`]).
+        if let Some(message) = crate::state::config_rule_name_refusal(&input.config_rule_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // `ctx` carries the request's Region and the in-process callback the runs this
         // report is about are read back over.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

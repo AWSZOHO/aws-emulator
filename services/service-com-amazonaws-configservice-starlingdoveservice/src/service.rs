@@ -508,17 +508,16 @@ const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
 /// The expression Config ADVERTISES a Config rule name has to satisfy: the characters a
 /// rule name may be written with.
 ///
-/// A refusal's job is to tell the caller what to send instead, so the expression a clause
-/// quotes has to be the rule the service really applies — the model's placeholder above
-/// would tell a caller that any non-whitespace name is acceptable, and the retry it built
-/// from that would be refused again. RECORDED behaviour quotes this expression for a member
-/// carrying a rule name.
+/// The expression itself lives in [`crate::state::CONFIG_RULE_NAME_EXPRESSION`], beside the
+/// reading of it that the handlers apply to the name a request names a rule BY — the model's
+/// `@pattern` is a placeholder that states no character rule, so the rule is enforced in the
+/// handlers and advertised here; restated through that constant so the two cannot drift.
 ///
 /// Keyed on the `@pattern` the violation carries, which IS the rule-name shape's own
 /// ([`implied_account_id_length`] keys the same way), so the expression holds wherever a
 /// member targeting that shape travels rather than being a property of one operation's
 /// input or of one request.
-const CONFIG_RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+const CONFIG_RULE_NAME_EXPRESSION: &str = crate::state::CONFIG_RULE_NAME_EXPRESSION;
 
 /// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
 /// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
@@ -619,16 +618,18 @@ const UNSUPPORTED_RESOURCE_TYPE_MESSAGE: &str = crate::state::UNSUPPORTED_RESOUR
 /// means a member renamed or retargeted upstream cannot silently take the rule with it
 /// — the others still name the set, and the unit test holds all of them to the same one.
 ///
-/// The two discovered-resource LISTINGS are not here, and neither is `ResourceKey` nor any
-/// member naming the resource types a configuration recorder RECORDS: those members admit a
-/// resource type name the modelled set does not carry, so each carries no enum constraint to
-/// read a set off and the name is judged by the handler that was sent it
-/// (`crate::state::unsupported_resource_type_refusal` for a name a resource may be held
-/// under, `crate::state::unrecordable_resource_type_refusal` for a type a recorder records).
+/// The two discovered-resource LISTINGS are not here, and neither is `ResourceKey`, the
+/// configuration-HISTORY read's own member, nor any member naming the resource types a
+/// configuration recorder RECORDS: those members admit a resource type name the modelled set
+/// does not carry, or answer about a resource key rather than about the value set, so each
+/// carries no enum constraint to read a set off and the name is judged by the handler that
+/// was sent it (`crate::state::unsupported_resource_type_refusal` for a name a resource may
+/// be held under, `crate::state::unrecordable_resource_type_refusal` for a type a recorder
+/// records, and the not-discovered refusal for a resource key).
 static RESOURCE_TYPE_MEMBERS: &[(&::aws_smithy_schema::Schema, &str)] = &[
     (
-        crate::ops::types::GET_RESOURCE_CONFIG_HISTORY_INPUT_SCHEMA,
-        "resourceType",
+        &crate::ops::types::ResourceCountFilters::SCHEMA,
+        "ResourceType",
     ),
     (
         &crate::ops::types::AggregateResourceIdentifier::SCHEMA,

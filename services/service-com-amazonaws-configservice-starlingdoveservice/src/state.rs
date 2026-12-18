@@ -4984,6 +4984,8 @@ mod remediation_execution;
 // Which Amazon Web Services Region a request may name as one data is aggregated from or
 // for, and how Config words the refusal of a value outside that set.
 mod aggregation_region;
+mod addressed_recorder;
+pub use addressed_recorder::*;
 pub use aggregation_region::*;
 pub use aggregator::*;
 pub use config_rule::*;

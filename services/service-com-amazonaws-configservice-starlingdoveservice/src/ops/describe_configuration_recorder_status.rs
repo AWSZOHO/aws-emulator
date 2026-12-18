@@ -181,6 +181,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
+        // `Arn` names ONE recorder, so the value has to BE a configuration recorder ARN
+        // before any lookup can say whether this account holds the recorder it names
+        // ([`crate::state::is_recorder_arn`]) — the same rule, stated the same way, as the
+        // recorder read this status read is the sibling of (the model groups the two for
+        // the refusals of this surface).
+        if input
+            .arn
+            .as_deref()
+            .is_some_and(|arn| !crate::state::is_recorder_arn(arn))
+        {
+            return Err(
+                DescribeConfigurationRecorderStatusErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::INVALID_RECORDER_ID_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // `ServicePrincipal` selects the SERVICE-LINKED recorder Config created for that
+        // service, so Config resolves one recorder from it: a principal that links no
+        // recorder at all resolves none, which the model states as a request that is not
+        // valid for this surface too ("You have provided a service principal for
+        // service-linked configuration recorder that is not valid").
+        if input
+            .service_principal
+            .as_deref()
+            .is_some_and(|principal| !store.links_a_configuration_recorder(principal))
+        {
+            return Err(
+                DescribeConfigurationRecorderStatusErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::UNRECOGNIZED_RECORDER_SERVICE_PRINCIPAL_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Materialise the `Pending` -> `Success` recording-event change the clock has
         // already made due. It was owed at that instant whether or not anybody asked
         // for the status, so reporting it does not change what a later caller sees.
@@ -240,9 +283,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `ServicePrincipal` selects the service-linked recorders
-        // `PutServiceLinkedConfigurationRecorder` creates; it narrows the list rather
-        // than naming one recorder, so a service nothing is linked to gets an empty
-        // list — "no recorder is linked to that service", not "no such recorder".
+        // `PutServiceLinkedConfigurationRecorder` creates; a principal that DOES link a
+        // recorder narrows the list rather than naming one, so a service this account
+        // holds no recorder for yet gets an empty list — "no recorder is linked to that
+        // service", not "no such recorder".
         if let Some(service_principal) = input.service_principal.as_deref() {
             let linked: Vec<&str> = store
                 .recorders

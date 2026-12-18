@@ -658,8 +658,8 @@ async fn a_rule_with_no_remediation_configuration_takes_no_exception() {
     // from and the whole request is refused. Rows differ along WHY the request names no
     // rule holding a remediation configuration: a rule the account holds but gave no
     // remediation configuration, a name nothing created, a name that differs from a held
-    // rule only in case, a name that differs by surrounding space, and how many keys the
-    // request names under it.
+    // rule only in case, a name that differs from one by a character the rule-name
+    // character rule admits, and how many keys the request names under it.
     let cases: [(&str, &str, Vec<Value>); 5] = [
         (
             "a held rule with no remediation configuration",
@@ -677,8 +677,8 @@ async fn a_rule_with_no_remediation_configuration_takes_no_exception() {
             vec![key(EC2_VOLUME, "vol-0001")],
         ),
         (
-            "a held rule's name with trailing space",
-            "encrypted-volumes ",
+            "a held rule's name with one character more",
+            "encrypted-volumes-2",
             vec![key(EC2_VOLUME, "vol-0001")],
         ),
         (

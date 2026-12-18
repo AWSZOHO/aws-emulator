@@ -89,11 +89,14 @@ async fn a_resource_type_config_does_not_support_is_refused_with_its_own_sentenc
     // Rows differ along the value sent: a name that is no resource type at all, one
     // carrying an empty segment, and one whose segments are shorter than a registry type
     // name's. None of them NAMES a resource type, in the modelled set or in the
-    // CloudFormation registry's form, so every member that carries one refuses them.
+    // CloudFormation registry's form, so every member that carries one refuses them. The
+    // configuration-HISTORY read is not among them: it answers about the resource KEY it
+    // was given, so a type it holds nothing under is a resource it has not discovered
+    // (pinned in `recorder_selectors_and_names_are_judged_before_the_lookup`).
     let unsupported = ["not-a-resource-type", "AWS::::Account", "A::B::C"];
 
     for value in unsupported {
-        let rows: [(&str, &str, Value); 5] = [
+        let rows: [(&str, &str, Value); 4] = [
             (
                 "a resource-type list",
                 "AssociateResourceTypes",
@@ -109,11 +112,6 @@ async fn a_resource_type_config_does_not_support_is_refused_with_its_own_sentenc
                     "ConfigurationRecorderArn": state::recorder_arn("us-east-1", "default", "cr-1"),
                     "ResourceTypes": [S3_BUCKET, value],
                 }),
-            ),
-            (
-                "a single resource-type member",
-                "GetResourceConfigHistory",
-                json!({ "resourceType": value, "resourceId": "r-1" }),
             ),
             (
                 "the discovery read's resource type",
@@ -150,21 +148,14 @@ async fn a_resource_type_config_does_not_support_is_refused_with_its_own_sentenc
     // Config records none of (the catalogue rule those members admit a type by is pinned in
     // `recorded_resource_type_catalogue`).
     for value in ["AWS::NotAReal::ResourceType", "aws::s3::bucket"] {
-        for (position, operation, body) in [
-            (
-                "a resource-type list",
-                "AssociateResourceTypes",
-                json!({
-                    "ConfigurationRecorderArn": state::recorder_arn("us-east-1", "default", "cr-1"),
-                    "ResourceTypes": [value],
-                }),
-            ),
-            (
-                "a single resource-type member",
-                "GetResourceConfigHistory",
-                json!({ "resourceType": value, "resourceId": "r-1" }),
-            ),
-        ] {
+        for (position, operation, body) in [(
+            "a resource-type list",
+            "AssociateResourceTypes",
+            json!({
+                "ConfigurationRecorderArn": state::recorder_arn("us-east-1", "default", "cr-1"),
+                "ResourceTypes": [value],
+            }),
+        )] {
             let case = format!("{position} carrying {value:?}");
             let emulator = Emulator::new();
             let message = refusal(&case, &emulator, operation, &body, "ValidationException").await;

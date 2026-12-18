@@ -180,6 +180,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The NAME is judged before anything is resolved, wherever a member carries one:
+        // a value no Config rule name can be written with names no rule this account
+        // could hold either ([`crate::state::config_rule_name_refusal`]). This operation
+        // models the refusal class itself.
+        if let Some(message) = crate::state::config_rule_name_refusal(&input.config_rule_name) {
+            return Err(
+                GetAggregateComplianceDetailsByConfigRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;

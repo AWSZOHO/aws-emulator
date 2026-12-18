@@ -263,9 +263,9 @@ async fn an_exception_read_of_a_rule_with_no_remediation_configuration_is_refuse
 
     // Rows differ along WHY the rule the read names holds no remediation configuration —
     // a rule the account holds but gave none, a name nothing created, a name differing
-    // from the held one only in case, a name differing by surrounding space — and along
-    // what the read asks for: every exception the rule holds, a page of them, or the
-    // exceptions of named resources.
+    // from the held one only in case, a name differing from it by one character the
+    // character rule admits — and along what the read asks for: every exception the rule
+    // holds, a page of them, or the exceptions of named resources.
     let asks: [(&str, Value); 3] = [
         ("every exception the rule holds", json!({})),
         ("a page of them", json!({ "Limit": 1 })),
@@ -279,7 +279,7 @@ async fn an_exception_read_of_a_rule_with_no_remediation_configuration_is_refuse
         ("a held rule with no remediation configuration", held),
         ("a rule nothing created", "no-such-rule"),
         ("a held rule's name in another case", "Encrypted-Volumes"),
-        ("a held rule's name with trailing space", "encrypted-volumes "),
+        ("a held rule's name with one character more", "encrypted-volumes-2"),
     ] {
         let emulator = emulator_holding(held, false).await;
         for (ask_case, ask) in &asks {

@@ -12,6 +12,12 @@ use super::*;
 mod managed_rule_parameter;
 pub use managed_rule_parameter::*;
 
+// The characters a rule NAME is written with, and how a member carrying one refuses a
+// value written with anything else — the rule applied before any rule is looked up, in a
+// file of its own because it belongs to the name rather than to the stored rule.
+mod rule_name;
+pub use rule_name::*;
+
 /// What identifies one evaluation result WITHIN a rule: the resource type, the
 /// resource id and the evaluation mode of its `EvaluationResultQualifier`
 /// (`EvaluationResultQualifier` carries `ConfigRuleName`, `ResourceType`, `ResourceId`

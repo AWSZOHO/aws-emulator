@@ -170,6 +170,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
+        // `ConfigurationRecorderArn` names ONE recorder, so the value has to BE a
+        // configuration recorder ARN before any lookup can say whether this account holds
+        // the recorder it names ([`crate::state::is_recorder_arn`]) — the same rule, with
+        // the same sentence, as the association that is this operation's other half.
+        if !crate::state::is_recorder_arn(&input.configuration_recorder_arn) {
+            return Err(
+                DisassociateResourceTypesErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::INVALID_RECORDER_ARN_MESSAGE.to_string()),
+                })
+                .into(),
+            );
+        }
+
         // Every type named has to be one Config records — its published catalogue, which
         // grows past the value set this model's snapshot carries — and the list may name no
         // more types than a recording group can carry

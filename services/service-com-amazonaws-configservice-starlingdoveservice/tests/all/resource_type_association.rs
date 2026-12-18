@@ -365,10 +365,12 @@ async fn a_recorder_arn_this_account_does_not_hold_is_refused_as_no_such_recorde
 
     // Rows differ along HOW the ARN fails to name one of this account's recorders: a
     // well-formed ARN of another account, one of another Region, one naming another
-    // recorder name, the recorder's own ARN with its assigned id changed, and a value
-    // that is no ARN at all. Each is within the modelled `@length(1, 1000)`, so the
-    // handler is what refuses it.
-    let cases: [(&str, String); 5] = [
+    // recorder name, and the recorder's own ARN with its assigned id changed. Each is a
+    // well-formed recorder ARN within the modelled `@length(1, 1000)`, so the LOOKUP is
+    // what refuses it; a value that is no recorder ARN at all is refused ahead of the
+    // lookup instead (pinned in
+    // `recorder_selectors_and_names_are_judged_before_the_lookup`).
+    let cases: [(&str, String); 4] = [
         (
             "another account's recorder",
             format!(
@@ -388,7 +390,6 @@ async fn a_recorder_arn_this_account_does_not_hold_is_refused_as_no_such_recorde
             arn.replace(&format!("/{RECORDER}/"), "/other-recorder/"),
         ),
         ("another recorder id", format!("{arn}-and-more")),
-        ("a value that is not an ARN", "not-an-arn".to_string()),
     ];
 
     for (case, candidate) in cases {

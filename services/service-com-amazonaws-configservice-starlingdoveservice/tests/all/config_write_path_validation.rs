@@ -488,7 +488,7 @@ async fn a_remediation_exception_needs_the_rules_remediation_configuration() {
     // Rows differ along what the account holds for the rule the request names: nothing
     // at all, the rule with no remediation configuration, the rule whose remediation
     // configuration was deleted, and a rule whose name differs from the one that holds a
-    // configuration (in case, and by surrounding space).
+    // configuration (in case, and by one character the rule-name character rule admits).
     let cases: [(&str, bool, bool, &str); 5] = [
         ("a rule nothing created", false, false, "no-such-rule"),
         ("a rule with no remediation configuration", true, false, "unremediated"),
@@ -499,7 +499,7 @@ async fn a_remediation_exception_needs_the_rules_remediation_configuration() {
             "unremediated",
         ),
         ("another case of a remediated rule's name", true, false, "Unremediated"),
-        ("a remediated rule's name with trailing space", true, false, "unremediated "),
+        ("a remediated rule's name with one character more", true, false, "unremediated-2"),
     ];
 
     for (case, create_rule, delete_configuration, named) in cases {

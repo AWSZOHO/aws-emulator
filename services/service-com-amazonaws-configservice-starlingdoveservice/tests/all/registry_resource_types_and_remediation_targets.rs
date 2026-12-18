@@ -571,7 +571,7 @@ async fn a_rule_holding_a_remediation_configuration_is_refused_in_awss_wording()
     // names differing in length, in case and in the characters `ConfigRuleName` admits.
     for rule in [
         "a-rule",
-        "RULE.With.Dots",
+        "RULE-With-Dashes",
         "rule_7",
         &"long-rule-name".repeat(4),
     ] {

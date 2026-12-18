@@ -222,6 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a recorder rather than a service, so its absence is the recorder Config cannot
         // find.
         if let Selector::ServicePrincipal(service_principal) = &selector {
+            // The question this operation asks of a principal is NARROWER than the one a
+            // recorder READ asks ([`crate::state::ComAmazonawsConfigserviceStarlingdoveserviceState::links_a_configuration_recorder`]):
+            // a service Config records a third-party provider's resources for has no
+            // recorder to delete until a connector carries one, which is why that service
+            // is refused here and merely narrows a read to nothing.
             let links_a_recorder = crate::state::supports_service_linked_recording(
                 service_principal,
             ) || store.recorders.values().any(|recorder| {

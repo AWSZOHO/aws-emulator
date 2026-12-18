@@ -141,6 +141,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The NAME is judged before the rule is resolved, wherever a member carries one:
+        // a value no Config rule name can be written with names no rule this account
+        // could hold either ([`crate::state::config_rule_name_refusal`]).
+        if let Some(message) = input
+            .config_rule_name
+            .as_deref()
+            .and_then(crate::state::config_rule_name_refusal)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
