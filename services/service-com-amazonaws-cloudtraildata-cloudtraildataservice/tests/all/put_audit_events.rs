@@ -1520,6 +1520,164 @@ async fn audit_event_content_decides_each_event() {
     );
 }
 
+/// An event's content is decided ONLY about the members the schema states a type and a
+/// requirement for: every other member of the payload — the free-form ones CloudTrail's
+/// open audit event schema carries whatever the event source put in, and any member the
+/// schema does not name at all — is reported about by nothing, so an event may leave it
+/// out and may carry it as any JSON value at all and is still ingested, while the stated
+/// members keep yielding their per-event verdicts.
+///
+/// The rows span which free-form member the payload carries (`requestParameters`,
+/// `responseElements`, `additionalEventData` — the document-valued members of the AWS
+/// CloudTrail User Guide's open audit event schema, the schema the handler's content table
+/// is written from — plus a record member the schema does not name), the JSON type it
+/// carries it as (object, string, number, boolean, array, nested), and its absence; the
+/// last rows are the control, the two verdicts a STATED member still yields, so one table
+/// drives both halves of the content decision through the operation.
+#[tokio::test]
+async fn members_the_schema_states_no_type_for_are_decided_by_nothing() {
+    let harness = Harness::new();
+    let arn = channel_arn("8b9c0d1e-2f30-4142-8354-657687980a1b");
+    harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+
+    // (case name, eventData, expected outcome: None to be ingested, or the errorCode the
+    // entry must carry and the member its message must name)
+    let rows: Vec<(&str, String, ContentOutcome)> = vec![
+        (
+            "requestParameters as an object",
+            audit_event_with(serde_json::json!({ "requestParameters": { "tenant": "t-7" } })),
+            None,
+        ),
+        (
+            "requestParameters as a number",
+            audit_event_with(serde_json::json!({ "requestParameters": 7 })),
+            None,
+        ),
+        (
+            "responseElements as an array",
+            audit_event_with(serde_json::json!({ "responseElements": [1, 2, 3] })),
+            None,
+        ),
+        (
+            "responseElements as a boolean",
+            audit_event_with(serde_json::json!({ "responseElements": true })),
+            None,
+        ),
+        (
+            "additionalEventData as a string",
+            audit_event_with(
+                serde_json::json!({ "additionalEventData": "signed in from the app" }),
+            ),
+            None,
+        ),
+        (
+            "additionalEventData as an object of objects",
+            audit_event_with(serde_json::json!({
+                "additionalEventData": { "device": { "channel": "web", "trusted": false } },
+            })),
+            None,
+        ),
+        (
+            "every free-form member at once, each a different JSON type",
+            audit_event_with(serde_json::json!({
+                "requestParameters": { "tenant": "t-7" },
+                "responseElements": [],
+                "additionalEventData": 1.5,
+            })),
+            None,
+        ),
+        (
+            // `audit_event_with` REMOVES a member it is given as `null`, so this payload
+            // carries no free-form member at all.
+            "no free-form member at all",
+            audit_event_with(serde_json::json!({
+                "requestParameters": null,
+                "responseElements": null,
+                "additionalEventData": null,
+            })),
+            None,
+        ),
+        (
+            "a member of a CloudTrail record the schema table does not state",
+            audit_event_with(serde_json::json!({
+                "tlsDetails": { "tlsVersion": "TLSv1.3" },
+            })),
+            None,
+        ),
+        (
+            "control: a stated required member left out",
+            audit_event_with(serde_json::json!({
+                "UID": null,
+                "additionalEventData": { "channel": "web" },
+            })),
+            Some(("FieldNotFound", "UID")),
+        ),
+        (
+            "control: a stated optional member carried as another type",
+            audit_event_with(serde_json::json!({
+                "eventName": 42,
+                "requestParameters": "free-form",
+            })),
+            Some(("InvalidData", "eventName")),
+        ),
+    ];
+
+    let batch: Vec<Ev> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, (_, data, _))| ev(format!("free-form-{index}"), data.clone()))
+        .collect();
+    let reply = harness.put(&arn, None, &batch).await;
+    assert_eq!(
+        reply.status, 200,
+        "an event's content is a partial failure, not an operation error: expected HTTP \
+         200, got {} with body {}",
+        reply.status, reply.body
+    );
+
+    let successful = reply.successful();
+    let mut expected_log: Vec<String> = Vec::new();
+    for (entry, (case, _, expected)) in batch.iter().zip(rows.iter()) {
+        let id = entry.id();
+        match expected {
+            None => {
+                assert!(
+                    successful.iter().any(|(got, _)| got == id),
+                    "case {case:?}: expected {id} in successful[], got successful \
+                     {successful:?} and failure {:?}",
+                    failure_of(&reply, id)
+                );
+                expected_log.push(id.to_string());
+            }
+            Some((code, member)) => {
+                let failure = failure_of(&reply, id);
+                let (got_code, got_message) = failure.clone().unwrap_or_default();
+                assert_eq!(
+                    got_code, *code,
+                    "case {case:?}: expected {id} in failed[] with errorCode {code}, got \
+                     {failure:?}"
+                );
+                assert!(
+                    got_message.contains(member),
+                    "case {case:?}: the message must name the member it is about \
+                     ({member}), got {got_message:?}"
+                );
+            }
+        }
+    }
+
+    let stored: Vec<String> = harness
+        .ingest_log(&arn)
+        .into_iter()
+        .map(|(source_id, _)| source_id)
+        .collect();
+    assert_eq!(
+        stored, expected_log,
+        "a member the content table states no type for may be carried as anything and \
+         leaves the event ingestible, got {stored:?}"
+    );
+}
+
 /// `eventData` that declares no audit event schema at all is not one entry's defect but
 /// the whole call's: the `errorCode` catalog the model documents for a per-event entry
 /// holds no schema code, and the operation models `ChannelUnsupportedSchema` for one — so

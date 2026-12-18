@@ -299,9 +299,6 @@ enum MemberType {
     Text,
     /// A JSON object, whose own members the schema states.
     Object,
-    /// Any JSON value: the schema's free-form members carry whatever the event source
-    /// put in them, so nothing about their shape can be refused.
-    Document,
 }
 
 impl MemberType {
@@ -310,7 +307,6 @@ impl MemberType {
         match self {
             Self::Text => value.is_string(),
             Self::Object => value.is_object(),
-            Self::Document => true,
         }
     }
 
@@ -319,7 +315,6 @@ impl MemberType {
         match self {
             Self::Text => "a JSON string",
             Self::Object => "a JSON object",
-            Self::Document => "a JSON value",
         }
     }
 }
@@ -351,6 +346,14 @@ struct SchemaMember {
 /// is decided once, before any content is read, as the whole call's refusal (see
 /// [`verdict`]), so this table holds exactly the members whose absence or type is reported
 /// per event.
+///
+/// The schema's FREE-FORM members (`requestParameters`, `responseElements`,
+/// `additionalEventData`) are not among these either, for the other reason: they carry
+/// whatever the event source put in them, so an event may leave them out and may carry
+/// them as any JSON value at all. A member this table does not state is reported about by
+/// nothing, which is exactly what "free-form and optional" means — stating one here with a
+/// type that admits every value would write that same rule a second time without deciding
+/// anything.
 const AUDIT_EVENT_SCHEMA: &[SchemaMember] = &[
     SchemaMember {
         path: "userIdentity",
@@ -420,21 +423,6 @@ const AUDIT_EVENT_SCHEMA: &[SchemaMember] = &[
     SchemaMember {
         path: "errorMessage",
         member_type: MemberType::Text,
-        required: false,
-    },
-    SchemaMember {
-        path: "requestParameters",
-        member_type: MemberType::Document,
-        required: false,
-    },
-    SchemaMember {
-        path: "responseElements",
-        member_type: MemberType::Document,
-        required: false,
-    },
-    SchemaMember {
-        path: "additionalEventData",
-        member_type: MemberType::Document,
         required: false,
     },
 ];
