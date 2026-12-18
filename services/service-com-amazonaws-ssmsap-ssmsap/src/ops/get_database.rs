@@ -176,14 +176,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An `ApplicationId` that names no application of this Region is refused on its
         // own, in the words every read of this service refuses an unregistered application
-        // with, rather than reported as a database that does not resolve.
+        // with, rather than reported as a database that does not resolve. The decision and
+        // the wording are the partition's
+        // ([`crate::state::RegionState::registered_application`]); this handler only lifts
+        // the refusal into the error variant it models.
         if let Some(application_id) = input.application_id.as_deref() {
-            if !region_state.applications.contains_key(application_id) {
-                return Err(GetDatabaseErrorModeled::ValidationException(
-                    crate::state::no_registered_application(application_id),
-                )
-                .into());
-            }
+            region_state
+                .registered_application(application_id)
+                .map_err(GetDatabaseErrorModeled::ValidationException)?;
         }
 
         let resolved = region_state.resolve_database(

@@ -155,22 +155,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         state.settle(now);
 
-        if !state
+        // This operation models no `ResourceNotFoundException`, so an id naming no
+        // application registered in this account and Region is refused as a validation
+        // failure — the same construction `GetApplication` answers that condition with,
+        // since the two refuse the same thing at the same status and error shape. The
+        // decision and the wording are the partition's
+        // ([`crate::state::RegionState::registered_application`]) and this handler only
+        // lifts the refusal into the error variant it models. A second deregistration of
+        // the same id is refused here too: the first one already ended that registration.
+        state
             .region(&region)
-            .applications
-            .contains_key(&input.application_id)
-        {
-            // This operation models no `ResourceNotFoundException`, so an id naming no
-            // application registered in this account and Region is refused as a
-            // validation failure — the same construction `GetApplication` answers that
-            // condition with, since the two refuse the same thing at the same status and
-            // error shape. A second deregistration of the same id is refused here too:
-            // the first one already ended that registration.
-            return Err(DeregisterApplicationErrorModeled::ValidationException(
-                crate::state::no_registered_application(&input.application_id),
-            )
-            .into());
-        }
+            .registered_application(&input.application_id)
+            .map_err(DeregisterApplicationErrorModeled::ValidationException)?;
 
         // NO operation record is filed for this call. A record of this service is reported
         // through exactly two paths — by the `OperationId` the call that filed it handed

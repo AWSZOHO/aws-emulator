@@ -163,13 +163,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // have to NAME something, and this operation models no `ResourceNotFoundException`
         // (see `crate::state::no_component_message`), so a reference that resolves to
         // nothing is refused with the `ValidationException` it does model rather than
-        // answered with a fabricated component.
-        let Some(application) = region_state.applications.get(&input.application_id) else {
-            return Err(GetComponentErrorModeled::ValidationException(
-                crate::state::no_registered_application(&input.application_id),
-            )
-            .into());
-        };
+        // answered with a fabricated component. Whether the `ApplicationId` names an
+        // application registered here is the partition's decision and the partition's
+        // wording ([`crate::state::RegionState::registered_application`]), which also
+        // hands back the record the component is read out of; this handler only lifts the
+        // refusal into the error variant it models.
+        let application = region_state
+            .registered_application(&input.application_id)
+            .map_err(GetComponentErrorModeled::ValidationException)?;
         let Some(component) = application.component(&input.component_id) else {
             return Err(GetComponentErrorModeled::ValidationException(
                 crate::state::validation(crate::state::no_component_message(

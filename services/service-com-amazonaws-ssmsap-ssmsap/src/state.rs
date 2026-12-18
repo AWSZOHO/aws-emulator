@@ -2439,9 +2439,10 @@ impl RegionState {
     /// `ListDatabases` over their SAP HANA databases — so ONE rule decides which
     /// applications such a listing reaches and how it refuses an id that reaches none,
     /// and each handler lifts the refusal into its own modelled error variant. The same
-    /// convention [`validate_filters`] holds for the filter rule and
-    /// [`application_control_available`] for the control gate: the rule lives here, the
-    /// error channel stays the handler's.
+    /// convention [`validate_filters`] holds for the filter rule,
+    /// [`application_control_available`] for the control gate and
+    /// [`Self::registered_application`] for the same id rule at the 400 family: the rule
+    /// lives here, the error channel stays the handler's.
     ///
     /// The applications come in `ApplicationId` order, since that is the order this
     /// partition holds them in ([`Self::applications`]) — the order those listings are
@@ -2461,6 +2462,30 @@ impl RegionState {
             }
             None => Ok(self.applications.values().collect()),
         }
+    }
+
+    /// The application of this Region an `ApplicationId` names, or the modelled
+    /// `ValidationException` (HTTP 400, [`no_registered_application`]) when the id is
+    /// registered in this Region for no application.
+    ///
+    /// The same convention [`Self::listed_applications`] holds for the 404 family: ONE
+    /// rule decides whether an `ApplicationId` names an application registered here and
+    /// ONE place words the refusal, while the error channel stays the handler's — each
+    /// call that models no `ResourceNotFoundException` lifts what comes back into its own
+    /// modelled variant (`DeregisterApplication`, `GetComponent`, `GetDatabase`). A
+    /// caller that only needs to know the id resolves discards the record this hands
+    /// back; one that goes on to read under the application reads it from here rather
+    /// than looking the id up a second time.
+    ///
+    /// The lookup is the partition's own `ApplicationId` map, so an application of
+    /// another Region resolves to nothing here, exactly as it does for a listing.
+    pub fn registered_application(
+        &self,
+        application_id: &str,
+    ) -> Result<&StoredApplication, ValidationException> {
+        self.applications
+            .get(application_id)
+            .ok_or_else(|| no_registered_application(application_id))
     }
 
     /// Project `application` onto the modelled `Application` as this partition holds it.
