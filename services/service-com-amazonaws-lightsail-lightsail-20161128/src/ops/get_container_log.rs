@@ -17,7 +17,10 @@
 //! This emulator starts no container image, so a container whose command it
 //! performs nothing of reports no event rather than a fabricated one — the same
 //! reason the service's public URL answers 501 rather than the image's response
-//! (`crate::service`).
+//! (`crate::service`). The events are reported one PAGE at a time, and a page that
+//! reported events names where the ones after them start
+//! (`crate::state::ContainerLogPage`), so a caller walks the rest of the log and
+//! keeps reading a container that is still writing.
 //!
 //! ## Shape of an operation
 //!
@@ -222,12 +225,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // An absent — or empty — `pageToken` asks for the first page.
-        let page_token = input
+        // An absent — or empty — `pageToken` asks for the first page, the oldest
+        // line the log holds; a token names where a previous page of it stopped,
+        // and a value that is no token of this log is refused rather than read as
+        // "start again from the oldest line"
+        // (`crate::state::ContainerLogPageToken`).
+        let page_token = match input
             .page_token
             .as_deref()
             .filter(|token| !token.is_empty())
-            .map(str::to_string);
+        {
+            None => None,
+            Some(token) => Some(
+                crate::state::ContainerLogPageToken::parse(token)
+                    .ok_or_else(|| invalid_page_token(token))?,
+            ),
+        };
 
         crate::state::with_state(&*self.engine, |store| {
             // Reporting only: the answer is read from the stored records, and the
@@ -259,48 +272,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
-            // "To get a page token, perform an initial GetContainerLog request.
-            // If your results are paginated, the response will return a next page
-            // token": a page token is the `nextPageToken` a previous page of THIS
-            // container's log reported. That log has no page after its first (see
-            // below), so no token was ever issued for it and every token a caller
-            // can present names no page of it.
-            if let Some(token) = &page_token {
-                return Err(invalid(format!(
-                    "pageToken {token:?} names no page of the log of container \
-                     '{container}' on the container service {service_name}; a page token \
-                     is the value a previous GetContainerLog request reported as \
-                     nextPageToken, and this log reports none",
-                    container = input.container_name,
-                    service_name = input.service_name,
-                )));
+            // "To get a page token, perform an initial GetContainerLog request":
+            // a page token is a value a page of THIS service's log reported, so a
+            // well-formed value naming a line no deployment of it ever had is a
+            // token no read issued, and is refused as the pageToken it is not.
+            if let Some(token) = page_token {
+                if !service.has_issued_log_page_token(token) {
+                    return Err(invalid_page_token(&token.to_string()));
+                }
             }
 
+            // One page of that container's log: one event per line the
+            // container's own launch command wrote when the deployment that
+            // declares it launched its containers, "merged from all nodes on your
+            // container service" — every node of one deployment runs the same
+            // container, so one line is one event — oldest deployment first,
+            // narrowed to the interval the request asked about, selected by its
+            // filter pattern and opened at the position its page token names.
+            //
+            // A container whose command this emulator performs nothing of
+            // reports no event: this emulator starts no container image, so
+            // only what the command itself produces is reported and nothing
+            // is fabricated beside it (`crate::state::container_output`).
+            let page = service.container_log_page(
+                &input.container_name,
+                input.start_time.map(|start| start.to_millis().unwrap_or(0)),
+                input.end_time.map(|end| end.to_millis().unwrap_or(0)),
+                input.filter_pattern.as_deref(),
+                page_token,
+            );
+
             Ok(GetContainerLogOutput {
-                // The log events this store holds for that container: one per
-                // line the container's own launch command wrote when the
-                // deployment that declares it launched its containers, "merged
-                // from all nodes on your container service" — every node of one
-                // deployment runs the same container, so one line is one event —
-                // oldest deployment first, narrowed to the interval the request
-                // asked about and selected by its filter pattern.
-                //
-                // A container whose command this emulator performs nothing of
-                // reports no event: this emulator starts no container image, so
-                // only what the command itself produces is reported and nothing
-                // is fabricated beside it (`crate::state::container_output`).
-                log_events: Some(service.container_log_events(
-                    &input.container_name,
-                    input.start_time.map(|start| start.to_millis().unwrap_or(0)),
-                    input.end_time.map(|end| end.to_millis().unwrap_or(0)),
-                    input.filter_pattern.as_deref(),
-                )),
-                // "A next page token is not returned if there are no more results
-                // to display": this answer displayed every event the log holds,
-                // which is bounded by what the store keeps per container
-                // (`crate::state::MAX_CONTAINER_LOG_LINES`), so there is no page
-                // after it.
-                next_page_token: None,
+                log_events: Some(page.events),
+                // "To get a page token, perform an initial GetContainerLog
+                // request. If your results are paginated, the response will
+                // return a next page token that you can specify as the page token
+                // in a subsequent request": a page that reported events names
+                // where the ones after them start, so a caller walks the rest of
+                // the log — and keeps reading a container that is still running,
+                // whose next lines land after that position. "A next page token is
+                // not returned if there are no more results to display": a page
+                // that displayed no event has nothing to continue from and reports
+                // none (`crate::state::ContainerLogPage`).
+                next_page_token: page.next_page_token.map(|token| token.to_string()),
             })
         })
         .ok_or_else(unavailable)?
@@ -313,6 +327,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn invalid(message: String) -> GetContainerLogError {
     GetContainerLogErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
     .into()
+}
+
+/// `pageToken` is not a value this log ever reported as a `nextPageToken`: the
+/// modelled `InvalidInputException`, HTTP 400, naming the member and saying what a
+/// page token is, so a caller that invented one or sent another read's token is
+/// told what to send instead.
+///
+/// A value that is no token of this log is refused rather than read as a request
+/// for the oldest line, which would answer a well-formed page the caller never
+/// asked for.
+fn invalid_page_token(token: &str) -> GetContainerLogError {
+    invalid(format!(
+        "pageToken {token:?} names no page of this container log; a page token is the value a \
+         previous GetContainerLog request reported as nextPageToken"
+    ))
 }
 
 /// The refusal of a read whose interval is no interval: the modelled

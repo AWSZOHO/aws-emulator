@@ -6,11 +6,6 @@
 
 use super::*;
 
-// The shape THIS slice reports a container's log with, imported beside it rather
-// than in the module's one shared `use`: the same reasoning `state.rs` records for
-// the firewall's own imports.
-use crate::ops::types::ContainerServiceLogEvent;
-
 /// `ContainerServiceState` values this slice uses, from the modelled enum and the
 /// `ContainerService$state` documentation: `PENDING` while the service is being
 /// created, `READY` once it runs without an active deployment, `DEPLOYING` while
@@ -1601,9 +1596,28 @@ impl StoredContainerService {
             .collect()
     }
 
-    /// The log events the container `container` of this service holds: one per
-    /// line that container wrote, oldest deployment first, selected by the
-    /// interval `[start_ms, end_ms]` and by `filter_pattern`.
+    /// Whether `token` is a position a log read of this container service could have
+    /// reported as its `nextPageToken`.
+    ///
+    /// A token names a line of ONE deployment of this service ([`ContainerLogPageToken`]), so
+    /// the versions a token can carry are the ones this service has issued — 1 up to the
+    /// version its next deployment will carry — and the line it can name is bounded by the
+    /// most lines the store keeps for one container ([`MAX_CONTAINER_LOG_LINES`]), counting
+    /// the position just past the last of them, which is what a full page reports. A value
+    /// outside that is a token no read ever reported, and the caller is refused rather than
+    /// answered a page.
+    ///
+    /// A deployment the store has since DROPPED is still inside it, so a walk begun before
+    /// that deployment aged out is served rather than refused.
+    pub fn has_issued_log_page_token(&self, token: ContainerLogPageToken) -> bool {
+        (1..self.next_deployment_version).contains(&token.deployment_version)
+            && token.line <= MAX_CONTAINER_LOG_LINES
+    }
+
+    /// One page of the log of the container `container` of this service: the
+    /// events it holds — one per line that container wrote, oldest deployment
+    /// first — selected by the interval `[start_ms, end_ms]` and by
+    /// `filter_pattern`, from the position `page_token` names onward.
     ///
     /// "The log events that are returned for the specified container are merged
     /// from all nodes on your container service", and the container asked about is
@@ -1620,35 +1634,66 @@ impl StoredContainerService {
     /// ([`super::log_event_matches_filter`]); an absent pattern selects every one
     /// of them, as the empty pattern does.
     ///
+    /// The page carries at most [`MAX_CONTAINER_LOG_EVENTS_PER_PAGE`] of the
+    /// selected events, from the one `page_token` names onward — an absent token
+    /// asks for the oldest of them — and names where the page after it starts
+    /// ([`ContainerLogPage`]). A position is the line's place in the deployment
+    /// that wrote it rather than an index into this answer, so a token issued for
+    /// one request resumes the same log however many lines have been written,
+    /// dropped or selected away since.
+    ///
     /// Bounded by [`MAX_CONTAINER_LOG_LINES`] per container per deployment the
     /// store keeps ([`MAX_DEPLOYMENTS_PER_SERVICE`]).
-    pub fn container_log_events(
+    pub fn container_log_page(
         &self,
         container: &str,
         start_ms: Option<i64>,
         end_ms: Option<i64>,
         filter_pattern: Option<&str>,
-    ) -> Vec<ContainerServiceLogEvent> {
+        page_token: Option<ContainerLogPageToken>,
+    ) -> ContainerLogPage {
         let pattern = filter_pattern.unwrap_or_default();
-        self.deployments
+        let selected = self
+            .deployments
             .iter()
             .rev()
             .filter(|deployment| deployment.activated)
             .flat_map(|deployment| {
                 let at_ms = deployment.activated_at_ms.unwrap_or(deployment.created_at_ms);
+                let deployment_version = deployment.version;
                 deployment
                     .output
                     .get(container)
                     .map(Vec::as_slice)
                     .unwrap_or_default()
                     .iter()
-                    .map(move |message| (at_ms, message))
+                    .enumerate()
+                    .map(move |(line, message)| {
+                        (
+                            ContainerLogPageToken {
+                                deployment_version,
+                                line,
+                            },
+                            at_ms,
+                            message,
+                        )
+                    })
             })
-            .filter(|(at_ms, _)| start_ms.is_none_or(|start| *at_ms >= start))
-            .filter(|(at_ms, _)| end_ms.is_none_or(|end| *at_ms <= end))
-            .filter(|(_, message)| log_event_matches_filter(message, pattern))
-            .map(|(at_ms, message)| container_log_event(at_ms, message))
-            .collect()
+            .filter(|(_, at_ms, _)| start_ms.is_none_or(|start| *at_ms >= start))
+            .filter(|(_, at_ms, _)| end_ms.is_none_or(|end| *at_ms <= end))
+            .filter(|(_, _, message)| log_event_matches_filter(message, pattern))
+            .filter(|(position, _, _)| page_token.is_none_or(|from| *position >= from))
+            .take(MAX_CONTAINER_LOG_EVENTS_PER_PAGE);
+        let mut events = Vec::new();
+        let mut last = None;
+        for (position, at_ms, message) in selected {
+            last = Some(position);
+            events.push(container_log_event(at_ms, message));
+        }
+        ContainerLogPage {
+            events,
+            next_page_token: last.map(ContainerLogPageToken::after),
+        }
     }
 }
 

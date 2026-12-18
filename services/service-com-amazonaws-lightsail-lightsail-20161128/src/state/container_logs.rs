@@ -47,8 +47,10 @@
 //! perform and how much one line may expand to ([`Bounds`]), how many BYTES its
 //! values may hold before it is stopped ([`MAX_COMMAND_SESSION_MEMORY_BYTES`]), how
 //! many lines and bytes per line are kept ([`MAX_CONTAINER_LOG_LINES`],
-//! [`MAX_CONTAINER_LOG_LINE_BYTES`]), how many bytes one deployment may leave in
-//! the store ([`MAX_DEPLOYMENT_LOG_BYTES`]), how many command words and
+//! [`MAX_CONTAINER_LOG_LINE_BYTES`]), how many of those lines ONE page of a log
+//! read reports ([`MAX_CONTAINER_LOG_EVENTS_PER_PAGE`]), how many bytes one
+//! deployment may leave in the store ([`MAX_DEPLOYMENT_LOG_BYTES`]), how many
+//! command words and
 //! environment entries are read at all ([`MAX_COMMAND_WORDS`],
 //! [`MAX_COMMAND_WORD_BYTES`], [`MAX_COMMAND_ENVIRONMENT_ENTRIES`]) and how long a
 //! whole deployment's reading may take before the caller is told it could not be
@@ -369,4 +371,91 @@ pub fn container_log_event(created_at_ms: i64, message: &str) -> ContainerServic
         created_at: Some(timestamp(created_at_ms)),
         message: Some(message.to_string()),
     }
+}
+
+/// How many log events ONE page of a container's log reports.
+///
+/// Emulator bound, not a published one: the modelled `GetContainerLog`
+/// documentation states that a read may be paginated ("If your results are
+/// paginated, the response will return a next page token") without naming how
+/// many events a page carries, so the figure is chosen here. It is half of
+/// [`MAX_CONTAINER_LOG_LINES`], so a container that wrote the most lines one
+/// deployment may leave in the store is served in more than one page.
+pub const MAX_CONTAINER_LOG_EVENTS_PER_PAGE: usize = MAX_CONTAINER_LOG_LINES / 2;
+
+/// WHERE in a container's log a page of it starts: the event a `pageToken` names.
+///
+/// A container's log is the lines its deployments' containers wrote, ordered by
+/// the deployment that wrote them (oldest version first) and then by the line's
+/// place in that container's output — so a position NAMES a line of a deployment
+/// rather than carrying an index into one answer. A deployment the store has since
+/// dropped, lines a filter pattern selects differently and a deployment that
+/// activated after the token was issued therefore cannot make a walk skip or
+/// repeat a line: a later deployment carries a higher version, so its lines sort
+/// after every position a token can already name.
+///
+/// Rendered as the deployment's version, a `/` and that line's place — the token
+/// is a value a caller only ever hands back, so the rendering is this store's own
+/// and is parsed back by [`Self::parse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ContainerLogPageToken {
+    /// The version of the deployment whose container wrote the line
+    /// ([`StoredDeployment::version`]).
+    pub deployment_version: i32,
+    /// The line's place in that container's output, counted from zero.
+    pub line: usize,
+}
+
+impl ContainerLogPageToken {
+    /// The position of the line AFTER the one at this position — where a page
+    /// that reported it stops, and so where the next one starts.
+    ///
+    /// Saturating, so the position past the last line a deployment could hold is
+    /// still a position rather than an overflow.
+    #[must_use]
+    pub fn after(self) -> Self {
+        Self {
+            deployment_version: self.deployment_version,
+            line: self.line.saturating_add(1),
+        }
+    }
+
+    /// `token` as this store issues one, or `None` when it is not one at all —
+    /// which the caller turns into a refusal rather than quietly reporting the
+    /// log from its start.
+    ///
+    /// TOTAL on every input: the value is split on the one separator and both
+    /// parts are parsed, so an arbitrary caller-supplied string answers `None`
+    /// instead of panicking.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        let (version, line) = token.split_once('/')?;
+        Some(Self {
+            deployment_version: version.parse().ok()?,
+            line: line.parse().ok()?,
+        })
+    }
+}
+
+impl std::fmt::Display for ContainerLogPageToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}/{}", self.deployment_version, self.line)
+    }
+}
+
+/// One page of a container's log: the events it reported, and where the page
+/// after it starts.
+///
+/// `next_page_token` is present exactly when the page REPORTED an event, and it
+/// names the position after the last of them: a container keeps running after the
+/// line it has written so far, so a caller that has read what the log holds now
+/// still needs the token that picks up whatever is written next. A page that
+/// reported no event displays nothing to continue from — "a next page token is
+/// not returned if there are no more results to display" — so it reports none.
+#[derive(Debug, Clone)]
+pub struct ContainerLogPage {
+    /// The events of the page, oldest first.
+    pub events: Vec<ContainerServiceLogEvent>,
+    /// `nextPageToken`: where the events after this page start.
+    pub next_page_token: Option<ContainerLogPageToken>,
 }

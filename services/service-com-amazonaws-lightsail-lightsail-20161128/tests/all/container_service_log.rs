@@ -11,10 +11,12 @@
 //! * Reading a container log is a REPORT on the container service record the store
 //!   holds and on the log events it holds for that container: one event per LINE
 //!   the container wrote on standard output when the deployment that declares it
-//!   launched it — the lines its `command` produces with its `environment` — and no
-//!   `nextPageToken`, since there is no page after one that displayed everything.
-//!   A container that declares no command, or one whose program this emulator
-//!   performs nothing of, wrote nothing and reports an empty list: no container
+//!   launched it — the lines its `command` produces with its `environment` — and,
+//!   for a page that reported events, the `nextPageToken` the events after them
+//!   start at, so a caller walks the rest of the log and keeps reading a container
+//!   that is still writing. A container that declares no command, or one whose
+//!   program this emulator performs nothing of, wrote nothing and reports an empty
+//!   list with no token at all: no container
 //!   image is started here, so no line is invented for one. The call writes nothing
 //!   a later caller can see.
 //! * The containers it answers about are the ones a deployment that BECAME ACTIVE
@@ -26,9 +28,9 @@
 //!   container service in the region the request is made in — earns the service's
 //!   `DoesNotExist` envelope (HTTP 400, wire error `NotFoundException`, body `code`
 //!   `DoesNotExist`) rather than an empty report.
-//! * An interval whose end does not follow its start, and a `pageToken` this log
-//!   never reported as a `nextPageToken`, are refused with the modelled 400
-//!   `InvalidInputException`.
+//! * An interval whose end does not follow its start, and a `pageToken` that is no
+//!   value a `GetContainerLog` read ever reported as a `nextPageToken`, are
+//!   refused with the modelled 400 `InvalidInputException`.
 //!
 //! The harness is this suite's own (rather than `container_service_lifecycle`'s,
 //! whose `Emulator` is private to that module).
@@ -37,7 +39,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{
-    MAX_CONTAINERS_PER_DEPLOYMENT, MAX_DEPLOYMENTS_PER_SERVICE,
+    MAX_CONTAINERS_PER_DEPLOYMENT, MAX_CONTAINER_LOG_EVENTS_PER_PAGE, MAX_CONTAINER_LOG_LINES,
+    MAX_DEPLOYMENTS_PER_SERVICE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -237,8 +240,9 @@ fn assert_invalid_input(case: &str, status: u16, refused: &Value) {
 ///
 /// Every container in the tables above declares no `command`, so its image's own
 /// entrypoint is what would write a line — and this emulator starts no image, so
-/// nothing wrote one. The containers that DO declare a command are the subject of
-/// the section at the end of this file.
+/// nothing wrote one. A page that reported no event displays nothing to continue
+/// from, so it names no next page either. The containers that DO declare a command
+/// are the subject of the section at the end of this file.
 fn assert_empty_log(case: &str, status: u16, answered: &Value) {
     assert_eq!(
         status, 200,
@@ -256,7 +260,8 @@ fn assert_empty_log(case: &str, status: u16, answered: &Value) {
     );
     assert!(
         answered["nextPageToken"].is_null(),
-        "case {case}: a report that displayed everything has no next page, got {answered:?}"
+        "case {case}: a report that displayed no event has nothing to continue from, so it \
+         names no next page, got {answered:?}"
     );
 }
 
@@ -802,24 +807,33 @@ async fn an_interval_whose_end_does_not_follow_its_start_is_refused() {
 }
 
 /// RULE: a `pageToken` is the value a previous `GetContainerLog` request reported
-/// as its `nextPageToken`. This log reports none — one page displays everything it
-/// holds — so every token a caller can present names no page of it and is refused
-/// with the modelled `InvalidInputException`, whatever its form. An EMPTY token is
-/// not a token: it asks for the first page, exactly as an absent one does.
+/// as its `nextPageToken`. A value that is no such token names no page of a
+/// container log and is refused with the modelled `InvalidInputException` —
+/// whatever its form, and whether it fails to be a position at all or names a
+/// position of a deployment this service never had. An EMPTY token is not a token:
+/// it asks for the first page, exactly as an absent one does.
 #[tokio::test]
 async fn a_page_token_this_log_never_issued_is_refused() {
     let emulator = Emulator::new();
     settle(&emulator).await;
 
     // The forms a token can take: a decimal position, an opaque word, a base64-ish
-    // blob, a very long one, and one carrying the container's own name.
+    // blob, a very long one, one carrying the container's own name — and the
+    // WELL-FORMED positions no read of these services ever reported: a deployment
+    // version none of them has had, a version below the first one, a negative
+    // version, and a line past the most lines the store keeps for a container.
     let long_token = "t".repeat(512);
-    let tokens: [(&str, &str); 5] = [
+    let past_the_ceiling = format!("1/{}", MAX_CONTAINER_LOG_LINES + 1);
+    let tokens: [(&str, &str); 9] = [
         ("a decimal position", "1"),
         ("an opaque word", "next"),
         ("a base64-ish blob", "eyJuZXh0IjoxfQ=="),
         ("a very long token", long_token.as_str()),
         ("a token naming the container", "web:0"),
+        ("a deployment version this service never had", "7/3"),
+        ("the version before the first deployment", "0/0"),
+        ("a negative deployment version", "-5/0"),
+        ("a line past the store's own ceiling", past_the_ceiling.as_str()),
     ];
 
     for row in SERVICE_ROWS {
@@ -1273,10 +1287,43 @@ async fn a_containers_log_reports_the_lines_its_launch_command_wrote() {
                 .collect::<Vec<String>>(),
             "case {case}: expected the lines the launch command wrote, got {answered:?}"
         );
-        assert!(
-            answered["nextPageToken"].is_null(),
-            "case {case}: a report that displayed everything has no next page, got {answered:?}"
+        // "If your results are paginated, the response will return a next page
+        // token": a page that reported events names where the ones after them
+        // start, so a caller picks up whatever the container writes next, while a
+        // page that reported none has nothing to continue from.
+        let token = answered["nextPageToken"].as_str().map(str::to_string);
+        assert_eq!(
+            token.is_some(),
+            !row.expected.is_empty(),
+            "case {case}: expected a next page token exactly when the page reported an event, \
+             got {answered:?}"
         );
+        // The token resumes THIS container's log: everything it holds was already
+        // reported, so the page it opens carries no event — and nothing to
+        // continue from.
+        if let Some(token) = token {
+            let (status, beyond) = emulator
+                .log(
+                    OUTPUT_REGION,
+                    OUTPUT_SERVICE,
+                    row.container,
+                    json!({"pageToken": token}),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected the reported token to be served, got {status} {beyond:?}"
+            );
+            assert_eq!(
+                messages(case, &beyond),
+                Vec::<String>::new(),
+                "case {case}: expected no event after the whole log, got {beyond:?}"
+            );
+            assert!(
+                beyond["nextPageToken"].is_null(),
+                "case {case}: a page that reported no event names no next page, got {beyond:?}"
+            );
+        }
 
         // Every event carries the instant the container was launched, which is a
         // real instant of this run rather than an absent member.
@@ -1649,6 +1696,182 @@ async fn each_deployments_container_reports_its_own_lines() {
                 .collect::<Vec<String>>(),
             "case {}: expected the lines that container wrote, got {answered:?}",
             row.case
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Walking a log that is longer than one page
+// ---------------------------------------------------------------------------
+
+/// One container whose launch command writes a known number of lines, so the walk
+/// over its log crosses a chosen number of page boundaries.
+///
+/// The rows differ along what the paging rule generalises over: how many lines
+/// there are to report next to the size of one page — fewer than one page,
+/// one short of it, exactly it, one past it, and the most lines the store keeps
+/// for one container.
+#[derive(Debug, Clone, Copy)]
+struct PagingRow {
+    case: &'static str,
+    container: &'static str,
+    /// How many lines the container writes.
+    lines: usize,
+}
+
+/// The table of line counts, written against the page size the store serves
+/// ([`MAX_CONTAINER_LOG_EVENTS_PER_PAGE`]) and the per-container ceiling it keeps
+/// ([`MAX_CONTAINER_LOG_LINES`]).
+const PAGING_ROWS: &[PagingRow] = &[
+    PagingRow {
+        case: "one line, far inside one page",
+        container: "paged-one",
+        lines: 1,
+    },
+    PagingRow {
+        case: "one line short of a full page",
+        container: "paged-short",
+        lines: MAX_CONTAINER_LOG_EVENTS_PER_PAGE - 1,
+    },
+    PagingRow {
+        case: "exactly one full page",
+        container: "paged-exact",
+        lines: MAX_CONTAINER_LOG_EVENTS_PER_PAGE,
+    },
+    PagingRow {
+        case: "one line past a full page",
+        container: "paged-over",
+        lines: MAX_CONTAINER_LOG_EVENTS_PER_PAGE + 1,
+    },
+    PagingRow {
+        case: "every line the store keeps for one container",
+        container: "paged-full",
+        lines: MAX_CONTAINER_LOG_LINES,
+    },
+];
+
+/// The container service the paging rows are deployed to.
+const PAGING_SERVICE: &str = "log-paged";
+
+impl PagingRow {
+    /// The lines this row's container writes: the integers `1..=lines`, one per
+    /// line, which its launch command prints.
+    fn expected(self) -> Vec<String> {
+        (1..=self.lines).map(|line| line.to_string()).collect()
+    }
+}
+
+/// RULE: a log read reports one PAGE of the events it selected — at most
+/// [`MAX_CONTAINER_LOG_EVENTS_PER_PAGE`] of them — and names where the events
+/// after them start, so following the reported `nextPageToken` walks the whole log
+/// exactly once, in order, however many pages it takes; the page that reports no
+/// event ends the walk and names no next page.
+#[tokio::test]
+async fn a_log_is_walked_one_page_at_a_time_by_the_token_each_page_reports() {
+    let emulator = Emulator::new();
+    let mut containers = json!({});
+    for row in PAGING_ROWS {
+        containers[row.container] = json!({
+            "image": "public.ecr.aws/alpine:3",
+            // `seq` prints the integers of a range, one per line.
+            "command": ["/bin/sh", "-c", format!("seq 1 {}", row.lines)],
+        });
+    }
+    emulator
+        .create(
+            OUTPUT_REGION,
+            json!({
+                "serviceName": PAGING_SERVICE,
+                "power": "nano",
+                "scale": 1,
+                "deployment": {"containers": containers},
+            }),
+        )
+        .await;
+    wait_for_current_deployment(&emulator, OUTPUT_REGION, PAGING_SERVICE, 1).await;
+
+    for row in PAGING_ROWS {
+        let case = row.case;
+        let expected = row.expected();
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            let body = match &token {
+                Some(token) => json!({"pageToken": token}),
+                None => json!({}),
+            };
+            let (status, answered) = emulator
+                .log(OUTPUT_REGION, PAGING_SERVICE, row.container, body)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected HTTP 200, got {status} {answered:?}"
+            );
+            let page = messages(case, &answered);
+            assert!(
+                page.len() <= MAX_CONTAINER_LOG_EVENTS_PER_PAGE,
+                "case {case}: expected at most {MAX_CONTAINER_LOG_EVENTS_PER_PAGE} events in one \
+                 page, got {}",
+                page.len()
+            );
+            seen.extend(page.iter().cloned());
+            pages = pages.saturating_add(1);
+            match answered["nextPageToken"].as_str() {
+                None => {
+                    assert!(
+                        page.is_empty(),
+                        "case {case}: a page that reported events names where the next ones \
+                         start, got {answered:?}"
+                    );
+                    break;
+                }
+                Some(next) => {
+                    assert!(
+                        !page.is_empty(),
+                        "case {case}: a page that reported no event names no next page, got \
+                         {answered:?}"
+                    );
+                    token = Some(next.to_string());
+                }
+            }
+            assert!(
+                pages <= expected.len().saturating_add(2),
+                "case {case}: expected the walk to end, got {pages} page(s) for {} line(s)",
+                expected.len()
+            );
+        }
+        assert_eq!(
+            seen, expected,
+            "case {case}: expected every line the container wrote, once and in order, got \
+             {seen:?}"
+        );
+        // One page per [`MAX_CONTAINER_LOG_EVENTS_PER_PAGE`] events, and the page
+        // that reported none and ended the walk.
+        let want = expected
+            .len()
+            .div_ceil(MAX_CONTAINER_LOG_EVENTS_PER_PAGE)
+            .saturating_add(1);
+        assert_eq!(
+            pages, want,
+            "case {case}: expected {want} page(s) for {} line(s), got {pages}",
+            expected.len()
+        );
+    }
+}
+
+/// RULE (the paging table's own source): every line count in the table is one the
+/// store keeps for a container ([`MAX_CONTAINER_LOG_LINES`]), so each row's log
+/// holds the lines it writes and the walk above is over the whole of them.
+#[tokio::test]
+async fn the_paging_rows_are_inside_the_stores_own_ceiling() {
+    for row in PAGING_ROWS {
+        assert!(
+            (1..=MAX_CONTAINER_LOG_LINES).contains(&row.lines),
+            "case {}: expected a line count the store keeps (1..={MAX_CONTAINER_LOG_LINES}), got \
+             {}",
+            row.case,
+            row.lines
         );
     }
 }
