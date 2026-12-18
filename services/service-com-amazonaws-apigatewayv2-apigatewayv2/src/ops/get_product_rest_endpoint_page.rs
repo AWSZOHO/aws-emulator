@@ -222,31 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.portal_products.get(&input.portal_product_id)
         };
 
-        // A page is addressed UNDER its product, so the path's two identifiers resolve in
-        // that ORDER and the refusal reports the first one that named nothing: an id the
-        // account holds no product under — or a product read on another owner's behalf,
-        // which this emulator holds none of — is reported as the unresolved PRODUCT, in the
-        // account-qualified sentence every operation that works under a product refuses an
-        // unknown one with (see [`crate::state::portal_product_not_found_message`]).
-        let Some(product) = stored_product else {
-            return Err(GetProductRestEndpointPageErrorModeled::NotFoundException(
-                NotFoundException {
-                    message: Some(crate::state::portal_product_not_found_message(
-                        &input.portal_product_id,
-                    )),
-                    resource_type: ::std::option::Option::None,
-                },
-            )
-            .into());
-        };
+        // A READ of a page resolves the page by its WHOLE address, so what it reports as absent
+        // is the resource the request ADDRESSED: 404 `NotFoundException` worded as the portal
+        // resources word an unresolved page of this kind (see
+        // [`crate::state::PRODUCT_REST_ENDPOINT_PAGE_NOT_FOUND_MESSAGE`]), whichever of the two
+        // identifiers resolved to nothing — an id the account holds no product under, a product
+        // read on another owner's behalf (this emulator holds none of those), or a page id that
+        // product holds nothing under. A WRITE under a product resolves the product FIRST and
+        // reports the unresolved PRODUCT instead (see
+        // [`crate::state::portal_product_not_found_message`]), because it has to resolve the
+        // record it would write into before it can write anything.
+        let stored_page = stored_product.and_then(|product| {
+            product
+                .product_rest_endpoint_pages
+                .get(&input.product_rest_endpoint_page_id)
+        });
 
-        // The product resolved, so what is unknown is the PAGE: 404 `NotFoundException`,
-        // worded as the portal resources word an unresolved page (see
-        // [`crate::state::PRODUCT_REST_ENDPOINT_PAGE_NOT_FOUND_MESSAGE`]).
-        let Some(page) = product
-            .product_rest_endpoint_pages
-            .get(&input.product_rest_endpoint_page_id)
-        else {
+        let Some(page) = stored_page else {
             return Err(GetProductRestEndpointPageErrorModeled::NotFoundException(
                 NotFoundException {
                     message: Some(

@@ -369,23 +369,28 @@ fn requested_configuration(
 /// so an HTTP-validated domain carries no challenge here rather than one of the two
 /// shapes that would describe evidence it does not use.
 ///
-/// Which arm is set says which method a domain stands under; the arm carries the
-/// configuration's own parameters and not the evidence ACM then CREATED for it:
+/// Which arm is set says which method a domain stands under, and the arm carries the
+/// evidence that method asks the caller for:
 ///
 /// * the email arm names the addresses ACM has used — the empty list until a dispatch
 ///   has used one — and `ValidationDomain` is the name this summary is about: the
 ///   covered domain name as the request wrote it, its wildcard label included. The mail
 ///   SUFFIX ACM writes to for that name is the certificate's own record to report,
 ///   on `CertificateDetail$DomainValidationOptions[*].ValidationDomain`;
-/// * the DNS arm NAMES the method and carries no record. `DnsValidationChallenge` models
-///   one member, `ResourceRecord`, "the CNAME record that ACM creates for DNS validation"
-///   (`smithy_query(query="shape",shape="DnsValidationChallenge")`), and ACM publishes that
-///   record on the certificate's own detail
-///   (`CertificateDetail$DomainValidationOptions[*].ResourceRecord`) rather than a second
-///   time here, so the arm is reported as the EMPTY structure — present, because it is what
-///   says the name stands under DNS validation, and carrying nothing, because a record
-///   offered in a requested configuration would read as a record a migration still asks the
-///   caller to publish.
+/// * the DNS arm carries the CNAME the name is proved by publishing. The model states that
+///   outright — `ValidationConfiguration$ValidationChallenge` is "the validation challenge
+///   details for this configuration … for DNS validation, contains a
+///   `DnsValidationChallenge` with the CNAME record to add", `DnsValidationChallenge`
+///   "contains the CNAME record that you must add to your DNS configuration to validate
+///   domain ownership", and this operation's own doc says "you can use the results … to
+///   retrieve the CNAME records required for DNS validation"
+///   (`smithy_query(query="shape",shape="com.amazonaws.acm#ValidationConfiguration,com.amazonaws.acm#DnsValidationChallenge")`)
+///   — so the arm reports the record the store minted for this name, the SAME record the
+///   certificate's own detail publishes at
+///   `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, read off the one stored
+///   field rather than built a second time. A name the store minted none for (nothing to
+///   publish) reports the arm with no record, which is what says the name stands under DNS
+///   validation with no CNAME outstanding.
 fn validation_challenge(
     record: &crate::state::DomainValidationRecord,
 ) -> Option<ValidationChallenge> {
@@ -396,11 +401,11 @@ fn validation_challenge(
                 validation_domain: Some(record.domain_name.clone()),
             }),
         ),
-        // The DNS challenge this domain stands under, as the member that names it: the
-        // record itself is the certificate detail's to publish, so none is repeated here.
+        // The DNS challenge this domain stands under, carrying the CNAME to publish as the
+        // store holds it — the same record the certificate's detail reports for the name.
         crate::state::VALIDATION_METHOD_DNS => Some(ValidationChallenge::DnsValidationChallenge(
             DnsValidationChallenge {
-                resource_record: None,
+                resource_record: record.resource_record.clone(),
             },
         )),
         // `HTTP`: the union models no member for it, so there is no challenge to

@@ -30,7 +30,8 @@
 //! constraint class's requirement sentence belong to
 //! [`service_common::validation_message`] — the shared home for this wording — and to the
 //! framework behind it. None of them is spelled here, so this service cannot word a
-//! constraint differently from the services that state the same sentence.
+//! constraint differently from the services that state the same sentence; the ONE thing
+//! chosen here is WHICH classes withhold the value half.
 //! `tests/all/range_refusal_wording.rs` pins the range clause over the wire, and
 //! `tests/all/refused_value_echo.rs` pins it over the whole numeric domain a declared range
 //! refuses.

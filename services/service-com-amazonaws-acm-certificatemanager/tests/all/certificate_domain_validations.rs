@@ -200,16 +200,18 @@ pub(crate) fn assert_summary_matches_record(
 
     let challenge = &requested["ValidationChallenge"];
     match method {
-        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME, and
-        // names that method alone: the record itself is published once, on
-        // `DescribeCertificate`'s `DomainValidationOptions[*].ResourceRecord`.
+        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME and
+        // carries that record: "contains the CNAME record that you must add to your DNS
+        // configuration to validate domain ownership". It is the same record the
+        // certificate's detail reports at
+        // `DomainValidationOptions[*].ResourceRecord` for the name.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
             assert_eq!(
-                arm,
-                &json!({}),
-                "case {case}: a DNS-validated domain names the DnsValidationChallenge \
-                 arm and carries nothing in it, got {summary}"
+                &arm["ResourceRecord"],
+                &described["ResourceRecord"],
+                "case {case}: a DNS-validated domain's arm carries the CNAME the detail \
+                 publishes for the name, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
         }
@@ -342,8 +344,8 @@ async fn summaries_project_every_stored_domain_validation() {
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
             assert_summary_matches_record(&format!("{case}/{domain}"), summary, record, method);
-            // A DNS-validated name's CNAME is published by the certificate detail, and the
-            // summary's arm names the method without repeating it.
+            // A DNS-validated name's CNAME is reported by the summary's arm and by the
+            // certificate detail alike, as the one record the store holds for the name.
             if *method == "DNS" {
                 let arm = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
                     ["DnsValidationChallenge"];
@@ -352,9 +354,9 @@ async fn summaries_project_every_stored_domain_validation() {
                     "case {case}/{domain}: the detail must report the record, got {record}"
                 );
                 assert_eq!(
-                    arm,
-                    &json!({}),
-                    "case {case}/{domain}: the arm names the method and repeats no record, \
+                    &arm["ResourceRecord"],
+                    &record["ResourceRecord"],
+                    "case {case}/{domain}: the arm carries the record the detail publishes, \
                      got {summary}"
                 );
             }

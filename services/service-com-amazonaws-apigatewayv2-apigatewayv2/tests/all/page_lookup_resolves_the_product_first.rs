@@ -3,21 +3,25 @@
 //! End-to-end HTTP tests for the ORDER in which an operation addressed at a page UNDER a
 //! portal product resolves the two identifiers of its path.
 //!
-//! The rule: a page is addressed under its product
-//! (`/v2/portalproducts/{PortalProductId}/<pages>/{PageId}`), so the identifiers resolve in
-//! that ORDER and the refusal reports the FIRST one that named nothing — a `PortalProductId`
-//! the account holds no product under is reported as the unresolved PRODUCT, in the
-//! account-qualified sentence every operation addressed under a product refuses an unknown
-//! one with, and the page's own sentence is answered only for a page unknown under a product
-//! that EXISTS. So a caller always learns which of the two identifiers it has to fix.
+//! The rule: a WRITE under a product has to resolve the record it would write into, so it
+//! resolves the identifiers in the ORDER the path spells them
+//! (`/v2/portalproducts/{PortalProductId}/<pages>/{PageId}`) and reports the FIRST one that
+//! named nothing — a `PortalProductId` the account holds no product under is reported by the
+//! writer as the unresolved PRODUCT, in the account-qualified sentence every operation that
+//! writes under a product refuses an unknown one with. A READ resolves the page by its WHOLE
+//! address and reports the resource the request ADDRESSED, so it answers the page's own
+//! sentence whichever of the two identifiers named nothing. Either way a caller learns which
+//! KIND it has to look at, and a page unknown under a product that EXISTS is the page's own
+//! sentence from both.
 //!
 //! The rows span what the rule generalises over: the KIND of page (a product page and a
 //! product REST endpoint page, the two kinds addressed under a product), the operation
-//! addressed at one (its reader and its writer, which share both sentences), and the FORM of
+//! addressed at one (its reader and its writer, which part only on an unresolvable product),
+//! and the FORM of
 //! the identifier that resolves to nothing (a short one, a single character, the longest the
 //! model's id members admit, a mixed-case one outside the minted alphabet). The recorded
-//! call that filed the issue — an `UpdateProductPage` naming a product id nothing minted —
-//! is one row.
+//! calls that filed the issues — an `UpdateProductPage` naming a product id nothing minted,
+//! and a `GetProductRestEndpointPage` naming one — are one row each.
 //!
 //! What this suite does NOT repeat: the full table of per-kind sentences
 //! (`not_found_sentence_per_addressing_operation`) and the ways ONE page id resolves to
@@ -103,18 +107,24 @@ async fn accepted(
     parsed
 }
 
-/// Assert one address is refused 404 with `expected`, through the reader and the writer of
-/// the kind alike.
+/// Assert one address is refused 404, with the sentence the reader answers and the sentence
+/// the writer answers — the same one wherever the two agree.
 async fn assert_refused(
     emulator: &MultiServiceRouter,
     case: &str,
     uri: &str,
     patch: &Value,
-    expected: &str,
+    expected_read: &str,
+    expected_write: &str,
 ) {
-    for (operation, method, body) in [
-        ("the reader", "GET", None),
-        ("the writer", "PATCH", Some(patch.clone())),
+    for (operation, method, body, expected) in [
+        ("the reader", "GET", None, expected_read),
+        (
+            "the writer",
+            "PATCH",
+            Some(patch.clone()),
+            expected_write,
+        ),
     ] {
         let (status, answered) = call(emulator, method, uri, body).await;
         assert_eq!(
@@ -136,7 +146,7 @@ async fn assert_refused(
 }
 
 #[tokio::test]
-async fn a_page_addressed_under_an_unresolvable_product_reports_the_product() {
+async fn a_page_addressed_under_an_unresolvable_product_reports_what_each_operation_resolved() {
     let emulator = emulator_with_rest_apis();
 
     let product = accepted(
@@ -182,22 +192,26 @@ async fn a_page_addressed_under_an_unresolvable_product_reports_the_product() {
 
         for unminted in unminted_ids() {
             // The PRODUCT resolves to nothing while the page id is one this account DID
-            // mint, so what the refusal reports is the identifier in front of it.
+            // mint: the writer reports the identifier in front of the page, the reader the
+            // resource the request addressed.
             assert_refused(
                 &emulator,
                 &format!("{} of product {unminted:?}", kind.kind),
                 &format!("{PRODUCTS}/{unminted}/{}/{page_id}", kind.collection),
                 &kind.patch,
+                kind.not_found,
                 &product_not_found(&unminted),
             )
             .await;
 
-            // The product resolves and the PAGE does not: the kind's own sentence.
+            // The product resolves and the PAGE does not: the kind's own sentence, from the
+            // reader and the writer alike.
             assert_refused(
                 &emulator,
                 &format!("{} {unminted:?} of a known product", kind.kind),
                 &format!("{collection}/{unminted}"),
                 &kind.patch,
+                kind.not_found,
                 kind.not_found,
             )
             .await;

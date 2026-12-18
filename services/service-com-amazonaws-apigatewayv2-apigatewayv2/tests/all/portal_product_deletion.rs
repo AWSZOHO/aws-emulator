@@ -54,6 +54,12 @@ fn product_not_found(portal_product_id: &str) -> String {
     )
 }
 
+/// AWS's sentences for a page of either kind that resolves to nothing: fixed text naming the
+/// resource type the request addressed, with no variable part — which is what a READ of a page
+/// answers whichever of the two identifiers of its path resolved to nothing.
+const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
+const PRODUCT_REST_ENDPOINT_PAGE_NOT_FOUND: &str = "ProductRestEndpointPage not found";
+
 /// The sharing-policy member of one product (`PUT|GET|DELETE
 /// /v2/portalproducts/{PortalProductId}/sharingpolicy`).
 fn sharing_policy_of(portal_product_id: &str) -> String {
@@ -395,8 +401,9 @@ async fn deleting_a_portal_product_removes_everything_it_owns_and_nothing_else()
             &product_not_found(&deleted.portal_product_id),
         )
         .await;
-        // So did every page it owned. A page is addressed UNDER its product, so the id that
-        // resolved to nothing is the PRODUCT's and the sentence is the account-qualified one.
+        // So did every page it owned. A READ of a page reports the resource the request
+        // ADDRESSED, so what each of these reads names is the page's own kind — the product's
+        // account-qualified sentence is what a WRITE under it answers.
         for page in &deleted.product_pages {
             assert_not_found(
                 &emulator,
@@ -406,7 +413,7 @@ async fn deleting_a_portal_product_removes_everything_it_owns_and_nothing_else()
                     "{}/{page}",
                     product_pages_of(&deleted.portal_product_id)
                 ),
-                &product_not_found(&deleted.portal_product_id),
+                PRODUCT_PAGE_NOT_FOUND,
             )
             .await;
         }
@@ -419,7 +426,7 @@ async fn deleting_a_portal_product_removes_everything_it_owns_and_nothing_else()
                     "{}/{page}",
                     rest_endpoint_pages_of(&deleted.portal_product_id)
                 ),
-                &product_not_found(&deleted.portal_product_id),
+                PRODUCT_REST_ENDPOINT_PAGE_NOT_FOUND,
             )
             .await;
         }

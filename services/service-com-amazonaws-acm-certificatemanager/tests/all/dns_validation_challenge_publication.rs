@@ -4,13 +4,13 @@
 //! each report the CNAME a DNS-validated name is proved by, end to end over the wire
 //! (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: the CNAME a DNS-validated name is proved by is published on ONE
-//! surface — the certificate's own detail, at `DomainValidationOptions[*].ResourceRecord`,
-//! from the first read after the call that minted the validation and while the validation
-//! goes on standing at `PENDING_VALIDATION`. The `DNS` arm of a validation configuration
-//! names the method and carries no record of its own, so a client reading a configuration
-//! is never offered a record ACM did not offer there, and the two surfaces cannot disagree
-//! about the CNAME.
+//! RULE under test: the CNAME a DNS-validated name is proved by is reported by BOTH
+//! surfaces that describe that name and is one record — the certificate's own detail, at
+//! `DomainValidationOptions[*].ResourceRecord`, and the `DNS` arm of its validation
+//! configuration, `DnsValidationChallenge$ResourceRecord` — from the first read after the
+//! call that minted the validation and while the validation goes on standing at
+//! `PENDING_VALIDATION`. So a client reading either surface is handed the same CNAME, and
+//! the two cannot disagree about it.
 //!
 //! The rows span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, how the method
@@ -91,16 +91,16 @@ async fn paged_summaries(router: &MultiServiceRouter, arn: &str, max_items: usiz
     }
 }
 
-/// Assert the DNS arm names the method and carries NO record, and that the certificate's
-/// detail is where the created CNAME is published for the same name: fully populated,
-/// pointing at a target in the zone this service answers challenges from.
+/// Assert the DNS arm carries the created CNAME and that the certificate's detail
+/// publishes the SAME record for the name: fully populated, pointing at a target in the
+/// zone this service answers challenges from.
 fn assert_detail_publishes_record(case: &str, challenge: &Value, described: &Value, domain: &str) {
     let record = &described["ResourceRecord"];
     assert_eq!(
-        challenge,
-        &json!({}),
-        "case {case}: the challenge names DNS validation and repeats no record of the \
-         detail's, got {challenge}"
+        &challenge["ResourceRecord"],
+        record,
+        "case {case}: the challenge carries the record the detail publishes for the name, \
+         got {challenge}"
     );
     assert_resource_record(case, record, &json!(domain));
     let name = record["Name"].as_str().unwrap_or_default();
@@ -179,10 +179,10 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
     ]
 }
 
-/// RULE: a DNS-validated name's summary names the DNS arm on every page, with the
-/// validation still standing at `PENDING_VALIDATION`, while the CNAME ACM created with the
-/// challenge is published on the certificate's own detail from the FIRST read after the
-/// call that minted the validation.
+/// RULE: a DNS-validated name's summary carries the DNS arm on every page, with the
+/// validation still standing at `PENDING_VALIDATION`, and the CNAME ACM created with the
+/// challenge is reported by that arm and by the certificate's own detail from the FIRST
+/// read after the call that minted the validation.
 #[tokio::test]
 async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
     for (case, body, names) in publication_cases() {
@@ -246,8 +246,8 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
 }
 
 /// RULE, on the other call that mints a challenge: a certificate MIGRATED onto DNS has its
-/// challenges minted by that migration, so the first detail read after it publishes the
-/// migration's own record while the summary names the method alone.
+/// challenges minted by that migration, so the first read after it reports the migration's
+/// own record on the summary's arm and on the detail alike.
 #[tokio::test]
 async fn a_migration_onto_dns_publishes_the_challenge_it_minted() {
     let case = "a private certificate authority migrated onto DNS";

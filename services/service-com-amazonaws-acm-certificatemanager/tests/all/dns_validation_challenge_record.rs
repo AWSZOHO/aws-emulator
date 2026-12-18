@@ -4,14 +4,15 @@
 //! WHERE the CNAME that proves it is reported, over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: a domain validation summary's `ValidationChallenge` NAMES the
-//! evidence the domain's current validation method asks for — the `DNS` arm is reported
-//! for a DNS-validated name, and carries NOTHING: the CNAME ACM creates for the name is
-//! published on the certificate's own detail, at
-//! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, as a fully populated
+//! RULE under test: a domain validation summary's `ValidationChallenge` carries the
+//! evidence the domain's current validation method asks the caller for — the `DNS` arm is
+//! reported for a DNS-validated name, carrying the CNAME ACM creates for it
+//! (`DnsValidationChallenge$ResourceRecord`) — and it is the SAME record the certificate's
+//! own detail reports at
+//! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name from the moment it is
-//! minted, and is never repeated inside the requested configuration. WHERE each surface
-//! reports it is [`crate::dns_validation_challenge_publication`].
+//! minted. WHERE each surface reports it is
+//! [`crate::dns_validation_challenge_publication`].
 //!
 //! The tables span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, the page the
@@ -73,11 +74,15 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the summary for `domain` names the DNS challenge arm and carries nothing in it,
-/// while `record` — the CNAME the certificate's own detail reports for the same name — is
-/// the record a client publishes: the arm names the method, and the detail is the one
-/// surface that publishes the evidence.
-fn assert_dns_challenge_names_the_method(case: &str, list: &[Value], domain: &str, record: &Value) {
+/// Assert the summary for `domain` reports the DNS challenge arm carrying `record` — the
+/// CNAME the certificate's own detail reports for the same name — which is the record a
+/// client publishes.
+fn assert_dns_challenge_carries_the_record(
+    case: &str,
+    list: &[Value],
+    domain: &str,
+    record: &Value,
+) {
     let summary = list
         .iter()
         .find(|summary| {
@@ -89,10 +94,9 @@ fn assert_dns_challenge_names_the_method(case: &str, list: &[Value], domain: &st
     let configuration = &summary["RequestedValidationConfiguration"];
     let arm = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
     assert_eq!(
-        arm,
-        &json!({}),
-        "case {case}: a DNS-validated name names the DNS challenge arm and nothing in it, \
-         got {configuration}"
+        &arm["ResourceRecord"], record,
+        "case {case}: a DNS-validated name's arm carries the record the detail reports for \
+         it, got {configuration}"
     );
     assert_eq!(
         record["Type"].as_str(),
@@ -211,8 +215,8 @@ async fn a_dns_challenge_names_the_arm_and_the_detail_carries_the_cname() {
         for name in *names {
             let row = format!("{case}/{name}");
             let record = detail_record(&row, &described, name);
-            assert_dns_challenge_names_the_method(&row, &whole, name, &record);
-            assert_dns_challenge_names_the_method(&format!("{row}/paged"), &paged, name, &record);
+            assert_dns_challenge_carries_the_record(&row, &whole, name, &record);
+            assert_dns_challenge_carries_the_record(&format!("{row}/paged"), &paged, name, &record);
 
             let entry = described
                 .get(*name)
@@ -309,7 +313,7 @@ async fn a_domain_migrated_onto_dns_reports_the_dns_arm_and_a_new_cname() {
         for name in *names {
             let row = format!("{case}/{name}/migrated onto DNS");
             let record = detail_record(&row, &described, name);
-            assert_dns_challenge_names_the_method(&row, &migrated, name, &record);
+            assert_dns_challenge_carries_the_record(&row, &migrated, name, &record);
         }
 
         // Migrated back onto a method whose challenge describes other evidence, the
@@ -368,8 +372,13 @@ async fn two_certificates_for_one_name_are_handed_different_records() {
         &described_validations(&router, &second).await,
         domain,
     );
-    assert_dns_challenge_names_the_method("two certificates/first", &first_list, domain, &first_record);
-    assert_dns_challenge_names_the_method(
+    assert_dns_challenge_carries_the_record(
+        "two certificates/first",
+        &first_list,
+        domain,
+        &first_record,
+    );
+    assert_dns_challenge_carries_the_record(
         "two certificates/second",
         &second_list,
         domain,

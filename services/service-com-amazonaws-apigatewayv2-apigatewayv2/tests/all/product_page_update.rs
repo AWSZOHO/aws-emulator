@@ -474,30 +474,43 @@ async fn a_page_is_patched_only_through_its_own_product_and_minted_id() {
          {other_created}"
     );
 
-    let misaddressed: Vec<(&str, String)> = vec![
+    // What the PATCH is refused with at each address: the page's own sentence, except where
+    // the PRODUCT is the identifier that resolved to nothing — a write under a product has to
+    // resolve the record it would write into, so it reports the product.
+    let page_not_found = "ProductPage not found";
+    let product_not_found = format!(
+        "Product not found in account {} with id nosuchprod0",
+        engine::emulator_account_id()
+    );
+    let misaddressed: Vec<(&str, String, &str)> = vec![
         (
             "a product nothing minted",
             format!("{}/{page_id}", pages_of("nosuchprod0")),
+            product_not_found.as_str(),
         ),
         (
             "a page id nothing minted",
             format!("{collection}/nosuchpage0"),
+            page_not_found,
         ),
         (
             "the page id's uppercase form",
             format!("{collection}/{}", page_id.to_uppercase()),
+            page_not_found,
         ),
         (
             "the page id with its first character dropped",
             format!("{collection}/{}", &page_id[1..]),
+            page_not_found,
         ),
         (
             "a page id at the modelled maximum that nothing minted",
             format!("{collection}/{}", "z".repeat(30)),
+            page_not_found,
         ),
     ];
 
-    for (label, misaddressed_uri) in misaddressed {
+    for (label, misaddressed_uri, expected) in misaddressed {
         let (status, body) = call(
             &emulator,
             "PATCH",
@@ -515,9 +528,16 @@ async fn a_page_is_patched_only_through_its_own_product_and_minted_id() {
             "case {label:?}: expected NotFoundException, got {body}"
         );
 
-        // Every operation that ADDRESSES a product page reports an identifier that
-        // resolves to nothing with one sentence, so the patch's message is the one the
-        // read of the same address answers.
+        // The patch names the record it could not resolve: the page it addressed, or the
+        // product it would have written that page under. The READ of the same address always
+        // names the page, since a read resolves the page by its whole address.
+        assert_eq!(
+            as_str(&body, "message"),
+            expected,
+            "case {label:?}: expected UpdateProductPage to be refused with {expected:?}, got \
+             {:?}",
+            as_str(&body, "message")
+        );
         let (read_status, read) = call(&emulator, "GET", &misaddressed_uri, None).await;
         assert_eq!(
             read_status, 404,
@@ -525,11 +545,10 @@ async fn a_page_is_patched_only_through_its_own_product_and_minted_id() {
              {read_status} {read}"
         );
         assert_eq!(
-            as_str(&body, "message"),
             as_str(&read, "message"),
-            "case {label:?}: expected the sentence GetProductPage refuses this address with, \
-             got {:?}",
-            as_str(&body, "message")
+            page_not_found,
+            "case {label:?}: expected GetProductPage to name the page it addressed, got {:?}",
+            as_str(&read, "message")
         );
     }
 

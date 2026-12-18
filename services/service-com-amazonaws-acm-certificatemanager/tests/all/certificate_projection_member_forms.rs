@@ -5,10 +5,12 @@
 //!
 //! RULES under test, each asserted over a table that spans what it generalises over:
 //!
-//! 1. A `ListCertificateDomainValidations` summary's requested configuration NAMES the
-//!    challenge the domain's validation method asks for and repeats no evidence ACM minted
-//!    for the name: the DNS arm is the EMPTY `DnsValidationChallenge`, while the CNAME to
-//!    publish is published once, on `CertificateDetail$DomainValidationOptions[*]
+//! 1. A `ListCertificateDomainValidations` summary's requested configuration carries the
+//!    challenge the domain's validation method asks the caller for: for a DNS-validated
+//!    name the `DnsValidationChallenge` with the CNAME to publish
+//!    (`ValidationConfiguration$ValidationChallenge` — "for DNS validation, contains a
+//!    `DnsValidationChallenge` with the CNAME record to add"), which is the same record the
+//!    certificate's own detail reports at `CertificateDetail$DomainValidationOptions[*]
 //!    .ResourceRecord`.
 //! 2. `DomainValidation$ValidationDomain` is the validation domain the REQUEST fixed for
 //!    that name (`DomainValidationOption$ValidationDomain`, "the domain name that you want
@@ -134,11 +136,11 @@ fn names_of_strings(case: &str, carrier: &Value, member: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE 1: a DNS-validated name's requested configuration names the DNS challenge and
-/// carries nothing in it, while the certificate's own detail publishes the CNAME for that
+/// RULE 1: a DNS-validated name's requested configuration carries the DNS challenge with
+/// the CNAME to publish, which is the record the certificate's own detail reports for that
 /// same name.
 #[tokio::test]
-async fn a_dns_challenge_names_the_method_and_repeats_no_record() {
+async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
     // Rows differ along the form of each covered name, how many names one certificate
     // covers, how the method was chosen (the top-level member or `Options`), and whether
     // the request needs proof of control at all.
@@ -190,14 +192,15 @@ async fn a_dns_challenge_names_the_method_and_repeats_no_record() {
             let configuration = summary(&router, &row, &arn, name).await
                 ["RequestedValidationConfiguration"]
                 .clone();
+            let entry = described(&row, &detail, name);
+            let record = entry["ResourceRecord"].clone();
             assert_eq!(
                 configuration["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": {} }),
-                "case {row}: the DNS arm names the method and carries nothing, got \
-                 {configuration}"
+                json!({ "DnsValidationChallenge": { "ResourceRecord": record } }),
+                "case {row}: the DNS arm carries the CNAME the detail publishes for the name, \
+                 got {configuration}"
             );
-            // The record itself is published, once, by the certificate's own detail.
-            let entry = described(&row, &detail, name);
+            // And that record is the CNAME a client publishes for the name.
             assert_resource_record(&row, &entry["ResourceRecord"], &entry["DomainName"]);
         }
     }
