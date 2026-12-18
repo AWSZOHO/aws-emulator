@@ -345,7 +345,7 @@ impl Emulator {
         .await
     }
 
-    async fn list_moderators(&self, bearer: &str, channel: &str) -> Reply {
+    pub(crate) async fn list_moderators(&self, bearer: &str, channel: &str) -> Reply {
         self.call(
             bearer,
             "GET",
@@ -355,7 +355,12 @@ impl Emulator {
         .await
     }
 
-    async fn describe_moderator(&self, bearer: &str, channel: &str, moderator: &str) -> Reply {
+    pub(crate) async fn describe_moderator(
+        &self,
+        bearer: &str,
+        channel: &str,
+        moderator: &str,
+    ) -> Reply {
         self.call(
             bearer,
             "GET",
@@ -550,6 +555,22 @@ pub(crate) const INSUFFICIENT_ACCESS: &str =
     "You do not have sufficient access to perform this action.";
 /// The `Message` a refusal caused by a BAN carries instead.
 pub(crate) const BANNED: &str = "App instance user is banned from Channel.";
+
+/// The moderator ARNs a moderator listing reports, sorted, so a case compares SETS rather
+/// than one listing order — the reader beside [`listed_members`], for a suite in this ONE
+/// test binary that reads a channel's moderation.
+pub(crate) fn listed_moderators(reply: &Reply) -> Vec<String> {
+    let mut moderators: Vec<String> = reply.body["ChannelModerators"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| entry["Moderator"]["Arn"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    moderators.sort();
+    moderators
+}
 
 /// The member ARNs a membership listing reports, sorted.
 pub(crate) fn listed_members(reply: &Reply) -> Vec<String> {
