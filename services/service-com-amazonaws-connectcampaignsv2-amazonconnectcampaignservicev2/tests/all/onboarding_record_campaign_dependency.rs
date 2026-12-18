@@ -6,17 +6,20 @@
 //! Every case drives real HTTP through the router the production entrypoint serves, so
 //! each assertion exercises the restJson1 wire protocol, the modelled constraints and
 //! the handlers together. The rule under test: an operation that takes an instance's
-//! configuration record out of the store leaves it in place while campaigns of that
-//! instance still depend on it and the request named nothing to become of them —
-//! answering the modelled `InvalidStateException` (HTTP 409) with the service's
-//! dependency sentence and writing nothing — so a campaign is never left naming a
-//! configuration no reader can resolve.
+//! configuration record out of the state its readers resolve leaves the record alone
+//! while campaigns of that instance still depend on it and the request named nothing to
+//! become of them — answering HTTP 409 with the service's dependency sentence and
+//! writing nothing — so a campaign is never left naming a configuration no reader can
+//! resolve.
 //!
-//! Both operations that remove that record are driven here, since the rule is one rule:
+//! Every operation that can do that is driven here, since the rule is one rule:
 //! `DeleteInstanceOnboardingJob`, whose wire carries no parameter deciding what becomes
-//! of those campaigns at all, and `DeleteConnectInstanceConfig` on a request carrying no
-//! `campaignDeletionPolicy`. Each row differs in HOW MANY campaigns hold the record,
-//! which is what the rule generalises over.
+//! of those campaigns at all, `DeleteConnectInstanceConfig` on a request carrying no
+//! `campaignDeletionPolicy`, and `StartInstanceOnboardingJob` asking for a configuration
+//! other than the one the instance is on, which would re-start the job ON that record.
+//! Each row differs in HOW MANY campaigns hold the record, and — for the start — in
+//! which member of `EncryptionConfig` the second call changes, which is what the rule
+//! generalises over.
 //!
 //! * the refusal writes nothing: the record still reports its status, the instance's
 //!   campaigns all still describe, and repeating the call is refused the same way;
@@ -29,7 +32,8 @@
 
 use serde_json::Value;
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    INSTANCE_HAS_CAMPAIGNS_MESSAGE, ONBOARDING_STATUS_FAILED, ONBOARDING_STATUS_SUCCEEDED,
+    INSTANCE_HAS_CAMPAIGNS_MESSAGE, ONBOARDING_STATUS_FAILED, ONBOARDING_STATUS_IN_PROGRESS,
+    ONBOARDING_STATUS_SUCCEEDED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -112,15 +116,28 @@ async fn campaigns_on(
     ids
 }
 
-/// Put `instance`'s onboarding job into the one status its own remover clears: the job
-/// is re-started on a key that resolves to nothing, so it settles FAILED, leaving the
-/// record — the instance's configuration — in the store.
+/// Put `instance`'s onboarding job into the one status its own remover clears — FAILED —
+/// leaving the record, which is the instance's configuration, in the store.
+///
+/// The campaigns the instance owns are RETAINED through the removal of the configuration
+/// they were created against (`campaignDeletionPolicy=RETAIN_ALL` — the request that
+/// says what is to become of them), and the instance is then onboarded again on a key
+/// that resolves to nothing, so the job the record carries settles FAILED. The
+/// onboarding goes second because a configuration every reader RESOLVES is not re-started
+/// under the campaigns that hold it (the start's half of this suite's rule), while a
+/// record no reader resolves takes no configuration away from them.
 async fn job_that_failed(router: &Harness, instance: &str, case: &str) {
+    let (status, body) = delete_config(router, instance, Some("RETAIN_ALL")).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 removing the configuration while the campaigns \
+         are retained, got {status} {body}"
+    );
     let (status, body) = start_with(router, instance, &on_a_key_that_resolves_to_nothing()).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: expected HTTP 200 re-starting the job on a key that resolves to \
-         nothing, got {status} {body}"
+        "case {case:?}: expected HTTP 200 onboarding the instance again on a key that \
+         resolves to nothing, got {status} {body}"
     );
     await_status(router, instance, ONBOARDING_STATUS_FAILED).await;
 }
@@ -348,6 +365,137 @@ async fn the_record_the_refusal_keeps_leaves_the_campaigns_reachable() {
             status, 404,
             "case \"redone onboarding\": expected campaign {id} to go with its instance, \
              got {status} {body}"
+        );
+    }
+}
+
+/// The configuration the fixture onboards an instance on, and the one a repeat of the
+/// start call asks for while that instance's campaigns hold the record: the service's
+/// own key, which needs no key of the caller's.
+fn onboarded_on() -> Value {
+    serde_json::json!({"enabled": false})
+}
+
+/// What a second `StartInstanceOnboardingJob` asks for, and how many campaigns hold the
+/// record when it does.
+///
+/// Each row names a configuration other than [`onboarded_on`], differing from it in a
+/// different member of `EncryptionConfig` — `enabled`, `encryptionType`, `keyArn`, the
+/// members `smithy_query(query="shape",shape="EncryptionConfig")` declares — so every
+/// member the record publishes is covered. The rows also differ in what the job such a
+/// call would start was going to settle on: two of them stay on the service's own key, so
+/// the job would have SUCCEEDED, and one is on a key that resolves to nothing, so it
+/// would have FAILED. The answer is the same for all three, because the refusal is about
+/// the campaigns that hold the record and not about the prospects of the job.
+fn restart_configs() -> Vec<(&'static str, usize, Value)> {
+    vec![
+        (
+            "the encryption type now named, one campaign",
+            1,
+            serde_json::json!({"enabled": false, "encryptionType": "KMS"}),
+        ),
+        (
+            "a key now named, two campaigns",
+            2,
+            serde_json::json!({
+                "enabled": false,
+                "keyArn":
+                    "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555",
+            }),
+        ),
+        (
+            "encryption enabled on a key that resolves to nothing, three campaigns",
+            3,
+            on_a_key_that_resolves_to_nothing(),
+        ),
+    ]
+}
+
+/// The WRITER of the record answers the same conflict as its removers: a start call
+/// asking for a configuration other than the one the instance is on would re-start the
+/// job on the record every reader resolves, taking it out of that state while the
+/// instance's campaigns depend on it, and the call says nothing about what is to become
+/// of them — so it is refused and the record is left exactly as it was.
+#[tokio::test]
+async fn the_start_does_not_re_onboard_a_record_the_instances_campaigns_hold() {
+    for (case, count, asked) in restart_configs() {
+        let router = router();
+        let instance = "instance-onboarded-under-its-campaigns";
+
+        let owned = campaigns_on(&router, instance, count, case).await;
+
+        // A refusal is not a state change, so the second answer matches the first.
+        for attempt in 1..=2 {
+            let (status, body) = start_with(&router, instance, &asked).await;
+            assert_eq!(
+                status, 409,
+                "case {case:?} attempt {attempt}: expected HTTP 409 asking for {asked} while \
+                 the instance's campaigns hold its record, got {status} {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("ConflictException"),
+                "case {case:?} attempt {attempt}: expected ConflictException, got {}",
+                error_code(&body)
+            );
+            assert_eq!(
+                error_message(&body),
+                INSTANCE_HAS_CAMPAIGNS_MESSAGE,
+                "case {case:?} attempt {attempt}: expected the service's dependency sentence — \
+                 the one every operation of this record states — got {body}"
+            );
+        }
+
+        // The refusal wrote nothing: the job is still the finished one, the
+        // configuration it published is still the one the campaigns were created
+        // against, and every campaign of the instance is still there.
+        let (status, body) = get_status(&router, instance).await;
+        assert_eq!(
+            (status, job_status(&body)),
+            (200, ONBOARDING_STATUS_SUCCEEDED),
+            "case {case:?}: a refused start must leave the record at \
+             {ONBOARDING_STATUS_SUCCEEDED}, got {status} {body}"
+        );
+        let (status, body) = get_config(&router, instance).await;
+        assert_eq!(
+            (status, body.pointer("/connectInstanceConfig/encryptionConfig")),
+            (200, Some(&onboarded_on())),
+            "case {case:?}: expected the instance to still publish the configuration its \
+             campaigns were created against, got {status} {body}"
+        );
+        for id in &owned {
+            let (status, body) = describe_campaign(&router, id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected campaign {id} to survive the refusal, \
+                 got {status} {body}"
+            );
+        }
+
+        // A call asking for the configuration the instance IS on re-onboards nothing, so
+        // it takes nothing away from those campaigns and is answered as always.
+        let (status, body) = start_with(&router, instance, &onboarded_on()).await;
+        assert_eq!(
+            (status, job_status(&body)),
+            (200, ONBOARDING_STATUS_SUCCEEDED),
+            "case {case:?}: expected the repeat of the instance's own configuration to be \
+             answered from the record, got {status} {body}"
+        );
+
+        // And once the instance's last campaign is deleted the identical call goes
+        // through: it was the dependency that blocked it, not the request.
+        for id in &owned {
+            let (status, body) = delete_campaign(&router, id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected campaign {id} to be deleted, got {status} {body}"
+            );
+        }
+        let (status, body) = start_with(&router, instance, &asked).await;
+        assert_eq!(
+            (status, job_status(&body)),
+            (200, ONBOARDING_STATUS_IN_PROGRESS),
+            "case {case:?}: expected the start to put the instance on {asked} once no campaign \
+             holds the record, got {status} {body}"
         );
     }
 }

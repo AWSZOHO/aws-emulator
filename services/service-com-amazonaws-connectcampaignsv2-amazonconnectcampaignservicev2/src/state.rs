@@ -2449,16 +2449,20 @@ pub fn campaign_absent_message(id: &str) -> String {
 /// so every refusal of this kind reads the same.
 pub const INSTANCE_NOT_ONBOARDED_MESSAGE: &str = "Instance is not onboarded";
 
-/// What a removal of an instance's configuration record is answered with when the
+/// What a change to an instance's configuration record is answered with when the
 /// instance still owns at least one campaign and the request did not say what is to
-/// become of those campaigns, at HTTP 409 under the modelled `InvalidStateException`:
-/// the campaigns of an instance depend on its configuration, so the un-forced delete is
-/// blocked rather than leaving them pointing at a configuration that is gone.
+/// become of those campaigns, at HTTP 409 under the modelled error each operation
+/// declares for the state of a resource — `InvalidStateException` where the operation
+/// declares it, `ConflictException` where that is the one it declares: the campaigns of
+/// an instance depend on its configuration, so a change that was not told what to do
+/// with them is blocked rather than leaving them pointing at a configuration no reader
+/// can resolve.
 ///
-/// The one text both removers of that record state — `DeleteConnectInstanceConfig` on a
-/// request carrying no `campaignDeletionPolicy`, and `DeleteInstanceOnboardingJob`,
-/// whose wire carries no such parameter at all — so the two cannot disagree about a
-/// request they both refuse.
+/// The one text every operation of that record states on this conflict —
+/// `DeleteConnectInstanceConfig` on a request carrying no `campaignDeletionPolicy`,
+/// `DeleteInstanceOnboardingJob`, whose wire carries no such parameter at all, and
+/// `StartInstanceOnboardingJob` asking for a configuration other than the one the
+/// instance is on — so they cannot disagree about a request they all refuse.
 ///
 /// A FIXED service string: it names neither the instance nor how many campaigns hold
 /// it, so every refusal of this kind reads the same.
@@ -3353,14 +3357,14 @@ impl IntegrationPutRefused {
 
 /// Why the store refused to start a Connect instance's onboarding job, as
 /// [`ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::start_instance_onboarding`]
-/// reports it. Nothing is written in either case.
+/// reports it. Nothing is written in any case.
 ///
-/// Two ceilings, kept apart because each is a different thing being full, and
+/// Each reason is kept apart because each is a different state of the store, and
 /// [`Self::message`] carries the sentence that names the one actually hit — so the
-/// refusal never describes a state the store is not in. The caller answers both with
-/// the modelled `ConflictException` (HTTP 409): of the errors the operation declares,
-/// that is the one that fits a refusal the service's own state and not the request
-/// causes.
+/// refusal never describes a state the store is not in. The caller answers them all
+/// with the modelled `ConflictException` (HTTP 409): of the errors the operation
+/// declares, that is the one that fits a refusal the service's own state and not the
+/// request causes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnboardingStartRefused {
     /// The region already holds onboarding records for [`MAX_ONBOARDED_INSTANCES`]
@@ -3370,6 +3374,14 @@ pub enum OnboardingStartRefused {
     /// further one its first record, whatever that region holds for instances
     /// ([`region_ceiling_message`]).
     RegionsFull,
+    /// The call asks for a configuration other than the one the instance is on, the
+    /// record holding it is the one every reader resolves at the instant the call was
+    /// judged, and campaigns of that instance still depend on it — so the job this call
+    /// would start would take the record out of the resolvable state while they hold it.
+    /// The call carries nothing deciding what is to become of those campaigns, so it is
+    /// refused with the sentence the other operations of that record state
+    /// ([`INSTANCE_HAS_CAMPAIGNS_MESSAGE`]).
+    HeldByCampaigns,
 }
 
 impl OnboardingStartRefused {
@@ -3381,6 +3393,7 @@ impl OnboardingStartRefused {
                  ({MAX_ONBOARDED_INSTANCES}) already exist"
             ),
             Self::RegionsFull => region_ceiling_message(),
+            Self::HeldByCampaigns => INSTANCE_HAS_CAMPAIGNS_MESSAGE.to_string(),
         }
     }
 }
@@ -4207,9 +4220,20 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     ///   call's config, this call's `failure_code` and the due instant of this job
     ///   together.
     ///
-    /// `Err` means nothing was written, and which ceiling stopped it (see
-    /// [`OnboardingStartRefused`]): the region's own instance ceiling, or the store's
-    /// region ceiling, which are different things being full.
+    /// A record every reader resolves at `now` ([`Self::onboarded_instance`]) which the
+    /// instance's campaigns still depend on is NOT re-started: the job would take it out
+    /// of that state while they hold it, and this call carries nothing deciding what is
+    /// to become of them, so it is refused exactly as the operations that REMOVE the
+    /// same record are ([`Self::configuration_held_by_campaigns`]) and nothing is
+    /// written. A record those readers do not resolve anyway — a job still running or
+    /// one that failed — takes no resolvable configuration away from them, so onboarding
+    /// such an instance again is how its campaigns get a configuration to point at once
+    /// more.
+    ///
+    /// `Err` means nothing was written, and what stopped it (see
+    /// [`OnboardingStartRefused`]): the region's own instance ceiling, the store's
+    /// region ceiling, which are different things being full, or the campaigns that hold
+    /// the record this call would re-start.
     pub fn start_instance_onboarding(
         &mut self,
         region: &str,
@@ -4218,6 +4242,18 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         failure_code: Option<String>,
         now: std::time::SystemTime,
     ) -> Result<StoredInstanceOnboarding, OnboardingStartRefused> {
+        // The campaigns question the removers of this record ask, asked by its WRITER
+        // for the same reason: a job started on a record the readers resolve takes the
+        // configuration those campaigns were created against out of the state that
+        // resolves it. Weighed before anything is written, so a refused call leaves the
+        // record exactly as it was.
+        if self
+            .onboarded_instance(region, connect_instance_id, now)
+            .is_some_and(|existing| !existing.is_on_config(&encryption_config))
+            && self.configuration_held_by_campaigns(region, connect_instance_id)
+        {
+            return Err(OnboardingStartRefused::HeldByCampaigns);
+        }
         // Past the region ceiling there is no room for a region's first onboarding
         // record. That is the STORE's region space being full, not the region being
         // full of instances, so it is reported as its own refusal.
@@ -4300,16 +4336,18 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     }
 
     /// Whether campaigns of `connect_instance_id` in `region` still DEPEND on that
-    /// instance's configuration record, so a removal of that record which was not told
+    /// instance's configuration record, so a change to that record which was not told
     /// what to do with them is refused.
     ///
-    /// The one place that question is asked, so the two operations that remove the
-    /// record through [`RegionStore::remove_instance_configuration`] — the removal of
-    /// the configuration a finished job published and the removal of a job that has
-    /// failed — cannot disagree about whether the record is still held: a campaign
-    /// names the instance whose configuration it was created against, and a record
-    /// taken out from under it would leave it pointing at a configuration no reader can
-    /// resolve and no cascading delete can reach.
+    /// The one place that question is asked, so the operations that change the record
+    /// while campaigns may hold it — the two that REMOVE it through
+    /// [`RegionStore::remove_instance_configuration`], the removal of the configuration
+    /// a finished job published and the removal of a job that has failed, and the one
+    /// that re-starts the job ON it ([`Self::start_instance_onboarding`]) — cannot
+    /// disagree about whether the record is still held: a campaign names the instance
+    /// whose configuration it was created against, and a record taken out from under it
+    /// would leave it pointing at a configuration no reader can resolve and no cascading
+    /// delete can reach.
     fn configuration_held_by_campaigns(&self, region: &str, connect_instance_id: &str) -> bool {
         self.instance_campaign_count(region, connect_instance_id) > 0
     }

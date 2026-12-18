@@ -25,6 +25,15 @@
 //! call's outcome and this job's due instant
 //! (`crate::state::StoredInstanceOnboarding::start_job`).
 //!
+//! Re-starting the job takes the instance's configuration out of the state every reader
+//! of it resolves, so a call that asks for a different config is REFUSED with the
+//! modelled `ConflictException` (HTTP 409) while campaigns created against that
+//! configuration still depend on it and the call says nothing about what is to become of
+//! them — the question the operations that remove the same record ask, asked here
+//! through the same helper. An instance whose job is unfinished or has failed publishes
+//! no configuration to take away, so onboarding it again is what gives its campaigns one
+//! to point at once more.
+//!
 //! That record is what the rest of the service reads: `GetInstanceOnboardingJobStatus`
 //! reports its job, `GetConnectInstanceConfig` projects its config, and
 //! `CreateCampaign` mints a campaign only for an instance whose job has finished.
@@ -334,12 +343,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             Ok(stored) => stored,
             Err(refused) => {
-                // The store is bounded: past a ceiling the call is refused rather than
-                // growing the process without limit. Of the errors this operation
-                // models, the conflict is the one that fits — the service's own state,
-                // not the request, is what stops it — and the sentence names the
-                // ceiling that actually stopped it, which is why the store reports its
-                // two ceilings apart.
+                // Of the errors this operation models, the conflict is the one that fits
+                // a refusal the service's own state and not the request causes — the
+                // campaigns that hold the configuration this call would re-start, or a
+                // store ceiling past which the call is refused rather than growing the
+                // process without limit. The sentence names the state that actually
+                // stopped it, which is why the store reports its reasons apart.
                 crate::state::audit_onboarding_change(
                     ctx.parts(),
                     Self::NAME,
