@@ -104,6 +104,16 @@ pub const HOSTED_CONFIGURATION_VERSION_CONTEXT_NAME: &str =
 /// deployment's own ARN, the same binding one level down from the environment.
 pub const DEPLOYMENT_CONTEXT_NAME: &str = "aws:appconfig:deployment:arn";
 
+/// What a deployment of configuration data a customer managed key seals is refused with when
+/// the call itself names no key: AppConfig has to draw a data key for the deployment from the
+/// key that configuration is encrypted under, and the only thing that names it is the
+/// request's own `KmsKeyIdentifier`, so a request that carries none cannot be served.
+///
+/// Fixed text: it states the member the request must carry and the condition that makes it
+/// required, and substitutes nothing from the request or from state.
+pub const DEPLOYMENT_KEY_REQUIRED_MESSAGE: &str = "KmsKeyIdentifier required when deploying a \
+     hosted configuration version that is encrypted with a customer managed key (CMK)";
+
 /// The customer managed key a request or a record names, or `None` where it names none at
 /// all — an absent member, and the blank value a member admits — which is configuration
 /// data AppConfig encrypts with an AWS owned key and has no cryptographic call to make for.

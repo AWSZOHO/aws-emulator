@@ -239,6 +239,24 @@ fn extension_failed(message: String) -> StartDeploymentError {
     .into()
 }
 
+/// A `BadRequestException` (HTTP 400) refusing the deployment because the configuration
+/// version it names is encrypted with a customer managed key and the request named no key for
+/// the deployment to draw its own data key from.
+///
+/// The sentence is the service's own fixed text for this error class
+/// ([`crate::state::configuration_key::DEPLOYMENT_KEY_REQUIRED_MESSAGE`]): it substitutes
+/// nothing from the request or from state.
+fn key_required() -> StartDeploymentError {
+    StartDeploymentErrorModeled::BadRequestException(BadRequestException {
+        message: Some(
+            crate::state::configuration_key::DEPLOYMENT_KEY_REQUIRED_MESSAGE.to_string(),
+        ),
+        reason: None,
+        details: None,
+    })
+    .into()
+}
+
 /// A `BadRequestException` (HTTP 400) refusing the deployment because the Key Management
 /// Service key it named would not encrypt the configuration data.
 ///
@@ -498,6 +516,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the refusal below is decided on once every resource the deployment names has
         // resolved.
         let version_is_held = hosted_version.is_some();
+        // Whether the version being deployed is CONFIGURATION DATA A CUSTOMER MANAGED KEY
+        // SEALS, which is the key its own write drew a data key from rather than whatever key
+        // its profile names now ([`crate::state::HostedConfigurationVersion::kms_key`]) — the
+        // gate below is decided on it.
+        let version_is_sealed = hosted_version.is_some_and(|version| version.kms_key.is_some());
         let version_label = hosted_version.and_then(|version| version.version_label.clone());
         // WHICH version was deployed is the version's NUMBER, whichever of its two spellings
         // the request used to name it: a label is a handle on a version rather than a version
@@ -561,6 +584,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
                 input.configuration_version,
             ));
+        }
+
+        // Configuration data a customer managed key seals is deployed only by a call that
+        // NAMES a key: putting such a version in service takes a data key drawn from a
+        // customer managed key ("AppConfig uses this ID to encrypt the configuration data
+        // using a customer managed key",
+        // `smithy_query(query="doc",shape="StartDeploymentRequest",member="KmsKeyIdentifier")`),
+        // and the request's own `KmsKeyIdentifier` is the only thing that names one — so a
+        // request that carries none is refused as the request's own fault, before anything is
+        // resolved further and with nothing written, rather than deploying sealed
+        // configuration data under no key at all. A version no customer managed key sealed
+        // needs none, which is why this is decided on the VERSION's own key.
+        if version_is_sealed
+            && crate::state::configuration_key::named_key(input.kms_key_identifier.as_deref())
+                .is_none()
+        {
+            return Err(key_required());
         }
 
         // "The extensions that were previously associated to the configuration profile,
