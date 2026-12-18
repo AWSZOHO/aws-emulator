@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    FIRST_IMAGE_VERSION, MAX_TAGS_PER_RESOURCE,
+    FIRST_IMAGE_VERSION, MAX_TAGS_PER_RESOURCE, VERSION_STATUS_ACTIVE, VERSION_STATUS_INACTIVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -34,7 +34,9 @@ use crate::image_version_listing::list_versions;
 use crate::list_tags_read_path::list_tags;
 use crate::microvm_image_and_instance_paths::get_image;
 use crate::microvm_lifecycle::{as_uri_value, call, emulator, expected_image_arn, image_body};
-use crate::resource_tagging::{numbered_tags, tag_map, tag_resource};
+use crate::resource_tagging::{
+    numbered_tags, tag_map, tag_resource, MAX_TAG_KEY_LENGTH, MAX_TAG_VALUE_LENGTH,
+};
 
 /// `POST /2025-09-09/microvm-images` with whatever `extra` adds, asserting the create.
 async fn create_image(router: &MultiServiceRouter, case: &str, name: &str, extra: Value) -> Value {
@@ -355,4 +357,102 @@ async fn a_tag_edit_moves_every_version_projection_with_the_image() {
     let survivor_tags = tag_map(&[("team", "platform")]);
     assert_image_tags(&router, case, name, &survivor_tags).await;
     assert_version_tags(&router, case, name, &second, &survivor_tags).await;
+}
+
+/// RULE: the answer to a status publication is a projection of the same version record,
+/// so it reports the tag set the version's image carries at that moment — whatever pairs
+/// that set holds and whichever status the call publishes — and agrees with the version's
+/// own read and with the image-addressed read paths.
+#[tokio::test]
+async fn a_status_publication_reports_the_image_s_tag_set() {
+    let router = emulator();
+
+    // Rows differ in the SHAPE of the tag set the image carries and in the status the
+    // publication writes, which the reported set does not depend on: no pairs at all, a
+    // pair whose value is empty (`TagValue` is `@length(0..256)`, so the empty string is a
+    // value), a pair at both published length bounds (`TagKey` `@length(1..128)`,
+    // `TagValue` `@length(0..256)`), keys drawn from the punctuation `TagKey`'s pattern
+    // admits (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`), and the most pairs one resource may
+    // carry (`state::MAX_TAGS_PER_RESOURCE`). All four constraints are
+    // `smithy_query(query="shape", shape="Tags")`.
+    let longest_key = "k".repeat(MAX_TAG_KEY_LENGTH);
+    let longest_value = "v".repeat(MAX_TAG_VALUE_LENGTH);
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        ("no pairs at all", "publish-untagged", json!({}), VERSION_STATUS_INACTIVE),
+        (
+            "a pair whose value is empty",
+            "publish-empty-value",
+            tag_map(&[("environment", "")]),
+            VERSION_STATUS_ACTIVE,
+        ),
+        (
+            "a pair at both length bounds",
+            "publish-longest",
+            tag_map(&[(longest_key.as_str(), longest_value.as_str())]),
+            VERSION_STATUS_ACTIVE,
+        ),
+        (
+            "keys using the punctuation the key pattern admits",
+            "publish-punctuated",
+            tag_map(&[
+                ("cost:centre/unit=1+2-3@aws", "ledger.42"),
+                ("owner_team", "payments"),
+            ]),
+            VERSION_STATUS_INACTIVE,
+        ),
+        (
+            "the most pairs a resource may carry",
+            "publish-capped",
+            numbered_tags(MAX_TAGS_PER_RESOURCE, "capped"),
+            VERSION_STATUS_ACTIVE,
+        ),
+    ];
+
+    for (case, name, image_tags, status) in rows {
+        let created = create_image(&router, case, name, json!({"tags": image_tags.clone()})).await;
+        let version = created["imageVersion"]
+            .as_str()
+            .unwrap_or(FIRST_IMAGE_VERSION)
+            .to_string();
+
+        // An image carrying no pair leaves a version projection nothing to report, which is
+        // the member left out rather than written as an empty map; the image-addressed read
+        // paths answer with the map either way.
+        let projected = if image_tags == json!({}) {
+            Value::Null
+        } else {
+            image_tags.clone()
+        };
+
+        poll_until_updatable(&router, name, case).await;
+        let (code, published) = update_version_status(&router, name, &version, status).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: publishing {status} for version {version} expected 200, got {code} \
+             {published}"
+        );
+        assert_eq!(
+            published["status"],
+            json!(status),
+            "case {case:?}: the publication reports the status it wrote ({status}), got {:?}",
+            published["status"]
+        );
+        assert_eq!(
+            published["tags"], projected,
+            "case {case:?}: the publication reports the image's tag set ({projected}), got {:?}",
+            published["tags"]
+        );
+        if projected.is_null() {
+            // Left OUT of the body, which indexing alone cannot tell from a written null.
+            assert!(
+                published.get("tags").is_none(),
+                "case {case:?}: an image carrying no pair leaves the member unwritten, got \
+                 {published}"
+            );
+        }
+
+        // The same set through every other path that projects it.
+        assert_image_tags(&router, case, name, &image_tags).await;
+        assert_version_tags(&router, case, name, &version, &projected).await;
+    }
 }
