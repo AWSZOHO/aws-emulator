@@ -7,16 +7,17 @@
 //! THE RULE UNDER TEST: a session of the engine line that serves a connection
 //! (`tests/all/session_endpoint_engine_line.rs` measures which line that is) and whose
 //! resources are UP has an engine behind it to connect to, so the call is SERVED for it — with
-//! the BARE address of the connection endpoint that session serves (scheme and host, nothing
-//! beyond `/`, no query and no signature), an authentication token of the connection grant's own
-//! kind naming that session, and the instant that token expires — and it is served on every
-//! attempt rather than on some of them, each issue minting a token of its own. The two parts
-//! stay apart, as the response models them: what a client opens is the endpoint, and WHICH
-//! session it reaches is decided by the token it presents. The request's own input is judged
-//! first, so each other condition keeps its own words: a session id this account holds no
-//! session under is refused as a reference this service will not act on, and a session whose
-//! resources are not up — one still being started, one shutting down, one whose resources are
-//! gone — is refused for the STATE it is in, in the sentence Athena words for that class.
+//! the address of the connection endpoint THAT session serves (an https address of this
+//! emulator's own naming the session, with no query and no signature), an authentication token
+//! of the connection grant's own kind naming that session, and the instant that token expires —
+//! and it is served on every attempt rather than on some of them, each issue minting a token of
+//! its own. The two parts stay apart, as the response models them: what a client opens is the
+//! endpoint, and an open is served only where the session its address names and the session its
+//! token was minted for are the same one. The request's own input is judged first, so each other
+//! condition keeps its own words: a session id this account holds no session under is refused as
+//! a reference this service will not act on, and a session whose resources are not up — one
+//! still being started, one shutting down, one whose resources are gone — is refused for the
+//! STATE it is in, in the sentence Athena words for that class.
 //!
 //! The rows differ along what the rule generalises over: how many times the endpoint is asked
 //! for, which notebook the session was started in (one, or none at all), which session of
@@ -336,11 +337,11 @@ async fn a_running_session_is_served_the_connection_on_every_attempt() {
                  got {status} with {served:?}"
             );
 
-            // The address: the bare connection endpoint of this emulator, so a caller that
-            // opens it reaches the emulator that answered and one that builds a target from
-            // its scheme and host, or appends parameters of its own, builds a well-formed one.
+            // The address: the connection endpoint THIS session serves, so a caller that opens
+            // it reaches the emulator that answered and one that reads the address back
+            // recovers the session it asked about.
             let endpoint_url = served["EndpointUrl"].as_str().unwrap_or_default();
-            assert_bare_endpoint_of_this_emulator(&case, endpoint_url);
+            assert_endpoint_of_this_session(&case, endpoint_url, &session_id);
 
             // The token: of the connection grant's own kind, naming the session it was issued
             // for, and of no other grant's kind.
@@ -421,26 +422,23 @@ fn query_fields(url: &str) -> BTreeMap<String, String> {
 }
 
 /// THE RULE's address half, asserted on one endpoint: the address this emulator hands a caller
-/// to open later leads BACK to this emulator rather than to the vendor's own domain, and it is
-/// an ENDPOINT — scheme, host and port, nothing beyond `/`, and no query parameter at all, so
-/// it carries no credential material and a client may build a target from it or append
-/// parameters of its own to it.
-fn assert_bare_endpoint_of_this_emulator(case: &str, url: &str) {
+/// to open later NAMES the session it was asked about — the session's own id is a component of
+/// it — and it leads back to this emulator rather than to the vendor's own domain, so the client
+/// that was handed it dials it as it stands. It carries no query parameter at all, so it carries
+/// no credential material and a client may append parameters of its own to it.
+///
+/// The expected value is written out here, so a value that dropped the session or moved off this
+/// emulator's own address fails the row.
+fn assert_endpoint_of_this_session(case: &str, url: &str, session_id: &str) {
+    let expected = format!("{UNSERVED_URL_BASE}/sessions/{session_id}/connect");
     assert_eq!(
-        url, UNSERVED_URL_BASE,
-        "case {case:?}: the endpoint is this emulator's own bare address \
-         ({UNSERVED_URL_BASE}), got {url}"
+        url, expected,
+        "case {case:?}: the endpoint is the one this session serves ({expected}), got {url}"
     );
     let fields = query_fields(url);
     assert!(
         fields.is_empty(),
         "case {case:?}: an endpoint carries no query parameter, got {fields:?} in {url}"
-    );
-    let path = url.strip_prefix(UNSERVED_URL_BASE).unwrap_or(url);
-    assert!(
-        path == "/" || path.is_empty(),
-        "case {case:?}: an endpoint carries no path beyond {:?}, got {path:?} in {url}",
-        "/"
     );
 }
 
@@ -601,7 +599,11 @@ async fn a_session_whose_resources_are_not_up_is_refused_for_its_state() {
                 "case {case:?}: expected the connection to be served, got {status} with \
                  {answered:?}"
             );
-            assert_bare_endpoint_of_this_emulator(case, answered["EndpointUrl"].as_str().unwrap_or_default());
+            assert_endpoint_of_this_session(
+                case,
+                answered["EndpointUrl"].as_str().unwrap_or_default(),
+                &id,
+            );
             assert_eq!(
                 store
                     .lock()

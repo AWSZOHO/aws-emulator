@@ -219,11 +219,15 @@ async fn the_line_that_serves_a_connection_is_granted_one() {
             .to_string();
         let auth_token = granted["AuthToken"].as_str().unwrap_or_default();
         let expires_at = granted["AuthTokenExpirationTime"].as_f64().unwrap_or_default();
-        assert!(
-            endpoint_url.starts_with(::smithy_server_runtime::UNSERVED_URL_BASE),
-            "case {case:?}: expected an address under the base this emulator is served at \
-             ({:?}), got {endpoint_url:?}",
-            ::smithy_server_runtime::UNSERVED_URL_BASE
+        assert_eq!(
+            endpoint_url,
+            format!(
+                "{}/sessions/{session_id}/connect",
+                ::smithy_server_runtime::UNSERVED_URL_BASE
+            ),
+            "case {case:?}: expected the connection endpoint of that session \u{2014} this \
+             emulator's own base, naming {session_id:?} in its address \u{2014} got \
+             {endpoint_url:?}"
         );
         assert!(
             !auth_token.is_empty(),

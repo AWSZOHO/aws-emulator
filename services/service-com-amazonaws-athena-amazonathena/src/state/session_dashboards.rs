@@ -238,8 +238,9 @@ pub fn addressed_session<'arn>(arn: &'arn str, region: &str) -> Option<Addressed
 pub const LIVE_UI_PATH: &str = "live";
 
 /// The first segment of the paths this service serves ONE session's own addresses under: the
-/// two interfaces below. (The connection endpoint beside them is served at this emulator's
-/// bare address instead; see [`crate::state::session_connection_url`].)
+/// two interfaces below and the session's connection endpoint
+/// ([`crate::state::session_connection_url`], whose last segment is
+/// [`crate::state::CONNECT_PATH`]).
 pub const SESSIONS_PATH_PREFIX: &str = "sessions";
 
 /// The path segment the interface of a session whose resources are GONE is served on: the

@@ -9,12 +9,12 @@
 //! parts, composed here from the session's own record:
 //!
 //! * the ADDRESS of the connection endpoint that session serves ([`session_connection_url`]):
-//!   a BARE endpoint URL — scheme, host and port, nothing beyond `/`, no query and no
-//!   signature — naming this emulator, so a caller that opens it reaches the emulator that
-//!   answered and a caller that builds a target from its scheme and host, or appends
-//!   parameters of its own to it, builds a well-formed one. The route that serves it is
-//!   `crate::service::session_connection`, which answers the session the connection is for
-//!   ([`session_connection_at_address`]);
+//!   an endpoint URL that names THAT session and leads back to the address this emulator is
+//!   reached at, so a client that was handed it dials it as it stands, keys a channel per
+//!   endpoint, reads the session back out of it and checks it against the session it asked
+//!   about. One session, one endpoint: no two sessions are handed the same address. The route
+//!   that serves it is `crate::service::session_connection`, which answers the session the
+//!   connection is for ([`session_connection_at_address`]);
 //! * the AUTHENTICATOR of that connection
 //!   ([`ComAmazonawsAthenaAmazonathenaState::session_connection_auth_token`]), a token of the
 //!   connection grant's OWN kind — it resolves as a connection authenticator and as nothing
@@ -23,9 +23,11 @@
 //!   together with the instant it stops working ([`session_connection_token_expiry`]).
 //!
 //! The two parts stay apart, which is why the response models them apart: the address carries
-//! no credential material, and WHICH session a connection is opened to is decided by the token
-//! the opening request presents, not by the address — so an address that was logged or stored
-//! grants nothing on its own, and the grant stops working when its token expires.
+//! no credential material, and a connection is opened only by presenting the grant's token — so
+//! an address that was logged or shared grants nothing on its own, and the grant stops working
+//! when its token expires. The address does name WHICH session it reaches, and a request that
+//! opens one session's endpoint with another session's token opens nothing: the two have to
+//! agree.
 //!
 //! A client CONNECTS to what the call reports, and only a session whose resources are UP has
 //! anything to connect to, which is the condition reported before any grant is composed: a
@@ -38,10 +40,12 @@
 //! a request this service will not act on.
 //!
 //! Nothing here writes: the token carries everything needed to resolve it and the address is
-//! this emulator's own, so handing a grant out leaves the store exactly as the next caller
-//! would have found it.
+//! composed from the session's own record, so handing a grant out leaves the store exactly as
+//! the next caller would have found it.
 
 use std::time::{Duration, SystemTime};
+
+use ::service_common::data_plane_addressing::announced_emulator_base;
 
 use super::*;
 
@@ -62,49 +66,95 @@ const CONNECTION_GRANT_KIND: &str = "connectionauth";
 /// [`session_connection_at_address`] composes is JSON.
 pub const SESSION_CONNECTION_MEDIA_TYPE: &str = "application/json";
 
-/// The address of the connection endpoint a session serves: the BARE endpoint URL of this
-/// emulator — `scheme://host[:port]`, with no path, no query parameter and no signature.
+/// The last path segment of the connection endpoint one session serves: the CONNECTION a
+/// client opens, beside the two interfaces that session's dashboard addresses
+/// ([`LIVE_UI_PATH`], [`PERSISTENCE_UI_PATH`]) under this service's own session prefix
+/// ([`SESSIONS_PATH_PREFIX`]).
+pub const CONNECT_PATH: &str = "connect";
+
+/// The address of the connection endpoint the session `session_id` serves, as
+/// `GetSessionEndpointResponse$EndpointUrl` reports it: the address this emulator answers on
+/// for the caller being answered, and the path of THAT session's connection —
+/// `https://<emulator endpoint>/sessions/<SessionId>/connect`, with no query parameter and no
+/// signature.
 ///
-/// `GetSessionEndpointResponse$EndpointUrl` is "The endpoint for connecting to the session", and
-/// an endpoint is an ADDRESS: a client builds its connection target from the scheme and host it
-/// names, appends a path or parameters of its own to it, logs it or stores it. So the member
-/// carries no path of its own, no query and no credential — the grant's token travels beside it
-/// in `$AuthToken`, which is why the response models the two apart — and what it names is this
-/// emulator ([`::smithy_server_runtime::OperationContext::endpoint`]), so a caller that opens it
-/// reaches the emulator that answered rather than an address nothing serves. The route that
-/// serves it is `crate::service::session_connection`, which decides WHICH session a request
-/// opens from the token that request presents ([`session_connection_at_address`]).
+/// `EndpointUrl` is "The endpoint for connecting to the session", so the value has to do two
+/// things, and the two are what make it this session's endpoint rather than a shared one:
+///
+/// * it IDENTIFIES the session it was asked about — the `SessionId` is a component of the
+///   address, so no two sessions are handed the same endpoint, a client can read the session
+///   back out of the address it was given and check it against the session it asked about, and
+///   a connection pool keyed per endpoint keeps two sessions apart;
+/// * it is DIALABLE as it stands: the authority is the address this process answers on for the
+///   caller being answered
+///   (`service_common::data_plane_addressing::announced_emulator_base`, the endpoint that
+///   caller's own request reached, else the address this process is served at), so a client
+///   that opens it reaches the emulator that answered. The host AWS publishes a session's
+///   endpoint at is a name of AWS's own: it resolves nowhere near this process or, worse, at
+///   genuine AWS infrastructure, which would send the client that was just handed it out of the
+///   emulated environment carrying the credential it holds. So the session's identity travels
+///   in the PATH, which is the part of such an address left to carry it, and the route that
+///   serves that path answers the session the connection is for
+///   (`crate::service::session_connection`, [`session_in_connection_path`]).
+///
+/// The address carries no credential: the grant's token travels beside it in `$AuthToken`,
+/// which is why the response models the two apart, and an open has to present it.
+///
+/// The `SessionId` is written as the path segment it is. A session id is measured against this
+/// service's own charset before anything resolves it ([`SESSION_ID_PATTERN`], decimal digits,
+/// lower-case letters, the hyphen and the underscore), which carries no path or authority
+/// delimiter, so an id cannot move the published address to a path or an authority the caller
+/// chose.
 #[must_use]
-pub fn session_connection_url(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    ctx.endpoint().as_str().to_string()
+pub fn session_connection_url(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    session_id: &str,
+) -> String {
+    format!(
+        "{}/{SESSIONS_PATH_PREFIX}/{session_id}/{CONNECT_PATH}",
+        announced_emulator_base(ctx.parts(), ctx.endpoint().as_str())
+    )
 }
 
-/// Whether `segments` are the path of this service's connection endpoint: the bare endpoint's
-/// own, which is nothing beyond the separator.
+/// The `SessionId` whose connection endpoint `segments` address, or `None` for a path that is
+/// not one of those endpoints.
 ///
-/// `segments` are the path's segments percent-DECODED, empty ones kept — so the root path is one
-/// empty segment, a request that named no path at all is none, and nothing else is read as this
-/// endpoint's address.
+/// The reading of [`session_connection_url`]'s path back: this service's own session prefix,
+/// the session's id and the connection segment, with a trailing separator admitted because a
+/// client that was handed the address may dial it with one.
+///
+/// `segments` are the path's segments percent-DECODED, empty ones kept — the same view of a
+/// path every other published address of this service is resolved by
+/// (`crate::service::published_address`), so an id that had to be encoded names the same
+/// session here as it does in the record.
 #[must_use]
-pub fn is_session_connection_path(segments: &[String]) -> bool {
-    match segments {
-        [] => true,
-        [only] => only.is_empty(),
-        _ => false,
-    }
+pub fn session_in_connection_path(segments: &[String]) -> Option<&str> {
+    let (prefix, session_id, connect) = match segments {
+        [prefix, session_id, connect] => (prefix, session_id, connect),
+        [prefix, session_id, connect, trailing] if trailing.is_empty() => {
+            (prefix, session_id, connect)
+        }
+        _ => return None,
+    };
+    (prefix == SESSIONS_PATH_PREFIX && connect == CONNECT_PATH && !session_id.is_empty())
+        .then_some(session_id.as_str())
 }
 
-/// What this service answers a request that opens the connection endpoint presenting `token`,
-/// or `None` where that request opens no connection of this emulator's.
+/// What this service answers a request that opens the connection endpoint of the session
+/// `addressed_session` presenting `token`, or `None` where that request opens no connection of
+/// this emulator's.
 ///
-/// The TOKEN decides which session is opened — the address names the endpoint and nothing
-/// else — so a request presenting a value this store minted as a connection authenticator is
-/// answered with the session it was minted for, and every other request is answered the same
-/// way, telling a caller nothing about which it was: a value no connection grant of this store
-/// stands behind, a notebook address's token or another grant's over the same session, a session
-/// this account no longer holds, a session whose resources are not up — which has nothing behind
-/// it to connect to — and a session of the engine line whose sessions serve no connection
-/// ([`session_line_grants_a_connection`]), exactly as the call that hands the grant out reports.
+/// Both halves have to hold. The ADDRESS names the session whose endpoint it is
+/// ([`session_in_connection_path`]) and the TOKEN is the grant: a request is served only where
+/// the grant it presents is one this store minted for the very session the address names.
+///
+/// Every other request is answered the same way, telling a caller nothing about which it was: a
+/// value no connection grant of this store stands behind, a notebook address's token or another
+/// grant's over the same session, one session's endpoint opened with another session's grant, a
+/// session this account no longer holds, a session whose resources are not up — which has
+/// nothing behind it to connect to — and a session of the engine line whose sessions serve no
+/// connection ([`session_line_grants_a_connection`]), exactly as the call that hands the grant
+/// out reports.
 ///
 /// What is served is the session the connection is FOR, read out of the one registry every
 /// session-addressed operation reads: its id, the workgroup it runs in, the state its resources
@@ -114,12 +164,20 @@ pub fn is_session_connection_path(segments: &[String]) -> bool {
 /// back through it.
 pub fn session_connection_at_address<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    addressed_session: &str,
     token: &str,
     now: SystemTime,
 ) -> Option<String> {
     let state = super::service_state(engine)?;
     let store = state.lock();
     let session_id = store.session_connection_auth_token_session(token)?;
+    // Compared EXACTLY: a session id is minted and measured against a charset of decimal
+    // digits, lower-case letters, the hyphen and the underscore ([`SESSION_ID_PATTERN`]), and a
+    // path segment is case-sensitive, so the id in the address is the id the grant names or it
+    // names no session of this store.
+    if session_id != addressed_session {
+        return None;
+    }
     let session = store.sessions.session(&session_id)?;
     if !session.is_ready_at(now)
         || !session_line_grants_a_connection(session.engine_version.as_deref())
@@ -256,27 +314,68 @@ fn session_lifecycle_state(state: &str) -> &str {
 mod tests {
     use super::*;
 
-    /// RULE: the only path this service reads as its connection endpoint's own is the BARE
-    /// endpoint's — nothing beyond the separator — so a request addressed to any other path
-    /// opens no connection, however it is authenticated.
+    /// RULE: the only path this service reads as one of its connection endpoints is a session's
+    /// own — this service's session prefix, that session's id and the connection segment — and
+    /// the session it names is the id in it, so a request addressed to any other path opens no
+    /// connection however it is authenticated.
+    ///
+    /// The rows span what the reading generalises over: the id's own form, a trailing
+    /// separator, the paths of this service's other session-addressed addresses, a path one
+    /// segment short or long, and an empty id.
     #[test]
-    fn only_the_bare_endpoint_path_is_read_as_the_connection_endpoint() {
-        // (case, the path's segments percent-decoded, whether they are the endpoint's own)
-        let rows: [(&str, &[&str], bool); 7] = [
-            ("the bare endpoint's own path", &[""], true),
-            ("a request addressed to no path at all", &[], true),
-            ("a modelled route of this service", &["sessions", "s-1", "endpoint"], false),
-            ("a path under the sessions prefix", &["sessions", "s-1", "connect", ""], false),
-            ("the notebook open's own path", &["notebook-editor", "s-1", "a.ipynb"], false),
-            ("one segment past the endpoint", &["connect"], false),
-            ("a path of nothing but separators", &["", ""], false),
+    fn only_a_sessions_own_connection_path_names_a_session() {
+        // (case, the path's segments percent-decoded, the session they name)
+        let rows: [(&str, &[&str], Option<&str>); 11] = [
+            (
+                "a session's own connection endpoint",
+                &["sessions", "s-6c40787ac4b44c3789b22f7886782923", "connect"],
+                Some("s-6c40787ac4b44c3789b22f7886782923"),
+            ),
+            (
+                "another session's",
+                &["sessions", "s-0a1b2c3d", "connect"],
+                Some("s-0a1b2c3d"),
+            ),
+            (
+                "the same address dialled with a trailing separator",
+                &["sessions", "s-0a1b2c3d", "connect", ""],
+                Some("s-0a1b2c3d"),
+            ),
+            (
+                "an id carrying an underscore, which the charset admits",
+                &["sessions", "s-0a1b_2c3d", "connect"],
+                Some("s-0a1b_2c3d"),
+            ),
+            ("the bare endpoint's own path", &[""], None),
+            ("a request addressed to no path at all", &[], None),
+            (
+                "the modelled route that reports the endpoint",
+                &["sessions", "s-1", "endpoint"],
+                None,
+            ),
+            (
+                "the live interface of the same session",
+                &["sessions", "s-1", "live", ""],
+                None,
+            ),
+            (
+                "the notebook open's own path",
+                &["notebook-editor", "s-1", "a.ipynb"],
+                None,
+            ),
+            ("a path naming no session at all", &["sessions", "", "connect"], None),
+            (
+                "one segment past the endpoint",
+                &["sessions", "s-1", "connect", "more"],
+                None,
+            ),
         ];
         for (case, segments, expected) in rows {
             let owned: Vec<String> = segments.iter().map(ToString::to_string).collect();
-            let actual = is_session_connection_path(&owned);
+            let named = session_in_connection_path(&owned);
             assert_eq!(
-                actual, expected,
-                "case {case:?}: expected the endpoint's own path to be {expected}, got {actual}"
+                named, expected,
+                "case {case:?}: expected the path to name {expected:?}, got {named:?}"
             );
         }
     }

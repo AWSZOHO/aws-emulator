@@ -166,9 +166,10 @@ async fn each_grant_is_vended_and_its_token_is_of_its_own_kind() {
         assert!(
             served["EndpointUrl"]
                 .as_str()
-                .is_some_and(|url| !url.contains(&session_id) && !url.contains('?')),
-            "case {case:?}: the address is the bare endpoint, naming neither the session nor \
-             the token, got {served:?}"
+                .is_some_and(|url| url.ends_with(&format!("/sessions/{session_id}/connect"))
+                    && !url.contains('?')),
+            "case {case:?}: the address is the endpoint this session serves, naming the session \
+             and no token at all, got {served:?}"
         );
         assert!(
             !connection_tokens.contains(&token),
