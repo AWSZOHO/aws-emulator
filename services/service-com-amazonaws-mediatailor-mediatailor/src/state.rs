@@ -20,6 +20,12 @@ pub use alerts::*;
 mod page_token;
 pub use page_token::*;
 
+/// What a read of a resource's alerts reports, driven through the router with
+/// this service mounted on it.
+#[cfg(test)]
+#[path = "state/alerts_read_over_the_wire.rs"]
+mod alerts_read_over_the_wire;
+
 /// The number of playback configurations this emulator will hold at once.
 ///
 /// A real account's playback configurations are limited per Region through

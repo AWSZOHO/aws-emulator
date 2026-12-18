@@ -214,7 +214,14 @@ impl EventStreamRecord for StoredEvent {
     /// it is not — so `eventAttributionSource` is the name listed here and a column named
     /// after the structure itself is filled from no member and asked of the properties map
     /// like any other column.
+    ///
+    /// It carries the event's own id as a member too (`eventId`), which the pass reads off
+    /// the record — or mints for a record that sent none, "If an event ID is not provided,
+    /// Amazon Personalize generates a unique ID for the event" — and the stream keeps
+    /// ([`StoredEvent::event_id`]), so a column named after it is filled from the record
+    /// like any other member column, and no properties map is asked for it.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
+        "eventId",
         "userId",
         "sessionId",
         "eventType",
@@ -243,10 +250,15 @@ impl EventStreamRecord for StoredActionInteraction {
     /// `ActionInteraction` carries every one of these as a member of its own: `actionId`
     /// ("this corresponds to the `ACTION_ID` field of the Action interaction schema"),
     /// `userId` ("this corresponds to the `USER_ID` field"), `sessionId`, `eventType`,
-    /// `timestamp`, `recommendationId` and `impression`. It has neither an event value nor
-    /// a metric attribution, so an `EVENT_VALUE` or `EVENT_ATTRIBUTION_SOURCE` column of
-    /// its dataset could only be filled from its properties.
+    /// `timestamp`, `recommendationId`, `impression` and the interaction's own `eventId`,
+    /// which the pass reads off the record — or mints for a record that sent none, "If an
+    /// event ID is not provided, Amazon Personalize generates a unique ID for the event" —
+    /// and the stream keeps ([`StoredActionInteraction::event_id`]). It has neither an
+    /// event value nor a metric attribution, so an `EVENT_VALUE` or
+    /// `EVENT_ATTRIBUTION_SOURCE` column of its dataset could only be filled from its
+    /// properties.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
+        "eventId",
         "actionId",
         "userId",
         "sessionId",

@@ -37,8 +37,8 @@
 //! for an item, `userId` for a user, `actionId` for an action, the sole member such a
 //! record carries beside its properties;
 //! [`super::EventStreamRecord::COLUMNS_FILLED_OUTSIDE_PROPERTIES`] for an event-stream
-//! record, which carries the interaction's user, session, kind, instant, entity and
-//! impression as members of its own). Nothing else is exempt: every other column of the
+//! record, which carries the interaction's event id, user, session, kind, instant, entity
+//! and impression as members of its own). Nothing else is exempt: every other column of the
 //! dataset — whatever it is NAMED, a column named after a member ANOTHER kind of record
 //! carries included — can only be filled from the properties map, and is read off the
 //! schema by both rules like any other.
