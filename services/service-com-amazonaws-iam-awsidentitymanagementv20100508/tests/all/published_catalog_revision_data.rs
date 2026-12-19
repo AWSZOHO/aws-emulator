@@ -67,9 +67,33 @@ const PUBLISHED_MEMBERS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "/aws-service-role/",
+        "AWSEC2SpotServiceRolePolicy",
+        "PolicyId",
+        "ANPAIZJJBQNXQYVKTEXGM",
+    ),
+    (
+        "/aws-service-role/",
         "AmazonRedshiftServiceLinkedRolePolicy",
         "DefaultVersionId",
         "v15",
+    ),
+    (
+        "/aws-service-role/",
+        "AmazonRedshiftServiceLinkedRolePolicy",
+        "CreateDate",
+        "2017-09-18T19:19:45Z",
+    ),
+    (
+        "/job-function/",
+        "DataScientist",
+        "PolicyId",
+        "ANPAJ5YHI2BQW7EQFYDXS",
+    ),
+    (
+        "/job-function/",
+        "DataScientist",
+        "DefaultVersionId",
+        "v6",
     ),
     (
         "/job-function/",

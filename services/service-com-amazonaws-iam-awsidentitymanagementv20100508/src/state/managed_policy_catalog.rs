@@ -11,7 +11,106 @@
 
 use super::*;
 mod published_policies;
-pub use published_policies::*;
+mod published_service_role_policies;
+// Crate-visible, not public: [`AWS_MANAGED_POLICIES`] is the one catalog a caller outside this
+// crate reads, because a single table is only ever PART of it.
+pub(crate) use published_policies::*;
+
+/// AWS's own catalog of managed policies as this emulator carries it, ordered by ARN.
+///
+/// AWS-managed policies "are created and managed by AWS" and exist in every account, so a
+/// read of one is NOT a read of account state — which is why they live in this constant
+/// rather than in [`ComAmazonawsIamAwsidentitymanagementv20100508State::policies`], the
+/// account's own policy store. What each entry carries, where its data comes from, and what
+/// it means for the namespace to be short of AWS's full list are documented on the tables
+/// this is assembled from ([`PUBLISHED_POLICIES`] and
+/// [`published_service_role_policies::PUBLISHED_SERVICE_ROLE_POLICIES`]).
+///
+/// It is assembled from those tables rather than written out once because the catalog is far
+/// longer than one source file may hold: each table is a plain table of entries, ordered by
+/// ARN, and this constant is their MERGE in that same order, so the whole catalog is one
+/// ascending run of ARNs whichever table an entry was filed in. A policy is added to the
+/// table for the path AWS publishes it under, in its ARN's place in that table.
+pub static AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &MERGED_CATALOG;
+
+/// How many entries the merge of the catalog's tables holds — every entry of each, since the
+/// tables are disjoint and nothing is dropped.
+const MERGED_CATALOG_LEN: usize =
+    PUBLISHED_POLICIES.len() + published_service_role_policies::PUBLISHED_SERVICE_ROLE_POLICIES.len();
+
+/// The catalog's tables merged into one ascending run of ARNs.
+///
+/// A merge rather than a concatenation because ARN order runs ACROSS the tables: a policy
+/// filed in one table sorts between two policies of the other whenever their paths and names
+/// put it there. Both inputs are ordered by ARN, so taking the smaller head at each step
+/// yields the whole catalog in that order ([`arn_precedes`] is the comparison). A `static`
+/// rather than a `const` because the catalog is far too long to be copied into each use of it.
+static MERGED_CATALOG: [AwsManagedPolicy; MERGED_CATALOG_LEN] = {
+    let carried = PUBLISHED_POLICIES;
+    let service_role = published_service_role_policies::PUBLISHED_SERVICE_ROLE_POLICIES;
+    // Every slot below is overwritten by the merge; the array is initialised with a real
+    // entry because an `AwsManagedPolicy` has no empty value to initialise it with.
+    let mut merged = [carried[0]; MERGED_CATALOG_LEN];
+    let mut at = 0;
+    let mut from_carried = 0;
+    let mut from_service_role = 0;
+    while at < MERGED_CATALOG_LEN {
+        let take_service_role = from_carried >= carried.len()
+            || (from_service_role < service_role.len()
+                && arn_precedes(
+                    &service_role[from_service_role],
+                    &carried[from_carried],
+                ));
+        if take_service_role {
+            merged[at] = service_role[from_service_role];
+            from_service_role += 1;
+        } else {
+            merged[at] = carried[from_carried];
+            from_carried += 1;
+        }
+        at += 1;
+    }
+    merged
+};
+
+/// Whether `left`'s ARN sorts strictly before `right`'s.
+///
+/// Every entry's ARN is one prefix followed by that entry's path and friendly name
+/// ([`AwsManagedPolicy::arn`]), so comparing two ARNs is comparing the path and then the name
+/// as one run of bytes — which is what this walks ([`arn_byte`]), rather than building either
+/// ARN to compare it.
+const fn arn_precedes(left: &AwsManagedPolicy, right: &AwsManagedPolicy) -> bool {
+    let mut at = 0;
+    loop {
+        match (arn_byte(left, at), arn_byte(right, at)) {
+            // One ARN ran out first: a prefix sorts before what extends it.
+            (None, None) => return false,
+            (None, Some(_)) => return true,
+            (Some(_), None) => return false,
+            (Some(one), Some(other)) => {
+                if one != other {
+                    return one < other;
+                }
+            }
+        }
+        at += 1;
+    }
+}
+
+/// The byte at `at` of the part of `entry`'s ARN that differs between entries — its path
+/// followed by its friendly name — or `None` once that run has ended.
+const fn arn_byte(entry: &AwsManagedPolicy, at: usize) -> Option<u8> {
+    let path = entry.path.as_bytes();
+    if at < path.len() {
+        return Some(path[at]);
+    }
+    let name = entry.policy_name.as_bytes();
+    let at = at - path.len();
+    if at < name.len() {
+        return Some(name[at]);
+    }
+    None
+}
 
 /// One entry of AWS's own catalog of managed policies — a policy AWS owns and
 /// every account can read and attach, addressed under the

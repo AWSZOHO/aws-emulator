@@ -161,6 +161,12 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("backup-gateway", "AWS Backup Gateway"),
     PublishedService::new("batch", "AWS Batch"),
     PublishedService::new("bedrock", "Amazon Bedrock"),
+    // Bedrock is published under its own prefix and one per capability AWS gives a prefix of
+    // its own, each reported under the name last-accessed data publishes for that prefix.
+    // They sort between `bedrock` and `billing`, which is where a namespace missing from the
+    // catalog pushes every later entry of a report read positionally.
+    PublishedService::new("bedrock-agentcore", "Amazon Bedrock Agentcore"),
+    PublishedService::new("bedrock-mantle", "Amazon Bedrock Powered by AWS Mantle"),
     PublishedService::new("billing", "AWS Billing"),
     PublishedService::new("billingconductor", "AWS Billing Conductor"),
     PublishedService::new("braket", "Amazon Braket"),

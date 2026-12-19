@@ -9,7 +9,9 @@
 
 use super::*;
 
-/// The AWS-managed policies this emulator carries, ordered by ARN.
+/// The AWS-managed policies carried here, ordered by ARN — the bulk of the catalog
+/// ([`super::AWS_MANAGED_POLICIES`]), which is this table merged with the per-path tables
+/// beside it.
 ///
 /// AWS-managed policies "are created and managed by AWS" and exist in every
 /// account, so a read of one is NOT a read of account state — which is why they
@@ -95,7 +97,7 @@ use super::*;
 /// ([`AwsManagedPolicy::document`]): what the catalog must answer for is which ARNs
 /// AWS publishes, and an entry it holds no text for is a grant this emulator cannot
 /// read rather than one it calls missing.
-pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
+pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // An entry for a policy AWS publishes whose DOCUMENT this project has not read: it
     // carries the ARN a client addresses the policy by and that policy's publication data,
     // and no text. Naming it here is what makes it resolve at all — the alternative is
@@ -2440,7 +2442,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/aws-service-role/",
         policy_name: "AWSEC2SpotServiceRolePolicy",
-        policy_id: "ANPAQX6MZJWKT5PVNHLRD",
+        policy_id: "ANPAIZJJBQNXQYVKTEXGM",
         default_version_id: "v4",
         published: "2017-09-18T18:51:54Z",
         revised: "2021-06-17T19:12:28Z",
@@ -3027,7 +3029,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         policy_name: "AmazonRedshiftServiceLinkedRolePolicy",
         policy_id: "ANPAGQ2ZQTMWK6PVNHLJD",
         default_version_id: "v15",
-        published: "2019-09-18T20:12:34Z",
+        published: "2017-09-18T19:19:45Z",
         revised: "2023-04-12T17:33:26Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:AssignIpv6Addresses","ec2:AssignPrivateIpAddresses","ec2:CreateNetworkInterface","ec2:DeleteNetworkInterface","ec2:DescribeAddresses","ec2:DescribeNetworkInterfaces","ec2:DescribeSecurityGroups","ec2:DescribeSubnets","ec2:DescribeVpcs","ec2:ModifyNetworkInterfaceAttribute","ec2:UnassignIpv6Addresses","ec2:UnassignPrivateIpAddresses"],"Resource":"*"}]}"#),
@@ -3219,8 +3221,8 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/job-function/",
         policy_name: "DataScientist",
-        policy_id: "ANPASB5QJZMWT2KVPNHLY",
-        default_version_id: "v5",
+        policy_id: "ANPAJ5YHI2BQW7EQFYDXS",
+        default_version_id: "v6",
         published: "2016-11-10T17:28:11Z",
         revised: "2023-08-09T19:04:26Z",
         is_attachable: true,

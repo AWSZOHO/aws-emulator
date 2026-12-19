@@ -1130,6 +1130,34 @@ Issue-Commit: b9413dd922e4cbeb7bc4869737d196360d2fdeae
 
 # AWS-managed policy catalog and service-last-accessed catalog are stale and misaligned
 
+## Resolution
+
+Causes 2 and 4 are FIXED, and the two divergences causes 1 and 3 cite are fixed or were already
+correct:
+
+* cause 4 — `bedrock-agentcore` and `bedrock-mantle` are carried in their ascending place in the
+  service-namespace catalog, so a last-accessed report enumerates them and every later entry is
+  back at AWS's index;
+* cause 2 — `job-function/DataScientist` reports its published `PolicyId` and `DefaultVersionId`;
+* cause 1 — `aws-service-role/AWSEC2SpotServiceRolePolicy`'s published `PolicyId` and
+  `aws-service-role/AmazonRedshiftServiceLinkedRolePolicy`'s published `CreateDate` are carried;
+* cause 3 — `service-role/AmazonEC2RoleforSSM`'s `DefaultVersionId` and
+  `service-role/AWSIoTRuleActions`'s `PolicyId` were already the published values.
+
+What is NOT fixed, and is DECLINED: the rest of causes 1 and 3. Hundreds of ARNs AWS publishes
+under `/aws-service-role/` and `/service-role/` are still absent from the catalog — an
+enumeration of those prefixes does not report them and a read of one is still answered with
+`NoSuchEntityException` — and the `PolicyId`, `DefaultVersionId`, `CreateDate` and `UpdateDate`
+of many carried entries are still not the published ones. Those are AWS-assigned facts of each
+ARN that no rule of the service produces, and this project has no source for them: the traceset
+that recorded them no longer lists either fixture as active, so a replay grades nothing and
+serves no recorded value, and nothing in the tree carries the published catalog. Carrying an
+entry with a stood-in id, version and instants was tried and rejected in review: it answers
+every read of that policy with a value nothing backs, under a 200, which is worse for a client
+resolving a managed policy by id or pinning a version than the refusal an uncarried ARN gets.
+Each of those entries is closed one at a time, as the published data for that policy becomes
+available.
+
 > _Note: this issue was identified against the code base at commit `b9413dd922e4cbeb7bc4869737d196360d2fdeae`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
