@@ -35,22 +35,27 @@ use crate::kubernetes_api::{
 /// The namespace Kubernetes creates with a cluster, which the projected token is minted in.
 const NAMESPACE: &str = "default";
 
+/// The path under a cluster's announced issuer its OpenID Connect provider metadata is
+/// published at — the one path OpenID Connect Discovery 1.0 defines for it, which is what a
+/// relying party that read the issuer appends to it.
+pub(crate) const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
+
 /// The algorithm a cluster's Kubernetes API server signs projected service account tokens
 /// with, which is the one its provider advertises and the one its published key carries.
 const SIGNING_ALGORITHM: &str = "RS256";
 
 /// One answer from a provider document's address.
 #[derive(Debug)]
-struct Fetched {
-    status: u16,
-    content_type: Option<String>,
-    body: serde_json::Value,
+pub(crate) struct Fetched {
+    pub(crate) status: u16,
+    pub(crate) content_type: Option<String>,
+    pub(crate) body: serde_json::Value,
 }
 
 /// GET `target` with no credential of any kind — no `Authorization` header, no
 /// `X-Amz-Target`, no service-naming host — which is exactly how a relying party that
 /// followed a cluster's announced issuer fetches one of its documents.
-async fn fetch(router: &MultiServiceRouter, case: &str, target: &str) -> Fetched {
+pub(crate) async fn fetch(router: &MultiServiceRouter, case: &str, target: &str) -> Fetched {
     let request = http::Request::builder()
         .method("GET")
         .uri(target)
@@ -78,7 +83,7 @@ async fn fetch(router: &MultiServiceRouter, case: &str, target: &str) -> Fetched
 
 /// The path part of `url` — what a request target addressed to this emulator carries when
 /// the client dials the host and port out of the URL itself.
-fn path_of(case: &str, url: &str) -> String {
+pub(crate) fn path_of(case: &str, url: &str) -> String {
     let (_, authority_and_path) = url
         .split_once("://")
         .unwrap_or_else(|| panic!("case {case:?}: the issuer {url} must be an absolute URL"));
@@ -90,7 +95,7 @@ fn path_of(case: &str, url: &str) -> String {
 
 /// The OIDC issuer URL the cluster `name` in `region` announces, with the kubeconfig the
 /// same read hands back.
-async fn announced_issuer(
+pub(crate) async fn announced_issuer(
     router: &MultiServiceRouter,
     region: &str,
     name: &str,
@@ -194,7 +199,7 @@ async fn an_announced_issuer_serves_metadata_and_a_key_set_that_verifies_its_tok
         );
 
         // The discovery document, at the well-known path under the announced issuer.
-        let discovery_url = format!("{issuer}/.well-known/openid-configuration");
+        let discovery_url = format!("{issuer}{DISCOVERY_PATH}");
         let target = if *absolute {
             discovery_url.clone()
         } else {
@@ -358,7 +363,7 @@ async fn a_provider_no_cluster_announces_is_not_found() {
     let rows: Vec<(&str, String)> = vec![
         (
             "an id of the right shape no cluster announces",
-            format!("/id/{unannounced}/.well-known/openid-configuration"),
+            format!("/id/{unannounced}{DISCOVERY_PATH}"),
         ),
         (
             "that provider's key set",
