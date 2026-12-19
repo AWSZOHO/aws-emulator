@@ -172,23 +172,21 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
              not instant"
         );
         let intervals = deployment.rollout_duration().as_nanos() / interval.as_nanos();
-        // Each interval's share is received DURING that interval — one owed transition's
-        // span into it (`state::STAGE_DURATION`), or the whole interval when the window is
-        // divided more finely than that — so the instants the rollout advances at are those,
-        // and the end of the window is the last boundary of all.
-        let settles_after = state::STAGE_DURATION.min(interval);
+        // Each interval's share has been received by the END of that interval, so the
+        // instants the rollout advances at are the interval boundaries, and the end of the
+        // window is the last boundary of all.
         let window_ends_at = started_at + deployment.rollout_duration();
 
         for step in 0..intervals {
             let step = u32::try_from(step).expect("the interval count fits the span arithmetic");
-            let opened_at = started_at + interval * step + settles_after;
+            let opened_at = started_at + interval * step;
             deployment.materialize(opened_at);
             let opened = reading(&deployment);
 
-            // The next instant the schedule makes due: the share the following interval
-            // receives, or the end of the window when that is the nearer of the two.
-            let next_due_at = (started_at + interval * (step + 1) + settles_after)
-                .min(window_ends_at);
+            // The next instant the schedule makes due: the share this interval receives,
+            // which falls due when it ends, or the end of the window when that is the nearer
+            // of the two.
+            let next_due_at = (started_at + interval * (step + 1)).min(window_ends_at);
             let span = next_due_at
                 .duration_since(opened_at)
                 .expect("an interval opens before the instant that closes it");

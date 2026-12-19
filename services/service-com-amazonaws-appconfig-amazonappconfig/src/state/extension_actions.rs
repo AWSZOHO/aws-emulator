@@ -2209,7 +2209,7 @@ mod tests {
                 25.0,
                 1,
                 0,
-                &[0.0, 25.0, 50.0, 75.0, 100.0],
+                &[0.0, 25.0, 50.0, 75.0],
             ),
             (
                 "a linear rollout with a final bake window to monitor",
@@ -2225,7 +2225,7 @@ mod tests {
                 10.0,
                 1,
                 0,
-                &[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0],
+                &[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0],
             ),
             (
                 "an exponential rollout, which doubles the share it reaches per interval",
@@ -2233,7 +2233,7 @@ mod tests {
                 12.5,
                 2,
                 0,
-                &[0.0, 12.5, 25.0, 50.0, 100.0],
+                &[0.0, 12.5, 25.0, 50.0],
             ),
             (
                 "a rollout reaching every target in a single interval",
@@ -2241,7 +2241,7 @@ mod tests {
                 100.0,
                 1,
                 0,
-                &[0.0, 100.0],
+                &[0.0],
             ),
         ];
         for (case, growth_type, growth_factor, duration, bake, expected) in rows {
@@ -2353,22 +2353,22 @@ mod tests {
             TickAskRow {
                 case: "asked more often than the ticks are paced",
                 gaps: vec![TICK_INTERVAL / 5],
-                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
+                expected: vec![0.0, 25.0, 50.0, 75.0],
             },
             TickAskRow {
                 case: "asked exactly as often as the ticks are paced",
                 gaps: vec![TICK_INTERVAL],
-                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
+                expected: vec![0.0, 25.0, 50.0, 75.0],
             },
             TickAskRow {
                 case: "asked several times per growth interval",
                 gaps: vec![interval / 2],
-                expected: vec![25.0, 50.0, 75.0, 100.0],
+                expected: vec![0.0, 25.0, 50.0, 75.0],
             },
             TickAskRow {
                 case: "asked further apart than a whole growth interval",
                 gaps: vec![interval + interval / 3],
-                expected: vec![50.0, 75.0],
+                expected: vec![25.0, 50.0],
             },
             TickAskRow {
                 case: "asked twice in a row, then not for longer than a growth interval",
@@ -2378,7 +2378,7 @@ mod tests {
                     TICK_INTERVAL / 5,
                     interval / 2,
                 ],
-                expected: vec![50.0, 75.0, 100.0],
+                expected: vec![25.0, 75.0],
             },
         ];
         for row in rows {

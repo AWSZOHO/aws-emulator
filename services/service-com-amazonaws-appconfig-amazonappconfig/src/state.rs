@@ -1014,19 +1014,29 @@ pub fn rollout_window(minutes: i32) -> Duration {
 /// How long AppConfig monitors a deployment after its rollout, for a strategy that
 /// declares `minutes` of final bake time.
 ///
-/// A DOCUMENTED wait, so it keeps its documented value: `FinalBakeTimeInMinutes` is "the
-/// amount of time that AppConfig monitors for Amazon CloudWatch alarms before considering
-/// the deployment to be complete and no longer eligible for automatic rollback"
-/// (`smithy_query(query="shape",shape="DeploymentStrategy")`), which is the window a
-/// caller asked the service to hold the deployment open for — the window its own
-/// `StopDeployment` can still roll the deployment back in, and for which a second
-/// deployment into the same environment is refused. Shortening it would answer a caller
-/// that declared a bake time with a deployment that had already stopped baking.
+/// The bake is a STAGE of the deployment the service performs after its rollout — the
+/// recorded service answers a deployment whose strategy declares a final bake time in
+/// `BAKING` and then settles it within seconds of the rollout, not after the declared
+/// minutes — so it is an owed transition like every other stage here and takes one stage
+/// span ([`STAGE_DURATION`]) rather than a wall-clock wait of the value the caller named.
+/// The declared value is a property of the strategy and of the deployment, reported back
+/// exactly as it was declared; it is the SPAN that is the emulator's, the same way the
+/// unpaced rollout's is.
+///
+/// The span is never zero, so the stage is observable: a caller reading the deployment
+/// after its rollout sees `BAKING`, a `StopDeployment` arriving then is a stop of a
+/// deployment AppConfig is still working on, and the monitors the environment declares are
+/// still watched over a window that reaches past the deployment's first monitoring instant
+/// ([`alarm_monitors`]).
 ///
 /// Zero minutes monitors NOTHING, so such a deployment has no bake stage at all: it never
 /// reports `BAKING` and logs no bake event.
 pub fn bake_duration(minutes: i32) -> Duration {
-    Duration::from_secs(60 * u64::try_from(minutes).unwrap_or_default())
+    if minutes > 0 {
+        STAGE_DURATION
+    } else {
+        Duration::ZERO
+    }
 }
 
 /// The percentage of targets a finished rollout has reached, and the ceiling every growth
@@ -2658,8 +2668,8 @@ impl Deployment {
     /// asked for: reaching a share of the targets, entering the final bake and completing
     /// are each transitions AppConfig performs AFTER this call, owed by the clock and
     /// materialised by [`Deployment::materialize`] once the instant they fall due has
-    /// passed — the FIRST share of a paced rollout among them, seconds into the first
-    /// interval of the window ([`Self::rollout_schedule`]).
+    /// passed — the FIRST share of a paced rollout among them, one growth interval into
+    /// the window ([`Self::rollout_schedule`]).
     ///
     /// [`Deployment::materialize`] is called once here, which moves nothing for a strategy
     /// that paces a stage and performs the WHOLE deployment for one that paces none
@@ -3030,39 +3040,64 @@ impl Deployment {
     /// it falls due and the cumulative percentage of targets it reaches
     /// ([`Self::growth_grid`]).
     ///
-    /// A step is one INTERVAL of the rollout window, each paced by one span
-    /// ([`Self::rollout_duration`]), and a step's share is the share that RECEIVED the
-    /// configuration DURING its interval — `GrowthFactor` is "the percentage of targets
-    /// that received a deployed configuration during each interval" — so every interval of
-    /// the window has a share of its own, the FIRST one included: step `n` falls due inside
-    /// the `n`th interval, one owed transition's span ([`STAGE_DURATION`]) into it, and
-    /// never later than that interval is long. A rollout is therefore available to its
-    /// first share within seconds of beginning, and to every target inside the LAST
-    /// interval of the window rather than only at its end, while the window itself keeps
-    /// the length the deployment reports.
+    /// A step is one INTERVAL of the rollout window, each paced by one interval
+    /// ([`Self::growth_interval`]), and a step's share is the share that HAS RECEIVED the
+    /// configuration by the END of its interval — `GrowthFactor` is "the percentage of
+    /// targets that received a deployed configuration during each interval", so the share an
+    /// interval adds has been added once that interval is over. Step `n` therefore falls due
+    /// one interval after step `n - 1`, the first of them one whole interval after the
+    /// deployment started, and the last — the one that reaches every target — exactly at the
+    /// end of the window the deployment reports. A client that uses the growth interval as
+    /// its observation window gets that window: the share a rollout has reached stands for
+    /// one interval before the next share is added.
     ///
-    /// The span is never zero for a rollout that is paced at all, so the call that asked
-    /// for the deployment answers it before its first share was reached — reaching a share
-    /// of the targets is a transition AppConfig performs AFTER that call — and a rollout
-    /// that paces no interval at all has every step due at the instant it started, which is
-    /// the whole deployment the recorded service performs inside that call
+    /// The interval is never zero for a rollout that is paced at all, so the call that asked
+    /// for the deployment answers it before its first share was reached — reaching a share of
+    /// the targets is a transition AppConfig performs AFTER that call — and a rollout that
+    /// paces no interval at all has every step due at the instant it started, which is the
+    /// whole deployment the recorded service performs inside that call
     /// ([`Self::materialize`]).
     fn rollout_schedule(&self) -> Vec<(SystemTime, f32)> {
         let interval = self.growth_interval();
-        // One owed transition's span into the interval, or the whole interval when the
-        // window is divided more finely than that: a step never falls outside the interval
-        // whose share it is.
-        let settled_after = STAGE_DURATION.min(interval);
         self.growth_grid()
             .into_iter()
             .enumerate()
             .map(|(index, reached)| {
-                let due = self.started_at
-                    + interval * u32::try_from(index).unwrap_or(u32::MAX)
-                    + settled_after;
+                // The END of this step's interval: `index + 1` intervals in. Added with the
+                // checked arithmetic every instant in this tree uses, so a stored span
+                // nothing can represent the end of reads as "already there" rather than
+                // panicking.
+                let elapsed = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+                let due = interval
+                    .checked_mul(elapsed)
+                    .and_then(|span| self.started_at.checked_add(span))
+                    .unwrap_or(self.started_at);
                 (due, reached)
             })
             .collect()
+    }
+
+    /// What asked for the rollback this deployment is working through: the `TriggeredBy` the
+    /// event that recorded its START carries.
+    ///
+    /// A rollback is ONE act of the service, so both of the entries it logs report the same
+    /// cause: "events can be triggered by a user, AppConfig, an Amazon CloudWatch alarm, or
+    /// an internal error" (`smithy_query(query="shape",shape="DeploymentEvent")`) describes
+    /// what CAUSED the event, and what caused the rollback to finish is what caused it to
+    /// begin — a client auditing why a rollout was withdrawn reads either end and gets the
+    /// same answer. So the attribution is read off the start rather than restated, and
+    /// whatever recorded that start — a monitored alarm, an extension's abort directive, an
+    /// error that stopped the monitoring — owns both entries.
+    ///
+    /// A rollback with no start on the log at all is AppConfig's own schedule working the
+    /// deployment through, which is what the member's `APPCONFIG` stands for.
+    fn rollback_trigger(&self) -> &str {
+        self.event_log
+            .iter()
+            .rev()
+            .find(|event| event.event_type.as_deref() == Some(EVENT_ROLLBACK_STARTED))
+            .and_then(|event| event.triggered_by.as_deref())
+            .unwrap_or(TRIGGERED_BY_APPCONFIG)
     }
 
     /// Bring the deployment up to the state the clock already owes it at `now`.
@@ -3094,11 +3129,13 @@ impl Deployment {
                     .rollback_description
                     .clone()
                     .unwrap_or_else(|| DESCRIPTION_ROLLBACK_COMPLETED.to_string());
+                // And so is the CAUSE it was started by: see [`Self::rollback_trigger`].
+                let triggered_by = self.rollback_trigger().to_string();
                 // `CompletedAt` stays absent: the rollback finishing is not the
                 // deployment completing. See the field's own note.
                 self.event_log.push(deployment_event(
                     EVENT_ROLLBACK_COMPLETED,
-                    TRIGGERED_BY_APPCONFIG,
+                    &triggered_by,
                     description,
                     due,
                 ));

@@ -15,15 +15,16 @@
 //! Two things can end a monitored deployment that way, and both are read rather than
 //! guessed at:
 //!
-//! * the alarm is in its alarming state — the state belongs to the account's CloudWatch
-//!   store in the SAME shared engine, the records `PutMetricAlarm`, `PutCompositeAlarm`,
-//!   `PutLogAlarm` and `SetAlarmState` wrote, so it is read from there
+//! * the alarm does not report the healthy state — the state belongs to the account's
+//!   CloudWatch store in the SAME shared engine, the records `PutMetricAlarm`,
+//!   `PutCompositeAlarm`, `PutLogAlarm` and `SetAlarmState` wrote, so it is read from there
 //!   ([`MonitorHealth::read`]);
-//! * the alarm cannot be read at all, because `AlarmRoleArn` — "ARN of an Identity and
-//!   Access Management (IAM) role for AppConfig to monitor `AlarmArn`" — names a role of
-//!   this account whose trust policy does not let [`SERVICE_PRINCIPAL`] assume it, so the
-//!   monitoring the deployment was started under cannot happen and the deployment is not
-//!   left running unmonitored.
+//! * the alarm cannot be read at all — because the account holds no alarm with the ARN the
+//!   monitor names, or because `AlarmRoleArn` — "ARN of an Identity and Access Management
+//!   (IAM) role for AppConfig to monitor `AlarmArn`" — names a role of this account whose
+//!   trust policy does not let [`SERVICE_PRINCIPAL`] assume it — so the monitoring the
+//!   deployment was started under cannot happen and the deployment is not left running
+//!   unmonitored.
 //!
 //! Either way the rollback is a transition the CLOCK already made due: the alarm entered
 //! its state at an instant of its own, the trust policy withheld the grant from the start,
@@ -31,11 +32,11 @@
 //! deployment — so [`settle`] may be called by a reporting operation. It cannot make a
 //! later caller see anything the clock had not already made true.
 //!
-//! An engine carrying no CloudWatch store, an alarm that store holds none of, or a role the
-//! account's IAM holds none of shows NOTHING: the alarm or the role may belong to another
-//! account or to a client that never told this emulator about it, so the deployment goes
-//! ahead rather than being rolled back for a state nothing could be read from — the same
-//! reading `service-com-amazonaws-codedeploy-codedeploy-20141006`'s
+//! An engine carrying no CloudWatch store at all shows NOTHING, and so does a role the
+//! account's IAM holds none of: nothing can then be read about any alarm or any role, so the
+//! deployment goes ahead rather than being rolled back for a state nothing could be read
+//! from — the same reading
+//! `service-com-amazonaws-codedeploy-codedeploy-20141006`'s
 //! `state::service_role::unassumable_role_message` takes of a service role.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +54,12 @@ type CloudWatchState = cloudwatch::ComAmazonawsCloudwatchGraniteserviceversion20
 /// The IAM store a monitor's `AlarmRoleArn` is resolved against: that service's OWN state
 /// struct, in the same shared engine, so the records `CreateRole` wrote are what is read.
 type IamState = iam::ComAmazonawsIamAwsidentitymanagementv20100508State;
+
+/// The alarm state a monitored deployment goes on under — CloudWatch's healthy
+/// `StateValue`, read through THAT service's own constant so the two services cannot
+/// disagree about how it is spelled. Every other state of a monitored alarm ends the
+/// deployment ([`Breach::Alarming`]).
+pub const ALARM_STATE_HEALTHY: &str = cloudwatch::ALARM_STATE_OK;
 
 /// The alarm state a monitored deployment is rolled back by — one of CloudWatch's three
 /// `StateValue`s, read through THAT service's own constant so the two services cannot
@@ -79,12 +86,21 @@ pub const MAX_WATCHED: usize = 512;
 /// Why AppConfig rolls a monitored deployment back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Breach {
-    /// The monitored alarm is in [`ALARM_STATE_ALARMING`], since the instant it entered
-    /// that state.
+    /// The monitored alarm is NOT reporting the healthy state ([`ALARM_STATE_HEALTHY`]),
+    /// since the instant it entered the state it reports.
+    ///
+    /// A monitored deployment goes ahead only while the alarms the environment names say the
+    /// deployment is well: an alarm that is alarming says it is not, and one that cannot say
+    /// — the state it reports while it has no data to judge on — has not said so either, so
+    /// both end the rollout. The alarm's own state is what this records, whichever of the
+    /// two it is.
     Alarming {
         alarm_arn: String,
         since: SystemTime,
     },
+    /// The account holds no alarm with the ARN the monitor names, so AppConfig has no alarm
+    /// to watch at all: the monitoring the deployment was started under cannot be performed.
+    Unreadable { alarm_arn: String },
     /// The monitored alarm cannot be read, because the monitor role does not let
     /// [`SERVICE_PRINCIPAL`] assume it.
     Unmonitorable { alarm_arn: String, role_arn: String },
@@ -101,7 +117,9 @@ impl Breach {
     /// stopped it rather than to the alarm, which said nothing.
     pub fn triggered_by(&self) -> &'static str {
         match self {
-            Self::Alarming { .. } => super::TRIGGERED_BY_CLOUDWATCH_ALARM,
+            Self::Alarming { .. } | Self::Unreadable { .. } => {
+                super::TRIGGERED_BY_CLOUDWATCH_ALARM
+            }
             Self::Unmonitorable { .. } => super::TRIGGERED_BY_INTERNAL_ERROR,
         }
     }
@@ -117,7 +135,9 @@ impl Breach {
     /// ([`unable_to_assume_monitor_role`]).
     pub fn description(&self) -> String {
         match self {
-            Self::Alarming { alarm_arn, .. } => alarm_arn.clone(),
+            Self::Alarming { alarm_arn, .. } | Self::Unreadable { alarm_arn } => {
+                alarm_arn.clone()
+            }
             Self::Unmonitorable { role_arn, .. } => unable_to_assume_monitor_role(role_arn),
         }
     }
@@ -138,7 +158,7 @@ impl Breach {
             .unwrap_or(started_at);
         match self {
             Self::Alarming { since, .. } => (*since).max(first_watch),
-            Self::Unmonitorable { .. } => first_watch,
+            Self::Unreadable { .. } | Self::Unmonitorable { .. } => first_watch,
         }
     }
 }
@@ -158,6 +178,21 @@ struct Watched {
     monitors: Vec<Monitor>,
 }
 
+/// What one monitored alarm the account's CloudWatch store holds reports about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AlarmReading {
+    /// The alarm's `StateValue`, and `None` for an alarm reporting none at all.
+    state_value: Option<String>,
+    /// The instant it entered that state.
+    since: SystemTime,
+    /// Whether the alarm's actions are enabled: `ActionsEnabled` is "indicates whether
+    /// actions should be executed during any changes to the alarm state"
+    /// (`smithy_query(query="shape",shape="MetricAlarm")`), and the rollback AppConfig makes
+    /// when a monitored alarm reports trouble is such an action — an alarm whose actions are
+    /// turned off executes none, so it ends no deployment whatever state it reports.
+    actions_enabled: bool,
+}
+
 /// What the account's CloudWatch and IAM stores show about the alarms a set of monitors
 /// name, as ONE snapshot.
 ///
@@ -165,9 +200,11 @@ struct Watched {
 /// snapshot, so two deployments settled by the same call cannot disagree about an alarm.
 #[derive(Debug, Clone, Default)]
 pub struct MonitorHealth {
-    /// For each monitored alarm the CloudWatch store reports in [`ALARM_STATE_ALARMING`],
-    /// the instant it entered that state.
-    alarming: BTreeMap<String, SystemTime>,
+    /// What each monitored alarm the CloudWatch store HOLDS reports about itself, by ARN.
+    alarms: BTreeMap<String, AlarmReading>,
+    /// Whether the account's alarms could be read at all: `false` for an engine carrying no
+    /// CloudWatch store, where nothing is known about any alarm and so nothing is breached.
+    readable: bool,
     /// The monitor role ARNs the account's IAM shows [`SERVICE_PRINCIPAL`] cannot assume.
     unassumable: BTreeSet<String>,
 }
@@ -203,8 +240,10 @@ impl MonitorHealth {
                 }
             }
         }
+        let (alarms, readable) = alarms_at(engine, &alarm_arns);
         Self {
-            alarming: alarming_at(engine, &alarm_arns),
+            alarms,
+            readable,
             unassumable: unassumable_at(engine, &role_arns),
         }
     }
@@ -213,7 +252,11 @@ impl MonitorHealth {
     /// declares them, or `None` when it shows none.
     ///
     /// A monitor whose role cannot be assumed is breached whatever the alarm says: AppConfig
-    /// cannot read that alarm at all, so no state of it is evidence of anything.
+    /// cannot read that alarm at all, so no state of it is evidence of anything. An alarm the
+    /// account holds none of is breached for the same reason — there is no alarm to watch —
+    /// while an alarm nothing at all could be read about (an engine carrying no CloudWatch
+    /// store) breaches nothing, because then nothing is known about any alarm of the account
+    /// rather than about this one.
     pub fn breach(&self, monitors: &[Monitor]) -> Option<Breach> {
         monitors.iter().find_map(|monitor| {
             let role_arn = monitor.alarm_role_arn.as_deref().unwrap_or_default();
@@ -223,31 +266,45 @@ impl MonitorHealth {
                     role_arn: role_arn.to_string(),
                 });
             }
-            self.alarming
-                .get(&monitor.alarm_arn)
-                .map(|since| Breach::Alarming {
+            if !self.readable {
+                return None;
+            }
+            let Some(reading) = self.alarms.get(&monitor.alarm_arn) else {
+                return Some(Breach::Unreadable {
                     alarm_arn: monitor.alarm_arn.clone(),
-                    since: *since,
-                })
+                });
+            };
+            if !reading.actions_enabled {
+                return None;
+            }
+            // Only the healthy state lets the rollout go on: see [`Breach::Alarming`].
+            if reading.state_value.as_deref() == Some(ALARM_STATE_HEALTHY) {
+                return None;
+            }
+            Some(Breach::Alarming {
+                alarm_arn: monitor.alarm_arn.clone(),
+                since: reading.since,
+            })
         })
     }
 }
 
-/// Which of `alarm_arns` the account's CloudWatch store reports in
-/// [`ALARM_STATE_ALARMING`], each with the instant it entered that state.
+/// What the account's CloudWatch store reports about each of `alarm_arns` it HOLDS, and
+/// whether that store could be read at all.
 ///
 /// All three kinds of alarm CloudWatch holds are read — a monitor carries an alarm ARN and
-/// not the kind of alarm behind it — and each reports its own `StateValue` and ARN.
-fn alarming_at<Eng: Send + Sync + 'static>(
+/// not the kind of alarm behind it — and each reports its own `StateValue`, `ActionsEnabled`
+/// and ARN.
+fn alarms_at<Eng: Send + Sync + 'static>(
     engine: &Eng,
     alarm_arns: &BTreeSet<&str>,
-) -> BTreeMap<String, SystemTime> {
-    let mut alarming = BTreeMap::new();
+) -> (BTreeMap<String, AlarmReading>, bool) {
+    let mut readings = BTreeMap::new();
     if alarm_arns.is_empty() {
-        return alarming;
+        return (readings, false);
     }
     let Some(state) = cloudwatch::service_state(engine) else {
-        return alarming;
+        return (readings, false);
     };
     let guard = state.lock();
     let store: &CloudWatchState = &guard;
@@ -256,6 +313,7 @@ fn alarming_at<Eng: Send + Sync + 'static>(
             &stored.alarm.state_value,
             &stored.alarm.state_updated_timestamp,
             &stored.alarm.alarm_arn,
+            stored.alarm.actions_enabled,
         )
     });
     let composite = store.composite_alarms.values().map(|stored| {
@@ -263,6 +321,7 @@ fn alarming_at<Eng: Send + Sync + 'static>(
             &stored.alarm.state_value,
             &stored.alarm.state_updated_timestamp,
             &stored.alarm.alarm_arn,
+            stored.alarm.actions_enabled,
         )
     });
     let logs = store.log_alarms.values().map(|stored| {
@@ -270,29 +329,36 @@ fn alarming_at<Eng: Send + Sync + 'static>(
             &stored.alarm.state_value,
             &stored.alarm.state_updated_timestamp,
             &stored.alarm.alarm_arn,
+            stored.alarm.actions_enabled,
         )
     });
-    for (state_value, state_updated, arn) in metric.chain(composite).chain(logs) {
-        if alarming.len() >= MAX_WATCHED {
+    for (state_value, state_updated, arn, actions_enabled) in metric.chain(composite).chain(logs) {
+        if readings.len() >= MAX_WATCHED {
             break;
-        }
-        if state_value.as_deref() != Some(ALARM_STATE_ALARMING) {
-            continue;
         }
         let Some(arn) = arn.as_deref().filter(|arn| alarm_arns.contains(*arn)) else {
             continue;
         };
         // An alarm reporting no `StateUpdatedTimestamp` reports no instant it entered the
-        // state at, which is read as "already alarming": the earliest instant there is, so
-        // the breach is observed at the deployment's first monitoring instant.
+        // state at, which is read as "already in it": the earliest instant there is, so the
+        // breach is observed at the deployment's first monitoring instant.
         let since = state_updated
             .as_ref()
             .map_or(SystemTime::UNIX_EPOCH, |stamp| {
                 at_epoch_secs(cloudwatch::from_timestamp(stamp))
             });
-        alarming.insert(arn.to_string(), since);
+        readings.insert(
+            arn.to_string(),
+            AlarmReading {
+                state_value: state_value.clone(),
+                since,
+                // "The default is TRUE." (`PutMetricAlarm$ActionsEnabled`), which is also
+                // what an alarm reporting nothing for it is read as.
+                actions_enabled: actions_enabled.unwrap_or(true),
+            },
+        );
     }
-    alarming
+    (readings, true)
 }
 
 /// Which of `role_arns` the account's IAM shows [`SERVICE_PRINCIPAL`] cannot assume.
@@ -537,14 +603,23 @@ mod tests {
         }
     }
 
-    /// A monitor whose role cannot be assumed is breached whatever its alarm says, and the
-    /// monitors are examined in the order the environment declares them.
+    /// A monitor whose role cannot be assumed is breached whatever its alarm says, the state
+    /// of a readable alarm decides otherwise, and the monitors are examined in the order the
+    /// environment declares them.
     #[test]
     fn the_role_a_monitor_names_decides_before_the_state_of_its_alarm() {
         let alarm = "arn:aws:cloudwatch:us-east-1:111122223333:alarm:watched".to_string();
         let role = "arn:aws:iam::111122223333:role/monitor".to_string();
         let health = MonitorHealth {
-            alarming: BTreeMap::from([(alarm.clone(), SystemTime::UNIX_EPOCH)]),
+            alarms: BTreeMap::from([(
+                alarm.clone(),
+                AlarmReading {
+                    state_value: Some(ALARM_STATE_ALARMING.to_string()),
+                    since: SystemTime::UNIX_EPOCH,
+                    actions_enabled: true,
+                },
+            )]),
+            readable: true,
             unassumable: BTreeSet::from([role.clone()]),
         };
         let with_role = vec![Monitor {
@@ -573,10 +648,64 @@ mod tests {
             "case \"no role at all\": expected the alarm's own state to decide, got {:?}",
             health.breach(&without_role)
         );
+        let elsewhere = vec![Monitor {
+            alarm_arn: "arn:aws:cloudwatch:us-east-1:111122223333:alarm:held-by-nobody"
+                .to_string(),
+            alarm_role_arn: None,
+        }];
+        assert_eq!(
+            health.breach(&elsewhere),
+            Some(Breach::Unreadable {
+                alarm_arn: elsewhere[0].alarm_arn.clone(),
+            }),
+            "case \"an alarm the account holds none of\": expected the unreadable monitor, got \
+             {:?}",
+            health.breach(&elsewhere)
+        );
         assert_eq!(
             MonitorHealth::none().breach(&with_role),
             None,
             "case \"nothing read\": a snapshot that shows nothing breaches nothing"
         );
+    }
+
+    /// An alarm whose actions are turned off executes none, so it ends no deployment
+    /// whatever state it reports; the same alarm with its actions on does.
+    #[test]
+    fn an_alarm_whose_actions_are_disabled_ends_no_deployment() {
+        let alarm = "arn:aws:cloudwatch:us-east-1:111122223333:alarm:muted".to_string();
+        let monitors = vec![Monitor {
+            alarm_arn: alarm.clone(),
+            alarm_role_arn: None,
+        }];
+        for (case, actions_enabled, expected) in [
+            ("an alarm whose actions are disabled", false, None),
+            (
+                "the same alarm with its actions enabled",
+                true,
+                Some(Breach::Alarming {
+                    alarm_arn: alarm.clone(),
+                    since: SystemTime::UNIX_EPOCH,
+                }),
+            ),
+        ] {
+            let health = MonitorHealth {
+                alarms: BTreeMap::from([(
+                    alarm.clone(),
+                    AlarmReading {
+                        state_value: Some(ALARM_STATE_ALARMING.to_string()),
+                        since: SystemTime::UNIX_EPOCH,
+                        actions_enabled,
+                    },
+                )]),
+                readable: true,
+                unassumable: BTreeSet::new(),
+            };
+            let actual = health.breach(&monitors);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 }

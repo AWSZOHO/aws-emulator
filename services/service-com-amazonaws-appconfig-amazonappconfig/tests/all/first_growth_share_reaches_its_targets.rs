@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! EVERY interval of a paced rollout has a share of targets that received the configuration
-//! during it — the FIRST interval included — so a rollout under way is observable, and
-//! stoppable, from seconds after it began rather than only after a whole interval of the
-//! declared window has run out.
+//! during it, and that share is available once the interval is OVER — so the interval is the
+//! window a client watching a gradual rollout has to sample the deployment in, and the
+//! rollout is observable, and stoppable, while it is partial.
 //!
 //! RULE: a strategy's `GrowthFactor` is "the percentage of targets that received a deployed
 //! configuration during each interval" and a deployment's `PercentageComplete` is "the
@@ -11,23 +11,24 @@
 //! (`smithy_query(query="shape", shape="DeploymentStrategy")`,
 //! `smithy_query(query="doc", shape="Deployment", member="PercentageComplete")`), so each
 //! interval of the rollout window has its own share and that share has RECEIVED the
-//! configuration during that interval: within seconds of a rollout beginning the share its
-//! growth factor names is available — a value inside the `Percentage` range the member
-//! targets, `@range min 1 max 100` — and in force for exactly that share of the targets,
-//! while the rollout still lasts the `DeploymentDurationInMinutes` the deployment reports.
-//! The share the deployment reports and the share its readers serve at are the same one, so
-//! a fleet reading while the rollout is part-way through is SPLIT between the two versions.
+//! configuration by the END of that interval: one growth interval after a rollout begins the
+//! share its growth factor names is available — a value inside the `Percentage` range the
+//! member targets, `@range min 1 max 100` — and in force for exactly that share of the
+//! targets, while the rollout still lasts the `DeploymentDurationInMinutes` the deployment
+//! reports. The share the deployment reports and the share its readers serve at are the same
+//! one, so a fleet reading while the rollout is part-way through is SPLIT between the two
+//! versions.
 //!
-//! The start itself is not one of those instants: reaching a share of the targets is a
-//! transition AppConfig performs AFTER the call that asked for the deployment, which answers
-//! `DEPLOYING` with no target reached — that is what the recorded service answers — and the
-//! first share follows it one owed transition later.
+//! Nothing is reached before that first interval is over: reaching a share of the targets is
+//! a transition AppConfig performs AFTER the call that asked for the deployment, which
+//! answers `DEPLOYING` with no target reached, and inside the first interval the rollout
+//! still stands where that call left it.
 //!
 //! The rows differ along what the rule generalises over: both `GrowthType` values, growth
 //! factors from the smallest the model admits to the largest and a fractional one, and
 //! declared windows at both published bounds of `MinutesBetween0And24Hours` (`range
-//! 0..1440`) and between them — so the rows cover rollouts whose first interval is minutes
-//! long and ones whose intervals are shorter than the span the first share is owed at.
+//! 0..1440`) and between them — so the rows cover rollouts whose intervals are minutes long
+//! and ones whose intervals are under a second.
 //!
 //! Nothing here waits a declared window out: the record rows are read at instants this file
 //! names, and the leg that goes over the wire polls for the CONDITION — a share strictly
@@ -50,11 +51,6 @@ use crate::appconfig_workflow::{
     TERMINAL_DEPLOYMENT_STATES,
 };
 use crate::deployment_wire_fidelity::{create_strategy, Row};
-
-/// How soon after a rollout begins its first share must be available: a ceiling on the
-/// OWED transition, not a span this file waits for — nothing here sleeps for it and the
-/// record rows read the schedule at instants of their own.
-const PROMPTLY: Duration = Duration::from_secs(5);
 
 /// How far two percentages may differ and still be the same share: the share is a float.
 const SHARE_SLACK: f32 = 0.01;
@@ -106,8 +102,8 @@ const PACED: &[Paced] = &[
         first_share: 1.0,
     },
     Paced {
-        case: "the smallest growth factor over the shortest window, in intervals shorter \
-               than one owed transition",
+        case: "the smallest growth factor over the shortest window, in intervals under a \
+               second",
         growth_type: state::GROWTH_LINEAR,
         growth_factor: 1.0,
         window_in_minutes: 1,
@@ -164,10 +160,11 @@ fn strategy(row: &Paced) -> DeploymentStrategy {
     }
 }
 
-/// RULE, against the state records: a paced rollout is available to the share its first
-/// growth interval receives within [`PROMPTLY`] of beginning — a share inside the modelled
-/// `Percentage` range and in force for exactly the targets below it — while the window it
-/// is paced over keeps the length the deployment reports.
+/// RULE, against the state records: a paced rollout stands where the start left it for the
+/// whole of its first growth interval and is available to the share that interval receives
+/// once it is over — a share inside the modelled `Percentage` range and in force for exactly
+/// the targets below it — while the window it is paced over keeps the length the deployment
+/// reports.
 #[test]
 fn the_first_growth_interval_reaches_its_share_of_the_targets() {
     let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -186,16 +183,29 @@ fn the_first_growth_interval_reaches_its_share_of_the_targets() {
              got {}",
             at_start.percentage_complete
         );
+        let interval = at_start.growth_interval();
 
-        // And within one owed transition of that instant, the first interval's share has
-        // received the configuration.
-        let mut promptly = Deployment::start(new_deployment(), &paced_by, started_at);
-        promptly.materialize(started_at + PROMPTLY);
-        let reached = promptly.percentage_complete;
+        // Inside that first interval the rollout still stands where the start left it: the
+        // share the interval receives has not received it yet.
+        let mut inside_the_first_interval =
+            Deployment::start(new_deployment(), &paced_by, started_at);
+        inside_the_first_interval.materialize(started_at + interval - SPAN_SLACK);
+        assert_eq!(
+            inside_the_first_interval.percentage_complete, 0.0,
+            "case {case:?}: inside a growth interval of {interval:?} no share has received \
+             the configuration yet, got {}",
+            inside_the_first_interval.percentage_complete
+        );
+
+        // And once that interval is over, exactly its own share has.
+        let mut after_the_first_interval =
+            Deployment::start(new_deployment(), &paced_by, started_at);
+        after_the_first_interval.materialize(started_at + interval + SPAN_SLACK);
+        let reached = after_the_first_interval.percentage_complete;
         assert!(
-            reached >= row.first_share - SHARE_SLACK,
-            "case {case:?}: {PROMPTLY:?} into the rollout at least the {}% its first \
-             interval receives is available, got {reached}",
+            (reached - row.first_share).abs() < SHARE_SLACK,
+            "case {case:?}: one growth interval of {interval:?} in, the {}% it receives is \
+             available, got {reached}",
             row.first_share
         );
         assert!(
@@ -203,17 +213,6 @@ fn the_first_growth_interval_reaches_its_share_of_the_targets() {
             "case {case:?}: a rollout under way reports a share inside the modelled \
              Percentage range 1..100, got {reached}"
         );
-        // An interval longer than that span has nothing but its own share due yet, so the
-        // share is EXACTLY the first one.
-        let interval = promptly.growth_interval();
-        if interval > PROMPTLY {
-            assert!(
-                (reached - row.first_share).abs() < SHARE_SLACK,
-                "case {case:?}: an interval of {interval:?} has only its own share due \
-                 {PROMPTLY:?} in, expected {}%, got {reached}",
-                row.first_share
-            );
-        }
 
         // The share is a SERVING decision: the targets below it hold this deployment's
         // configuration and the others still hold the one that preceded it.
@@ -221,17 +220,17 @@ fn the_first_growth_interval_reaches_its_share_of_the_targets() {
             let target = RolloutBucket::at_percentile(f64::from(*probe));
             let expected = *probe < reached;
             assert_eq!(
-                promptly.serves_the_configuration_to(target),
+                after_the_first_interval.serves_the_configuration_to(target),
                 expected,
                 "case {case:?}: with {reached}% of the targets reached, the target at \
                  {probe}% expected served={expected}, got served={}",
-                promptly.serves_the_configuration_to(target)
+                after_the_first_interval.serves_the_configuration_to(target)
             );
         }
 
         // None of which shortens the rollout: it still lasts the window the strategy
         // declares, and every target is reached at the end of it and not before.
-        let rollout = promptly.rollout_duration();
+        let rollout = after_the_first_interval.rollout_duration();
         assert!(
             rollout.abs_diff(window) < SPAN_SLACK * 100,
             "case {case:?}: a rollout lasts the window its strategy declares, {window:?}, \
@@ -264,8 +263,8 @@ const PREVIOUS: &[u8] = br#"{"tier":"one"}"#;
 const NEW: &[u8] = br#"{"tier":"two"}"#;
 
 /// The strategy the wire leg paces its rollout with: a fifth of the fleet per interval over
-/// five minutes, with no bake after it.
-const WINDOW_IN_MINUTES: i32 = 5;
+/// one minute, so each of its five intervals is twelve seconds, with no bake after it.
+const WINDOW_IN_MINUTES: i32 = 1;
 /// See [`WINDOW_IN_MINUTES`].
 const GROWTH_FACTOR: f64 = 20.0;
 
@@ -292,7 +291,7 @@ const LOOK_AGAIN_EVERY: Duration = Duration::from_millis(50);
 /// is the partial state a progressive-delivery client exists to act on.
 #[tokio::test]
 async fn a_gradual_rollout_is_observable_and_stoppable_while_it_is_partial() {
-    let case = "a fifth of the fleet per interval over five minutes";
+    let case = "a fifth of the fleet per interval over one minute";
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let application = create_application(&router, "gradual-rollout").await;
@@ -362,8 +361,8 @@ async fn a_gradual_rollout_is_observable_and_stoppable_while_it_is_partial() {
     );
     assert!(
         partial < 100.0,
-        "case {case:?}: a rollout paced over a five-minute window is still short of every \
-         target, got {partial}"
+        "case {case:?}: a rollout paced over a one-minute window in five intervals is still \
+         short of every target, got {partial}"
     );
 
     // And that share is what the fleet is served at: both versions are in service.

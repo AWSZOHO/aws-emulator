@@ -7,18 +7,20 @@
 //! declares `Monitors` — "Amazon CloudWatch alarms to monitor during the deployment
 //! process", watched until the deployment is complete and "no longer eligible for automatic
 //! rollback" (`FinalBakeTimeInMinutes`) — the service rolls that deployment back itself,
-//! with no `StopDeployment` from the caller, when a monitored alarm is in its alarming state
-//! or when the monitor role AppConfig was asked to read that alarm under does not let
-//! `appconfig.amazonaws.com` assume it. Either way the deployment terminates `ROLLED_BACK`,
-//! its log records the rollback, no completion is logged, the environment settles on
-//! `RolledBack`, and the configuration version that preceded it is what the data plane
-//! serves again.
+//! with no `StopDeployment` from the caller, unless every monitored alarm reports the healthy
+//! state with its actions enabled: an alarm that is alarming, one that has no data to judge
+//! on, one the account holds none of, and one whose monitor role does not let
+//! `appconfig.amazonaws.com` assume it each end the rollout. Either way the deployment
+//! terminates `ROLLED_BACK`, its log records the rollback, no completion is logged, the
+//! environment settles on `RolledBack`, and the configuration version that preceded it is what
+//! the data plane serves again.
 //!
 //! The table spans what the rule generalises over: the alarm's own state (all three
 //! `StateValue`s), whether the monitor names a role at all, whether that role's trust policy
 //! names AppConfig or another service, how many monitors the environment declares and which
 //! of them is breached, an environment with no monitors at all, and a monitor naming an
-//! alarm this account holds none of — which shows nothing and so blocks nothing.
+//! alarm this account holds none of — which AppConfig cannot watch and so does not ship
+//! under.
 //!
 //! Every alarm here is created with `PutMetricAlarm` and driven with `SetAlarmState`, and
 //! every role with IAM's own `CreateRole`: the operations a client uses, so nothing reaches
@@ -97,7 +99,14 @@ pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// One `awsJson1_0` RPC against the CloudWatch emulator, requiring success; the SigV4
 /// credential scope is what routes it to the `monitoring` signing name.
-async fn cloudwatch_ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+///
+/// `pub(crate)` so a sibling suite can create the alarms it needs through CloudWatch's own
+/// operations rather than building a second client of its own.
+pub(crate) async fn cloudwatch_ok(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -252,7 +261,7 @@ pub(crate) async fn given_alarm(
 ///
 /// Re-applied at every look rather than once, because the force stands only for its own span
 /// and the row is about an alarm that IS in that state while the deployment runs.
-async fn hold_alarms(router: &MultiServiceRouter, held: &[(String, &str)]) {
+pub(crate) async fn hold_alarms(router: &MultiServiceRouter, held: &[(String, &str)]) {
     for (name, state_value) in held {
         cloudwatch_ok(
             router,
@@ -493,7 +502,7 @@ fn bring_the_window_forward(
 }
 
 /// The `EventType`s of a deployment document's log, newest first.
-fn event_types(case: &str, document: &Value) -> Vec<String> {
+pub(crate) fn event_types(case: &str, document: &Value) -> Vec<String> {
     document
         .get("EventLog")
         .and_then(Value::as_array)
@@ -509,7 +518,7 @@ fn event_types(case: &str, document: &Value) -> Vec<String> {
 }
 
 /// The newest event of `event_type` in a deployment document's log.
-fn event_of(case: &str, document: &Value, event_type: &str) -> Value {
+pub(crate) fn event_of(case: &str, document: &Value, event_type: &str) -> Value {
     document
         .get("EventLog")
         .and_then(Value::as_array)
@@ -570,10 +579,11 @@ enum Monitors {
 /// What a row expects of the deployment once it settles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// The deployment completes: nothing the monitors show rolls it back.
+    /// The deployment completes: every monitored alarm reports the healthy state.
     Completes,
-    /// AppConfig rolls it back because a monitored alarm is alarming, attributed to that
-    /// alarm and described by its ARN.
+    /// AppConfig rolls it back because a monitored alarm does not report the healthy state,
+    /// or because the account holds no such alarm at all, attributed to that alarm and
+    /// described by its ARN.
     RolledBackByTheAlarm,
     /// AppConfig rolls it back because it could not read the alarm at all, attributed to the
     /// error that stopped the monitoring and described by the role it could not assume.
@@ -603,7 +613,9 @@ const ROWS: &[Row] = &[
     Row {
         case: "one monitor whose alarm has insufficient data",
         monitors: Monitors::One(STATE_INSUFFICIENT_DATA),
-        outcome: Outcome::Completes,
+        // An alarm with no data to judge on has not said the deployment is well either, so
+        // the rollout does not go on under it.
+        outcome: Outcome::RolledBackByTheAlarm,
     },
     Row {
         case: "one monitor whose alarm is alarming",
@@ -621,9 +633,9 @@ const ROWS: &[Row] = &[
         outcome: Outcome::RolledBackByTheAlarm,
     },
     Row {
-        case: "two monitors, neither of them alarming",
+        case: "two monitors, the second of them without data",
         monitors: Monitors::Two(STATE_OK, STATE_INSUFFICIENT_DATA),
-        outcome: Outcome::Completes,
+        outcome: Outcome::RolledBackByTheAlarm,
     },
     Row {
         case: "one monitor whose alarm is OK but whose role withholds the grant",
@@ -640,9 +652,9 @@ const ROWS: &[Row] = &[
     Row {
         case: "one monitor naming an alarm this account holds none of",
         monitors: Monitors::OneOnAnUnheldAlarm,
-        // Nothing can be read about that alarm, so nothing is shown about it and the
-        // deployment is not rolled back for a state nothing answered.
-        outcome: Outcome::Completes,
+        // There is no alarm to watch at all, so the monitoring the deployment was started
+        // under cannot be performed and the rollout is withdrawn rather than left unwatched.
+        outcome: Outcome::RolledBackByTheAlarm,
     },
 ];
 
@@ -719,7 +731,7 @@ async fn monitors_of(
 }
 
 /// The ARN of the alarm a row expects the rollback to be attributed to: the LAST monitor of
-/// the row, which is the one its table forces into `ALARM`.
+/// the row, which is the one its table leaves unhealthy.
 fn alarming_arn(monitors: &[Value]) -> String {
     monitors
         .last()
@@ -729,8 +741,8 @@ fn alarming_arn(monitors: &[Value]) -> String {
 }
 
 /// A monitored deployment settles on what its environment's monitors show: it completes when
-/// they show nothing, and AppConfig rolls it back when one of them is alarming or cannot be
-/// read at all.
+/// every one of them reports the healthy state, and AppConfig rolls it back when one of them
+/// reports anything else or cannot be read at all.
 #[tokio::test]
 async fn a_monitored_deployment_settles_on_what_its_monitors_show() {
     let (router, engine) = emulator();
@@ -779,8 +791,8 @@ async fn a_monitored_deployment_settles_on_what_its_monitors_show() {
         if row.outcome == Outcome::Completes {
             assert_eq!(
                 state, "COMPLETE",
-                "case {case:?}: nothing its monitors show rolls this deployment back, so it \
-                 completes, got {state:?} with log {log:?}"
+                "case {case:?}: every monitor reports the deployment well, so it completes, \
+                 got {state:?} with log {log:?}"
             );
             assert!(
                 log.iter().any(|event| event == DEPLOYMENT_COMPLETED),
