@@ -54,7 +54,6 @@ pub struct CapabilityGrantSummary {
     pub linked_account_arn: String,
     pub r#type: String,
     pub status: String,
-    pub expires_at: ::aws_smithy_types::DateTime,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
 }

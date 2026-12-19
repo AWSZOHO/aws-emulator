@@ -66,9 +66,6 @@
 //! * `DelegationArn` (DelegationArn, len 1..1011, pattern
 //!   ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$) **required** — The ARN of
 //!   the delegation to renew.
-//! * `Message` (DelegationMessage, len ..4096, pattern
-//!   ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$) — A message delivered to the
-//!   customer with the renewal proposal.
 //! * `ProposedExpiresAt` (Timestamp) **required** — The proposed expiration date and time.
 //!   The value must be in the future, after the delegation's current ExpiresAt, and no later
 //!   than 23:59:59 UTC (inclusive) on the date 3 calendar years after the UTC date of the

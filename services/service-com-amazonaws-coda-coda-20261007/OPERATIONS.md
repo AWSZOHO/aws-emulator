@@ -66,14 +66,14 @@ contents — read that shape in the model above when you need its own members.
 
 ## CreateDelegation
 
-- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `PackageArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::(aws|[0-9]{12}):package/[a-z0-9]{1,64}$, required), `DefaultAccessGroupArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:access-group/[a-z0-9]{1,64}$, required), `Target` (DelegationTarget, required), `TargetName` (string, len ..256, pattern ^[^\u0000-\u001F\u007F-\u009F]*$), `ExpiresAt` (timestamp, required), `Message` (string, len ..4096, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$), `Description` (string, len ..1024, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$), `CapabilityParameters` (list<DelegationCapabilityParameter>, len ..50), `RoleTags` (map<string,string>, len ..25), `Tags` (map<string,string>, len ..50)
+- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `PackageArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::(aws|[0-9]{12}):package/[a-z0-9]{1,64}$, required), `DefaultAccessGroupArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:access-group/[a-z0-9]{1,64}$, required), `Target` (DelegationTarget, required), `TargetName` (string, len ..256, pattern ^[^\u0000-\u001F\u007F-\u009F]*$), `ExpiresAt` (timestamp, required), `Description` (string, len ..1024, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$), `CapabilityParameters` (list<DelegationCapabilityParameter>, len ..50), `RoleTags` (map<string,string>, len ..25), `Tags` (map<string,string>, len ..50)
 - **Output:** `Delegation` (DelegationDetail, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## CreateDelegationRenewal
 
 - **Traits:** @idempotent
-- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required), `ProposedExpiresAt` (timestamp, required), `Message` (string, len ..4096, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$)
+- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required), `ProposedExpiresAt` (timestamp, required)
 - **Output:** `Delegation` (DelegationDetail, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
@@ -226,21 +226,21 @@ contents — read that shape in the model above when you need its own members.
 ## RejectDelegation
 
 - **Traits:** @idempotent
-- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required), `StatusReason` (string, len ..1024, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$)
+- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required)
 - **Output:** `Delegation` (DelegationTransition, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## RejectDelegationRenewal
 
 - **Traits:** @idempotent
-- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required), `StatusReason` (string, len ..1024, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$)
+- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required)
 - **Output:** `Delegation` (DelegationTransition, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 
 ## RevokeDelegation
 
 - **Traits:** @idempotent
-- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required), `StatusReason` (string, len ..1024, pattern ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$)
+- **Input:** `ClientToken` (string, len 1..64, pattern ^[\x21-\x7E]+$, @idempotencyToken), `DelegationArn` (string, len 1..1011, pattern ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$, required)
 - **Output:** `Delegation` (DelegationTransition, required)
 - **Errors:** `AccessDeniedException (HTTP 400)`, `ConflictException (HTTP 400)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 400)`, `ThrottlingException (HTTP 400)`, `ValidationException (HTTP 400)`
 

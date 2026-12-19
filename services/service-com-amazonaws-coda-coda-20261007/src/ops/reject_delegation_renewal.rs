@@ -62,9 +62,6 @@
 //! * `DelegationArn` (DelegationArn, len 1..1011, pattern
 //!   ^arn:aws[a-z0-9-]*:coda::[0-9]{12}:delegation/[a-z0-9]{1,64}$) **required** — The ARN of
 //!   the delegation whose pending renewal to reject.
-//! * `StatusReason` (DelegationStatusReason, len ..1024, pattern
-//!   ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$) — The reason for rejecting
-//!   the renewal.
 //!
 //! ## Output
 //!

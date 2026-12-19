@@ -1078,3 +1078,247 @@ async fn delegation_capability_parameters_follow_their_definitions() {
         }
     }
 }
+
+/// Every member this service's model declares for `DelegationDetail` (smithy_query:
+/// `query="shape", shape="DelegationDetail"`). A delegation response may carry only
+/// these: a member the model does not declare is not part of the shape, however it was
+/// spelled in an earlier revision.
+const DELEGATION_DETAIL_MEMBERS: &[&str] = &[
+    "DelegationArn",
+    "PackageArn",
+    "TargetAccountId",
+    "Status",
+    "ExpiresAt",
+    "AcceptedAt",
+    "RevokedAt",
+    "CreatedAt",
+    "UpdatedAt",
+    "RenewalStatus",
+    "ProposedExpiresAt",
+    "DefaultAccessGroupArn",
+    "Target",
+    "Description",
+    "TargetName",
+    "Tags",
+    "RoleTags",
+    "AcceptanceAcknowledgments",
+];
+
+/// The `DelegationDetail` members the model marks `required`, which every delegation
+/// response carries whatever the request set (same smithy_query call as above).
+const DELEGATION_DETAIL_REQUIRED_MEMBERS: &[&str] = &[
+    "CreatedAt",
+    "DelegationArn",
+    "ExpiresAt",
+    "PackageArn",
+    "Status",
+    "Target",
+    "TargetAccountId",
+    "UpdatedAt",
+];
+
+/// RULE: a response reports a member only if the service's current model declares it, so
+/// every operation that answers a delegation reports exactly the `DelegationDetail`
+/// members — each required one, each optional one something has set, and nothing else.
+///
+/// The table spans the optional members a create can set, which is what the rule
+/// generalises over, and each row is asserted on all three operations of the implemented
+/// slice that answer a delegation, the mutating one included.
+#[tokio::test]
+async fn a_delegation_response_carries_only_the_members_the_model_declares() {
+    let emulator = Emulator::new();
+    let capability = emulator
+        .ok(
+            "setup",
+            "CreateCapability",
+            delegation_and_access_capability("read-only"),
+        )
+        .await;
+    let capability_arn = text(&capability, &["Capability", "CapabilityArn"]);
+    let package = emulator
+        .ok(
+            "setup",
+            "CreatePackage",
+            json!({ "Name": "starter", "CapabilityArns": [capability_arn] }),
+        )
+        .await;
+    let package_arn = text(&package, &["Package", "PackageArn"]);
+    let access_group = emulator
+        .ok(
+            "setup",
+            "CreateAccessGroup",
+            json!({ "Name": "default-group" }),
+        )
+        .await;
+    let access_group_arn = text(&access_group, &["AccessGroup", "AccessGroupArn"]);
+
+    // (case, the optional input members the request sets)
+    let rows: [(&str, Value); 4] = [
+        ("no optional member", json!({})),
+        ("a description", json!({ "Description": "demo" })),
+        (
+            "a target name and tags",
+            json!({ "TargetName": "Example Customer", "Tags": { "Tier": "gold" } }),
+        ),
+        (
+            "every optional member",
+            json!({
+                "Description": "demo",
+                "TargetName": "Example Customer",
+                "Tags": { "Tier": "gold" },
+                "RoleTags": { "Owner": "coda" },
+            }),
+        ),
+    ];
+
+    for (case, optional) in rows {
+        let supplied = optional
+            .as_object()
+            .expect("each row's optional members are a JSON object");
+        let mut request = json!({
+            "PackageArn": package_arn,
+            "DefaultAccessGroupArn": access_group_arn,
+            "Target": { "Account": "111122223333" },
+            "ExpiresAt": 1_800_000_000,
+        });
+        for (member, value) in supplied {
+            request[member.as_str()] = value.clone();
+        }
+
+        // The required members are always reported, and `DefaultAccessGroupArn` is
+        // reported to the service provider that created the delegation, which every
+        // caller of this emulator is. Every other member is reported only once something
+        // has set it: the request, an acceptance, a renewal, or a revocation.
+        let mut expected: Vec<String> = DELEGATION_DETAIL_REQUIRED_MEMBERS
+            .iter()
+            .map(|member| (*member).to_string())
+            .chain(std::iter::once("DefaultAccessGroupArn".to_string()))
+            .chain(supplied.keys().cloned())
+            .collect();
+        expected.sort();
+
+        let created = emulator.ok(case, "CreateDelegation", request).await;
+        let delegation_arn = text(&created, &["Delegation", "DelegationArn"]);
+        let fetched = emulator
+            .ok(
+                case,
+                "GetDelegation",
+                json!({ "DelegationArn": delegation_arn }),
+            )
+            .await;
+        let cancelled = emulator
+            .ok(
+                case,
+                "CancelDelegation",
+                json!({ "DelegationArn": delegation_arn }),
+            )
+            .await;
+
+        for (operation, body) in [
+            ("CreateDelegation", &created),
+            ("GetDelegation", &fetched),
+            ("CancelDelegation", &cancelled),
+        ] {
+            let delegation = body["Delegation"].as_object().unwrap_or_else(|| {
+                panic!("case {case}: expected {operation} to answer a Delegation, got {body}")
+            });
+            let mut actual: Vec<String> = delegation.keys().cloned().collect();
+            actual.sort();
+            for member in &actual {
+                assert!(
+                    DELEGATION_DETAIL_MEMBERS.contains(&member.as_str()),
+                    "case {case}: {operation} reports {member}, which the model does not \
+                     declare for DelegationDetail, in {body}"
+                );
+            }
+            assert_eq!(
+                actual, expected,
+                "case {case}: expected {operation} to report exactly {expected:?}, got \
+                 {actual:?} in {body}"
+            );
+            for (member, value) in supplied {
+                assert_eq!(
+                    &delegation[member.as_str()],
+                    value,
+                    "case {case}: {operation} must report the {member} the request set, got \
+                     {body}"
+                );
+            }
+        }
+
+        assert_eq!(
+            text(&cancelled, &["Delegation", "Status"]),
+            DELEGATION_STATUS_CANCELLED,
+            "case {case}: expected the cancelled delegation to report \
+             {DELEGATION_STATUS_CANCELLED}, got {cancelled}"
+        );
+    }
+}
+
+/// RULE, the other way round: a member the model does not declare is not part of the
+/// shape, so a request that spells one neither stores it nor gets it back — the response
+/// still carries only the members `DelegationDetail` declares.
+///
+/// The table spans the member names an earlier revision of this service's model carried
+/// on these shapes and the current one does not (smithy_query:
+/// `query="shape", shape="CreateDelegationInput,DelegationDetail"` declares neither).
+#[tokio::test]
+async fn a_member_the_model_does_not_declare_is_neither_stored_nor_reported() {
+    let emulator = Emulator::new();
+    let capability = emulator
+        .ok(
+            "setup",
+            "CreateCapability",
+            delegation_and_access_capability("read-only"),
+        )
+        .await;
+    let capability_arn = text(&capability, &["Capability", "CapabilityArn"]);
+    let package = emulator
+        .ok(
+            "setup",
+            "CreatePackage",
+            json!({ "Name": "starter", "CapabilityArns": [capability_arn] }),
+        )
+        .await;
+    let package_arn = text(&package, &["Package", "PackageArn"]);
+    let access_group = emulator
+        .ok(
+            "setup",
+            "CreateAccessGroup",
+            json!({ "Name": "default-group" }),
+        )
+        .await;
+    let access_group_arn = text(&access_group, &["AccessGroup", "AccessGroupArn"]);
+
+    for member in ["Message", "StatusReason"] {
+        let mut request = json!({
+            "PackageArn": package_arn,
+            "DefaultAccessGroupArn": access_group_arn,
+            "Target": { "Account": "111122223333" },
+            "ExpiresAt": 1_800_000_000,
+        });
+        request[member] = json!("a value the model has no member for");
+
+        let (status, created) = emulator.call("CreateDelegation", request).await;
+        assert_eq!(
+            status, 200,
+            "case {member}: a member the model does not declare is ignored, so the create \
+             still succeeds, got {status} with {created}"
+        );
+        let delegation_arn = text(&created, &["Delegation", "DelegationArn"]);
+        let fetched = emulator
+            .ok(
+                member,
+                "GetDelegation",
+                json!({ "DelegationArn": delegation_arn }),
+            )
+            .await;
+        for (operation, body) in [("CreateDelegation", &created), ("GetDelegation", &fetched)] {
+            assert!(
+                body["Delegation"][member].is_null(),
+                "case {member}: {operation} must not report {member}, which the model does \
+                 not declare, got {body}"
+            );
+        }
+    }
+}

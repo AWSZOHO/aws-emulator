@@ -17,7 +17,6 @@ pub struct CreateDelegationRenewalInput {
     pub client_token: Option<String>,
     pub delegation_arn: String,
     pub proposed_expires_at: ::aws_smithy_types::DateTime,
-    pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.coda#CreateDelegationRenewalOutput")]

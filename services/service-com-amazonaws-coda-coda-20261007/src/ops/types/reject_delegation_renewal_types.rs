@@ -16,7 +16,6 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-coda-coda-20261007.json
 pub struct RejectDelegationRenewalInput {
     pub client_token: Option<String>,
     pub delegation_arn: String,
-    pub status_reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.coda#RejectDelegationRenewalOutput")]

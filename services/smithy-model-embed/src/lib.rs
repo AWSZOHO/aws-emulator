@@ -9,6 +9,9 @@
 //! (the endpoint and smoke test cases). Nothing serving a request reads any of them, so a
 //! build that embeds them pays megabytes of binary for text no call consults.
 //!
+//! What has no reader is named by the sets below, and the removal keeps the model's own
+//! document otherwise whole: every shape, member and wire trait it declares.
+//!
 //! [`embed`] is the build-script side: it reads a model, drops the entries named, and writes
 //! the copy into `OUT_DIR` for the crate to include instead. [`without`] is the
 //! removal itself, made through the same JSON implementation the emulator parses a model
@@ -44,19 +47,55 @@ pub const PROSE: [&str; 3] = [
 /// request is answered from.
 pub const TEST_CASES: [&str; 2] = ["smithy.rules#endpointTests", "smithy.test#smokeTests"];
 
+/// The trait entries that program a CLIENT's own behaviour around a call rather than state
+/// anything about the call: the decision tree a client resolves an endpoint HOST with, and the
+/// polling loops a generated client offers for a resource reaching a status.
+///
+/// An emulated service is reached at ONE local endpoint and routed in process, and a status a
+/// caller polls for is decided by the service's own state, so nothing here reads either of
+/// these. They are the largest entries left in a model once its prose is gone, so a build that
+/// carried them would pay megabytes of binary for a program nothing runs.
+pub const CLIENT_PROGRAMS: [&str; 3] = [
+    "smithy.rules#endpointRuleSet",
+    "smithy.rules#endpointBdd",
+    "smithy.waiters#waitable",
+];
+
+/// The trait entries that describe a service's IAM POLICY surface: the action an operation is
+/// authorized by, the resources and condition keys it names, and the principal types it admits.
+///
+/// They are documentation of the real service's policy language, written for a policy author
+/// and for the IAM console; this emulator authorizes a request against the policies its own
+/// state holds and reads none of them.
+pub const POLICY_SURFACE: [&str; 6] = [
+    "aws.iam#iamAction",
+    "aws.iam#iamResource",
+    "aws.iam#conditionKeys",
+    "aws.iam#defineConditionKeys",
+    "aws.iam#supportedPrincipalTypes",
+    "aws.iam#disableConditionKeyInference",
+];
+
 /// The entry of [`PROSE`] that a service's own code can still have a reader for: the
 /// documentation a shape or a member carries, which some models state a WIRE rule in (the
 /// unit a `@length` bound counts in, for one) and nowhere else.
 pub const DOCUMENTATION: &str = "smithy.api#documentation";
 
 /// Every entry a crate embedding a model for its WIRE FACTS has no reader for: the prose
-/// written for a human reader of the API, and the code generator's test cases.
+/// written for a human reader of the API, the code generator's test cases, the programs a
+/// generated CLIENT runs around a call, and the service's IAM policy surface.
 ///
 /// This is the set to hand [`embed`] from a build script, so what goes into the binary is
 /// the model's facts and not the megabytes of text no served request consults.
 #[must_use]
 pub fn dropped_for_wire_facts() -> Vec<&'static str> {
-    PROSE.iter().chain(TEST_CASES.iter()).copied().collect()
+    PROSE
+        .iter()
+        .chain(TEST_CASES.iter())
+        .chain(CLIENT_PROGRAMS.iter())
+        .chain(POLICY_SURFACE.iter())
+        .copied()
+        .collect()
 }
 
 /// [`dropped_for_wire_facts`] without [`DOCUMENTATION`]: the set for a crate that reads a

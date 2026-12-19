@@ -20,7 +20,6 @@ pub struct CreateDelegationInput {
     pub target: DelegationTarget,
     pub target_name: Option<String>,
     pub expires_at: ::aws_smithy_types::DateTime,
-    pub message: Option<String>,
     pub description: Option<String>,
     pub capability_parameters: Option<Vec<DelegationCapabilityParameter>>,
     pub role_tags: Option<std::collections::HashMap<String, String>>,

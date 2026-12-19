@@ -66,14 +66,12 @@
 //!   accepted. You must own the access group.
 //! * `Description` (Description, len ..1024, pattern
 //!   ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$) — A description of the
-//!   delegation, shown to the customer.
+//!   delegation. It is returned only to you, the service provider that created the
+//!   delegation, and cannot be changed after creation.
 //! * `ExpiresAt` (Timestamp) **required** — The date and time when the delegation and its
 //!   grants expire. The value must be at least 8 days after the request and no later than
 //!   23:59:59 UTC on the date 3 calendar years after the UTC date of the request (February 28
 //!   for a request on February 29). Both bounds are inclusive.
-//! * `Message` (DelegationMessage, len ..4096, pattern
-//!   ^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]*$) — A message delivered to the
-//!   customer with the offer.
 //! * `PackageArn` (PackageArn, len 1..1011, pattern
 //!   ^arn:aws[a-z0-9-]*:coda::(aws|[0-9]{12}):package/[a-z0-9]{1,64}$) **required** — The ARN
 //!   of the package to delegate. You must own the package.
@@ -204,7 +202,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::target_members(&input.target),
             input.target_name,
             expires_at_millis,
-            input.message,
             input.description,
             capability_parameters
                 .iter()
@@ -351,11 +348,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_name: input.target_name,
             // "The delegation starts in `REQUESTED` status."
             status: crate::state::DELEGATION_STATUS_REQUESTED.to_string(),
-            status_reason: None,
             renewal_status: None,
             proposed_expires_at_millis: None,
             description: input.description,
-            message: input.message,
             expires_at_millis,
             accepted_at_millis: None,
             revoked_at_millis: None,
