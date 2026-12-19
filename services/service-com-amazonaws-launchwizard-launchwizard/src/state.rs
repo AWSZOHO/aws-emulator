@@ -1445,14 +1445,42 @@ pub fn deployment_id_in_arn(arn: &str) -> Option<&str> {
 /// The message a tagging call whose `resourceArn` this service cannot parse is refused
 /// with.
 ///
-/// The refusal itself is the modelled `ValidationException` (HTTP 400) each tagging
-/// operation declares — a `resourceArn` that cannot name a resource of this service is
-/// an input that fails the constraints the service places on it, which is what that
-/// error reports — raised BEFORE any lookup, because an ARN that cannot be parsed names
-/// no resource whose existence could be decided. The message is fixed and
-/// identifier-free like the not-found messages above, so a caller cannot read the ARN it
-/// sent back out of the error channel.
+/// Raised BEFORE any lookup, because an ARN that cannot be parsed names no resource
+/// whose existence could be decided. The message is fixed and identifier-free like the
+/// not-found messages above, so a caller cannot read the ARN it sent back out of the
+/// error channel.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn";
+
+/// The wire error code the resource-TAGGING operations answer a `resourceArn` they
+/// cannot parse as a resource of this service with.
+///
+/// The parse is done by the shared tagging layer in front of the service, not by the
+/// service's own input validation, and that layer reports an ARN it cannot read in its
+/// own vocabulary — `BadRequestException` at HTTP 400 — which this service's model
+/// declares no shape for, so the answer goes out through
+/// [`crate::scaffolded::Scaffolded::unmodeled`]. It is a DISTINCT code from the
+/// not-found answer of [`TAGGED_RESOURCE_NOT_FOUND_CODE`], because parsing the ARN
+/// happens before, and fails differently from, resolving the resource it names. The
+/// modelled `ValidationException` stays the channel for the tag map's and the tag-key
+/// list's own constraint failures, which the service itself judges.
+pub const INVALID_RESOURCE_ARN_CODE: &str = "BadRequestException";
+
+/// The status that answer carries: the request itself cannot be used.
+pub const INVALID_RESOURCE_ARN_STATUS: u16 = 400;
+
+/// The answer a tagging call whose `resourceArn` this service cannot parse gets: HTTP
+/// 400 [`INVALID_RESOURCE_ARN_CODE`] stating [`INVALID_RESOURCE_ARN_MESSAGE`].
+///
+/// ONE answer for one condition across the three tagging operations — the read of a
+/// resource's tags, the write and the removal — so a client matching the tagging
+/// surface's malformed-ARN refusal matches it whichever of them refused.
+pub fn invalid_resource_arn<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::unmodeled(
+        INVALID_RESOURCE_ARN_CODE,
+        INVALID_RESOURCE_ARN_STATUS,
+        INVALID_RESOURCE_ARN_MESSAGE,
+    )
+}
 
 /// The wire error code the resource-TAGGING operations answer a `resourceArn` they
 /// resolve nothing for with.

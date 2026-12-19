@@ -8,17 +8,18 @@
 //! than about one recorded call:
 //!
 //! 1. the `resourceArn` is READ first — an ARN that cannot name a resource of this
-//!    service is refused the modelled `ValidationException` (400), carrying the ARN's
-//!    own message, before anything is looked up;
-//! 2. then the resource — a parseable ARN that names no deployment is refused the
-//!    modelled `ResourceNotFoundException` (404), carrying the fixed message of the kind
-//!    of resource that is missing, WHATEVER tags or tag keys the request carries;
+//!    service is refused by the shared tagging layer's own `BadRequestException` (400),
+//!    carrying the ARN's own message, before anything is looked up;
+//! 2. then the resource — a parseable ARN that names no deployment is refused by that
+//!    same layer's `NotFoundException` (404), carrying its fixed sentence, WHATEVER tags
+//!    or tag keys the request carries;
 //! 3. only for a resource that exists is the tag set itself judged against the model
-//!    (`ValidationException`, 400, carrying the set's own message) and written.
+//!    (the modelled `ValidationException`, 400, carrying the set's own message) and
+//!    written.
 //!
-//! Which modelled shape each refusal is answered through is the subject of the sibling
-//! `tagging_error_shapes` suite; here the shapes are what the rows above expect, and the
-//! two 400s are told apart by their message.
+//! Which shape each refusal is answered through is the subject of the sibling
+//! `tagging_error_shapes`, `tagging_layer_not_found` and `tagging_layer_invalid_arn`
+//! suites; here the codes are what the rows above expect.
 //!
 //! Each step is exercised over a table whose rows differ along what the rule
 //! generalises over: the shape of the ARN, the SIZE of the tag map / key list (at each
@@ -39,11 +40,11 @@ use crate::harness::{Harness, REGION};
 /// UUID) — so an ARN built from it parses and is merely absent.
 const ABSENT_DEPLOYMENT_ID: &str = "8f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8";
 
-/// The modelled error a `resourceArn` this service cannot parse is refused through, and
-/// the fixed message it carries (`state::INVALID_RESOURCE_ARN_MESSAGE`). Both are
-/// declared on all three tagging operations; `tagging_error_shapes` pins that to the
-/// model.
-const INVALID_ARN_CODE: &str = "ValidationException";
+/// The error a `resourceArn` this service cannot parse is refused through, and the fixed
+/// message it carries (`state::INVALID_RESOURCE_ARN_MESSAGE`): the shared TAGGING layer's
+/// own `BadRequestException`, which this service's model declares no shape for
+/// (`tagging_layer_invalid_arn` is the rule itself).
+const INVALID_ARN_CODE: &str = "BadRequestException";
 /// See [`INVALID_ARN_CODE`].
 const INVALID_ARN_MESSAGE: &str = "Invalid input resource arn";
 
@@ -364,9 +365,9 @@ async fn an_arn_that_cannot_name_a_resource_is_refused_before_any_lookup() {
 
         // An unparseable ARN is refused for being unparseable, whatever else the
         // request carries: a tag map far past the modelled 200-entry cap does not
-        // change the answer, because the ARN is read first. Both refusals are the
-        // modelled `ValidationException`, so it is the MESSAGE that says which rule
-        // refused the request.
+        // change the answer, because the ARN is read first — and the code is the
+        // tagging layer's own, not the modelled `ValidationException` a tag map's own
+        // rules are refused under.
         for (size_label, size) in [("one tag", 1), ("one tag past the cap", MAX_TAGS + 1)] {
             let case = format!("TagResource with {reason} and {size_label}");
             let body = harness

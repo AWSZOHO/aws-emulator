@@ -352,7 +352,9 @@ async fn a_refused_tagging_call_leaves_modified_at_where_it_was() {
             &tags_path("arn:aws:launchwizard:eu-west-1:000000000000:workload/SAP"),
             Some(&json!({"tags": {"Owner": "someone-else"}})),
             400,
-            "ValidationException",
+            // The tagging layer's own code for an ARN it cannot parse, not the modelled
+            // input error the rows above carry (see `tagging_layer_invalid_arn`).
+            "BadRequestException",
         )
         .await;
 

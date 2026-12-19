@@ -144,17 +144,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // The resource ARN is READ first: an ARN that cannot name a deployment is a
-        // malformed request, and nothing about the store can be decided from it. It is
-        // refused with the modelled `ValidationException` this operation declares, at
-        // its modelled 400, carrying the fixed, identifier-free message
-        // `state::INVALID_RESOURCE_ARN_MESSAGE`.
-        let deployment_id = crate::state::deployment_id_in_arn(&input.resource_arn).ok_or_else(
-            || {
-                ListTagsForResourceErrorModeled::ValidationException(ValidationException {
-                    message: Some(crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string()),
-                })
-            },
-        )?;
+        // malformed request, and nothing about the store can be decided from it. The
+        // read is done by the TAGGING layer these three operations are served by, which
+        // reports an ARN it cannot parse in its own vocabulary rather than in this
+        // service's modelled one: HTTP 400 `BadRequestException` carrying the fixed,
+        // identifier-free message `state::INVALID_RESOURCE_ARN_MESSAGE` (see
+        // `state::invalid_resource_arn`).
+        let deployment_id = crate::state::deployment_id_in_arn(&input.resource_arn)
+            .ok_or_else(crate::state::invalid_resource_arn)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {

@@ -376,10 +376,9 @@ async fn the_composed_rendering_covers_every_constrained_list_the_model_declares
     //
     // The resource has to EXIST for the rule to be reached at all: a tagging call reads
     // its `resourceArn` and looks the resource up before it judges the shape of the keys
-    // it was given (an unparseable ARN is the modelled `ValidationException` carrying the
-    // ARN's own message, and an ARN naming nothing the modelled
-    // `ResourceNotFoundException`, whatever the key list looks like). So these rows
-    // name a real deployment, and the refusal below is the key list's own.
+    // it was given (an unparseable ARN and an ARN naming nothing are both answered by the
+    // shared tagging layer in its own vocabulary, whatever the key list looks like). So
+    // these rows name a real deployment, and the refusal below is the key list's own.
     let arn = deployment_arn(&tagged_deployment(&harness).await);
     let expected = composed_clause("tagKeys", TAG_KEY_CONSTRAINTS);
     for (case, query) in [
