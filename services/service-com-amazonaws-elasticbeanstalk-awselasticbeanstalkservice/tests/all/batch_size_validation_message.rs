@@ -280,7 +280,7 @@ async fn a_batch_size_above_its_maximum_is_reported_with_the_type_that_maximum_b
             reported: Some((
                 BATCH_SIZE,
                 (i64::from(minimum) - 1).to_string(),
-                format!("Value is below minimum allowed value: {minimum}"),
+                format!("Value is less than minimum allowed value: {minimum}"),
             )),
         },
         MessageCase {

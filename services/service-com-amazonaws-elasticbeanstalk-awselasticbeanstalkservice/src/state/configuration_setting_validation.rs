@@ -447,7 +447,7 @@ fn unmet_requirement(
         };
         if let Some(minimum) = minimum {
             if number < minimum {
-                return Some(format!("Value is below minimum allowed value: {minimum}"));
+                return Some(below_minimum_requirement(minimum));
             }
         }
         if let Some(maximum) = maximum {
@@ -475,6 +475,16 @@ fn unmet_requirement(
         }
     }
     None
+}
+
+/// The requirement a number BELOW `option`'s published minimum fails: the
+/// minimum itself, in the sentence the service states that requirement with.
+///
+/// It is not the mirror image of [`exceeds_maximum_requirement`]'s wording — the
+/// two sentences are the service's own and are not symmetrical — so each is
+/// written once, here and there, rather than derived from the other.
+fn below_minimum_requirement(minimum: i64) -> String {
+    format!("Value is less than minimum allowed value: {minimum}")
 }
 
 /// The requirement a number above `option`'s published maximum fails: the

@@ -346,7 +346,7 @@ async fn every_desired_value_is_evaluated_against_its_options_published_restrict
             option_name: MIN_SIZE,
             value: (i64::from(published_minimum) - 1).to_string(),
             requirement: Some(format!(
-                "Value is below minimum allowed value: {published_minimum}"
+                "Value is less than minimum allowed value: {published_minimum}"
             )),
         },
         RestrictionCase {

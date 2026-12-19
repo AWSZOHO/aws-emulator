@@ -65,6 +65,12 @@ yaml-rust2 = { version = "0.10", default-features = false }
 # subscribed (`state::event_notifications`). Only the generated client is needed — the
 # emulator supplies the transport.
 aws-sdk-sns = { version = "1", default-features = false }
+# The AWS SDK for SQS, driven over the same in-process callback: a WORKER environment's
+# work queue and the dead-letter queue its redrive policy names are CREATED in the
+# emulated Amazon SQS, with the daemon's configured visibility timeout, retention period
+# and retry bound set on them (`state::worker_queues`), so the queue URL the environment's
+# inventory reports is an address that service answers for.
+aws-sdk-sqs = { version = "1", default-features = false }
 # Decodes the base64 the WSGI server side of the Python platform encodes a response body as
 # (`state::python_application`), so the BYTES a deployed application answered reach the client
 # unchanged whether or not they are text.

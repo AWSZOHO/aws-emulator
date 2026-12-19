@@ -148,7 +148,12 @@ fn environment_resource_description(
                 })
                 .unwrap_or_default(),
         ),
-        // "The queues used by this environment" — the worker tier's own queue.
+        // "The queues used by this environment" — the worker tier's own queues,
+        // each reported under its ROLE in the environment (`WorkerQueue`, and
+        // `WorkerDeadLetterQueue` for the queue its redrive policy names), with
+        // the queue's own URL beside it: that role is how a client finds the
+        // queue to send work to, and the generated physical name appears only
+        // inside the URL.
         queues: Some(
             resources
                 .map(|resources| {
@@ -156,7 +161,7 @@ fn environment_resource_description(
                         .queues
                         .iter()
                         .map(|queue| Queue {
-                            name: Some(queue.name.clone()),
+                            name: Some(queue.role.clone()),
                             url: Some(queue.url.clone()),
                         })
                         .collect()

@@ -1526,13 +1526,17 @@ pub const WORKER_TIER_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         "299",
     )
     .with_range(1, 36000),
+    // "MaxRetries: the number of times Elastic Beanstalk attempts to send the
+    // message to the web application … Valid values: 1 to 100" — a daemon that
+    // may make no attempt at all would deliver nothing, so the published
+    // reference's minimum is one attempt, not none.
     ConfigurationOption::new(
         "aws:elasticbeanstalk:sqsd",
         "MaxRetries",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "10",
     )
-    .with_range(0, 100),
+    .with_range(1, 100),
     ConfigurationOption::new(
         "aws:elasticbeanstalk:sqsd",
         "MimeType",

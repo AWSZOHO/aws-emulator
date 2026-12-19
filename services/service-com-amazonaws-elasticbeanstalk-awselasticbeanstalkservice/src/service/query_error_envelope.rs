@@ -154,7 +154,8 @@ fn modeled_operation<'s>(
 /// Serves a modelled operation through the framework exactly as the routing table would,
 /// then holds the finished document to the one resolution this service reports an instant
 /// at ([`crate::service::reported_instants`]), adds the envelope's `<RequestId>` to the
-/// response and publishes the environment notifications the call's own events owe.
+/// response, publishes the environment notifications the call's own events owe and creates
+/// the Amazon SQS queues a worker environment's provisioning owes.
 ///
 /// It stores no operation of its own: the one it delegates to is the one the service's
 /// routing table names for the request, resolved from the `svc` the framework passes into
@@ -213,6 +214,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
                 None => svc.definition().routing_error_response(req),
             };
             crate::state::deliver_environment_notifications(&*self.engine, ctx).await;
+            // And the queues a worker environment is made of are created in the
+            // emulated Amazon SQS here, for the same reason: an environment's
+            // resources are provisioned by a launch, a composition and a rebuild
+            // alike, so the create belongs to no one operation. It runs after the
+            // response has been rendered, so it cannot change what this call
+            // answers.
+            crate::state::provision_environment_queues(&*self.engine, ctx).await;
             answered
         })
     }
