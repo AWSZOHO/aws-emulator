@@ -3,7 +3,9 @@
 //! @op UpgradeProfileVersion
 //! IMPLEMENTED: moves the named workload's association of the named profile to the
 //! version that profile is now at, recording a milestone of the workload as it stood
-//! before the move when the request names one and the move happens. Mutating: the
+//! before the move when the request names one and the move happens; a `MilestoneName`
+//! already taken by a milestone of that workload is refused as a modelled
+//! `ConflictException` whether or not the move happens. Mutating: the
 //! association's `ProfileVersion`, the workload's `UpdatedAt`, the recorded milestone and
 //! the idempotency ledger are what it writes. A workload that is not stored, and a
 //! `ProfileArn` that names no profile associated with it, are each a modelled
@@ -293,6 +295,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             });
 
+        // "Milestone names must be unique within a workload"
+        // (`smithy_query(query="shape", shape="MilestoneName")`): the name a request asks a
+        // milestone to be kept under is metered against the names that workload's milestones
+        // already hold when the request is SERVED — whichever version the association is at
+        // and whether or not this upgrade has a version to move — so a name already taken
+        // there is the modelled conflict rather than a silent success. Metered through the
+        // one place that comparison lives (`crate::state::milestone_name_available`), the
+        // same comparison `CreateMilestone` meters a name by, and decided before anything is
+        // written, so a refused request upgrades nothing.
+        if let Some(milestone_name) = input.milestone_name.as_deref() {
+            if let Err(taken) = store.milestone_name_available(&input.workload_id, milestone_name) {
+                return Err(UpgradeProfileVersionErrorModeled::ConflictException(taken).into());
+            }
+        }
+
         // "The name of the milestone in a workload": a request that names one asks for the
         // review AS IT STANDS to be kept before the upgrade changes which profile version
         // it is against, so the milestone is recorded BEFORE the move, through the one
@@ -303,7 +320,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An upgrade that moves nothing keeps nothing: the state the request asks for
         // already holds, so there is no earlier state to record — exactly as the sibling
         // `UpgradeLensReview` records no milestone for a review already at its lens's
-        // latest version — and the name such a request names stays free.
+        // latest version. It is still a request that NAMES a milestone, so the name it
+        // names is metered above whether or not one is recorded under it here.
         if let Some(milestone_name) = input.milestone_name.clone().filter(|_| upgrades_profile) {
             store
                 .record_milestone(&input.workload_id, milestone_name, now)

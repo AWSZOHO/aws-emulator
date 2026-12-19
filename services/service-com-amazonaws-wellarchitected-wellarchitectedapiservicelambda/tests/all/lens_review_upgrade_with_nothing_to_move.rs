@@ -7,19 +7,20 @@
 //! as it stood in the milestone the request names — so a review that is ALREADY against that
 //! version has nothing to move and nothing to keep. Such a request writes nothing at all: no
 //! milestone, no re-pin, no `UpdatedAt`. It is still the empty success the operation models,
-//! and because it recorded no milestone, the `MilestoneName` it named is still free: a client
-//! that upgrades the same review again, under the same name, is not refused.
+//! as long as the `MilestoneName` it names is free within the workload: that name is metered
+//! when the request is served, so one a milestone of the workload already holds is refused
+//! here as it is anywhere else (`super::milestone_name_uniqueness`).
 //!
 //! What each test adds:
 //!
 //! 1. Over a table of reviews with no version to move to — an AWS-official lens, a lens this
 //!    emulator ships no content for, and a custom lens the review is already at the latest
 //!    version of — the upgrade answers 200 and records no milestone, however many times it is
-//!    repeated and whichever `MilestoneName` it names.
+//!    repeated and whichever free `MilestoneName` it names.
 //! 2. The counterpart, so the rule is not vacuous: a review with a later version to move to
 //!    records exactly one milestone under the name the request named, and the SECOND upgrade
 //!    — the one with nothing left to move — records none, so the workload keeps exactly one
-//!    milestone even though both requests named the same name.
+//!    milestone.
 //!
 //! `super::workload_lens_review_upgrade` pins what a MOVING upgrade writes; this suite is
 //! about what an upgrade with nothing to move must leave alone.
@@ -216,13 +217,13 @@ async fn an_upgrade_with_nothing_to_move_records_no_milestone() {
 }
 
 /// Rule 2. The counterpart: the upgrade that DOES move the review records exactly one
-/// milestone under the name it was given, and a second upgrade under that same name — with
-/// nothing left to move — is served and records none, so the workload holds one milestone.
+/// milestone under the name it was given, and a second upgrade — with nothing left to move —
+/// records none, so the workload holds one milestone.
 ///
 /// The rows differ along how many versions were published after the lens was associated, so
 /// the rule is checked where the review is one version behind and where it is several.
 #[tokio::test]
-async fn upgrading_twice_under_one_milestone_name_is_served_and_records_one_milestone() {
+async fn upgrading_twice_records_one_milestone() {
     for (case, later_versions) in [
         ("one-later-version", vec!["2.0"]),
         ("two-later-versions", vec!["2.0", "3.0"]),
@@ -284,13 +285,21 @@ async fn upgrading_twice_under_one_milestone_name_is_served_and_records_one_mile
             "case {case:?}: the review must be at the lens's latest version, got {moved:?}"
         );
 
-        // The second upgrade names the SAME milestone name. It has nothing left to move, so
-        // it records nothing — and therefore collides with nothing.
-        let again = upgrade(&client, &workload_id, &arn, &milestone_name).await;
+        // The second upgrade has nothing left to move, so it records nothing. It names a
+        // DIFFERENT milestone name: the name the first upgrade recorded is now taken within
+        // this workload, and a name a workload holds is refused whether or not the upgrade
+        // that names it has a version to move (`super::milestone_name_uniqueness`).
+        let again = upgrade(
+            &client,
+            &workload_id,
+            &arn,
+            &format!("{milestone_name} again"),
+        )
+        .await;
         assert_eq!(
             (again.status, again.error_code.as_str()),
             (200, ""),
-            "case {case:?}: repeating the upgrade under the same milestone name must be \
+            "case {case:?}: repeating the upgrade under a free milestone name must be \
              served, got {again:?}"
         );
         assert_eq!(

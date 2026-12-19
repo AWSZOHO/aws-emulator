@@ -955,3 +955,172 @@ async fn a_bound_refusal_states_the_one_text_declared_beside_the_bound() {
         "each bound states its own sentence: targets {targets_text:?}, tags {tags_text:?}"
     );
 }
+
+/// RULE (the same one, on the bounds that cap the STORE rather than one rule): the
+/// per-region rule bound and the whole-store rule bound each have their own single text,
+/// declared beside the bound, and the create path states that text rather than rendering a
+/// sentence of its own.
+///
+/// The rows are the Regions the store is filled through, so the per-region text is asserted
+/// for more than one Region — the Region it interpolates is the one the request was signed
+/// for, not a fixed value — and once every per-region budget is spent the store sits at its
+/// global bound, which a create in a Region holding NO rules at all then states.
+#[tokio::test]
+async fn the_rule_count_bounds_state_the_services_one_text_per_bound() {
+    let emulator = Emulator::new();
+    let per_region = codestar::state::MAX_RULES_PER_REGION;
+    let total = codestar::state::MAX_RULES_TOTAL;
+    // Each Region takes the per-region bound, so filling the global bound takes this many
+    // of them — and the Region after those holds nothing at all.
+    let regions = total / per_region;
+
+    for region_index in 0..regions {
+        let region = format!("eu-bound-{region_index}");
+        for index in 0..per_region {
+            // A rule name is taken for the whole account, so the Region is part of it.
+            let (status, body) = emulator
+                .post_in(
+                    &region,
+                    "/createNotificationRule",
+                    &create_body(&format!("count-bound-{region}-{index}")),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case \"rule {index} in {region}\": expected 200, got {status} with {body}"
+            );
+        }
+
+        // One past this Region's budget: the per-region text, over this Region.
+        let (status, body) = emulator
+            .post_in(
+                &region,
+                "/createNotificationRule",
+                &create_body(&format!("count-bound-{region}-past")),
+            )
+            .await;
+        assert_states_rule_count_bound(
+            &format!("one past the per-region bound in {region}"),
+            status,
+            &body,
+            &codestar::state::over_region_rule_limit(&region),
+        );
+    }
+
+    // Every per-region budget is spent, so the store sits at its global bound: a Region
+    // holding no rules at all is refused with the text for THAT bound.
+    let (status, body) = emulator
+        .post_in(
+            "eu-bound-empty",
+            "/createNotificationRule",
+            &create_body("count-bound-fresh-region"),
+        )
+        .await;
+    assert_states_rule_count_bound(
+        "a fresh Region once the store holds its global bound",
+        status,
+        &body,
+        &codestar::state::over_total_rule_limit(),
+    );
+}
+
+/// RULE (the same one, on a bound the request alone does not reach): the tags bound is on
+/// the tags one RULE holds, so a call naming fewer keys than the bound still meets it when
+/// the MERGE into the tags the rule already carries would take the rule past it — and that
+/// path states the same single declared text, storing nothing.
+///
+/// The rows differ in how the overflow is composed: the tags the rule already holds and the
+/// keys the call then adds on top of them.
+#[tokio::test]
+async fn the_merged_tag_bound_states_the_services_same_one_text() {
+    let emulator = Emulator::new();
+    let max = codestar::state::MAX_TAGS_PER_RULE;
+    let expected = codestar::state::over_tag_limit();
+    let tags_object = |keys: &[String]| -> Value {
+        Value::Object(keys.iter().map(|key| (key.clone(), json!("v"))).collect())
+    };
+
+    // (case, tags the rule is created with, keys the call then supplies)
+    let rows: [(&str, usize, usize); 4] = [
+        ("the whole bound held, one key added", max, 1),
+        ("one under the bound, two keys added", max - 1, 2),
+        ("half the bound held, the whole bound added", max / 2, max),
+        ("nothing held, the bound passed in one call", 0, max + 1),
+    ];
+
+    for (index, (case, held, added)) in rows.iter().enumerate() {
+        let held_keys: Vec<String> = (0..*held).map(|key| format!("held-{key}")).collect();
+        let mut created = create_body(&format!("merged-bound-{index}"));
+        created["Tags"] = tags_object(&held_keys);
+        let host = emulator
+            .ok(case, "/createNotificationRule", &created)
+            .await;
+        let host_arn = string(&host, "Arn");
+
+        // None of the supplied keys is one the rule already holds, so the merge would grow
+        // the stored map by all of them.
+        let added_keys: Vec<String> = (0..*added).map(|key| format!("added-{key}")).collect();
+        let (status, body) = emulator
+            .post(
+                "/tagResource",
+                &json!({ "Arn": host_arn, "Tags": tags_object(&added_keys) }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a merge past the bound is a 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "LimitExceededException",
+            "case {case:?}: expected the modelled limit error, got {body}"
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains("added-") && !stated.contains("held-"),
+            "case {case:?}: the text states the bound, not the request, got {stated:?}"
+        );
+
+        // The refused merge stored nothing: the rule still holds exactly the tags it was
+        // created with.
+        let described = emulator
+            .ok(case, "/describeNotificationRule", &json!({ "Arn": host_arn }))
+            .await;
+        let held_now = described
+            .get("Tags")
+            .and_then(Value::as_object)
+            .map_or(0, serde_json::Map::len);
+        assert_eq!(
+            held_now, *held,
+            "case {case:?}: a refused merge must store nothing, expected {held} tags, got \
+             {described}"
+        );
+    }
+}
+
+/// Assert one refused create states a rule-count bound: the status and modelled error the
+/// model declares for the class, and the service's own declared text for that bound.
+fn assert_states_rule_count_bound(case: &str, status: u16, body: &Value, expected: &str) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a bound refusal is a 400, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(body),
+        "LimitExceededException",
+        "case {case:?}: expected the modelled limit error, got {body}"
+    );
+    let stated = message(body);
+    assert_eq!(
+        stated, expected,
+        "case {case:?}: expected {expected:?}, got {stated:?}"
+    );
+    assert!(
+        !stated.contains("count-bound-"),
+        "case {case:?}: the text states the bound, not the request, got {stated:?}"
+    );
+}

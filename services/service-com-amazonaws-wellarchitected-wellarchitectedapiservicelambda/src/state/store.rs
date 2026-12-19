@@ -1607,6 +1607,34 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         })
     }
 
+    /// Whether `milestone_name` is still free to record as a milestone of `workload_id`,
+    /// and the refusal it draws when it is not.
+    ///
+    /// The ONE place the uniqueness of a milestone name is decided — "Milestone names must
+    /// be unique within a workload" (`smithy_query(query="shape", shape="MilestoneName")`),
+    /// compared the way this service compares a name it meters for uniqueness
+    /// ([`normalize_unique_name`]) — so [`Self::record_milestone`] and every operation that
+    /// meters a name BEFORE it knows whether it will record one under it meter it
+    /// identically, and word the refusal identically ([`milestone_name_conflict`]).
+    ///
+    /// Reads only: a request whose name is taken is refused without anything being written,
+    /// and a request whose name is free still has to pass the rest of
+    /// [`Self::record_milestone`] to take it.
+    pub fn milestone_name_available(
+        &self,
+        workload_id: &str,
+        milestone_name: &str,
+    ) -> Result<(), ConflictException> {
+        match self.milestone_holding_name(workload_id, milestone_name) {
+            Some(existing) => Err(milestone_name_conflict(
+                milestone_name,
+                workload_id,
+                existing.milestone_number,
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// The number the next milestone of `workload_id` takes: one past the highest ever
     /// handed out, starting at 1. Can exceed [`MAX_MILESTONES_PER_WORKLOAD`], which is
     /// how a caller meets the quota.
@@ -1660,13 +1688,8 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         if !self.workloads.contains_key(workload_id) {
             return Err(MilestoneRefusal::NotFound(workload_not_found(workload_id)));
         }
-        if let Some(existing) = self.milestone_holding_name(workload_id, &milestone_name) {
-            let existing_number = existing.milestone_number;
-            return Err(MilestoneRefusal::NameTaken(milestone_name_conflict(
-                &milestone_name,
-                workload_id,
-                existing_number,
-            )));
+        if let Err(taken) = self.milestone_name_available(workload_id, &milestone_name) {
+            return Err(MilestoneRefusal::NameTaken(taken));
         }
         let milestone_number = self.next_milestone_number(workload_id);
         if milestone_number > MAX_MILESTONES_PER_WORKLOAD {
