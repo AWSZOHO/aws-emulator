@@ -12,22 +12,27 @@
 //! on, so a client handed the stack's output could not use the queue at all.
 //!
 //! The rows differ along what the rule generalises over: whether the template NAMES the queue
-//! or leaves the name to CloudFormation, whether the queue is standard or FIFO, and how the
+//! or leaves the name to CloudFormation, whether the queue is standard or FIFO, how the
 //! output READS the url — `Ref`, `Fn::GetAtt <Queue>.QueueUrl`, or a `Fn::Sub` that composes
-//! it into a longer string. Every row's expected value is Amazon SQS's own answer, read
-//! through that service's wire, never a string this suite formats.
+//! it into a longer string — and which DEPLOYMENT made the resource: a create carried out
+//! directly, a create a change set was planned for and then executed, and the update a second
+//! change set applies to the stack that create left. Every row's expected value is Amazon
+//! SQS's own answer, read through that service's wire, never a string this suite formats.
 //!
 //! Amazon SQS is mounted beside CloudFormation on the one engine, the way the queue suites of
 //! this target already do it, because the two services have to AGREE for the rule to hold.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
+use crate::change_set_lifecycle::{create_change_set, describe_change_set, execute_change_set};
 use crate::harness::{
     call, create_stack, member, settled_stack, settled_stack_status, stack_event_reasons,
-    xml_texts, REGION,
+    xml_text, xml_texts, REGION, SETTLE_DEADLINE, SETTLE_POLL_INTERVAL,
 };
 use crate::replaced_resource_minted_identity::outputs_of;
 
@@ -316,5 +321,314 @@ async fn a_stack_publishes_the_queue_url_amazon_sqs_reports() {
             "case {case:?}: expected SendMessage to the published url to answer 200, got {status} \
              with {sent}"
         );
+    }
+}
+
+/// One queue a change-set deployment declares: the logical id it is declared under, the
+/// `QueueName` the template states for it (`None` where CloudFormation names it) and whether
+/// the declaration asks for a FIFO queue.
+struct Planned {
+    case: &'static str,
+    logical_id: &'static str,
+    queue_name: Option<&'static str>,
+    fifo: bool,
+}
+
+/// The first [`PLANNED_BY_THE_CREATE`] of these are what the change set that CREATES the stack
+/// declares; the rest are what a second change set ADDS to the stack that create left.
+const PLANNED: &[Planned] = &[
+    Planned {
+        case: "a queue the planned create names",
+        logical_id: "Planned",
+        queue_name: Some("published-queue-url-planned-queue"),
+        fifo: false,
+    },
+    Planned {
+        case: "a queue the planned create leaves CloudFormation to name",
+        logical_id: "PlannedGenerated",
+        queue_name: None,
+        fifo: false,
+    },
+    Planned {
+        case: "a FIFO queue a second change set adds to the stack",
+        logical_id: "Added",
+        queue_name: Some("published-queue-url-added.fifo"),
+        fifo: true,
+    },
+];
+
+/// How many of [`PLANNED`] the change set that creates the stack declares.
+const PLANNED_BY_THE_CREATE: usize = 2;
+
+/// The template a change-set deployment carries: one `AWS::SQS::Queue` per entry, with the two
+/// outputs that republish its url — the `Ref` and the `Fn::GetAtt <Queue>.QueueUrl`.
+fn planned_template(queues: &[Planned]) -> String {
+    let mut resources = serde_json::Map::new();
+    let mut outputs = serde_json::Map::new();
+    for queue in queues {
+        let mut properties = serde_json::Map::new();
+        if let Some(name) = queue.queue_name {
+            properties.insert("QueueName".to_string(), json!(name));
+        }
+        if queue.fifo {
+            properties.insert("FifoQueue".to_string(), json!(true));
+        }
+        resources.insert(
+            queue.logical_id.to_string(),
+            json!({ "Type": "AWS::SQS::Queue", "Properties": Value::Object(properties) }),
+        );
+        outputs.insert(
+            format!("{}Ref", queue.logical_id),
+            json!({ "Value": { "Ref": queue.logical_id } }),
+        );
+        outputs.insert(
+            format!("{}Attribute", queue.logical_id),
+            json!({ "Value": { "Fn::GetAtt": [queue.logical_id, "QueueUrl"] } }),
+        );
+    }
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Resources": Value::Object(resources),
+        "Outputs": Value::Object(outputs),
+    })
+    .to_string()
+}
+
+/// The status a change set whose planning finished rests in, and the one a change set that
+/// could not be planned rests in — which no deployment here expects.
+const CHANGE_SET_PLANNED: &str = "CREATE_COMPLETE";
+const CHANGE_SET_FAILED: &str = "FAILED";
+
+/// Plan a change set of `change_set_type` over `stack` from `template`, and answer the `Id` it
+/// was created under once its planning has settled — the handle a client executes it by.
+///
+/// The wait is on the CONDITION the deployment needs (a change set that is no longer being
+/// planned), looked at again until it holds or [`SETTLE_DEADLINE`] passes.
+async fn planned_change_set(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+    change_set: &str,
+    change_set_type: &str,
+    template: &str,
+) -> String {
+    let (status, created) = create_change_set(
+        router,
+        stack,
+        change_set,
+        &[
+            member("ChangeSetType", change_set_type),
+            member("TemplateBody", template),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateChangeSet, got {status} with {created}"
+    );
+    let id = xml_text(&created, "Id").unwrap_or_default();
+    assert!(
+        !id.is_empty(),
+        "case {case:?}: expected CreateChangeSet to answer the change set's id, got {created}"
+    );
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, described) = describe_change_set(router, &id, Some(stack)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeChangeSet, got {status} with \
+             {described}"
+        );
+        let reported = xml_text(&described, "Status").unwrap_or_default();
+        if reported == CHANGE_SET_PLANNED {
+            return id;
+        }
+        assert_ne!(
+            reported, CHANGE_SET_FAILED,
+            "case {case:?}: expected the change set to be planned, it failed: {described}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the change set to be planned within {SETTLE_DEADLINE:?}, it \
+             is still {reported:?}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
+}
+
+/// Execute the change set `change_set` over `stack` and answer the `DescribeStacks` body the
+/// stack settled with, having asserted it settled in `expected`.
+async fn executed_change_set(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+    change_set: &str,
+    expected: &str,
+) -> String {
+    let (status, answered) = execute_change_set(router, change_set, Some(stack)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from ExecuteChangeSet, got {status} with {answered}"
+    );
+    let reached = settled_stack_status(case, router, REGION, stack).await;
+    let reasons = stack_event_reasons(router, REGION, stack).await;
+    assert_eq!(
+        reached, expected,
+        "case {case:?}: expected the executed change set to leave the stack {expected}, got \
+         {reached} with {reasons:?}"
+    );
+    settled_stack(case, router, REGION, stack).await
+}
+
+/// Assert the rule for ONE queue of a deployed stack, and answer the handle the stack publishes
+/// for it.
+///
+/// `described` is the `DescribeStacks` body the stack settled with. The queue's name — the
+/// template's where it states one, and otherwise the one CloudFormation chose, read off the
+/// handle's last path segment — is resolved through Amazon SQS's own `GetQueueUrl`, and that
+/// answer is the expected value of the resource's `PhysicalResourceId` and of both outputs that
+/// republish it; the handle is then shown to reach the queue.
+async fn assert_the_published_handle_is_the_url_sqs_serves(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+    queue: &Planned,
+    described: &str,
+) -> String {
+    let reported = physical_id(case, router, stack, queue.logical_id)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a physical id for {}, got {described}",
+                queue.logical_id
+            )
+        });
+    let name = queue.queue_name.map(ToString::to_string).unwrap_or_else(|| {
+        reported
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    });
+    assert!(
+        !name.is_empty(),
+        "case {case:?}: expected the published handle to carry the queue's name, got {reported:?}"
+    );
+
+    // Amazon SQS's own answer for that name, which is the expected value of every surface.
+    let (status, located) = sqs(router, "GetQueueUrl", &json!({ "QueueName": name })).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from GetQueueUrl {name:?}, got {status} with {located}"
+    );
+    let served = located
+        .get("QueueUrl")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        served.starts_with(&format!("{SERVED_AT}/")),
+        "case {case:?}: expected Amazon SQS to report the queue at the served endpoint, got \
+         {served:?}"
+    );
+    assert_eq!(
+        reported, served,
+        "case {case:?}: expected the resource's physical id to be {served:?}, got {reported:?}"
+    );
+
+    // Both outputs that republish the url carry that same string.
+    let published = outputs_of(case, described);
+    for output in [
+        format!("{}Ref", queue.logical_id),
+        format!("{}Attribute", queue.logical_id),
+    ] {
+        let value = published.get(&output).cloned().unwrap_or_else(|| {
+            panic!("case {case:?}: expected the stack to publish {output}, got {described}")
+        });
+        assert_eq!(
+            value, served,
+            "case {case:?}: expected the {output} output to be {served:?}, got {value:?}"
+        );
+    }
+
+    // ...and the handle really reaches the queue.
+    let mut send = serde_json::Map::new();
+    send.insert("QueueUrl".to_string(), json!(served));
+    send.insert("MessageBody".to_string(), json!("a message for the queue"));
+    if queue.fifo {
+        send.insert("MessageGroupId".to_string(), json!("the-only-group"));
+        send.insert(
+            "MessageDeduplicationId".to_string(),
+            json!("the-only-message"),
+        );
+    }
+    let (status, sent) = sqs(router, "SendMessage", &Value::Object(send)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected SendMessage to the published url to answer 200, got {status} \
+         with {sent}"
+    );
+    served
+}
+
+/// RULE, over the DEPLOYMENT that made the resource: the handle a stack publishes for a
+/// declared queue is the url Amazon SQS reports for it however the deployment was carried out —
+/// a create a change set was planned for and then executed, and the update a second change set
+/// applies to the stack that create left — because the handle is the url the create reported
+/// rather than one composed from the queue's name, and an update leaves the queues it does not
+/// re-declare on the handle they already carry.
+#[tokio::test]
+async fn a_change_set_deployment_publishes_the_queue_url_amazon_sqs_reports() {
+    const STACK: &str = "published-queue-url-change-set";
+    let router = router_with_a_queue_service();
+
+    // The create: planned over a stack that does not exist yet, then executed.
+    let case = "the create a change set was planned for";
+    let created = &PLANNED[..PLANNED_BY_THE_CREATE];
+    let plan = planned_change_set(
+        case,
+        &router,
+        STACK,
+        "plan-the-create",
+        "CREATE",
+        &planned_template(created),
+    )
+    .await;
+    let described = executed_change_set(case, &router, STACK, &plan, "CREATE_COMPLETE").await;
+    let mut handles: BTreeMap<&str, String> = BTreeMap::new();
+    for queue in created {
+        let handle = assert_the_published_handle_is_the_url_sqs_serves(
+            queue.case, &router, STACK, queue, &described,
+        )
+        .await;
+        handles.insert(queue.logical_id, handle);
+    }
+
+    // The update: a second change set over the stack the first one deployed, which adds a queue
+    // and leaves the ones already there as they are.
+    let case = "the update a second change set applies";
+    let plan = planned_change_set(
+        case,
+        &router,
+        STACK,
+        "plan-the-update",
+        "UPDATE",
+        &planned_template(PLANNED),
+    )
+    .await;
+    let described = executed_change_set(case, &router, STACK, &plan, "UPDATE_COMPLETE").await;
+    for queue in PLANNED {
+        let handle = assert_the_published_handle_is_the_url_sqs_serves(
+            queue.case, &router, STACK, queue, &described,
+        )
+        .await;
+        if let Some(before) = handles.get(queue.logical_id) {
+            assert_eq!(
+                &handle, before,
+                "case {:?}: expected the update to leave the queue it did not re-declare on the \
+                 handle it already carried ({before:?}), got {handle:?}",
+                queue.case
+            );
+        }
     }
 }
