@@ -150,7 +150,9 @@ pub use directory_updates::{
     UPDATE_TYPE_NETWORK, UPDATE_TYPE_OS, UPDATE_TYPE_SIZE,
 };
 
-pub use directory_network::{address_after, server_address, SubnetNetwork};
+pub use directory_network::{
+    address_after, server_address, server_address_v6, SubnetNetwork,
+};
 pub use directory_servers::{os_version_of, MICROSOFT_AD_OS_VERSION};
 pub use directory_short_name::{default_short_name, invalid_short_name, short_name_defect};
 pub use ec2_network_interfaces::{
@@ -1893,6 +1895,13 @@ pub struct DomainControllerRecord {
     /// subnet could not be resolved, which then serves no address rather than an invented
     /// one.
     pub dns_ip_addr: Option<String>,
+    /// The IPv6 address this controller answers DNS at: one out of its own subnet's IPv6
+    /// block, counted at placement time ([`Directory::server_ipv6_address_in`]) exactly as
+    /// [`Self::dns_ip_addr`] is counted out of that subnet's IPv4 block. `None` for a
+    /// controller whose subnet could not be resolved or carries no IPv6 block. Reported only
+    /// while the directory's `NetworkType` admits IPv6 ([`Directory::reports_ipv6_dns`]),
+    /// which is what an accepted NETWORK update moves.
+    pub dns_ipv6_addr: Option<String>,
     /// One of the modelled `DomainControllerStatus` values.
     pub status: String,
     /// When the status transition the placement owes falls due; `None` once there is
@@ -1915,19 +1924,24 @@ impl DomainControllerRecord {
     /// Its network comes from the directory's own placement: the VPC the create named, the
     /// subnet this controller was placed in, that subnet's Availability Zone and the address
     /// counted out of its block — so what `DescribeDomainControllers` reports about a
-    /// controller agrees with the `DnsIpAddrs` the directory serves.
+    /// controller agrees with the `DnsIpAddrs` the directory serves. `DnsIpv6Addr` ("the IPv6
+    /// address of the domain controller") is the same address of the other family, counted
+    /// out of that subnet's IPv6 block and reported while the directory's `NetworkType`
+    /// admits IPv6 ([`Directory::reports_ipv6_dns`]), so it agrees with the directory's own
+    /// `DnsIpv6Addrs`.
     ///
     /// The members this slice has no record behind are left absent rather than invented:
-    /// `DnsIpv6Addr` ("the IPv6 address of the domain controller"), which belongs to a
-    /// directory placed on an IPv6 block, and `StatusReason` ("a description of the domain
-    /// controller state"), which describes a controller whose status needs explaining, which
-    /// no status this emulator records does.
+    /// `StatusReason` ("a description of the domain controller state"), which describes a
+    /// controller whose status needs explaining, which no status this emulator records does.
     pub fn to_domain_controller(&self, directory: &Directory) -> DomainController {
         DomainController {
             directory_id: Some(directory.directory_id.clone()),
             domain_controller_id: Some(self.domain_controller_id.clone()),
             dns_ip_addr: self.dns_ip_addr.clone(),
-            dns_ipv6_addr: None,
+            dns_ipv6_addr: directory
+                .reports_ipv6_dns()
+                .then(|| self.dns_ipv6_addr.clone())
+                .flatten(),
             vpc_id: directory.vpc_id().map(str::to_string),
             subnet_id: self.subnet_id.clone(),
             availability_zone: directory
@@ -2686,16 +2700,36 @@ impl Directory {
     /// The IPv6 addresses this directory's DNS servers answer at, as
     /// `DirectoryDescription$DnsIpv6Addrs` reports them.
     ///
-    /// From the member's own documentation, the IPv6 half of [`Self::dns_ip_addrs`]: for an
-    /// AD Connector these are the self-managed directory's servers, which its create named
-    /// and a NETWORK update changes ([`Self::customer_dns_ips_v6`]). A directory whose own
-    /// servers this service runs reports none: no record here holds an IPv6 address for one,
-    /// and nothing is invented for it.
+    /// From the member's own documentation, the IPv6 half of [`Self::dns_ip_addrs`]: "the
+    /// IPv6 addresses of the DNS servers for the directory. For a Simple AD or Microsoft AD
+    /// directory, these are the IPv6 addresses of the Simple AD or Microsoft AD directory
+    /// servers. For an AD Connector directory, these are the IPv6 addresses of the DNS
+    /// servers or domain controllers in your self-managed directory". So the SAME servers
+    /// [`Self::dns_ip_addrs`] reports answer here, at the address of the other family:
+    ///
+    /// * an AD Connector reports the self-managed directory's servers, which its create named
+    ///   and a NETWORK update changes ([`Self::customer_dns_ips_v6`]);
+    /// * a directory whose own servers this service runs reports one address per server,
+    ///   counted out of that server's own subnet's IPv6 block
+    ///   ([`Self::server_ipv6_address_in`]) — and none at all while the `NetworkType` it
+    ///   reports does not admit that family ([`Self::reports_ipv6_dns`]) or its subnets carry
+    ///   no IPv6 block.
     pub fn dns_ipv6_addrs(&self) -> Vec<String> {
         if self.directory_type == TYPE_AD_CONNECTOR {
             return self.customer_dns_ips_v6.clone();
         }
-        Vec::new()
+        if !self.reports_ipv6_dns() {
+            return Vec::new();
+        }
+        if self.manages_domain_controllers() {
+            return self
+                .domain_controllers_in_placement_order()
+                .into_iter()
+                .filter(|controller| controller.status != DOMAIN_CONTROLLER_STATUS_DELETING)
+                .filter_map(|controller| controller.dns_ipv6_addr.clone())
+                .collect();
+        }
+        self.server_ipv6_addresses()
     }
 
     /// The Availability Zones this directory is in, as the zones of the subnets its servers
@@ -3181,7 +3215,7 @@ impl Directory {
     ///
     /// A subnet's capability is which address families its blocks are of, which is a fact of
     /// the account's network rather than of the request: the create read it off the service
-    /// that owns subnets and kept it with the placement ([`SubnetNetwork::carries_ipv6`]),
+    /// that owns subnets and kept it with the placement ([`SubnetNetwork::ipv6_cidr_block`]),
     /// so the default is reported from the network the directory was really placed in. A
     /// directory whose placement resolved to no subnet at all reports none: there is no
     /// capability to read, and nothing is invented for it.
@@ -3195,7 +3229,7 @@ impl Directory {
         let carries_ipv6 = self
             .subnet_networks
             .values()
-            .any(|network| network.carries_ipv6);
+            .any(|network| network.ipv6_cidr_block.is_some());
         let carries_ipv4 = self
             .subnet_networks
             .values()
@@ -3849,25 +3883,31 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         // doubling up on the first one — and the second controller of one subnet takes the
         // next address of its block rather than the first one again.
         let subnets_in_round = subnets.len().max(1);
-        let placements: Vec<(Option<String>, Option<String>)> = (0..count)
+        let placements: Vec<(Option<String>, Option<String>, Option<String>)> = (0..count)
             .map(|index| {
                 let position = already_placed + index;
                 let subnet_id = subnets.get(position % subnets_in_round).cloned();
                 let ordinal = u32::try_from(position / subnets_in_round).unwrap_or(u32::MAX);
                 let address = directory.server_address_in(subnet_id.as_deref(), ordinal);
-                (subnet_id, address)
+                // The address of the other family, out of that same subnet's IPv6 block:
+                // what the controller answers DNS at while the directory's `NetworkType`
+                // admits IPv6, counted once here so the two families agree on which server
+                // sits where.
+                let address_v6 = directory.server_ipv6_address_in(subnet_id.as_deref(), ordinal);
+                (subnet_id, address, address_v6)
             })
             .collect();
         // The ids and the placement ranks come from the service-wide seeds, so they are
         // minted before the directory is borrowed mutably below.
         let mut placed: Vec<DomainControllerRecord> = Vec::with_capacity(count);
-        for (subnet_id, dns_ip_addr) in placements {
+        for (subnet_id, dns_ip_addr, dns_ipv6_addr) in placements {
             let domain_controller_id = self.mint_domain_controller_id();
             let seq = self.next_seq();
             placed.push(DomainControllerRecord {
                 domain_controller_id,
                 subnet_id,
                 dns_ip_addr,
+                dns_ipv6_addr,
                 status: DOMAIN_CONTROLLER_STATUS_CREATING.to_string(),
                 status_due_at: Some(ready_at),
                 launch_time: now,

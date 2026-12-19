@@ -9,7 +9,10 @@
 //! directory") reports one address per chosen subnet, inside that subnet's block, and what
 //! `DescribeDomainControllers` reports about the servers individually agrees with it. A
 //! directory that serves no DNS of its own, an AD Connector, reports the self-managed
-//! directory's servers its create named instead.
+//! directory's servers its create named instead. `DnsIpv6Addrs` ("the IPv6 addresses of the
+//! DNS servers for the directory") is the same rule for the other address family: one address
+//! per server out of its subnet's IPv6 block, reported while the `NetworkType` the directory
+//! reports admits IPv6.
 //!
 //! The rows differ along what the rule generalises over: the size of the subnet's block
 //! (prefix lengths `/16`, `/20`, `/24` and `/28`), its base address, the order the create
@@ -23,11 +26,11 @@
 //! ones EC2 itself reports. Nothing reaches into either store.
 
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ipnet::Ipv4Net;
+use ipnet::{Ipv4Net, Ipv6Net};
 use serde_json::{json, Value};
 use service_com_amazonaws_directoryservice_directoryservice_20150416::EmulatedService;
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
@@ -970,4 +973,369 @@ async fn ipv4_only_first(router: &MultiServiceRouter) -> String {
         .first()
         .unwrap_or_else(|| panic!("case {case:?}: expected the account to hold a directory"));
     string(first, "DirectoryId", case)
+}
+
+/// The `DnsIpv6Addrs` a description reports, in the order it reports them — and no address at
+/// all for a description the member is absent from, which is what a directory serving no IPv6
+/// DNS address reports.
+fn dns_ipv6_addrs(described: &Value, case: &str) -> Vec<String> {
+    match described.get("DnsIpv6Addrs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(reported) => reported
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a DnsIpv6Addrs list, got {described}")
+            })
+            .iter()
+            .map(|address| {
+                address
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected an IPv6 address, got {described}")
+                    })
+                    .to_string()
+            })
+            .collect(),
+    }
+}
+
+/// Assert `address` is an address the subnet's IPv6 block `cidr` can really hand one of its
+/// servers: inside the block, and past the addresses AWS reserves at its start.
+fn assert_ipv6_address_in(address: &str, cidr: &str, case: &str) {
+    let block: Ipv6Net = cidr
+        .parse()
+        .unwrap_or_else(|error| panic!("case {case:?}: EC2 reported the block {cidr:?}: {error}"));
+    let parsed: Ipv6Addr = address.parse().unwrap_or_else(|error| {
+        panic!("case {case:?}: expected an IPv6 address, got {address:?}: {error}")
+    });
+    assert!(
+        block.contains(&parsed),
+        "case {case:?}: expected an address inside {cidr}, got {address}"
+    );
+    assert!(
+        u128::from(parsed)
+            >= u128::from(block.network()) + u128::from(RESERVED_LEADING_ADDRESSES),
+        "case {case:?}: expected an assignable address of {cidr} (past its first \
+         {RESERVED_LEADING_ADDRESSES}), got {address}"
+    );
+}
+
+/// Give every subnet of `subnets` an IPv6 block of its own through EC2's own API and answer
+/// the block EC2 reports for each, in the same order — so the account's subnets really carry
+/// both address families and the assertions check against the OWNER's blocks.
+async fn dual_stack(
+    ec2: &::aws_sdk_ec2::Client,
+    vpc: &str,
+    subnets: &[AccountSubnet],
+) -> Vec<String> {
+    let mut blocks = Vec::with_capacity(subnets.len());
+    for subnet in subnets {
+        blocks.push(associate_ipv6(ec2, vpc, &subnet.id).await);
+    }
+    blocks
+}
+
+/// One row of the IPv6 DNS cases: the create that places a directory, the subnets it is
+/// placed in and what each of them carries.
+struct Ipv6Case {
+    case: &'static str,
+    /// The create operation the row drives, which decides the directory's type.
+    operation: &'static str,
+    body: Value,
+    /// The chosen subnets, in the order the create names them.
+    subnets: Vec<AccountSubnet>,
+    /// The IPv6 block EC2 reports for each chosen subnet, in the same order; `None` for a
+    /// subnet carrying IPv4 alone.
+    ipv6_blocks: Vec<Option<String>>,
+    /// How many IPv6 DNS addresses the directory then serves.
+    expected: usize,
+    /// Whether this directory's servers are reported one by one as domain controllers, whose
+    /// `DnsIpv6Addr` has to agree with the directory's own list.
+    controllers: bool,
+}
+
+/// RULE: `DirectoryDescription$DnsIpv6Addrs` is "the IPv6 addresses of the DNS servers for the
+/// directory" — for a directory whose own servers this service runs, one address per server,
+/// counted out of THAT server's subnet's IPv6 block exactly as its IPv4 address is counted out
+/// of the subnet's IPv4 block — reported while the `NetworkType` the directory reports admits
+/// that family, and absent where it does not or where the subnets carry no IPv6 block at all.
+/// `DescribeDomainControllers` reports the matching `DnsIpv6Addr` for each server.
+///
+/// The rows differ along what the rule generalises over: the create operation and directory
+/// type, the network type in force (`Dual-stack`, `IPv6`, `IPv4`), and what the chosen subnets
+/// carry (both families or IPv4 alone).
+#[tokio::test]
+async fn a_directory_whose_network_type_admits_ipv6_serves_one_ipv6_address_per_server() {
+    let network = network().await;
+    let router = &network.router;
+    let ec2 = ec2_client(&EmbeddedEmulator::from_router(router.clone()));
+
+    // The account gives two of its subnets an IPv6 block too, through EC2 itself: which
+    // families a subnet carries is the owner of subnets' fact, and the blocks the assertions
+    // check against are the ones it reports.
+    let dual: Vec<AccountSubnet> = vec![network.client[0].clone(), network.client[1].clone()];
+    let dual_blocks = dual_stack(&ec2, &network.vpc, &dual).await;
+    let dual_carried: Vec<Option<String>> = dual_blocks.iter().cloned().map(Some).collect();
+    // And two it leaves carrying IPv4 alone.
+    let ipv4_only: Vec<AccountSubnet> = vec![network.client[2].clone(), network.client[3].clone()];
+    let ipv4_carried: Vec<Option<String>> = vec![None, None];
+
+    let named = |name: &str, subnets: &[AccountSubnet], network_type: &str| {
+        let mut body = microsoft_ad_in(name, &network.vpc, subnets);
+        body["NetworkType"] = json!(network_type);
+        body
+    };
+    let simple_ad = |name: &str, subnets: &[AccountSubnet], network_type: &str| {
+        json!({
+            "Name": name,
+            "Password": PASSWORD,
+            "Size": "Small",
+            "NetworkType": network_type,
+            "VpcSettings": {
+                "VpcId": &network.vpc,
+                "SubnetIds": subnets.iter().map(|subnet| subnet.id.clone()).collect::<Vec<_>>(),
+            }
+        })
+    };
+
+    let rows = vec![
+        Ipv6Case {
+            case: "a Managed Microsoft AD on Dual-stack",
+            operation: "CreateMicrosoftAD",
+            body: named("v6-dual.example.com", &dual, "Dual-stack"),
+            subnets: dual.clone(),
+            ipv6_blocks: dual_carried.clone(),
+            expected: dual.len(),
+            controllers: true,
+        },
+        Ipv6Case {
+            case: "a Managed Microsoft AD on IPv6",
+            operation: "CreateMicrosoftAD",
+            body: named("v6-only.example.com", &dual, "IPv6"),
+            subnets: dual.clone(),
+            ipv6_blocks: dual_carried.clone(),
+            expected: dual.len(),
+            controllers: true,
+        },
+        Ipv6Case {
+            case: "a Simple AD on Dual-stack, whose servers are not reported one by one",
+            operation: "CreateDirectory",
+            body: simple_ad("v6-simple.example.com", &dual, "Dual-stack"),
+            subnets: dual.clone(),
+            ipv6_blocks: dual_carried.clone(),
+            expected: dual.len(),
+            controllers: false,
+        },
+        Ipv6Case {
+            case: "a Managed Microsoft AD on IPv4, in the same dual-stack subnets",
+            operation: "CreateMicrosoftAD",
+            body: named("v6-none.example.com", &dual, "IPv4"),
+            subnets: dual.clone(),
+            ipv6_blocks: dual_carried.clone(),
+            expected: 0,
+            controllers: true,
+        },
+        Ipv6Case {
+            case: "a Managed Microsoft AD on Dual-stack, in subnets carrying IPv4 alone",
+            operation: "CreateMicrosoftAD",
+            body: named("v6-unblocked.example.com", &ipv4_only, "Dual-stack"),
+            subnets: ipv4_only.clone(),
+            ipv6_blocks: ipv4_carried.clone(),
+            expected: 0,
+            controllers: true,
+        },
+    ];
+
+    // Every directory is created first and read afterwards, so the stage chains the creates
+    // owe run alongside each other rather than one after another.
+    let mut created: Vec<(&Ipv6Case, String)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let directory_id = match row.operation {
+            "CreateMicrosoftAD" => create_microsoft_ad(router, row.body.clone(), row.case).await,
+            _ => create_directory(router, row.body.clone(), row.case).await,
+        };
+        created.push((row, directory_id));
+    }
+
+    for (row, directory_id) in created {
+        let case = row.case;
+        // The servers a create places come up on the clock, so the addresses are read once
+        // the directory reports itself in service rather than after a fixed wait.
+        in_service(router, &directory_id, case).await;
+        let described = describe_one(router, &directory_id, case).await;
+
+        // The IPv4 half is untouched by any of this: one address per chosen subnet, inside
+        // that subnet's own block.
+        let ipv4 = dns_ip_addrs(&described, case);
+        assert_eq!(
+            ipv4.len(),
+            row.subnets.len(),
+            "case {case:?}: expected one IPv4 DNS address per chosen subnet, got {ipv4:?}"
+        );
+        for (address, subnet) in ipv4.iter().zip(&row.subnets) {
+            assert_address_in(address, &subnet.cidr, case);
+        }
+
+        let addresses = dns_ipv6_addrs(&described, case);
+        assert_eq!(
+            addresses.len(),
+            row.expected,
+            "case {case:?}: expected {} IPv6 DNS address(es), got {addresses:?} in {described}",
+            row.expected
+        );
+        let blocked: Vec<&String> = row.ipv6_blocks.iter().flatten().collect();
+        for (address, block) in addresses.iter().zip(&blocked) {
+            assert_ipv6_address_in(address, block, case);
+        }
+        assert_eq!(
+            addresses.iter().collect::<BTreeSet<_>>().len(),
+            addresses.len(),
+            "case {case:?}: expected every server to hold its own IPv6 address, got \
+             {addresses:?}"
+        );
+
+        // What the servers report ONE BY ONE agrees with the directory's own list.
+        if row.controllers {
+            let listed = controllers(router, &directory_id, case).await;
+            for controller in &listed {
+                let reported = controller["DnsIpv6Addr"].as_str();
+                match reported {
+                    Some(address) => assert!(
+                        addresses.iter().any(|served| served == address),
+                        "case {case:?}: expected the controller address {address} among the \
+                         directory's {addresses:?}"
+                    ),
+                    None => assert_eq!(
+                        row.expected, 0,
+                        "case {case:?}: expected every server to report its IPv6 address, got \
+                         {controller}"
+                    ),
+                }
+            }
+            let reported: Vec<&str> = listed
+                .iter()
+                .filter_map(|controller| controller["DnsIpv6Addr"].as_str())
+                .collect();
+            assert_eq!(
+                reported.len(),
+                row.expected,
+                "case {case:?}: expected {} controller(s) reporting an IPv6 address, got \
+                 {listed:?}",
+                row.expected
+            );
+        }
+
+        // Reading again reports the same addresses: a describe allocates nothing.
+        let again = describe_one(router, &directory_id, case).await;
+        assert_eq!(
+            dns_ipv6_addrs(&again, case),
+            addresses,
+            "case {case:?}: expected a second read to report the same addresses, got {again}"
+        );
+    }
+}
+
+/// Wait until the directory reports the network type an accepted NETWORK update moved it to
+/// and the IPv6 DNS addresses that type publishes — the update settles on the clock, so a
+/// client polls for the state it asked for rather than waiting a fixed time — and return the
+/// description it settled on.
+async fn network_update_settling_at(
+    router: &MultiServiceRouter,
+    directory_id: &str,
+    network_type: &str,
+    expected: usize,
+    case: &str,
+) -> Value {
+    let started = Instant::now();
+    loop {
+        let described = describe_one(router, directory_id, case).await;
+        let settled = described["Stage"] == json!(STAGE_ACTIVE)
+            && described["NetworkType"] == json!(network_type)
+            && dns_ipv6_addrs(&described, case).len() == expected;
+        if settled {
+            return described;
+        }
+        assert!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "case {case:?}: expected NetworkType {network_type:?} with {expected} IPv6 DNS \
+             address(es) within {SETTLE_DEADLINE:?}, last observed {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: the network type in force is what decides whether a directory's servers' IPv6
+/// addresses are published, so an accepted NETWORK `UpdateDirectorySetup` becomes observable
+/// to a bounded poll — a move to a type admitting IPv6 publishes one address per server,
+/// inside that server's own subnet's IPv6 block, and a move back to `IPv4` takes them away
+/// again — while the IPv4 `DnsIpAddrs` the directory serves are unchanged across every one of
+/// those updates.
+#[tokio::test]
+async fn a_network_update_publishes_the_ipv6_dns_addresses_of_a_managed_directory() {
+    let network = network().await;
+    let router = &network.router;
+    let ec2 = ec2_client(&EmbeddedEmulator::from_router(router.clone()));
+    let subnets = vec![network.client[0].clone(), network.client[1].clone()];
+    let blocks = dual_stack(&ec2, &network.vpc, &subnets).await;
+    let case = "a Managed Microsoft AD under a NETWORK update";
+
+    // Created on IPv4, so nothing but the update can publish an IPv6 address.
+    let mut body = microsoft_ad_in("v6-update.example.com", &network.vpc, &subnets);
+    body["NetworkType"] = json!("IPv4");
+    let directory_id = create_microsoft_ad(router, body, case).await;
+    in_service(router, &directory_id, case).await;
+    let before = describe_one(router, &directory_id, case).await;
+    let ipv4 = dns_ip_addrs(&before, case);
+    assert!(
+        dns_ipv6_addrs(&before, case).is_empty(),
+        "case {case:?}: expected no IPv6 DNS address before the update, got {before}"
+    );
+
+    // The rows walk the network type through the values the directory's type admits, so the
+    // addresses are published, withdrawn and published again by the state in force rather
+    // than by one update having happened.
+    for (step, network_type, expected) in [
+        ("to Dual-stack", "Dual-stack", subnets.len()),
+        ("back to IPv4", "IPv4", 0),
+        ("to IPv6", "IPv6", subnets.len()),
+    ] {
+        let case = &format!("{case} {step}");
+        ok(
+            router,
+            "UpdateDirectorySetup",
+            json!({
+                "DirectoryId": &directory_id,
+                "UpdateType": "NETWORK",
+                "NetworkUpdateSettings": { "NetworkType": network_type },
+            }),
+            case,
+        )
+        .await;
+
+        let described =
+            network_update_settling_at(router, &directory_id, network_type, expected, case).await;
+        let addresses = dns_ipv6_addrs(&described, case);
+        for (address, block) in addresses.iter().zip(&blocks) {
+            assert_ipv6_address_in(address, block, case);
+        }
+        // The IPv4 side is what it was before the update: a network update of the other
+        // family moves no address of this one.
+        assert_eq!(
+            dns_ip_addrs(&described, case),
+            ipv4,
+            "case {case:?}: expected the IPv4 DNS addresses to be unchanged, got {described}"
+        );
+
+        // And the servers report the same addresses one by one.
+        let listed = controllers(router, &directory_id, case).await;
+        let reported: Vec<String> = listed
+            .iter()
+            .filter_map(|controller| controller["DnsIpv6Addr"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            reported, addresses,
+            "case {case:?}: expected the controllers to report the directory's IPv6 addresses, \
+             got {listed:?}"
+        );
+    }
 }

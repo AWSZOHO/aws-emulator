@@ -250,13 +250,17 @@ pub async fn resolve_subnet_networks(
                         subnet_id: subnet_id.to_string(),
                         cidr_block: subnet.cidr_block().map(str::to_string),
                         // Which address families the subnet carries is what a directory's
-                        // default `NetworkType` is read from, so the IPv6 side of the
-                        // placement comes off the owner of subnets too: EC2 reports a
-                        // subnet's IPv6 blocks as the association set of that subnet.
-                        carries_ipv6: subnet
+                        // default `NetworkType` is read from, and the IPv6 addresses its
+                        // servers answer DNS at are counted out of the subnet's own IPv6
+                        // block, so that block comes off the owner of subnets too: EC2
+                        // reports a subnet's IPv6 blocks as the association set of that
+                        // subnet.
+                        ipv6_cidr_block: subnet
                             .ipv6_cidr_block_association_set()
                             .iter()
-                            .any(|association| association.ipv6_cidr_block().is_some()),
+                            .find_map(|association| {
+                                association.ipv6_cidr_block().map(str::to_string)
+                            }),
                         availability_zone: subnet.availability_zone().map(str::to_string),
                         vpc_id: subnet.vpc_id().map(str::to_string),
                     },
