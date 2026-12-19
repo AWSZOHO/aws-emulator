@@ -452,3 +452,134 @@ fn decode_next_token(
     crate::state::decode_page_cursor(token, certificate_arn)
         .ok_or_else(|| invalid_next_token().into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A certificate id of the form a requested certificate's ARN ends in, so the
+    /// validations below are minted exactly as `RequestCertificate` mints them.
+    const CERTIFICATE_ID: &str = "4d8b1b7a-9f0d-4f5e-8a1c-2b3c4d5e6f70";
+
+    /// Every value `ValidationMethod` declares
+    /// (`smithy_query(query="shape", shape="com.amazonaws.acm#ValidationMethod")`), with
+    /// the one record type `RecordType` declares
+    /// (`smithy_query(query="shape", shape="com.amazonaws.acm#RecordType")`).
+    const VALIDATION_METHODS: &[&str] = &["EMAIL", "DNS", "HTTP"];
+    const RECORD_TYPE: &str = "CNAME";
+
+    /// One covered name's validation, as the state mints it for `method` — the record
+    /// this projection reads and the certificate's own detail reports.
+    fn stored(domain_name: &str, method: &str) -> crate::state::DomainValidationRecord {
+        crate::state::domain_validation_record(CERTIFICATE_ID, domain_name, method, None)
+    }
+
+    /// The names the rows below span: an apex, a subdomain, a deep label and a wildcard
+    /// beside the name it covers.
+    const COVERED_NAMES: &[&str] = &[
+        "projection.example.com",
+        "www.projection.example.com",
+        "a.b.projection.example.com",
+        "*.projection.example.net",
+        "projection.example.net",
+    ];
+
+    /// RULE: a summary's requested configuration carries the challenge of the method its
+    /// name stands under, and the DNS arm carries the CNAME that name is proved by
+    /// publishing — the record already stored on the validation, never an empty arm and
+    /// never a second record minted here.
+    #[test]
+    fn the_dns_arm_carries_the_stored_cname() {
+        for domain_name in COVERED_NAMES {
+            let record = stored(domain_name, crate::state::VALIDATION_METHOD_DNS);
+            let published = record
+                .resource_record
+                .clone()
+                .unwrap_or_else(|| panic!("case {domain_name}: no CNAME was minted to publish"));
+            let summary = domain_validation_summary(&record);
+            assert!(
+                summary.active_validation_configuration.is_none(),
+                "case {domain_name}: no name was migrated onto another method, so no active \
+                 configuration exists, got {summary:?}"
+            );
+            let configuration = summary
+                .requested_validation_configuration
+                .unwrap_or_else(|| panic!("case {domain_name}: no requested configuration"));
+            assert_eq!(
+                configuration.validation_method.as_deref(),
+                Some(crate::state::VALIDATION_METHOD_DNS),
+                "case {domain_name}: expected the method the name stands under, got {:?}",
+                configuration.validation_method
+            );
+            match configuration.validation_challenge {
+                Some(ValidationChallenge::DnsValidationChallenge(arm)) => {
+                    let carried = arm.resource_record.unwrap_or_else(|| {
+                        panic!("case {domain_name}: the DNS arm carries no ResourceRecord")
+                    });
+                    assert_eq!(
+                        (
+                            carried.name.as_str(),
+                            carried.r#type.as_str(),
+                            carried.value.as_str()
+                        ),
+                        (
+                            published.name.as_str(),
+                            published.r#type.as_str(),
+                            published.value.as_str()
+                        ),
+                        "case {domain_name}: expected the stored CNAME {published:?}, got \
+                         {carried:?}"
+                    );
+                    assert_eq!(
+                        carried.r#type, RECORD_TYPE,
+                        "case {domain_name}: expected the one modelled record type, got {carried:?}"
+                    );
+                    assert!(
+                        !carried.name.is_empty() && !carried.value.is_empty(),
+                        "case {domain_name}: both halves of the CNAME are reported, got {carried:?}"
+                    );
+                }
+                other => panic!(
+                    "case {domain_name}: expected the DNS arm of the challenge, got {other:?}"
+                ),
+            }
+        }
+    }
+
+    /// RULE, the other methods: the arm names the evidence THAT method asks for — the
+    /// mailboxes ACM has written to for email validation, and no arm at all for a method
+    /// the union models none for.
+    #[test]
+    fn every_other_method_reports_its_own_evidence() {
+        for method in VALIDATION_METHODS
+            .iter()
+            .filter(|method| **method != crate::state::VALIDATION_METHOD_DNS)
+        {
+            let domain_name = COVERED_NAMES[0];
+            let record = stored(domain_name, method);
+            let challenge = validation_challenge(&record);
+            match (*method, challenge) {
+                (
+                    crate::state::VALIDATION_METHOD_EMAIL,
+                    Some(ValidationChallenge::EmailValidationChallenge(arm)),
+                ) => {
+                    assert_eq!(
+                        arm.validation_domain.as_deref(),
+                        Some(domain_name),
+                        "case {method}: the arm names the covered name, got {arm:?}"
+                    );
+                    assert_eq!(
+                        arm.validation_emails.as_deref(),
+                        Some(&[] as &[String]),
+                        "case {method}: no mail has been sent yet, got {arm:?}"
+                    );
+                }
+                ("HTTP", None) => {}
+                (method, other) => panic!(
+                    "case {method}: expected the arm that method's evidence stands under, got \
+                     {other:?}"
+                ),
+            }
+        }
+    }
+}
