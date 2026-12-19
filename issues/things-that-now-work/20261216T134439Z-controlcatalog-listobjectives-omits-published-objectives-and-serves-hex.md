@@ -109,3 +109,25 @@ Model citation: smithy_query query=operation operation=ListObjectives and query=
 4. Observe that ~26 objectives are returned under 25-hex-digit identifiers the catalog never assigned, and that objective/14qj3s9axkdma059lhktc14dx is returned with a rewritten Description.
 5. Cross-check the join: take any CommonControlSummary.Objective.Arn from ListCommonControls and try to find it in this listing — the published ids do not appear, so the taxonomy join dangles.
 6. Re-replay this step to confirm a fix.
+
+## Resolution note (what this fix closed, and what it did not)
+
+Closed: the two published objectives this report NAMES are now served under the identifiers
+the catalog assigned them — `objective/h9ksc6g04mhzx2ewthrtktco` "Incident investigation and
+response" (with the library's opening sentence as this report quotes it) and
+`objective/a6ihee17qsvu28p9orr72ri00` "Incident reporting and communication", the latter by
+serving the entry this project already held for that subject UNDER the published identifier
+instead of beside it under a derived one. The records that objective's published paragraph
+names (evidence preservation, root-cause review) moved under it.
+
+Still open, and why: `objective/710tiwdcbaqxcewwfhpfu40xx` is not served — this report names
+its subject but not the `Name` the publication gives it, and `Name` is `@required`, so serving
+it would mean publishing an invented name under a published ARN. The `Description` of
+`objective/14qj3s9axkdma059lhktc14dx` is unchanged: no source in this repository quotes the
+publication's paragraph for that ARN. The ~30 further published objective ARNs this report
+lists without a name or a domain are likewise unserved, and the objectives this project holds
+no published identifier for are still served under derived identifiers: dropping them leaves 7
+of the 13 published domains with no objectives at all, which AWS does not do. The replay of
+`controlcatalog-catalog-list-objectives#task#1` therefore still reports the page as diverging;
+a recording that names those objectives turns each into one more row of
+`PUBLISHED_CATALOG_IDENTIFIERS`.

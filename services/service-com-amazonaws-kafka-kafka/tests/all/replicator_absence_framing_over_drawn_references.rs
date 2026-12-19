@@ -220,8 +220,7 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, expected: &str) {
         "case {case}: expected 404 NotFoundException {expected:?}, got {} {}",
         reply.status,
         reply.body
-    );
-    assert_eq!(
+    );    assert_eq!(
         reply.at("/invalidParameter").as_str(),
         Some(member),
         "case {case}: expected the refusal to name {member:?} at fault, got {}",

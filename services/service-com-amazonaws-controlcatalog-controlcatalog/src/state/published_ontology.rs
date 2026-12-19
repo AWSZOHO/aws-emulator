@@ -55,14 +55,17 @@
 //!
 //! The opaque identifier inside a catalog ARN — around 25 characters of the `[0-9a-z]`
 //! the modeled ARN patterns allow, and not every entry's is the same length — is
-//! assigned by Amazon Web Services and is derivable from nothing in the request, yet it
+//! ASSIGNED by Amazon Web Services and is derivable from nothing in the request, yet it
 //! is part of the entry's published identity: the library is account-independent, so one
 //! ARN names the domain or objective for every caller, in every partition and on every
-//! run. An entry whose published identifier is recorded in
-//! [`PUBLISHED_CATALOG_IDENTIFIERS`] is therefore
-//! served under it; for an objective or a common control that table does not name, this
-//! emulator mints one deterministically from the entry's `slug` (see `super::catalog_id`):
-//! stable across processes and runs, in the character class the modeled `ObjectiveArn` /
+//! run. So wherever the library's own identifier for an entry is known, the entry this
+//! table publishes for that subject is served UNDER it, recorded in
+//! [`PUBLISHED_CATALOG_IDENTIFIERS`] against that entry's slug — rather than beside a
+//! second entry of this table's own for the same subject, which would serve the subject
+//! twice and leave one of the two under an identifier a client cannot resolve. For an
+//! objective or a common control that table does not name, this emulator derives one
+//! deterministically from the entry's `slug` (see `super::catalog_id`): stable across
+//! processes and runs, in the character class the modeled `ObjectiveArn` /
 //! `CommonControlArn` patterns allow. The slug is internal — it never appears on the wire
 //! — and is the hash input precisely so that editing an entry's wording does not change
 //! the ARN a client already holds.
@@ -76,6 +79,10 @@
 //! the entry carries, byte for byte: the entry a client reads under a published ARN is a
 //! publication keyed to that ARN, so its `Name` and `Description` are never clipped to
 //! their first clause, re-worded, or replaced by this table's own account of the subject.
+//! Where a recorded response is quoted only as far as an entry's opening sentence, the
+//! entry carries that sentence as the library writes it and nothing invented after it —
+//! the words of what IS recorded are the publication's, and the rest of the paragraph is
+//! simply not held here.
 //!
 //! The instant the library was published is recorded once, in
 //! [`LIBRARY_PUBLICATION_TIME`], because the library is published as a whole rather than
@@ -1318,10 +1325,21 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         // `ListDomains` quotes it in full.
         "This control domain focuses on incident management processes including, identifying, analyzing, and resolving security incidents, to restore normal operations quickly and reduce the risk of adverse impact to business operations.",
         &[
+            // The library publishes the REPORTING of an incident and the communication
+            // that surrounds it as an objective of this domain, under the identifier
+            // recorded in PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives`
+            // page carries that identifier under the name below, with this domain. The
+            // entry this table already held for that subject is served UNDER that
+            // identifier rather than beside a second entry for it, so the records it
+            // publishes — the monitoring that raises a report, the channel it is raised on
+            // and the severity it is classified at — keep the objective they are published
+            // under. Its published paragraph this crate does not hold, so the entry keeps
+            // this table's own one-line account of the subject, which is plainly not a
+            // quotation of the library's.
             (
-                "incident-detection-and-reporting",
-                "Incident detection and reporting",
-                "Make an incident known to the people who handle it, and classify what it is.",
+                "incident-reporting-and-communication",
+                "Incident reporting and communication",
+                "Report an incident to the people, customers and authorities who must be told of it, and keep them informed until it is closed.",
                 &[
                     (
                         "incident-reporting-channel",
@@ -1373,24 +1391,42 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "This control objective focuses on containing and limiting the impact of security incidents, and mitigating the root cause of an incident to prevent further damage to the organization and assets.",
                 &[
                     (
-                        "forensic-evidence-preservation",
-                        "Forensic evidence preservation",
-                        "Preserve the logs, images and artifacts needed to investigate an incident.",
-                    ),
-                    (
                         "incident-containment-procedure",
                         "Incident containment procedure",
                         "Define how an affected system or identity is isolated during an incident.",
                     ),
                     (
-                        "post-incident-review",
-                        "Post-incident review",
-                        "Review a closed incident, and record the corrective actions it produced.",
-                    ),
-                    (
                         "breach-notification",
                         "Breach notification",
                         "Notify the affected parties and authorities within the period the law requires.",
+                    ),
+                ],
+            ),
+            // The library publishes the INVESTIGATION of an incident as a further objective
+            // of this domain, under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives` page carries
+            // that identifier under the name below, with this domain, and quotes the
+            // paragraph below for it as far as that quote reaches — the library's own
+            // opening sentence, which is the wording this crate holds for the entry; the
+            // rest of its paragraph it does not. The records published under it are the ones
+            // that paragraph names: the evidence an investigation preserves and analyses,
+            // and the root cause it establishes afterwards, which is why the entry this
+            // table holds for each is published under THIS objective rather than under the
+            // containment objective above.
+            (
+                "incident-investigation-and-response",
+                "Incident investigation and response",
+                "This control objective focuses on investigating security incidents, including preserving and analyzing evidence, conducting interviews, performing root cause analysis, and implementing remediation measures.",
+                &[
+                    (
+                        "forensic-evidence-preservation",
+                        "Forensic evidence preservation",
+                        "Preserve the logs, images and artifacts needed to investigate an incident.",
+                    ),
+                    (
+                        "post-incident-review",
+                        "Post-incident review",
+                        "Review a closed incident, and record the corrective actions it produced.",
                     ),
                 ],
             ),
@@ -1723,8 +1759,9 @@ pub(super) const LIBRARY_PUBLICATION_TIME: i64 = 1_710_288_000;
 /// published one.
 ///
 /// An objective or a common control this table does not name is served under an
-/// identifier minted from its slug (see `super::catalog_id`), which is all an entry whose
-/// published identifier is not recorded here can be served under. Every DOMAIN is
+/// identifier derived from its slug (see `super::catalog_id`), which is all an entry whose
+/// published identifier is not recorded here can be served under; an entry whose published
+/// identifier IS recorded here is served under it rather than beside it. Every DOMAIN is
 /// recorded here ([`every_domain_has_a_published_identifier`]): a recorded `ListDomains`
 /// page is the whole published domain set, so a domain is published only if this table
 /// names it.
@@ -1855,6 +1892,20 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "asbzma1bnognuxjbc67dbbbxb",
     ),
     (OBJECTIVE, "incident-handling", "q5m8ag0ewo2q1gj2egt0oiw6"),
+    // The two further objectives the library publishes under the incident management domain:
+    // the investigation of an incident, and the reporting of and communication about one. A
+    // recorded `ListObjectives` page carries both identifiers under this domain, and names
+    // the objective served under each of them.
+    (
+        OBJECTIVE,
+        "incident-investigation-and-response",
+        "h9ksc6g04mhzx2ewthrtktco",
+    ),
+    (
+        OBJECTIVE,
+        "incident-reporting-and-communication",
+        "a6ihee17qsvu28p9orr72ri00",
+    ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.
     (OBJECTIVE, "business-continuity", "9l3arklghxiyc6ehiknf70gti"),

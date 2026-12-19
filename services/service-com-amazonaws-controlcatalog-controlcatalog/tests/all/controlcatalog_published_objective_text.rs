@@ -20,10 +20,15 @@
 //! The sibling `published_catalog_identity.rs` pins the recorded identity of entries of all
 //! three kinds; what this suite pins is the objective layer end to end over what the rule
 //! generalises over: the objective (one row per published objective whose identity this
-//! project holds, across four published domains, including objectives no report cited),
+//! project holds, across five published domains, including objectives no report cited),
 //! whether the publication's paragraph is held for it or not, the listing it is read through
 //! (the whole publication and the page its own domain filter narrows to), the page size the
 //! listing is walked with, and a second read of the same listing.
+//!
+//! The last test pins the other half of the identity rule: the publication names one
+//! objective per subject, so an objective the publication identifies is served UNDER that
+//! identifier — exactly once — and never beside a second entry for the same subject carrying
+//! an identifier this project derived.
 //!
 //! The session, the ARN form and the paginated walk come from the sibling
 //! `controlcatalog_published_asset_library` suite rather than a second copy of them.
@@ -68,6 +73,14 @@ const DATA_PROTECTION: &str = "884eyhr622uy73h6i1mjb9lfb";
 /// The published identifier of the secure development lifecycle and change management
 /// domain.
 const SECURE_DEVELOPMENT_LIFECYCLE: &str = "eyrstdrz8kmo28x5j8vgal6au";
+/// The published identifier of the incident management domain.
+const INCIDENT_MANAGEMENT: &str = "acslzu9jr992jv4hjejegjnf0";
+
+/// The published identifier of the objective the catalog publishes the investigation of an
+/// incident under, and the common controls this project publishes beneath it: the records
+/// that objective's published paragraph names — the evidence an investigation preserves and
+/// the root cause it establishes afterwards.
+const INCIDENT_INVESTIGATION: &str = "h9ksc6g04mhzx2ewthrtktco";
 
 /// The published objectives this project holds the identity of, spanning four published
 /// domains and both objectives whose published paragraph this project holds and objectives
@@ -232,6 +245,47 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
         name: "Change management",
         paragraph: None,
     },
+    // The objectives of a fifth published domain, incident management. The publication
+    // identifies five objectives under it; these four are the ones this project can also
+    // name, and the first two carry the paragraph a recorded `ListObjectives` page quotes in
+    // full for them.
+    PublishedObjective {
+        identifier: "asbzma1bnognuxjbc67dbbbxb",
+        domain: INCIDENT_MANAGEMENT,
+        name: "Incident response planning",
+        paragraph: Some(
+            "This control objective focuses on developing and maintaining incident response \
+             plans, assimilating an incident response team, defining roles and \
+             responsibilities, and conducting incident response training and exercises. This \
+             enables the organization to act quickly and respond efficiently in the event of \
+             a threat.",
+        ),
+    },
+    PublishedObjective {
+        identifier: "q5m8ag0ewo2q1gj2egt0oiw6",
+        domain: INCIDENT_MANAGEMENT,
+        name: "Incident containment and mitigation",
+        paragraph: Some(
+            "This control objective focuses on containing and limiting the impact of security \
+             incidents, and mitigating the root cause of an incident to prevent further \
+             damage to the organization and assets.",
+        ),
+    },
+    // Two rows whose published paragraph this project holds only in part or not at all, so
+    // only their identity is pinned: the publication's quote for the first is clipped after
+    // its opening sentence, and no source in this project states the second's paragraph.
+    PublishedObjective {
+        identifier: "h9ksc6g04mhzx2ewthrtktco",
+        domain: INCIDENT_MANAGEMENT,
+        name: "Incident investigation and response",
+        paragraph: None,
+    },
+    PublishedObjective {
+        identifier: "a6ihee17qsvu28p9orr72ri00",
+        domain: INCIDENT_MANAGEMENT,
+        name: "Incident reporting and communication",
+        paragraph: None,
+    },
 ];
 
 /// A timestamp member of a served entry, or a panic naming the case.
@@ -358,5 +412,107 @@ async fn two_reads_of_the_publication_report_the_same_objectives() {
             "case {case}: expected the published objective {arn}, got {:?}",
             first.keys()
         );
+    }
+}
+
+/// An objective the publication identifies is served UNDER that identifier, once: the
+/// publication names one objective per subject, so the listing carries exactly one entry
+/// for it, and its ARN is the published one.
+///
+/// This is what refuses the other way an objective can lose its published identity: not a
+/// re-worded paragraph, but a second entry for the same subject served beside it under an
+/// identifier this project derived, which both doubles the subject in a client's taxonomy
+/// and hands the client an ARN that resolves nowhere. Checked at every page size the
+/// listing is walked with, because `MaxResults` pages the publication rather than selecting
+/// what is in it.
+#[tokio::test]
+async fn a_published_objective_is_served_once_under_its_published_arn() {
+    let router = emulator();
+
+    for page_size in PAGE_SIZES {
+        let case = format!("publication maxResults={page_size:?}");
+        let served =
+            listed_by_arn(&router, "/objectives", "Objectives", page_size, "{}", &case).await;
+
+        for row in PUBLISHED_OBJECTIVES {
+            let arn = catalog_arn("objective", row.identifier);
+            let case = format!("objective {} maxResults={page_size:?}", row.identifier);
+            let named: Vec<&String> = served
+                .iter()
+                .filter(|(_, objective)| objective["Name"].as_str() == Some(row.name))
+                .map(|(served_arn, _)| served_arn)
+                .collect();
+            assert_eq!(
+                named.len(),
+                1,
+                "case {case}: the publication names one objective {:?}, got {named:?}",
+                row.name
+            );
+            assert_eq!(
+                named[0], &arn,
+                "case {case}: expected {:?} under its published ARN {arn}, got {:?}",
+                row.name, named[0]
+            );
+        }
+    }
+}
+
+/// The common controls published under an objective report THAT objective's published ARN:
+/// the same identity rule, read through the other listing that projects an objective.
+///
+/// `CommonControlSummary.Objective` is "the objective that the common control belongs to"
+/// (`smithy_query(query="shape", shape="CommonControlSummary",
+/// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`),
+/// so a client that harvests an objective ARN from `ListObjectives` and one that reads it off
+/// a common control must get the same value — which is what makes the taxonomy join close.
+/// Driven through the objective's own filter and through the whole common-control listing, at
+/// every page size.
+#[tokio::test]
+async fn a_common_control_reports_the_published_arn_of_the_objective_it_belongs_to() {
+    let router = emulator();
+    let objective_arn = catalog_arn("objective", INCIDENT_INVESTIGATION);
+    let filter = format!(
+        r#"{{"CommonControlFilter":{{"Objectives":[{{"Arn":"{objective_arn}"}}]}}}}"#
+    );
+
+    for page_size in PAGE_SIZES {
+        let case = format!("objective {INCIDENT_INVESTIGATION} maxResults={page_size:?}");
+        let narrowed = listed_by_arn(
+            &router,
+            "/common-controls",
+            "CommonControls",
+            page_size,
+            &filter,
+            &case,
+        )
+        .await;
+        assert!(
+            !narrowed.is_empty(),
+            "case {case}: the objective's common controls must come back, got none"
+        );
+
+        let whole = listed_by_arn(
+            &router,
+            "/common-controls",
+            "CommonControls",
+            page_size,
+            "{}",
+            &case,
+        )
+        .await;
+        for (arn, common_control) in &narrowed {
+            let case = format!("{case} / common control {arn}");
+            assert_eq!(
+                member(common_control, &["Objective", "Arn"], &case),
+                objective_arn,
+                "case {case}: expected the published objective ARN {objective_arn}, got {:?}",
+                common_control["Objective"]
+            );
+            assert_eq!(
+                whole.get(arn),
+                Some(common_control),
+                "case {case}: the filtered and the unfiltered listing must report one record"
+            );
+        }
     }
 }
