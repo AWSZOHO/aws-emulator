@@ -513,9 +513,18 @@ impl ContainerAwsCli {
                 ))
                 .await
             }
-            ApiOperation::GetObject { source, outfile } => {
+            ApiOperation::GetObject {
+                source,
+                outfile,
+                part_number,
+            } => {
                 match self
-                    .made(cli::get_object_api(&client, source, MAX_TRANSFERRED_BYTES))
+                    .made(cli::get_object_api(
+                        &client,
+                        source,
+                        MAX_TRANSFERRED_BYTES,
+                        *part_number,
+                    ))
                     .await
                 {
                     Ok((contents, document)) => match files.write(outfile, &contents, false) {
@@ -528,8 +537,12 @@ impl ContainerAwsCli {
                     Err(detail) => Err(detail),
                 }
             }
-            ApiOperation::HeadObject { target } => {
-                self.made(cli::head_object_api(&client, target)).await
+            ApiOperation::HeadObject {
+                target,
+                part_number,
+            } => {
+                self.made(cli::head_object_api(&client, target, *part_number))
+                    .await
             }
             ApiOperation::DeleteObject { target } => self
                 .made(cli::delete_object(&client, target))

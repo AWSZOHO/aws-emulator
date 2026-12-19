@@ -354,7 +354,11 @@ impl GuestObjectCli {
                 self.put(target, &contents, content_type.as_deref(), preconditions)
                     .map(|held| cli::printed_document(&[("ETag", Some(held.etag))]))
             }
-            ApiOperation::GetObject { source, outfile } => match self.get(source) {
+            ApiOperation::GetObject {
+                source,
+                outfile,
+                part_number,
+            } => match self.get(source, *part_number) {
                 Ok(read) => {
                     // The bytes go to the local path the command named, and the document the CLI
                     // prints is what the service answered about the object.
@@ -369,9 +373,12 @@ impl GuestObjectCli {
                 }
                 Err(detail) => Err(detail),
             },
-            ApiOperation::HeadObject { target } => {
-                self.head(target).map(|held| printed_members(&held))
-            }
+            ApiOperation::HeadObject {
+                target,
+                part_number,
+            } => self
+                .head(target, *part_number)
+                .map(|held| printed_members(&held)),
             ApiOperation::DeleteObject { target } => self.delete(target).map(|()| String::new()),
         };
         match answered {
@@ -469,7 +476,7 @@ impl GuestObjectCli {
             (Location::Object(source), Location::Object(destination)) => {
                 // A copy READS the source and WRITES the destination, so both ends are decided:
                 // the read of the source first, then the write.
-                let read = self.get(source)?;
+                let read = self.get(source, None)?;
                 self.put(
                     destination,
                     &read.contents,
@@ -493,7 +500,7 @@ impl GuestObjectCli {
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
-                let read = self.get(source)?;
+                let read = self.get(source, None)?;
                 if !files.write_bytes(path, &read.contents) {
                     return Err(format!("The file {path} was not written."));
                 }
@@ -518,7 +525,7 @@ impl GuestObjectCli {
             // stream — an object that is not text is no stream of a shell's, and is reported as
             // the transfer it could not make.
             (Location::Object(source), Location::Stream) => self
-                .get(source)
+                .get(source, None)
                 .and_then(|read| {
                     String::from_utf8(read.contents)
                         .map_err(|_| "The object is not text, so nothing was written.".to_string())
@@ -560,12 +567,17 @@ impl GuestObjectCli {
         )
     }
 
-    /// Read the object at `address`: its bytes and what the store holds about it.
-    fn get(&self, address: &ObjectAddress) -> Result<ReadObject, String> {
+    /// Read the object at `address`: its bytes and what the store holds about it — the one part
+    /// `part_number` names, for a read scoped to one.
+    fn get(
+        &self,
+        address: &ObjectAddress,
+        part_number: Option<i32>,
+    ) -> Result<ReadObject, String> {
         self.admits(GET_OBJECT_OPERATION, address)?;
         let read = self.answered(
             GET_OBJECT_OPERATION,
-            self.access.environment.objects.get(address),
+            self.access.environment.objects.get(address, part_number),
         )?;
         if read.contents.len() > MAX_GUEST_OBJECT_BYTES {
             return Err(format!(
@@ -575,12 +587,17 @@ impl GuestObjectCli {
         Ok(read)
     }
 
-    /// Ask about the object at `address` without reading its bytes.
-    fn head(&self, address: &ObjectAddress) -> Result<HeldObject, String> {
+    /// Ask about the object at `address` without reading its bytes — about the one part
+    /// `part_number` names, for a question scoped to one.
+    fn head(
+        &self,
+        address: &ObjectAddress,
+        part_number: Option<i32>,
+    ) -> Result<HeldObject, String> {
         self.admits(GET_OBJECT_OPERATION, address)?;
         self.answered(
             "HeadObject",
-            self.access.environment.objects.head(address),
+            self.access.environment.objects.head(address, part_number),
         )
     }
 
@@ -695,11 +712,12 @@ const ACCESS_DENIED_CODE: &str = "AccessDenied";
 /// What the CLI prints for one call: the members the service answered, as the document that
 /// group's member list builds ([`cli::printed_document`]).
 fn printed_members(held: &HeldObject) -> String {
-    cli::printed_document(&[
-        ("ContentLength", Some(held.length.to_string())),
-        ("ContentType", held.content_type.clone()),
-        ("ETag", Some(held.etag.clone())),
-    ])
+    cli::printed_object_metadata(
+        i64::try_from(held.length).ok(),
+        held.content_type.as_deref(),
+        Some(&held.etag),
+        held.parts_count,
+    )
 }
 
 /// What the command reports for a call it could not make: the sentence on standard error, behind

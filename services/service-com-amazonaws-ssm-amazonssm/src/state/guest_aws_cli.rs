@@ -475,9 +475,20 @@ impl GuestAwsCli {
                     .await
                 })
             }
-            ApiOperation::GetObject { source, outfile } => {
+            ApiOperation::GetObject {
+                source,
+                outfile,
+                part_number,
+            } => {
+                let part_number = *part_number;
                 match self.carried_out(operation, source, region, |client| async move {
-                    cli::get_object_api_bytes(&client, source, MAX_TRANSFERRED_BYTES).await
+                    cli::get_object_api_bytes(
+                        &client,
+                        source,
+                        MAX_TRANSFERRED_BYTES,
+                        part_number,
+                    )
+                    .await
                 }) {
                     // The bytes go to the local path the command named, and the document the CLI
                     // prints is what the service answered about the object.
@@ -494,9 +505,13 @@ impl GuestAwsCli {
                     Err(detail) => Err(detail),
                 }
             }
-            ApiOperation::HeadObject { target } => {
+            ApiOperation::HeadObject {
+                target,
+                part_number,
+            } => {
+                let part_number = *part_number;
                 self.carried_out(operation, target, region, |client| async move {
-                    cli::head_object_api(&client, target).await
+                    cli::head_object_api(&client, target, part_number).await
                 })
             }
             ApiOperation::DeleteObject { target } => self
@@ -625,6 +640,7 @@ impl GuestAwsCli {
                     &ApiOperation::GetObject {
                         source: source.clone(),
                         outfile: String::new(),
+                        part_number: None,
                     },
                     source,
                     region,
@@ -690,6 +706,7 @@ impl GuestAwsCli {
             &ApiOperation::GetObject {
                 source: address.clone(),
                 outfile: String::new(),
+                part_number: None,
             },
             address,
             region,

@@ -426,18 +426,25 @@ pub enum ApiOperation {
         /// The entity-tag precondition the line stated ([`WritePreconditions`]).
         preconditions: WritePreconditions,
     },
-    /// `get-object --bucket B --key K OUTFILE`: the object read, and the local path its bytes
-    /// are written to — an operand of the command rather than an option.
+    /// `get-object --bucket B --key K [--part-number N] OUTFILE`: the object read, and the local
+    /// path its bytes are written to — an operand of the command rather than an option.
     GetObject {
         /// The object the command reads.
         source: ObjectAddress,
         /// The local path its bytes are written to.
         outfile: String,
+        /// `--part-number`, the one part of a multipart object the read is scoped to
+        /// ([`PART_NUMBER_PARAMETER`]), and `None` for a read of the whole object.
+        part_number: Option<i32>,
     },
-    /// `head-object --bucket B --key K`: the object's own metadata, with no bytes read.
+    /// `head-object --bucket B --key K [--part-number N]`: the object's own metadata, with no
+    /// bytes read.
     HeadObject {
         /// The object the command asks about.
         target: ObjectAddress,
+        /// `--part-number`, the one part of a multipart object the question is scoped to
+        /// ([`PART_NUMBER_PARAMETER`]), and `None` for a question about the whole object.
+        part_number: Option<i32>,
     },
     /// `delete-object --bucket B --key K`: the object deleted.
     DeleteObject {
@@ -501,9 +508,10 @@ pub struct ApiCall {
 /// It performs the four commands of [`PERFORMED_S3API_COMMANDS`] over the parameters those
 /// commands take: `--bucket` and `--key`, which address the object, `--body` and
 /// `--content-type` on a write, `--if-match` and `--if-none-match`, which make that write
-/// CONDITIONAL ([`WritePreconditions`]), the one OPERAND `get-object` takes (the file its bytes
-/// are written to), and the options EVERY command of the CLI takes — `--region`, `--output`,
-/// `--query`, `--color` and the three switches that decide nothing about the call
+/// CONDITIONAL ([`WritePreconditions`]), `--part-number`, which scopes a READ to one part of a
+/// multipart object ([`PART_NUMBER_PARAMETER`]), the one OPERAND `get-object` takes (the file
+/// whose bytes are written to), and the options EVERY command of the CLI takes — `--region`,
+/// `--output`, `--query`, `--color` and the three switches that decide nothing about the call
 /// ([`crate::aws_cli_options::GLOBAL_PARAMETERS`]) — each in both forms the CLI takes a
 /// parameter's value in ([`parameter_of`]). A program that takes ONE member of an object's
 /// metadata as a word of its own (`SIZE=$(aws s3api head-object … --query ContentLength --output
@@ -526,6 +534,8 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
     // The entity-tag precondition a WRITE may state ([`WritePreconditions`]), read in both
     // forms the CLI takes a parameter's value in like every other parameter here.
     let (mut if_match, mut if_none_match) = (None, None);
+    // The one part of a multipart object a READ may be scoped to ([`PART_NUMBER_PARAMETER`]).
+    let mut part_number = None;
     // The options every command takes that decide how the ANSWER is printed rather than what
     // the call is, read by the one reading of them this workspace has
     // ([`crate::aws_cli_options`]).
@@ -550,6 +560,7 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             "content-type" => &mut content_type,
             "if-match" => &mut if_match,
             "if-none-match" => &mut if_none_match,
+            PART_NUMBER_PARAMETER => &mut part_number,
             "region" => &mut region,
             "output" => &mut output,
             "query" => &mut query,
@@ -568,9 +579,15 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
         bucket: bucket.filter(|bucket| !bucket.is_empty())?,
         key: key.filter(|key| !key.is_empty())?,
     };
+    // The part a read is scoped to is an INTEGER: "`--part-number` (integer)", so text that
+    // spells no number is a line the CLI refuses before it makes any call.
+    let part_number = match part_number {
+        Some(written) => Some(written.trim().parse::<i32>().ok()?),
+        None => None,
+    };
     let operation = match command {
         "put-object" => {
-            if !operands.is_empty() {
+            if !operands.is_empty() || part_number.is_some() {
                 return None;
             }
             ApiOperation::PutObject {
@@ -595,6 +612,7 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             ApiOperation::GetObject {
                 source: target,
                 outfile: outfile.clone(),
+                part_number,
             }
         }
         _ => {
@@ -607,8 +625,16 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
                 return None;
             }
             if command == "head-object" {
-                ApiOperation::HeadObject { target }
+                ApiOperation::HeadObject {
+                    target,
+                    part_number,
+                }
             } else {
+                // The removal takes no part of its own: a line scoping one to a part is not an
+                // invocation of this command.
+                if part_number.is_some() {
+                    return None;
+                }
                 ApiOperation::DeleteObject { target }
             }
         }
@@ -638,6 +664,15 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
 /// The values `--color` takes, which a line naming anything else is refused for — held here as
 /// the one reading of that option states them ([`crate::aws_cli_options`]).
 const COLOR_VALUES: [&str; 3] = ["on", "off", "auto"];
+
+/// The parameter that scopes a READ to ONE part of a multipart object, as the CLI spells it:
+/// "`--part-number` (integer) Part number of the object being read. This is a positive integer
+/// between 1 and 10,000. Effectively performs a 'ranged' GET request for the part specified"
+/// (`aws s3api get-object`, and the same parameter on `head-object`), which the API models as
+/// `GetObjectRequest$PartNumber` and `HeadObjectRequest$PartNumber`. A line carrying it asks the
+/// service about that part, so the answer carries that part's `ContentLength` beside the object's
+/// `PartsCount`; the two READ commands take it and the write and the removal do not.
+pub const PART_NUMBER_PARAMETER: &str = "part-number";
 
 /// What the CLI prints for one low-level call whose answer is `document`: the document filtered
 /// through the selection the line asked for and written in the format it asked for
@@ -730,21 +765,36 @@ pub async fn get_object_api_bytes(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
     max_bytes: usize,
+    part_number: Option<i32>,
 ) -> Result<(Vec<u8>, String), String> {
-    let read = client
-        .get_object()
-        .bucket(&address.bucket)
-        .key(&address.key)
+    let mut request = client.get_object().bucket(&address.bucket).key(&address.key);
+    match part_number {
+        // A part-scoped read "effectively performs a 'ranged' GET request for the part
+        // specified" ([`PART_NUMBER_PARAMETER`]), and the two cannot be asked for together, so
+        // the part is the window and no `Range` is stated beside it.
+        Some(part_number) => request = request.part_number(part_number),
         // RANGED, so an object past the bound is never buffered whole.
-        .range(format!("bytes=0-{max_bytes}"))
+        None => request = request.range(format!("bytes=0-{max_bytes}")),
+    }
+    let read = request
         .send()
         .await
         .map_err(|error| store_answered("GetObject", &error))?;
-    let document = printed_document(&[
-        ("ContentLength", read.content_length().map(|length| length.to_string())),
-        ("ContentType", read.content_type().map(ToString::to_string)),
-        ("ETag", read.e_tag().map(ToString::to_string)),
-    ]);
+    let document = printed_object_metadata(
+        read.content_length(),
+        read.content_type(),
+        read.e_tag(),
+        read.parts_count(),
+    );
+    // A PART-scoped read states no `Range` of its own, so what holds it to the bytes this process
+    // carries is the LENGTH the answer declares: a part past that bound is refused before its
+    // bytes are collected at all, which is what the range does for a whole-object read.
+    let declared = read.content_length().unwrap_or_default();
+    if declared > i64::try_from(max_bytes).unwrap_or(i64::MAX) {
+        return Err(format!(
+            "The object is past the {max_bytes} bytes one transfer carries."
+        ));
+    }
     let bytes = read
         .body
         .collect()
@@ -768,8 +818,9 @@ pub async fn get_object_api(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
     max_bytes: usize,
+    part_number: Option<i32>,
 ) -> Result<(String, String), String> {
-    let (bytes, document) = get_object_api_bytes(client, address, max_bytes).await?;
+    let (bytes, document) = get_object_api_bytes(client, address, max_bytes, part_number).await?;
     let text = String::from_utf8(bytes)
         .map_err(|_| "The object is not text, so no file was written.".to_string())?;
     Ok((text, document))
@@ -777,22 +828,66 @@ pub async fn get_object_api(
 
 /// Ask about the object at `address` without reading it, and answer what the CLI prints: the
 /// metadata members the service answered.
+///
+/// `part_number` is the one part the question is scoped to ([`PART_NUMBER_PARAMETER`]), which is
+/// what makes the answer carry that part's own `ContentLength` beside the object's `PartsCount` —
+/// "the count of parts this object has" (`HeadObjectOutput$PartsCount`), which the service reports
+/// only for a part-scoped question about an object uploaded as a multipart upload.
 pub async fn head_object_api(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
+    part_number: Option<i32>,
 ) -> Result<String, String> {
     let read = client
         .head_object()
         .bucket(&address.bucket)
         .key(&address.key)
+        .set_part_number(part_number)
         .send()
         .await
         .map_err(|error| store_answered("HeadObject", &error))?;
-    Ok(printed_document(&[
-        ("ContentLength", read.content_length().map(|length| length.to_string())),
-        ("ContentType", read.content_type().map(ToString::to_string)),
-        ("ETag", read.e_tag().map(ToString::to_string)),
-    ]))
+    Ok(printed_object_metadata(
+        read.content_length(),
+        read.content_type(),
+        read.e_tag(),
+        read.parts_count(),
+    ))
+}
+
+/// What the CLI prints for a call that answered an object's own METADATA, as the members such an
+/// answer carries and the JSON type each of them has.
+///
+/// `ContentLength` is "size of the body in bytes" (`HeadObjectOutput$ContentLength`, a long) and
+/// `PartsCount` "the count of parts this object has" (`HeadObjectOutput$PartsCount`, an integer),
+/// so each is printed as the NUMBER it is; `ContentType` and `ETag` are strings. A program that
+/// reads the answer as JSON compares those two against numbers, so an answer that printed them as
+/// text would answer every such comparison wrongly.
+///
+/// The ONE member list of an object-metadata answer in this workspace, so a guest reading an
+/// object through any of them is answered the same members under the same types.
+#[must_use]
+pub fn printed_object_metadata(
+    content_length: Option<i64>,
+    content_type: Option<&str>,
+    etag: Option<&str>,
+    parts_count: Option<i32>,
+) -> String {
+    printed_typed_document(&[
+        ("ContentLength", content_length.map(::serde_json::Value::from)),
+        ("ContentType", content_type.map(::serde_json::Value::from)),
+        ("ETag", etag.map(::serde_json::Value::from)),
+        ("PartsCount", parts_count.map(::serde_json::Value::from)),
+    ])
+}
+
+/// [`printed_document`] for a member list whose values carry their own JSON TYPES rather than the
+/// text of each: the one printing path, with the typing the service's own answer has.
+#[must_use]
+pub fn printed_typed_document(members: &[(&str, Option<::serde_json::Value>)]) -> String {
+    crate::aws_cli_options::printed_answer(
+        &typed_document(members),
+        crate::aws_cli_options::OutputFormat::Json,
+    )
 }
 
 /// What the CLI prints for one call: the response document, carrying the members the service
@@ -830,13 +925,27 @@ pub fn printed_values(members: &[(&str, Option<String>)]) -> String {
 /// The response document a group's member list IS: the members the service answered, each as the
 /// text it answered, and no entry at all for one it answered nothing for.
 pub(crate) fn answered_document(members: &[(&str, Option<String>)]) -> ::serde_json::Value {
+    let typed: Vec<(&str, Option<::serde_json::Value>)> = members
+        .iter()
+        .map(|(name, value)| {
+            (
+                *name,
+                value.clone().map(::serde_json::Value::String),
+            )
+        })
+        .collect();
+    typed_document(&typed)
+}
+
+/// [`answered_document`] for a member list whose values carry their own JSON types: the members
+/// the service answered, each as the value it answered, and no entry for one it answered nothing
+/// for.
+fn typed_document(members: &[(&str, Option<::serde_json::Value>)]) -> ::serde_json::Value {
     ::serde_json::Value::Object(
         members
             .iter()
             .filter_map(|(name, value)| {
-                value
-                    .clone()
-                    .map(|value| ((*name).to_string(), ::serde_json::Value::String(value)))
+                value.clone().map(|value| ((*name).to_string(), value))
             })
             .collect(),
     )
@@ -1197,7 +1306,7 @@ mod tests {
             }
         }
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<ApiCall>); 19] = [
+        let rows: [(&str, &str, Option<ApiCall>); 24] = [
             (
                 "a write of a local file",
                 "s3api put-object --bucket reports --key out.txt --body /tmp/out.txt",
@@ -1271,6 +1380,7 @@ mod tests {
                 Some(asked_for(ApiOperation::GetObject {
                     source: object("reports", "in.txt"),
                     outfile: "/tmp/in.txt".to_string(),
+                    part_number: None,
                 })),
             ),
             (
@@ -1278,6 +1388,7 @@ mod tests {
                 "s3api head-object --bucket reports --key in.txt",
                 Some(asked_for(ApiOperation::HeadObject {
                     target: object("reports", "in.txt"),
+                    part_number: None,
                 })),
             ),
             (
@@ -1291,6 +1402,7 @@ mod tests {
                     query: crate::aws_cli_options::ResponseQuery::read("ContentLength"),
                     ..asked_for(ApiOperation::HeadObject {
                         target: object("reports", "in.txt"),
+                        part_number: None,
                     })
                 }),
             ),
@@ -1332,6 +1444,7 @@ mod tests {
                 "s3api head-object --bucket=reports --key=in.txt",
                 Some(asked_for(ApiOperation::HeadObject {
                     target: object("reports", "in.txt"),
+                    part_number: None,
                 })),
             ),
             (
@@ -1347,6 +1460,44 @@ mod tests {
             (
                 "a format this program does not print",
                 "s3api head-object --bucket reports --key in.txt --output yaml",
+                None,
+            ),
+            (
+                // The form a program that reads a multipart object's layout before reducing it
+                // is written in.
+                "a question scoped to one part of a multipart object",
+                "s3api head-object --bucket reports --key input/payload.bin --part-number 1",
+                Some(asked_for(ApiOperation::HeadObject {
+                    target: object("reports", "input/payload.bin"),
+                    part_number: Some(1),
+                })),
+            ),
+            (
+                "that part written with an equals sign, the CLI's other form",
+                "s3api head-object --bucket=reports --key=input/payload.bin --part-number=3",
+                Some(asked_for(ApiOperation::HeadObject {
+                    target: object("reports", "input/payload.bin"),
+                    part_number: Some(3),
+                })),
+            ),
+            (
+                "a read scoped to one part, into the file the command names",
+                "s3api get-object --bucket reports --key input/payload.bin --part-number 2 \
+                 /tmp/part2",
+                Some(asked_for(ApiOperation::GetObject {
+                    source: object("reports", "input/payload.bin"),
+                    outfile: "/tmp/part2".to_string(),
+                    part_number: Some(2),
+                })),
+            ),
+            (
+                "a part that spells no integer at all",
+                "s3api head-object --bucket reports --key in.txt --part-number first",
+                None,
+            ),
+            (
+                "a part on a command that takes none",
+                "s3api put-object --bucket reports --key out.txt --part-number 1",
                 None,
             ),
         ];

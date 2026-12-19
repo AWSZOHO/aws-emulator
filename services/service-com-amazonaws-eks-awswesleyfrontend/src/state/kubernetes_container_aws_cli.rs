@@ -604,11 +604,16 @@ impl PodContainerAwsCli {
                     preconditions,
                 ))
             }
-            ApiOperation::GetObject { source, outfile } => {
+            ApiOperation::GetObject {
+                source,
+                outfile,
+                part_number,
+            } => {
                 match self.made(cli::get_object_api_bytes(
                     &client,
                     source,
                     max_transferred_bytes(),
+                    *part_number,
                 )) {
                     // The bytes go to the local path the command named, and the document
                     // the CLI prints is what the service answered about the object.
@@ -625,9 +630,10 @@ impl PodContainerAwsCli {
                     Err(detail) => Err(detail),
                 }
             }
-            ApiOperation::HeadObject { target } => {
-                self.made(cli::head_object_api(&client, target))
-            }
+            ApiOperation::HeadObject {
+                target,
+                part_number,
+            } => self.made(cli::head_object_api(&client, target, *part_number)),
             ApiOperation::DeleteObject { target } => self
                 .made(cli::delete_object(&client, target))
                 .map(|()| String::new()),

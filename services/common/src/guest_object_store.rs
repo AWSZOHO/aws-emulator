@@ -78,12 +78,18 @@ pub fn object_arn(address: &ObjectAddress) -> String {
 /// What the store holds ABOUT one object: the members a read of it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldObject {
-    /// How many bytes the object holds, which a read answers whether or not it carried them.
+    /// How many bytes the object holds, which a read answers whether or not it carried them — and
+    /// how many the PART holds for a read scoped to one ([`GuestObjectStore::head`]), since
+    /// "Content-Length is the length of the body actually being returned".
     pub length: usize,
     /// The media type it is stored under, and `None` for an object stored without one.
     pub content_type: Option<String>,
     /// The entity tag the store recorded for it.
     pub etag: String,
+    /// "The count of parts this object has" (`HeadObjectOutput$PartsCount`), which a store
+    /// answers only for a PART-scoped read of an object that was uploaded as a multipart
+    /// upload — `None` for every other read.
+    pub parts_count: Option<i32>,
 }
 
 /// One object READ: what the store holds about it, and the bytes themselves.
@@ -118,10 +124,23 @@ pub trait GuestObjectStore: Send + Sync + 'static {
     ) -> Result<HeldObject, ObjectCallRefused>;
 
     /// Read the object `address` names: its bytes, and what the store holds about it.
-    fn get(&self, address: &ObjectAddress) -> Result<ReadObject, ObjectCallRefused>;
+    ///
+    /// `part_number` is the ONE part of a multipart object the read is scoped to
+    /// ([`crate::aws_s3_cli::PART_NUMBER_PARAMETER`]) — which carries that part's bytes alone and
+    /// reports the object's part count — and `None` for a read of the whole object.
+    fn get(
+        &self,
+        address: &ObjectAddress,
+        part_number: Option<i32>,
+    ) -> Result<ReadObject, ObjectCallRefused>;
 
-    /// What the store holds about the object `address` names, reading none of its bytes.
-    fn head(&self, address: &ObjectAddress) -> Result<HeldObject, ObjectCallRefused>;
+    /// What the store holds about the object `address` names, reading none of its bytes — scoped
+    /// to one part exactly as [`Self::get`] is.
+    fn head(
+        &self,
+        address: &ObjectAddress,
+        part_number: Option<i32>,
+    ) -> Result<HeldObject, ObjectCallRefused>;
 
     /// Delete the object `address` names.
     fn delete(&self, address: &ObjectAddress) -> Result<(), ObjectCallRefused>;
@@ -208,14 +227,22 @@ impl GuestObjectStores {
 
     /// [`GuestObjectStore::get`] on the registered store, and `None` where none is registered.
     #[must_use]
-    pub fn get(&self, address: &ObjectAddress) -> Option<Result<ReadObject, ObjectCallRefused>> {
-        Some(self.held()?.get(address))
+    pub fn get(
+        &self,
+        address: &ObjectAddress,
+        part_number: Option<i32>,
+    ) -> Option<Result<ReadObject, ObjectCallRefused>> {
+        Some(self.held()?.get(address, part_number))
     }
 
     /// [`GuestObjectStore::head`] on the registered store, and `None` where none is registered.
     #[must_use]
-    pub fn head(&self, address: &ObjectAddress) -> Option<Result<HeldObject, ObjectCallRefused>> {
-        Some(self.held()?.head(address))
+    pub fn head(
+        &self,
+        address: &ObjectAddress,
+        part_number: Option<i32>,
+    ) -> Option<Result<HeldObject, ObjectCallRefused>> {
+        Some(self.held()?.head(address, part_number))
     }
 
     /// [`GuestObjectStore::delete`] on the registered store, and `None` where none is registered.
@@ -271,18 +298,27 @@ mod tests {
                 length: contents.len(),
                 content_type: content_type.map(str::to_string),
                 etag: "\"written\"".to_string(),
+                parts_count: None,
             })
         }
 
-        fn get(&self, address: &ObjectAddress) -> Result<ReadObject, ObjectCallRefused> {
-            let held = self.head(address)?;
+        fn get(
+            &self,
+            address: &ObjectAddress,
+            part_number: Option<i32>,
+        ) -> Result<ReadObject, ObjectCallRefused> {
+            let held = self.head(address, part_number)?;
             Ok(ReadObject {
                 contents: Vec::new(),
                 held,
             })
         }
 
-        fn head(&self, address: &ObjectAddress) -> Result<HeldObject, ObjectCallRefused> {
+        fn head(
+            &self,
+            address: &ObjectAddress,
+            _part_number: Option<i32>,
+        ) -> Result<HeldObject, ObjectCallRefused> {
             if address.bucket != self.bucket {
                 return Err(ObjectCallRefused::new("NoSuchBucket", "no such bucket"));
             }
@@ -290,6 +326,7 @@ mod tests {
                 length: 0,
                 content_type: None,
                 etag: "\"held\"".to_string(),
+                parts_count: None,
             })
         }
 

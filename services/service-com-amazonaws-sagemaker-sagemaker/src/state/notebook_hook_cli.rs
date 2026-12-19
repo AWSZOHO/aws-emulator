@@ -321,13 +321,17 @@ impl NotebookHookCli {
                     ),
                 )
             }
-            ApiOperation::GetObject { source, outfile } => {
+            ApiOperation::GetObject {
+                source,
+                outfile,
+                part_number,
+            } => {
                 match self.made(
                     GET_OBJECT_ACTION,
                     source,
                     region,
                     &client,
-                    cli::get_object_api(&client, source, MAX_TRANSFERRED_BYTES),
+                    cli::get_object_api(&client, source, MAX_TRANSFERRED_BYTES, *part_number),
                 ) {
                     Ok((contents, document)) => {
                         if files.write(outfile, &contents) {
@@ -339,12 +343,15 @@ impl NotebookHookCli {
                     Err(detail) => Err(detail),
                 }
             }
-            ApiOperation::HeadObject { target } => self.made(
+            ApiOperation::HeadObject {
+                target,
+                part_number,
+            } => self.made(
                 GET_OBJECT_ACTION,
                 target,
                 region,
                 &client,
-                cli::head_object_api(&client, target),
+                cli::head_object_api(&client, target, *part_number),
             ),
             ApiOperation::DeleteObject { target } => self
                 .made(

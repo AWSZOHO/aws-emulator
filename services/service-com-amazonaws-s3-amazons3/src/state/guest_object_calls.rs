@@ -135,6 +135,8 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
             length: object.body.len(),
             content_type: object.content_type.clone(),
             etag: object.etag.clone(),
+            // A write answers about the object it stored, which no part number scoped.
+            parts_count: None,
         };
         match store.put_object(&address.bucket, &address.key, object) {
             Some(ObjectWrite::Created | ObjectWrite::Replaced) => Ok(held),
@@ -152,6 +154,7 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
     fn get(
         &self,
         address: &::service_common::aws_s3_cli::ObjectAddress,
+        part_number: Option<i32>,
     ) -> Result<
         ::service_common::guest_object_store::ReadObject,
         ::service_common::guest_object_store::ObjectCallRefused,
@@ -161,6 +164,17 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
             .bucket(&address.bucket)
             .ok_or_else(|| no_such_bucket(&address.bucket))?;
         let object = bucket.object(&address.key).ok_or_else(no_such_key)?;
+        // The one part the read is scoped to, resolved before any byte is read: a number that
+        // addresses no part of ANY object and one the object simply has no part under are the
+        // two distinct refusals this service's own front door answers ([`part_scoped_refusal`]).
+        let span = match part_number {
+            Some(part_number) => Some(
+                object
+                    .part_span_at(part_number)
+                    .ok_or_else(|| part_scoped_refusal(part_number))?,
+            ),
+            None => None,
+        };
         // The read hands the object's bytes to the caller's own program as one buffer, so an
         // object larger than this process holds as one ([`StoredBytes::read_whole`]) is refused
         // with the condition this service states for a request it cannot handle, rather than
@@ -171,19 +185,27 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
                 SERVICE_UNAVAILABLE_MESSAGE,
             ));
         };
+        // A part-scoped read carries that part's bytes alone — it "effectively performs a
+        // 'ranged' GET request for the part specified" — and reports their count as the length.
+        let contents = match span {
+            Some(span) => span.slice(&contents),
+            None => contents,
+        };
         Ok(::service_common::guest_object_store::ReadObject {
-            contents,
             held: ::service_common::guest_object_store::HeldObject {
-                length: object.body.len(),
+                length: contents.len(),
                 content_type: object.content_type.clone(),
                 etag: object.etag.clone(),
+                parts_count: part_number.and(object.parts_count()),
             },
+            contents,
         })
     }
 
     fn head(
         &self,
         address: &::service_common::aws_s3_cli::ObjectAddress,
+        part_number: Option<i32>,
     ) -> Result<
         ::service_common::guest_object_store::HeldObject,
         ::service_common::guest_object_store::ObjectCallRefused,
@@ -193,10 +215,23 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
             .bucket(&address.bucket)
             .ok_or_else(|| no_such_bucket(&address.bucket))?;
         let object = bucket.object(&address.key).ok_or_else(no_such_key)?;
+        // The length a part-scoped question answers is that PART's own, since "Content-Length is
+        // the length of the body actually being returned"; a question about the whole object
+        // answers the whole object's.
+        let length = match part_number {
+            Some(part_number) => object
+                .part_span_at(part_number)
+                .ok_or_else(|| part_scoped_refusal(part_number))?
+                .len(),
+            None => object.body.len(),
+        };
         Ok(::service_common::guest_object_store::HeldObject {
-            length: object.body.len(),
+            length,
             content_type: object.content_type.clone(),
             etag: object.etag.clone(),
+            // "This value is only returned if you specify `partNumber` in your request and the
+            // object was uploaded as a multipart upload" — both conditions, or no count.
+            parts_count: part_number.and(object.parts_count()),
         })
     }
 
@@ -240,4 +275,188 @@ fn no_such_key() -> ::service_common::guest_object_store::ObjectCallRefused {
         NO_SUCH_KEY_CODE,
         NO_SUCH_KEY_MESSAGE,
     )
+}
+
+/// The refusal it answers a part-scoped read whose `partNumber` names no part of the object —
+/// the same two classes, codes and sentences this service's own front door answers such a read
+/// with.
+///
+/// A number OUTSIDE the published range addresses no part of ANY object, which is a bad argument
+/// ([`crate::scaffolded::Scaffolded::invalid_part_number_argument`]: `InvalidArgument` carrying
+/// the fixed sentence that range publishes); a well-formed number the object simply has no part
+/// under is [`crate::state::INVALID_PART_NUMBER_CODE`]
+/// ([`crate::scaffolded::Scaffolded::invalid_part_number`]). The range is read through the ONE
+/// reading of it this service has ([`crate::state::part_number_addresses_a_part`]), so a guest's
+/// part-scoped read is refused exactly as the same call through the front door is.
+fn part_scoped_refusal(
+    part_number: i32,
+) -> ::service_common::guest_object_store::ObjectCallRefused {
+    if !crate::state::part_number_addresses_a_part(&part_number.to_string()) {
+        return ::service_common::guest_object_store::ObjectCallRefused::new(
+            crate::state::INVALID_ARGUMENT_CODE,
+            &crate::state::invalid_part_number_message(),
+        );
+    }
+    ::service_common::guest_object_store::ObjectCallRefused::new(
+        crate::state::INVALID_PART_NUMBER_CODE,
+        crate::state::INVALID_PART_NUMBER_MESSAGE,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use ::service_common::aws_s3_cli::ObjectAddress;
+    use ::service_common::guest_object_store::GuestObjectStores;
+
+    use super::*;
+
+    /// The bucket the object below lives in.
+    const BUCKET: &str = "guest-register-parts";
+    /// The key it is stored under.
+    const KEY: &str = "input/payload.bin";
+    /// The Region that bucket is in.
+    const REGION: &str = "us-west-2";
+
+    /// The sizes the parts of the object hold, which decide the span each part number names.
+    const PART_SIZES: [i64; 3] = [40, 25, 7];
+
+    /// The object the register reads: its bytes, and the parts a multipart upload assembled it
+    /// from — recorded directly, because what is under test is how a PART-scoped read of an
+    /// assembled object is answered, not how the assembly got there.
+    fn assembled() -> Object {
+        let total: i64 = PART_SIZES.iter().sum();
+        let body = (0..total)
+            .map(|index| u8::try_from(index % 251).unwrap_or_default())
+            .collect();
+        let mut object = Object::stored(body, None);
+        object.parts = PART_SIZES
+            .iter()
+            .enumerate()
+            .map(|(index, size)| ObjectPartRecord {
+                part_number: i32::try_from(index + 1).unwrap_or(1),
+                size: *size,
+                checksum: None,
+            })
+            .collect();
+        object
+    }
+
+    /// The address every row below reads.
+    fn address() -> ObjectAddress {
+        ObjectAddress {
+            bucket: BUCKET.to_string(),
+            key: KEY.to_string(),
+        }
+    }
+
+    /// RULE: a part-scoped read a guest's program makes through the REGISTER is answered that
+    /// part's own bytes and length beside the object's part count, and a `partNumber` that names
+    /// no part of it is refused in the two classes this service's own front door refuses one in —
+    /// `InvalidArgument` for a number outside the published range, `InvalidPartNumber` for a
+    /// well-formed number the object has no part under.
+    ///
+    /// The rows differ along what the rule generalises over: which part is addressed (the first,
+    /// a middle one, the short last one), a read naming no part at all, and both refusal classes
+    /// at each published bound and one past it.
+    #[test]
+    fn a_part_scoped_read_through_the_register_answers_that_part_and_its_count() {
+        let engine = ::engine::InMemoryEngine::new();
+        record_as_the_guest_object_store(&engine);
+        let register =
+            GuestObjectStores::of(&engine).expect("the engine vends the object-store register");
+        {
+            let state = engine.state::<ComAmazonawsS3Amazons3State>();
+            let mut store = state.lock();
+            store.create_bucket(BUCKET, REGION);
+            store.put_object(BUCKET, KEY, assembled());
+        }
+        let total: i64 = PART_SIZES.iter().sum();
+
+        // (case, the part the read is scoped to, the length it answers, the count it reports)
+        let rows: [(&str, Option<i32>, i64, Option<i32>); 4] = [
+            ("the first part", Some(1), PART_SIZES[0], Some(3)),
+            ("a middle part", Some(2), PART_SIZES[1], Some(3)),
+            ("the short last part", Some(3), PART_SIZES[2], Some(3)),
+            // "This value is only returned if you specify `partNumber` in your request" — a read
+            // naming none answers the whole object and no count.
+            ("no part at all", None, total, None),
+        ];
+        for (case, part_number, length, parts_count) in rows {
+            let held = register
+                .head(&address(), part_number)
+                .expect("a store is registered")
+                .unwrap_or_else(|refused| panic!("case {case:?}: expected an answer, got {refused:?}"));
+            assert_eq!(
+                (i64::try_from(held.length).unwrap_or(-1), held.parts_count),
+                (length, parts_count),
+                "case {case:?}: expected {length} bytes and {parts_count:?} parts, got {held:?}"
+            );
+            // The READ carries exactly those bytes, which is the half a question about the object
+            // cannot show: the first byte of the part is where the sizes before it end.
+            let read = register
+                .get(&address(), part_number)
+                .expect("a store is registered")
+                .unwrap_or_else(|refused| panic!("case {case:?}: expected the bytes, got {refused:?}"));
+            let first: i64 = PART_SIZES
+                .iter()
+                .take(part_number.unwrap_or(1).saturating_sub(1).max(0) as usize)
+                .sum();
+            let expected: Vec<u8> = (first..first + length)
+                .map(|index| u8::try_from(index % 251).unwrap_or_default())
+                .collect();
+            assert_eq!(
+                read.contents, expected,
+                "case {case:?}: expected the bytes of that part, got {} of them",
+                read.contents.len()
+            );
+        }
+
+        // (case, the part number refused, the code this service refuses it with)
+        let refusals: [(&str, i32, &str); 5] = [
+            (
+                "a number the object has no part under",
+                i32::try_from(PART_SIZES.len()).unwrap_or(3) + 1,
+                crate::state::INVALID_PART_NUMBER_CODE,
+            ),
+            (
+                "the highest number any object can have a part under",
+                crate::state::MAX_PART_NUMBER,
+                crate::state::INVALID_PART_NUMBER_CODE,
+            ),
+            (
+                "one past that published bound",
+                crate::state::MAX_PART_NUMBER + 1,
+                crate::state::INVALID_ARGUMENT_CODE,
+            ),
+            (
+                "one below the lowest",
+                crate::state::MIN_PART_NUMBER - 1,
+                crate::state::INVALID_ARGUMENT_CODE,
+            ),
+            (
+                "a negative number",
+                -5,
+                crate::state::INVALID_ARGUMENT_CODE,
+            ),
+        ];
+        for (case, part_number, code) in refusals {
+            let refused = register
+                .head(&address(), Some(part_number))
+                .expect("a store is registered")
+                .expect_err("the object has no such part");
+            assert_eq!(
+                refused.code, code,
+                "case {case:?}: expected {code:?}, got {refused:?}"
+            );
+            let reading = register
+                .get(&address(), Some(part_number))
+                .expect("a store is registered")
+                .expect_err("the object has no such part");
+            assert_eq!(
+                reading, refused,
+                "case {case:?}: expected the read and the question to be refused alike, got \
+                 {reading:?}"
+            );
+        }
+    }
 }

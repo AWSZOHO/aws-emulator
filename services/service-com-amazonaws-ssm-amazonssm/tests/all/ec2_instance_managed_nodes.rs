@@ -308,6 +308,39 @@ impl Emulator {
         body: &[u8],
         content_type: &str,
     ) -> (u16, Vec<u8>) {
+        let response = self.s3_answer(method, path, body, content_type).await;
+        let status = response.status().as_u16();
+        (status, response.body().to_vec())
+    }
+
+    /// [`Self::s3_bytes`] answering the `ETag` header beside the status — the reading a multipart
+    /// upload needs, since `UploadPart` reports a part's entity tag in a header rather than in a
+    /// body, and the completion has to name each part's tag.
+    pub(crate) async fn s3_bytes_etag(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> (u16, Option<String>) {
+        let response = self.s3_answer(method, path, body, content_type).await;
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        (response.status().as_u16(), etag)
+    }
+
+    /// The WHOLE answer to one Amazon S3 call, which the two readings above take the status, the
+    /// body and the headers off: one construction of that request, so they cannot drift apart.
+    async fn s3_answer(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> http::Response<Bytes> {
         let host = format!("s3.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method(method)
@@ -317,9 +350,7 @@ impl Emulator {
             .header("authorization", authorization("s3", REGION))
             .body(Bytes::copy_from_slice(body))
             .expect("a well-formed request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        (status, response.body().to_vec())
+        self.router.dispatch(request).await
     }
 
     /// One Amazon S3 `HEAD` of `path`: the status, the `Content-Length` the object reports and
