@@ -15,10 +15,11 @@
 //! The rows differ along what the rule generalises over, how the grant that served the first put
 //! stopped being in force: replaced by a document covering another action of the destination's own
 //! service, replaced by one that denies the write outright, and deleted so the role's policy set is
-//! empty again. Each row's refusal carries the answer the destination's service gave for that
-//! document — the default deny where nothing covers the write, the explicit deny where a statement
-//! said no — and each row then has the grant restored, which serves the identical put and applies
-//! the update, so the reading taken before the refusal is not a reading that could never move.
+//! empty again. Each row's refusal carries the answer that judged the write — the default deny where
+//! permissions the role still states cover it nowhere, the explicit deny where a statement said no,
+//! and this service's own fixed text where the set is empty and so judged nothing. Each row then has
+//! the grant restored, which serves the identical put and applies the update, so the reading taken
+//! before the refusal is not a reading that could never move.
 //!
 //! The wordings and the delivery action are
 //! `crate::subscription_filter_delivery_test_sentence`'s, which grades WHICH configurations the
@@ -32,7 +33,7 @@ use crate::delivery_role_trust_spellings::trust;
 use crate::harness::error_code;
 use crate::subscription_filter_delivery_test_sentence::{
     authorization_message, no_identity_policy_allows, role_arn, DELIVERY_ACTION, EXPLICIT_DENY,
-    INVALID_PARAMETER, SERVICE_PRINCIPAL,
+    FIXED_SENTENCE, INVALID_PARAMETER, SERVICE_PRINCIPAL,
 };
 use crate::subscription_fan_out::{stream_arn, Emulator, LOGS_TARGET_PREFIX};
 
@@ -63,8 +64,8 @@ enum Revocation {
     ReplacedByAnotherAction,
     /// It is replaced by one that DENIES the write, which refuses it whatever else is in force.
     ReplacedByADeny,
-    /// It is DELETED, leaving the policy set empty — still a set of a role this account holds, so
-    /// still the default deny.
+    /// It is DELETED, leaving the policy set empty — a set that judges the write no more than it
+    /// judges anything else, so the refusal carries this service's own fixed text.
     Deleted,
 }
 
@@ -97,11 +98,14 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The reason clause the row's refusal closes with.
-fn expected_reason(row: &Row) -> String {
+/// The whole message the row's refusal carries.
+fn expected_message(row: &Row, role: &str, stream: &str) -> String {
     match row.revocation {
-        Revocation::ReplacedByAnotherAction | Revocation::Deleted => no_identity_policy_allows(),
-        Revocation::ReplacedByADeny => EXPLICIT_DENY.to_string(),
+        Revocation::ReplacedByAnotherAction => {
+            authorization_message(role, stream, &no_identity_policy_allows())
+        }
+        Revocation::ReplacedByADeny => authorization_message(role, stream, EXPLICIT_DENY),
+        Revocation::Deleted => FIXED_SENTENCE.to_string(),
     }
 }
 
@@ -192,9 +196,10 @@ async fn a_refused_update_leaves_the_stored_filter_and_the_destination_untouched
             }
         }
 
-        // The identical put, carrying a changed pattern, is now refused with the answer the
-        // destination's own service gave for the documents in force.
-        let expected = authorization_message(&role, &stream, &expected_reason(row));
+        // The identical put, carrying a changed pattern, is now refused with the answer that judged
+        // the write — the destination service's authorization answer where a document in force did,
+        // and this service's own fixed text where the role states no permissions at all.
+        let expected = expected_message(row, &role, &stream);
         let (status, answered) = aws
             .call(
                 "logs",

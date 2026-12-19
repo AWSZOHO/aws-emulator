@@ -1,24 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An authorization answer does NOT depend on how a policy set came to allow the write nowhere.
+//! WHICH answer a refusal carries depends on whether a document in force JUDGED the write.
 //!
 //! RULE: `PutSubscriptionFilter` probes the wiring it configures by test-delivering one record to
-//! `destinationArn` under `roleArn`, and the refusal of a configuration that write is not allowed
-//! for carries the destination service's own authorization answer — the session the write is made
-//! as, the action that service authorizes it under, the destination resource and the rule that
-//! withheld it. An IMPLICIT deny is such an answer: a role whose documents in force mention the
-//! write nowhere grants it nothing, and the client is sent to the grant. A role whose policy set is
-//! EMPTY is answered the same way — a role this account's IAM holds is the authority on what may be
-//! done under it — so the same role, the same stream and the same request earn that answer before a
-//! document is attached, while one that grants the write nothing is in force, and again after it is
-//! taken away. A document that grants the write itself serves the put.
-//!
-//! The steps differ along the one dimension the rule turns on, the policy set in force at the
-//! probe: empty, then holding a customer-managed document that grants another action of the
-//! destination's own service, then empty again because that document was detached, then holding one
-//! that grants the write. Nothing else about the configuration moves between them — the stream is
-//! created and waited for before the first put and the role, the group and the request are the same
-//! each time — so what each answer followed can only be what was in force.
+//! `destinationArn` under `roleArn`, and refuses a configuration that write is not allowed for
+//! whatever the role's policy set holds. What the refusal SAYS is the answer that judged the write:
+//! where a document in force did, it is the destination service's own authorization answer — the
+//! session the write is made as, the action that service authorizes it under, the destination
+//! resource and the rule that withheld it, an IMPLICIT deny over permissions the role does state
+//! included, since a role that states what it may do is the authority on what it may do. A role
+//! whose policy set is EMPTY states nothing about the write, so no answer stands behind the
+//! refusal and it carries this service's own fixed text for the class instead — the wording a
+//! client retries on. So the same role, the same stream and the same request earn the fixed text
+//! before a document is attached, the authorization answer while one that grants the write nothing
+//! is in force, and the fixed text again after it is taken away. A document that grants the write
+//! itself serves the put.
 //!
 //! The steps differ along the one dimension the rule turns on, the policy set in force at the
 //! probe: empty, then holding a customer-managed document that grants another action of the
@@ -35,15 +31,15 @@
 //! `logs_subscription_filter_refusal_separates_grant_from_stream.rs`, what the authorization
 //! answer itself says by `logs_subscription_filter_refusal_names_the_withheld_write.rs`, and when
 //! the stream's own state is answered about instead by
-//! `logs_subscription_probe_stream_state_sentence.rs`; this suite grades that
-//! attaching and detaching a document that grants the write nothing leaves the authorization answer
-//! where it was.
+//! `logs_subscription_probe_stream_state_sentence.rs`; this suite grades that attaching and
+//! detaching a document that grants the write nothing moves the refusal from one answer to the
+//! other and back.
 
 use serde_json::json;
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    error_code, identity_policy, no_identity_policy_allows, policy_arn, role_arn, stream_arn, trust,
-    undeliverable, Emulator, INVALID_PARAMETER, PUT_RECORD,
+    error_code, identity_policy, no_identity_policy_allows, not_deliverable_stream_state,
+    policy_arn, role_arn, stream_arn, trust, undeliverable, Emulator, INVALID_PARAMETER, PUT_RECORD,
 };
 
 /// The case every assertion below names: one configuration, read four times.
@@ -66,12 +62,12 @@ const KINESIS_DESCRIBE: &str = "kinesis:DescribeStream";
 /// Amazon Kinesis data stream".
 const KINESIS: &str = "Kinesis";
 
-/// RULE: the authorization answer does not depend on how the policy set came to allow the write
-/// nowhere, so the identical put earns the default-deny answer with no document on the role, while
-/// one granting another action is in force, and again once it is detached — and no refusal stores a
-/// filter.
+/// RULE: the refusal carries the answer that judged the write, so the identical put earns this
+/// service's fixed text while the role states no permissions at all, the default-deny authorization
+/// answer while a document granting another action is in force, and the fixed text again once it is
+/// detached — and no refusal stores a filter.
 #[tokio::test]
-async fn the_authorization_answer_does_not_depend_on_whether_the_policy_set_is_empty() {
+async fn which_answer_a_refusal_carries_follows_the_documents_in_force() {
     let aws = Emulator::new();
     let stream = format!("stream-{NAME}");
     let group = format!("/aws/emulator/{NAME}");
@@ -111,9 +107,9 @@ async fn the_authorization_answer_does_not_depend_on_whether_the_policy_set_is_e
         "roleArn": role_arn(NAME),
     });
 
-    // The answer the destination's own service gives a write nothing in force allows: its default
-    // deny, which names the action nothing granted. It is the answer whether the policy set is
-    // empty or holds documents that grant the write nothing.
+    // The answer the destination's own service gives a write a document in force judged and allowed
+    // nowhere: its default deny, which names the action nothing granted. An EMPTY policy set judges
+    // nothing, so a refusal it stands behind carries this service's own fixed text instead.
     let nothing_allows = undeliverable(
         KINESIS,
         NAME,
@@ -121,12 +117,13 @@ async fn the_authorization_answer_does_not_depend_on_whether_the_policy_set_is_e
         &destination,
         &no_identity_policy_allows(PUT_RECORD),
     );
+    let nothing_judged = not_deliverable_stream_state(KINESIS);
     refused_with(
         &aws,
         "before any document is attached",
         &put,
         &group,
-        &nothing_allows,
+        &nothing_judged,
     )
     .await;
 
@@ -163,8 +160,8 @@ async fn the_authorization_answer_does_not_depend_on_whether_the_policy_set_is_e
     )
     .await;
 
-    // Detaching it leaves the policy set empty again, and the identical put earns the same answer:
-    // the role is still one IAM holds, and its policy set still allows the write nowhere.
+    // Detaching it leaves the policy set empty again, and the identical put earns the fixed text
+    // once more: with no document in force there is no authorization answer to pass through.
     aws.iam_ok(
         CASE,
         "DetachRolePolicy",
@@ -179,7 +176,7 @@ async fn the_authorization_answer_does_not_depend_on_whether_the_policy_set_is_e
         "after the document is detached again",
         &put,
         &group,
-        &nothing_allows,
+        &nothing_judged,
     )
     .await;
 
