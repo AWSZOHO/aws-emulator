@@ -1045,50 +1045,188 @@ async fn a_malformed_or_oversized_expression_is_answered_not_crashed() {
     }
 }
 
+/// The published per-expression variable quota: `Metric.expression` and
+/// `Transform.expression` both state "You can specify up to 10 variables per
+/// expression".
+const VARIABLE_QUOTA: usize = 10;
+
+/// The sentence a formula past [`VARIABLE_QUOTA`] is refused with: the service's
+/// quota text, closed by the quota written as a decimal. Entirely fixed but for
+/// that number — it carries nothing of the request.
+fn quota_message() -> String {
+    let quota = VARIABLE_QUOTA as f64;
+    format!("Expression has too many properties. Maximum allowed limit is: {quota:.1}.")
+}
+
+/// A caller-supplied property id of the modelled `ID` form, one per `at`, so a
+/// later write can name the very property an earlier one stored.
+fn supplied_id(at: usize) -> String {
+    format!("11111111-2222-4333-8444-{at:012}")
+}
+
+/// A property list of `measurements` measurements plus one formula property of
+/// `kind` declaring a variable for the first `declared` of them.
+///
+/// `identified` gives every property a caller-supplied id, which is what a write
+/// that KEEPS the properties an earlier write stored carries (an id-less property
+/// under a held name would replace that property instead).
+fn formula_properties(
+    kind: &str,
+    measurements: usize,
+    declared: usize,
+    identified: bool,
+) -> Vec<Value> {
+    let identify = |mut definition: Value, at: usize| {
+        if identified {
+            definition["id"] = json!(supplied_id(at));
+        }
+        definition
+    };
+    let mut definitions: Vec<Value> = (0..measurements)
+        .map(|at| identify(measurement(&format!("Power{at}")), at))
+        .collect();
+    let variables: Vec<Value> = (0..declared)
+        .map(|at| json!({"name": format!("power{at}"), "value": {"propertyId": format!("Power{at}")}}))
+        .collect();
+    let expression = (0..declared)
+        .map(|at| format!("power{at}"))
+        .collect::<Vec<String>>()
+        .join(" + ");
+    let formula = match kind {
+        "metric" => metric("Total", &expression, json!(variables), "1h"),
+        _ => transform("Total", &expression, json!(variables)),
+    };
+    definitions.push(identify(formula, measurements));
+    definitions
+}
+
+/// [`formula_properties`] for a CREATE: one measurement per declared variable,
+/// with every id left to the service.
+fn formula_over(kind: &str, declared: usize) -> Vec<Value> {
+    formula_properties(kind, declared, declared, false)
+}
+
+/// Assert a refused write that asks for more than a published quota allows: the
+/// modelled quota exception, at its modelled status, carrying `message`.
+fn assert_quota_refused(case: &str, status: u16, body: &Value, message: &str) {
+    assert_eq!(
+        status, 410,
+        "case {case:?}: expected 410, got {status} {body}"
+    );
+    assert_eq!(
+        error_code(body),
+        "LimitExceededException",
+        "case {case:?}: expected LimitExceededException, got {body:?}"
+    );
+    assert_eq!(
+        body["message"].as_str(),
+        Some(message),
+        "case {case:?}: expected the message {message:?}, got {body:?}"
+    );
+}
+
 /// RULE: a formula declares at most the published number of variables, whatever
 /// the request sends — `Metric.expression` and `Transform.expression` both state
-/// "You can specify up to 10 variables per expression".
+/// "You can specify up to 10 variables per expression" — and asking for more than
+/// a published quota allows is a QUOTA refusal (the modelled
+/// `LimitExceededException`, HTTP 410) rather than a malformed request, in the
+/// service's fixed quota wording.
 #[tokio::test]
 async fn a_formula_declares_at_most_the_published_number_of_variables() {
     let router = router();
 
-    // The published quota, one below it and one above it: the bound and the step
-    // past it, over a formula that uses every variable it declares.
-    for (case, declared) in [("one short of the quota", 9), ("at the quota", 10), ("past the quota", 11)] {
-        let name = format!("Fleet-{declared}");
-        let properties: Vec<Value> = (0..declared)
-            .map(|at| measurement(&format!("Power{at}")))
-            .collect();
-        let variables: Vec<Value> = (0..declared)
-            .map(|at| json!({"name": format!("power{at}"), "value": {"propertyId": format!("Power{at}")}}))
-            .collect();
-        let expression = (0..declared)
-            .map(|at| format!("power{at}"))
-            .collect::<Vec<String>>()
-            .join(" + ");
-        let mut definitions = properties;
-        definitions.push(metric("Total", &expression, json!(variables), "1h"));
+    // Rows differ along the FORMULA MEMBER that declares the variables and along
+    // how many it declares: one well inside the quota, the published bound
+    // itself, one step past it, and counts far past it — so the refusal is the
+    // quota's and not one particular count's.
+    let rows: Vec<(&str, &str, usize)> = vec![
+        ("a metric well inside the quota", "metric", 3),
+        ("a metric at the quota", "metric", VARIABLE_QUOTA),
+        ("a metric one past the quota", "metric", VARIABLE_QUOTA + 1),
+        ("a metric far past the quota", "metric", VARIABLE_QUOTA + 15),
+        ("a transform well inside the quota", "transform", 1),
+        ("a transform at the quota", "transform", VARIABLE_QUOTA),
+        ("a transform one past the quota", "transform", VARIABLE_QUOTA + 1),
+        ("a transform far past the quota", "transform", 2 * VARIABLE_QUOTA),
+    ];
+
+    for (at, (case, kind, declared)) in rows.into_iter().enumerate() {
+        let name = format!("Fleet-{at}");
         let (status, body) = create(
             &router,
-            json!({"assetModelName": &name, "assetModelProperties": definitions}),
+            json!({
+                "assetModelName": &name,
+                "assetModelProperties": formula_over(kind, declared),
+            }),
         )
         .await;
-        if declared <= 10 {
+        if declared <= VARIABLE_QUOTA {
             assert_eq!(
                 status, 202,
                 "case {case:?}: {declared} variables are inside the quota, got {status} {body}"
             );
         } else {
-            assert_refused(
-                case,
-                status,
-                &body,
-                &format!(
-                    "`{expression}`: {declared} variables are defined, but a formula may \
-                     define at most 10"
-                ),
+            assert_quota_refused(case, status, &body, &quota_message());
+            assert!(
+                !holds_name(&router, &name).await,
+                "case {case:?}: a refused create stores no asset model, yet {name} is listed"
             );
         }
+    }
+}
+
+/// RULE (the same quota, from the UPDATE side): the variable quota is a property
+/// of the definition rather than of the call, so an update that carries a formula
+/// past it earns the same quota refusal, and the model keeps the definition it
+/// had.
+#[tokio::test]
+async fn an_update_past_the_variable_quota_earns_the_same_quota_refusal() {
+    let router = router();
+
+    // Created with room for a formula past the quota — more measurements than the
+    // quota allows variables — but a formula well inside it, and under
+    // caller-supplied ids so each update below KEEPS those properties rather than
+    // replacing them.
+    let measurements = VARIABLE_QUOTA + 5;
+    let (status, created) = create(
+        &router,
+        json!({
+            "assetModelName": "Boiler",
+            "assetModelProperties": formula_properties("metric", measurements, 3, true),
+        }),
+    )
+    .await;
+    assert_eq!(status, 202, "create the asset model: got {status} {created}");
+    let model_id = created["assetModelId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no assetModelId in {created}"))
+        .to_string();
+    let before = described_names(&router, &model_id).await;
+
+    // Rows differ along how far past the quota the resubmitted formula reaches;
+    // the formula MEMBER cannot vary here, since an existing property keeps its
+    // type ("You can't change the type or data type of an existing property") —
+    // that axis is the create table's above.
+    for (case, declared) in [
+        ("one past the quota", VARIABLE_QUOTA + 1),
+        ("far past the quota", measurements),
+    ] {
+        let (status, body) = update(
+            &router,
+            &model_id,
+            json!({
+                "assetModelName": "Boiler",
+                "assetModelProperties":
+                    formula_properties("metric", measurements, declared, true),
+            }),
+        )
+        .await;
+        assert_quota_refused(case, status, &body, &quota_message());
+        assert_eq!(
+            described_names(&router, &model_id).await,
+            before,
+            "case {case:?}: a refused update leaves the definition as it was"
+        );
     }
 }
 

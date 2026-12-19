@@ -620,7 +620,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         store
             .check_asset_model_definition(&definition)
-            .map_err(invalid_request)?;
+            .map_err(definition_refused)?;
         // The other plane of that validation, exactly as the create asks it: a
         // definition the MODEL GRAPH does not accept — a formula variable
         // reaching through a hierarchy at a property the child model does not
@@ -733,6 +733,17 @@ const MEMBER_ASSET_MODEL_HIERARCHIES: &str = "assetModelHierarchies";
 
 /// See [`MEMBER_ASSET_MODEL_HIERARCHIES`].
 const MEMBER_CHILD_ASSET_MODEL_ID: &str = "childAssetModelId";
+
+/// The modelled exception a refused definition is answered with, for each class
+/// the definition walk states a refusal as: a definition the service cannot read
+/// is the bad request, while one past a published quota of the write is the quota
+/// refusal every other published limit of this update already answers with.
+fn definition_refused(refusal: crate::state::DefinitionRefusal) -> UpdateAssetModelError {
+    match refusal {
+        crate::state::DefinitionRefusal::Malformed(message) => invalid_request(message),
+        crate::state::DefinitionRefusal::QuotaExceeded(message) => limit_exceeded(message),
+    }
+}
 
 /// HTTP 400 `InvalidRequestException` carrying `message`.
 fn invalid_request(message: String) -> UpdateAssetModelError {

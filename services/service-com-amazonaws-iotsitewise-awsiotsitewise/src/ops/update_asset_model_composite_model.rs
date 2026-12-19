@@ -440,7 +440,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         store
             .check_asset_model_definition(&definition)
-            .map_err(invalid_request)?;
+            .map_err(definition_refused)?;
         // And the other plane of that validation, as the model's own writes ask
         // it: a definition the MODEL GRAPH does not accept settles the asset model
         // at FAILED instead of ACTIVE rather than refusing this call.
@@ -514,6 +514,19 @@ fn internal_failure() -> UpdateAssetModelCompositeModelError {
         message: "the IoT SiteWise store is unavailable".to_string(),
     })
     .into()
+}
+
+/// The modelled exception a refused definition is answered with, for each class
+/// the definition walk states a refusal as: a definition the service cannot read
+/// is the bad request, while one past a published quota of the write is the quota
+/// refusal every other published limit of this write already answers with.
+fn definition_refused(
+    refusal: crate::state::DefinitionRefusal,
+) -> UpdateAssetModelCompositeModelError {
+    match refusal {
+        crate::state::DefinitionRefusal::Malformed(message) => invalid_request(message),
+        crate::state::DefinitionRefusal::QuotaExceeded(message) => limit_exceeded(message),
+    }
 }
 
 /// HTTP 400 `InvalidRequestException` carrying `message`.

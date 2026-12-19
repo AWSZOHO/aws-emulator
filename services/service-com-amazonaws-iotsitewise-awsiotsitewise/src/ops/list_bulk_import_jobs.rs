@@ -259,10 +259,22 @@ fn summary(record: &crate::state::BulkImportJobRecord, now: ::std::time::SystemT
     }
 }
 
+/// What this listing answers for a `nextToken` it cannot decode: text no call of
+/// it issued as a token, or one naming a resume point this enumeration does not
+/// hold.
+///
+/// The sentence is entirely FIXED — it carries neither the token nor anything
+/// else of the request or of state — so every caller holding a token this listing
+/// cannot resume from reads the same text. It is this listing's own wording
+/// rather than the one the time-series reads of this service answer with
+/// (`crate::state::INVALID_NEXT_TOKEN_MESSAGE`): the two reads state this refusal
+/// differently, so each carries the sentence recorded for it.
+const UNDECODABLE_NEXT_TOKEN_MESSAGE: &str = "Failed to decode continuation token";
+
 /// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never
 /// issued.
 fn invalid_token() -> ListBulkImportJobsError {
-    invalid_request("The nextToken is not a token this operation issued.".to_string())
+    invalid_request(UNDECODABLE_NEXT_TOKEN_MESSAGE.to_string())
 }
 
 /// HTTP 400 `InvalidRequestException` carrying `message`.

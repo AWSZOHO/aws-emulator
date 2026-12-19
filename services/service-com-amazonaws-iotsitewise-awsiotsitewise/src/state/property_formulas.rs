@@ -35,10 +35,14 @@
 //!   span can be read from is refused as the text it is and only an interval that
 //!   does name one is held against the limits.
 //!
-//! Every refusal here is a message the calling operation lifts into its own
-//! modelled `InvalidRequestException` (HTTP 400), and every one of them is decided
-//! before a single field is written, so a refused write leaves the model exactly
-//! as it was.
+//! Every refusal here is decided before a single field is written, so a refused
+//! write leaves the model exactly as it was, and each one carries the ERROR CLASS
+//! the calling operation states it as ([`DefinitionRefusal`]): a definition the
+//! service cannot read is the modelled `InvalidRequestException` (HTTP 400),
+//! while a definition that exceeds a published quota — more variables in one
+//! expression than the quota allows — is the modelled `LimitExceededException`
+//! (HTTP 410), the class every other quota of an asset-model write is refused as,
+//! so a client catching the quota exception sees it here too.
 //!
 //! A variable that DOES resolve is then rewritten to the id it resolved to —
 //! [`DefinitionUnderWrite::resolve_variable_references`] — because a name and an
@@ -165,6 +169,35 @@ fn spelled_as_property_id(label: &str) -> bool {
     match label.strip_prefix(EXTERNAL_ID_PREFIX) {
         Some(external_id) => !external_id.is_empty(),
         None => super::names_modelled_id(label),
+    }
+}
+
+/// A refused asset-model definition: the message, beside the ERROR CLASS the
+/// service states that refusal as.
+///
+/// Two classes, because the two refusals are different answers to the caller: a
+/// definition the service cannot read is a malformed request, while a definition
+/// that asks for more than a published quota allows is a quota refusal — the one
+/// a client catches to back off, ask for an increase or split the model, and the
+/// one every other published limit of an asset-model write is already refused as.
+/// Each calling operation maps a class onto the modelled exception it carries for
+/// it, so the whole definition walk decides the class in ONE place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefinitionRefusal {
+    /// A definition the service cannot read: a duplicated name, a variable that
+    /// resolves to nothing, a formula that does not parse, a window the service
+    /// cannot read or whose span lies outside the published limits.
+    Malformed(String),
+    /// A definition that exceeds a published quota of the write.
+    QuotaExceeded(String),
+}
+
+impl DefinitionRefusal {
+    /// `message` as the malformed-request class, for the checks that answer with
+    /// a message alone.
+    #[must_use]
+    pub fn malformed(message: String) -> Self {
+        Self::Malformed(message)
     }
 }
 
@@ -357,18 +390,16 @@ pub fn unknown_identifier_message(expression: &str, identifier: &str, at: usize)
 }
 
 /// The message a formula declaring more variables than the published quota is
-/// refused with: the formula, the count it declares and the quota it exceeds.
+/// refused with: the service's quota sentence, closed by the quota itself.
 ///
-/// The RULE is grounded — the quota is the one the expression members publish —
-/// but the WORDING is this emulator's, unlike the refusals above it: no AWS text
-/// for this class was available to reproduce, so the message states the quota and
-/// the count the request declared rather than guessing at a sentence.
+/// Entirely FIXED but for the quota: the sentence carries nothing of the request
+/// — neither the expression nor the count it declared — so every caller over
+/// quota reads the same text. The quota is written as a DECIMAL, the form the
+/// service states this limit in, and the sentence's full stop follows it.
 #[must_use]
-pub fn variable_quota_message(expression: &str, declared: usize) -> String {
-    format!(
-        "`{expression}`: {declared} variables are defined, but a formula may define at most \
-         {MAX_VARIABLES_PER_EXPRESSION}"
-    )
+pub fn variable_quota_message() -> String {
+    let quota = MAX_VARIABLES_PER_EXPRESSION as f64;
+    format!("Expression has too many properties. Maximum allowed limit is: {quota:.1}.")
 }
 
 /// The message an interval outside the published window limits is refused with:
@@ -823,16 +854,18 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// Shared by every operation that writes property definitions onto an asset
     /// model, so one rule is enforced in one place and a model cannot be created
     /// outside what an update of it would accept. The `Err` carries the refusal
-    /// message, which the calling operation lifts into its own modelled
-    /// `InvalidRequestException`.
+    /// message beside the error class it is stated as
+    /// ([`DefinitionRefusal`]), which the calling operation lifts into the
+    /// matching modelled exception of its own.
     pub fn check_asset_model_definition(
         &self,
         definition: &DefinitionUnderWrite,
-    ) -> Result<(), String> {
-        check_property_names_unique(&definition.properties)?;
-        check_hierarchy_names_unique(&definition.hierarchies)?;
+    ) -> Result<(), DefinitionRefusal> {
+        check_property_names_unique(&definition.properties).map_err(DefinitionRefusal::malformed)?;
+        check_hierarchy_names_unique(&definition.hierarchies)
+            .map_err(DefinitionRefusal::malformed)?;
         for list in &definition.composite_property_lists {
-            check_property_names_unique(list)?;
+            check_property_names_unique(list).map_err(DefinitionRefusal::malformed)?;
         }
         for property in definition
             .properties
@@ -851,7 +884,7 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         &self,
         property: &AssetModelProperty,
         definition: &DefinitionUnderWrite,
-    ) -> Result<(), String> {
+    ) -> Result<(), DefinitionRefusal> {
         if let Some(transform) = property.r#type.transform.as_ref() {
             self.check_formula(
                 &transform.expression,
@@ -868,7 +901,7 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             let expression = metric.expression.clone().unwrap_or_default();
             let variables = metric.variables.clone().unwrap_or_default();
             self.check_formula(&expression, &variables, definition, METRIC_FORMULA)?;
-            check_metric_window(&expression, &metric.window)?;
+            check_metric_window(&expression, &metric.window).map_err(DefinitionRefusal::malformed)?;
         }
         Ok(())
     }
@@ -886,15 +919,18 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         variables: &[ExpressionVariable],
         definition: &DefinitionUnderWrite,
         formula: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), DefinitionRefusal> {
         // The published per-formula quota, checked before anything is resolved:
         // every rule below is then asked of at most this many variables, whatever
-        // the request declares.
+        // the request declares. A quota is not a malformed request, so it is
+        // refused as the quota class the write states every other published limit
+        // as.
         if variables.len() > MAX_VARIABLES_PER_EXPRESSION {
-            return Err(variable_quota_message(expression, variables.len()));
+            return Err(DefinitionRefusal::QuotaExceeded(variable_quota_message()));
         }
         for variable in variables {
-            self.check_variable(&variable.value, definition, formula)?;
+            self.check_variable(&variable.value, definition, formula)
+                .map_err(DefinitionRefusal::malformed)?;
         }
         let named = formula_identifiers(expression);
         // An identifier the expression applies to arguments names a FUNCTION, so it
@@ -912,11 +948,11 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             if known {
                 continue;
             }
-            return Err(unknown_identifier_message(
+            return Err(DefinitionRefusal::malformed(unknown_identifier_message(
                 expression,
                 &identifier.text,
                 identifier.at,
-            ));
+            )));
         }
         // A declared variable the expression never names is unused: the formula
         // does not depend on it, so the definition is refused rather than stored
@@ -926,7 +962,10 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                 .iter()
                 .any(|identifier| identifier.text == variable.name)
             {
-                return Err(unused_variable_message(expression, &variable.name));
+                return Err(DefinitionRefusal::malformed(unused_variable_message(
+                    expression,
+                    &variable.name,
+                )));
             }
         }
         Ok(())

@@ -97,6 +97,13 @@ const MAX_RESULTS_MAX: i64 = 250;
 /// refusal it draws is the handler's own rather than the pattern's.
 const NOT_A_TOKEN: &str = "ZZZZ";
 
+/// The whole sentence this listing refuses a `nextToken` it cannot decode with.
+///
+/// Written out here rather than imported from the crate, so the suite pins the
+/// text a caller reads instead of agreeing with whatever the handler holds. It is
+/// entirely fixed: no part of it comes from the request or from state.
+const UNDECODABLE_NEXT_TOKEN_MESSAGE: &str = "Failed to decode continuation token";
+
 /// Long enough that both steps the clock owes a job have elapsed, so every job
 /// the suite created is in its terminal status whatever the scheduler does.
 fn settled() -> Duration {
@@ -592,7 +599,9 @@ async fn pagination_walks_one_stable_enumeration_whatever_the_page_size() {
 
     // A token this listing never issued is refused rather than answered with an
     // empty page: unhexable text, hex of an id no job carries, and hex of the id
-    // of a job the SCOPE does not cover.
+    // of a job the SCOPE does not cover. Every form draws the SAME refusal — the
+    // modelled bad request carrying this listing's fixed continuation-token
+    // sentence, which states nothing of the token or of the request.
     let elsewhere = fixture
         .scoped(Some(OTHER_WORKSPACE))
         .into_iter()
@@ -621,6 +630,11 @@ async fn pagination_walks_one_stable_enumeration_whatever_the_page_size() {
             error_code(&body),
             "InvalidRequestException",
             "case {case:?}: unexpected error code in {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(UNDECODABLE_NEXT_TOKEN_MESSAGE),
+            "case {case:?}: expected the fixed continuation-token refusal, got {body}"
         );
     }
 
