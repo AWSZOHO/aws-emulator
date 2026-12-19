@@ -96,9 +96,10 @@ pub use link_flows::{FlowsAccepted, FlowsRefused};
 pub use lock_tokens::lock_token;
 pub use module_flow::{ModuleFlow, ModuleFlowAccepted, ModuleFlowRefused};
 pub use modules::{
-    find_available_module, listed_modules, AvailableModule, AvailableModuleVersion,
-    MODULE_VERSION_STATUS_ACTIVE, MODULE_VERSION_STATUS_DEPRECATED, SUBSCRIPTION_STATUS_ACTIVE,
-    SUBSCRIPTION_TYPE_AWS_BUILT_IN,
+    find_available_module, listed_modules, module_not_found_message,
+    module_version_not_found_message, version_out_of_range_message, AvailableModule,
+    AvailableModuleVersion, MAX_VERSION_COMPONENT, MODULE_VERSION_STATUS_ACTIVE,
+    MODULE_VERSION_STATUS_DEPRECATED, SUBSCRIPTION_STATUS_ACTIVE, SUBSCRIPTION_TYPE_AWS_BUILT_IN,
 };
 pub use page_tokens::{
     decode_next_token, encode_next_token, token_refusal, PageTokenKey, TokenRefusal, Walk,
@@ -197,21 +198,30 @@ pub const GATEWAY_STATUS_DELETED: &str = "DELETED";
 /// resource this store holds — a gateway of either kind, a link between two
 /// gateways, a link with one end outside the fabric (the outbound external links
 /// a requester gateway opens and the inbound external links a responder gateway
-/// takes), a routing rule, a certificate association — and for the addresses this
-/// service reads rather than stores (an entry of the module catalog, one of its
-/// versions, the ledger of changes a gateway accepted), whichever call addressed
+/// takes), a routing rule, a certificate association — and for the ledger of
+/// changes a gateway accepted, which this service reads rather than stores,
+/// whichever call addressed
 /// it: a read, a create resolving the gateway it is addressed to, an
 /// update or a delete. So the refusal says the same thing whichever resource was
 /// addressed, and no path echoes an id the caller supplied back at them. The rule
 /// is the wording, not the list: a handler added for a resource this store does
 /// not hold yet words its not-found the same way.
 ///
-/// The ONE address that is answered differently is a gateway this service KNOWS was
-/// deleted, on a call whose addressed resource is that gateway
-/// ([`gateway_not_found_message`](ComAmazonawsRtbfabricRtbfabricState::gateway_not_found_message)):
-/// there the id is not one the caller invented but one this service minted and tore
-/// down, and a caller has to be able to tell a gateway that was deleted from one
-/// that never existed.
+/// TWO kinds of address are answered differently, each because the resource asked
+/// for is one this service can name rather than one the caller invented:
+///
+/// * a gateway this service KNOWS was deleted, on a call whose addressed resource is
+///   that gateway
+///   ([`gateway_not_found_message`](ComAmazonawsRtbfabricRtbfabricState::gateway_not_found_message)):
+///   there the id is not one the caller invented but one this service minted and tore
+///   down, and a caller has to be able to tell a gateway that was deleted from one
+///   that never existed.
+/// * an entry of the module catalog, which is a published catalog rather than this
+///   account's state ([`module_not_found_message`],
+///   [`module_version_not_found_message`]): a caller addresses it by a published id,
+///   so the refusal names the module, and the version read names the version and the
+///   module it was addressed through, which is what tells the caller which of the two
+///   path labels is wrong.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
 
 /// `LinkStatus` member: creation is accepted, the link is not carrying traffic

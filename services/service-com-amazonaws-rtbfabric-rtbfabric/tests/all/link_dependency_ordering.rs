@@ -61,7 +61,8 @@ fn log_settings() -> Value {
     json!({ "applicationLogs": { "sampling": { "errorLog": 100.0, "filterLog": 0.0 } } })
 }
 
-/// One flow, naming a version of a module this emulator's catalog really holds.
+/// One flow, naming a version of a module this emulator's catalog really holds,
+/// with the capabilities that version exposes.
 fn one_flow() -> Value {
     let modules = listed_modules();
     let module = modules[0];
@@ -70,15 +71,16 @@ fn one_flow() -> Value {
         .into_iter()
         .next()
         .expect("a catalog module has a listed version");
+    let selected: Vec<&str> = version.configurable_actions.to_vec();
     json!({
         "name": "Main",
         "pipeline": { "sequential": { "modules": [{
-            "name": "Observe",
+            "name": "Main",
             "moduleVersionArn": format!(
                 "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
                 module.module_id, version.version
             ),
-            "selectedActions": ["OBSERVE"],
+            "selectedActions": selected,
             "failureMode": "OPEN",
         }] } },
     })

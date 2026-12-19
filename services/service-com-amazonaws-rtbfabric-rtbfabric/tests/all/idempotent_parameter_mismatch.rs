@@ -91,15 +91,19 @@ fn one_flow(name: &str) -> Value {
         .into_iter()
         .next()
         .expect("a catalog module has a listed version");
+    // The capabilities the flow turns on are the version's own, read out of that
+    // same catalog entry: the module reads report what a version exposes, and a
+    // selection outside it is refused.
+    let selected: Vec<&str> = version.configurable_actions.to_vec();
     json!({
         "name": name,
         "pipeline": { "sequential": { "modules": [{
-            "name": "Observe",
+            "name": "Main",
             "moduleVersionArn": format!(
                 "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
                 module.module_id, version.version,
             ),
-            "selectedActions": ["OBSERVE"],
+            "selectedActions": selected,
             "failureMode": "OPEN",
         }] } },
     })

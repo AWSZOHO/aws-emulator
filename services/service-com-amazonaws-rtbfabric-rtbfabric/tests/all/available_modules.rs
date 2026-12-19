@@ -11,8 +11,8 @@
 //! module's versions highest version first counted NUMERICALLY rather than
 //! lexically; only `ACTIVE` and `DEPRECATED` versions are reported, so a status
 //! filter naming any other member of the modelled `ModuleVersionStatus` reports
-//! none; a module or a version the catalog does not hold is not found, in this
-//! service's one not-found wording; and both listings page by the shared page
+//! none; a module or a version the catalog does not hold is not found, in a
+//! refusal naming what was asked for; and both listings page by the shared page
 //! walk, reporting every entry exactly once.
 //!
 //! The tables span what those rules generalise over: every entry of the catalog
@@ -25,8 +25,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::Value;
 use service_com_amazonaws_rtbfabric_rtbfabric::state::{
-    listed_modules, AvailableModule, MODULE_VERSION_STATUS_ACTIVE,
-    MODULE_VERSION_STATUS_DEPRECATED, RESOURCE_NOT_FOUND_MESSAGE, SUBSCRIPTION_TYPE_AWS_BUILT_IN,
+    listed_modules, module_not_found_message, module_version_not_found_message, AvailableModule,
+    MODULE_VERSION_STATUS_ACTIVE, MODULE_VERSION_STATUS_DEPRECATED, SUBSCRIPTION_TYPE_AWS_BUILT_IN,
 };
 use service_com_amazonaws_rtbfabric_rtbfabric::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -439,35 +439,40 @@ async fn a_catalog_walk_reports_every_entry_once() {
     }
 }
 
-/// A module or a version the catalog does not hold is not found, in this
-/// service's one not-found wording — and a version is addressed only through its
-/// own module.
+/// A module or a version the catalog does not hold is not found, in a refusal that
+/// NAMES what was asked for — and a version is addressed only through its own
+/// module.
 #[tokio::test]
 async fn an_address_the_catalog_does_not_hold_is_not_found() {
     let fabric = Fabric::new();
     let held = listed_modules()[0];
     let version = held.listed_versions()[0].version;
+    let absent = "module-nothingpublishedthis";
 
-    let rows: Vec<(&str, String)> = vec![
+    let rows: Vec<(&str, String, String)> = vec![
         (
             "a module id nothing published",
-            "/available-modules/module-nothingpublishedthis".to_string(),
+            format!("/available-modules/{absent}"),
+            module_not_found_message(absent),
         ),
         (
             "the versions of a module nothing published",
-            "/available-modules/module-nothingpublishedthis/versions".to_string(),
+            format!("/available-modules/{absent}/versions"),
+            module_not_found_message(absent),
         ),
         (
             "a version of a module nothing published",
-            format!("/available-modules/module-nothingpublishedthis/versions/{version}"),
+            format!("/available-modules/{absent}/versions/{version}"),
+            module_version_not_found_message(absent, version),
         ),
         (
             "a version the module does not hold",
             format!("/available-modules/{}/versions/99.99.99", held.module_id),
+            module_version_not_found_message(held.module_id, "99.99.99"),
         ),
     ];
 
-    for (case, path) in rows {
+    for (case, path, expected) in rows {
         let (status, code, body) = fabric.get(&path).await;
         assert_eq!(
             status, 404,
@@ -479,8 +484,8 @@ async fn an_address_the_catalog_does_not_hold_is_not_found() {
         );
         assert_eq!(
             text(&body, "message"),
-            RESOURCE_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected this service's one not-found wording, got {body:?}"
+            expected,
+            "case {case:?}: expected the refusal to name what was asked for, got {body:?}"
         );
     }
 }

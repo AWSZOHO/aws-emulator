@@ -7,12 +7,17 @@
 //! not-found refusal of this service for an address it NEVER MINTED carries the
 //! modelled `ResourceNotFoundException` with HTTP 404 and ONE fixed message — it
 //! names neither the kind of resource asked for nor any id, ARN or other value the
-//! request carried. (A gateway this service knows it DELETED is the one address
-//! answered differently, since that id is one the service minted rather than one the
-//! caller invented; that refusal is pinned where the gateway deletes are driven,
+//! request carried. (Two kinds of address are answered differently, because the
+//! resource asked for is one this service can name rather than one the caller
+//! invented. A gateway this service knows it DELETED is one: that refusal is pinned
+//! where the gateway deletes are driven,
 //! `tests/all/requester_gateway_deletion.rs` and
-//! `tests/all/requester_gateway_lifecycle_answers.rs`. Every id below is one nothing
-//! ever minted.)
+//! `tests/all/requester_gateway_lifecycle_answers.rs`. An entry of the PUBLISHED
+//! module catalog is the other: a caller addresses it by a published id, so the
+//! refusal names the module and, for the version read, the version too — the three
+//! catalog rows below carry that wording, and `tests/all/available_modules.rs` and
+//! `tests/all/module_catalog_read_refusals.rs` drive the rule itself. Every other id
+//! below is one nothing ever minted.)
 //!
 //! The table spans what the rule generalises over: every implemented operation of
 //! this service that can answer not-found — the gateway surface (reads, updates and
@@ -49,7 +54,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
-use service_com_amazonaws_rtbfabric_rtbfabric::state::RESOURCE_NOT_FOUND_MESSAGE;
+use service_com_amazonaws_rtbfabric_rtbfabric::state::{
+    module_not_found_message, module_version_not_found_message, RESOURCE_NOT_FOUND_MESSAGE,
+};
 use service_com_amazonaws_rtbfabric_rtbfabric::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -77,7 +84,9 @@ struct Unknown {
     /// rather than a record a create mints, so these name no published module.
     module_id: &'static str,
     /// `SemanticVersion`: pattern `^(0|[1-9]\d{0,9})\.(0|[1-9]\d{0,9})\.(0|[1-9]\d{0,9})$`,
-    /// length ..64.
+    /// length ..64, each component at most 2147483647 as the shape's documentation
+    /// bounds it — a component above that is a bad request rather than a missing
+    /// version, pinned in `tests/all/module_catalog_read_refusals.rs`.
     version: &'static str,
     /// `UpdateId`: pattern `^update-[a-z0-9]{1,57}$`, length 8..64.
     update_id: &'static str,
@@ -113,7 +122,7 @@ const UNKNOWN_IDS: &[Unknown] = &[
         link_id: "link-a9-z",
         rule_id: "rule-a9-z",
         module_id: "module-aZ9",
-        version: "9999999999.9999999999.9999999999",
+        version: "2147483647.2147483647.2147483647",
         update_id: "update-a9z",
     },
 ];
@@ -447,6 +456,25 @@ fn calls(ids: &Unknown) -> Vec<(String, &'static str, String, Option<Value>)> {
     ]
 }
 
+/// The message `operation`'s refusal carries for the addresses `ids` names.
+///
+/// Every resource this store holds is refused in the service-wide wording. The three
+/// reads of the PUBLISHED module catalog are the exception the rule carves out: the
+/// module reads name the module they were addressed to and the version read names the
+/// version and the module it was addressed through, since a caller addresses a catalog
+/// entry by an id the service publishes rather than by one the service minted for it.
+fn refusal_message(operation: &str, ids: &Unknown) -> String {
+    match operation {
+        "GetAvailableModule" | "ListAvailableModuleVersions" => {
+            module_not_found_message(ids.module_id)
+        }
+        "GetAvailableModuleVersion" => {
+            module_version_not_found_message(ids.module_id, ids.version)
+        }
+        _ => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
+
 /// The name the table's rows are read against: the operation one handler file serves,
 /// as its `impl Operation` declares it.
 fn operation_served_by(source: &str, file: &str) -> String {
@@ -559,7 +587,7 @@ fn the_table_covers_every_operation_that_can_answer_not_found() {
 }
 
 #[tokio::test]
-async fn every_not_found_refusal_of_this_service_states_the_same_fixed_message() {
+async fn every_not_found_refusal_states_the_wording_its_resource_calls_for() {
     for ids in UNKNOWN_IDS {
         // A fresh store per row, so nothing an earlier call created can resolve one
         // of these ids.
@@ -577,25 +605,28 @@ async fn every_not_found_refusal_of_this_service_states_the_same_fixed_message()
                 code, "ResourceNotFoundException",
                 "case {case:?}: expected ResourceNotFoundException, got {code:?}"
             );
+            let expected = refusal_message(&operation, ids);
             let message = text(&answered, "message");
             assert_eq!(
-                message, RESOURCE_NOT_FOUND_MESSAGE,
-                "case {case:?}: expected {RESOURCE_NOT_FOUND_MESSAGE:?}, got {message:?}"
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
-            // Nothing the request carried is in the refusal: not an id, not a
-            // version, not an ARN.
-            for value in [
-                ids.gateway_id,
-                ids.link_id,
-                ids.rule_id,
-                ids.module_id,
-                ids.version,
-                CERTIFICATE_ARN,
-            ] {
-                assert!(
-                    !message.contains(value),
-                    "case {case:?}: expected the refusal to name nothing from the request, got {message:?}"
-                );
+            if expected == RESOURCE_NOT_FOUND_MESSAGE {
+                // Nothing the request carried is in the refusal: not an id, not a
+                // version, not an ARN.
+                for value in [
+                    ids.gateway_id,
+                    ids.link_id,
+                    ids.rule_id,
+                    ids.module_id,
+                    ids.version,
+                    CERTIFICATE_ARN,
+                ] {
+                    assert!(
+                        !message.contains(value),
+                        "case {case:?}: expected the refusal to name nothing from the request, got {message:?}"
+                    );
+                }
             }
         }
     }

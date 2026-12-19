@@ -15,20 +15,36 @@
 //! either of the other two types is answered with the empty page that is the truth
 //! about this store.
 //!
-//! The built-ins themselves are the emulator's own, one per member of the modelled
-//! `ConfigurableAction` enum — the capabilities a flow can turn on
-//! (`smithy_query(query="shape", shape="ConfigurableAction")`) — each holding the
-//! permissions that enum documents as the capability's minimum
+//! The built-ins are the ones AWS publishes — the ids, names and versions the
+//! service's own module-discovery documentation gives a client, which are the only
+//! ones a client can name when it attaches a module. The model does not enumerate
+//! catalog membership, so the membership below is documented behaviour rather than
+//! a modelled fact, while each entry's SHAPE is the model's: the ids satisfy
+//! `ModuleId`, the names `ModuleName`, the versions `SemanticVersion` and the
+//! statuses `ModuleVersionStatus`
+//! (`smithy_query(query="shape", shape="ModuleId,ModuleName,SemanticVersion,
+//! ModuleVersionStatus")`). What a version grants and what it can be configured
+//! with is not published — the two reads of a module "never return how a module is
+//! implemented" — so each version's permissions, capabilities and configuration
+//! schema are this emulator's, stated as the modelled `ConfigurableAction` requires
 //! (`OBSERVE` "Requires READ_REQUEST_BODY or READ_REQUEST_HEADERS", `FILTER`
-//! "Requires FILTER", and so on). AWS publishes its built-in catalog nowhere this
-//! emulator can read, so the names and versions here are this emulator's; what the
-//! four reads answer is read out of this ONE catalog, so a module a listing reports
-//! is a module its own reader resolves, with the same versions under both of its
-//! readers.
+//! "Requires FILTER"). What the four reads answer is read out of this ONE catalog,
+//! so a module a listing reports is a module its own reader resolves, with the same
+//! versions under both of its readers.
 //!
 //! A catalog entry is fixed data rather than state a call writes, so its instants
 //! are fixed too: a read of the catalog reports the same `createdAt` however often
 //! it is taken, which is what a caller paging by it depends on.
+//!
+//! An address the catalog does not hold is refused with the modelled
+//! `ResourceNotFoundException`, worded so it NAMES the resource that was asked for
+//! ([`module_not_found_message`], [`module_version_not_found_message`]): a module id
+//! no entry carries and a version of a held module the catalog does not list are
+//! distinguishable to the caller, which is what tells it which of the two path
+//! labels to fix. That is the one place this service's reads name a value the
+//! request carried, so the service-wide wording
+//! ([`RESOURCE_NOT_FOUND_MESSAGE`](super::RESOURCE_NOT_FOUND_MESSAGE)) stays the
+//! answer everywhere else.
 
 use std::time::{Duration, SystemTime};
 
@@ -219,84 +235,80 @@ const CATALOG_EPOCH: u64 = 1_704_067_200;
 /// A quarter of a year in seconds, the step between two catalog instants.
 const QUARTER: u64 = 91 * 24 * 60 * 60;
 
-/// The JSON Schema the filtering built-in's current version takes its parameters
-/// under.
-const FILTER_SCHEMA: &str = concat!(
+/// The JSON Schema the OpenRTB attribute built-in's current version takes its
+/// parameters under: the attributes of the bid request it matches on, each a list
+/// of the values that are blocked.
+const OPENRTB_ATTRIBUTE_SCHEMA: &str = concat!(
     r#"{"type":"object","properties":{"#,
-    r#""blockedDomains":{"type":"array","items":{"type":"string"}}},"#,
+    r#""blockedAdvertiserDomains":{"type":"array","items":{"type":"string"}},"#,
+    r#""blockedCategories":{"type":"array","items":{"type":"string"}}},"#,
     r#""additionalProperties":false}"#
 );
 
-/// The modules this emulator's catalog holds: one built-in per member of the
-/// modelled `ConfigurableAction`, each with the permissions that member
-/// documents as its minimum, and each with the versions a reader reports.
+/// The JSON Schema the rate-limiting built-in takes its parameters under.
+const RATE_LIMITER_SCHEMA: &str = concat!(
+    r#"{"type":"object","properties":{"#,
+    r#""requestsPerSecond":{"type":"integer"}},"#,
+    r#""additionalProperties":false}"#
+);
+
+/// The modules the catalog holds: the AWS built-ins, by the ids, names and
+/// versions the service's module-discovery documentation publishes — the only ids
+/// a client can name — each with the permissions and capabilities the modelled
+/// `ConfigurableAction` requires of what the module does.
 pub static AVAILABLE_MODULES: &[AvailableModule] = &[
     AvailableModule {
-        module_id: "module-filter",
-        module_name: "Filter",
-        description: Some("Drops a bid request that matches the flow's filter parameters."),
+        module_id: "module-rateLimiter",
+        module_name: "RateLimiterModule",
+        description: Some(
+            "Drops the bid requests a link carries above the rate the flow configures.",
+        ),
         subscription_type: SUBSCRIPTION_TYPE_AWS_BUILT_IN,
         subscription_status: SUBSCRIPTION_STATUS_ACTIVE,
         marketplace_product_id: None,
         created_at: CATALOG_EPOCH,
-        versions: &[
-            AvailableModuleVersion {
-                version: "1.0.0",
-                status: MODULE_VERSION_STATUS_DEPRECATED,
-                permissions: &["READ_REQUEST_BODY", "FILTER"],
-                configurable_actions: &["FILTER"],
-                configuration_schema: None,
-                release_notes: Some("The first release of the filtering built-in."),
-                created_at: CATALOG_EPOCH,
-                updated_at: CATALOG_EPOCH + 2 * QUARTER,
-            },
-            AvailableModuleVersion {
-                version: "2.0.0",
-                status: MODULE_VERSION_STATUS_ACTIVE,
-                permissions: &["READ_REQUEST_BODY", "FILTER"],
-                configurable_actions: &["FILTER"],
-                configuration_schema: Some(FILTER_SCHEMA),
-                release_notes: None,
-                created_at: CATALOG_EPOCH + QUARTER,
-                updated_at: CATALOG_EPOCH + QUARTER,
-            },
-            AvailableModuleVersion {
-                version: "10.1.0",
-                status: MODULE_VERSION_STATUS_ACTIVE,
-                permissions: &["READ_REQUEST_BODY", "READ_REQUEST_HEADERS", "FILTER"],
-                configurable_actions: &["FILTER", "OBSERVE"],
-                configuration_schema: Some(FILTER_SCHEMA),
-                release_notes: Some("Filters on the bid request's headers as well as its body."),
-                created_at: CATALOG_EPOCH + 3 * QUARTER,
-                updated_at: CATALOG_EPOCH + 3 * QUARTER,
-            },
-        ],
+        // The published version of this built-in.
+        versions: &[AvailableModuleVersion {
+            version: "1.0.0",
+            status: MODULE_VERSION_STATUS_ACTIVE,
+            permissions: &["FILTER"],
+            configurable_actions: &["FILTER"],
+            configuration_schema: Some(RATE_LIMITER_SCHEMA),
+            release_notes: None,
+            created_at: CATALOG_EPOCH,
+            updated_at: CATALOG_EPOCH,
+        }],
     },
     AvailableModule {
-        module_id: "module-enrichext",
-        module_name: "Enrich-Request-Ext",
-        description: Some("Writes the flow's parameters into the bid request's ext object."),
+        module_id: "module-openrtbAttributeFilter",
+        module_name: "OpenRtbAttributeModule",
+        description: Some(
+            "Drops a bid request whose OpenRTB attributes match the flow's parameters.",
+        ),
         subscription_type: SUBSCRIPTION_TYPE_AWS_BUILT_IN,
         subscription_status: SUBSCRIPTION_STATUS_ACTIVE,
         marketplace_product_id: None,
         created_at: CATALOG_EPOCH + QUARTER,
         versions: &[
+            // The published version of this built-in is 2.0.0, so the release it
+            // succeeded is held in the terminal status a superseded version
+            // carries: still listed, no longer attachable.
             AvailableModuleVersion {
                 version: "1.0.0",
-                status: MODULE_VERSION_STATUS_ACTIVE,
-                permissions: &["READ_REQUEST_BODY", "ENRICH_REQUEST_EXT"],
-                configurable_actions: &["ENRICH_REQUEST_EXT"],
-                configuration_schema: None,
+                status: MODULE_VERSION_STATUS_DEPRECATED,
+                permissions: &["READ_REQUEST_BODY", "FILTER"],
+                configurable_actions: &["FILTER"],
+                configuration_schema: Some(OPENRTB_ATTRIBUTE_SCHEMA),
                 release_notes: None,
                 created_at: CATALOG_EPOCH + QUARTER,
-                updated_at: CATALOG_EPOCH + QUARTER,
+                updated_at: CATALOG_EPOCH + 2 * QUARTER,
             },
             AvailableModuleVersion {
-                version: "1.2.0",
+                version: "2.0.0",
                 status: MODULE_VERSION_STATUS_ACTIVE,
-                permissions: &["READ_REQUEST_BODY", "ENRICH_REQUEST_EXT"],
-                configurable_actions: &["ENRICH_REQUEST_EXT", "OBSERVE"],
-                configuration_schema: None,
+                permissions: &["READ_REQUEST_BODY", "READ_REQUEST_HEADERS", "FILTER"],
+                configurable_actions: &["FILTER", "OBSERVE"],
+                configuration_schema: Some(OPENRTB_ATTRIBUTE_SCHEMA),
                 release_notes: None,
                 created_at: CATALOG_EPOCH + 2 * QUARTER,
                 updated_at: CATALOG_EPOCH + 2 * QUARTER,
@@ -304,54 +316,24 @@ pub static AVAILABLE_MODULES: &[AvailableModule] = &[
         ],
     },
     AvailableModule {
-        module_id: "module-enrichheaders",
-        module_name: "Enrich-Request-Headers",
-        description: Some("Adds the flow's parameters to the bid request as headers."),
-        subscription_type: SUBSCRIPTION_TYPE_AWS_BUILT_IN,
-        subscription_status: SUBSCRIPTION_STATUS_ACTIVE,
-        marketplace_product_id: None,
-        created_at: CATALOG_EPOCH + 2 * QUARTER,
-        versions: &[AvailableModuleVersion {
-            version: "1.0.0",
-            status: MODULE_VERSION_STATUS_ACTIVE,
-            permissions: &["READ_REQUEST_HEADERS", "ENRICH_REQUEST_HEADERS"],
-            configurable_actions: &["ENRICH_REQUEST_HEADERS"],
-            configuration_schema: None,
-            release_notes: None,
-            created_at: CATALOG_EPOCH + 2 * QUARTER,
-            updated_at: CATALOG_EPOCH + 2 * QUARTER,
-        }],
-    },
-    AvailableModule {
-        module_id: "module-observe",
-        module_name: "Observe",
-        description: Some("Reports on the bid requests a link carries, changing none of them."),
+        module_id: "module-noBid",
+        module_name: "NoBidModule",
+        description: Some("Answers a bid request with a no-bid, carrying it no further."),
         subscription_type: SUBSCRIPTION_TYPE_AWS_BUILT_IN,
         subscription_status: SUBSCRIPTION_STATUS_ACTIVE,
         marketplace_product_id: None,
         created_at: CATALOG_EPOCH + 3 * QUARTER,
-        versions: &[
-            AvailableModuleVersion {
-                version: "1.0.0",
-                status: MODULE_VERSION_STATUS_DEPRECATED,
-                permissions: &["READ_REQUEST_BODY"],
-                configurable_actions: &["OBSERVE"],
-                configuration_schema: None,
-                release_notes: None,
-                created_at: CATALOG_EPOCH + 3 * QUARTER,
-                updated_at: CATALOG_EPOCH + 4 * QUARTER,
-            },
-            AvailableModuleVersion {
-                version: "2.0.0",
-                status: MODULE_VERSION_STATUS_ACTIVE,
-                permissions: &["READ_REQUEST_BODY", "READ_REQUEST_HEADERS"],
-                configurable_actions: &["OBSERVE"],
-                configuration_schema: None,
-                release_notes: Some("Reports on the bid request's headers as well as its body."),
-                created_at: CATALOG_EPOCH + 4 * QUARTER,
-                updated_at: CATALOG_EPOCH + 4 * QUARTER,
-            },
-        ],
+        // The published version of this built-in.
+        versions: &[AvailableModuleVersion {
+            version: "1.0.0",
+            status: MODULE_VERSION_STATUS_ACTIVE,
+            permissions: &["FILTER"],
+            configurable_actions: &["FILTER"],
+            configuration_schema: None,
+            release_notes: None,
+            created_at: CATALOG_EPOCH + 3 * QUARTER,
+            updated_at: CATALOG_EPOCH + 3 * QUARTER,
+        }],
     },
 ];
 
@@ -374,12 +356,56 @@ pub fn find_available_module(module_id: &str) -> Option<&'static AvailableModule
         .find(|module| module.module_id == module_id)
 }
 
+/// What a catalog read's not-found refusal says when the MODULE asked for is one
+/// the catalog does not hold: fixed text naming the module, whose variable part is
+/// the `moduleId` the request addressed.
+#[must_use]
+pub fn module_not_found_message(module_id: &str) -> String {
+    format!("Module {module_id} not found.")
+}
+
+/// What a catalog read's not-found refusal says when the VERSION asked for is one
+/// the catalog does not list: fixed text naming the version and the module it was
+/// addressed through, whose variable parts are the request's own path labels.
+#[must_use]
+pub fn module_version_not_found_message(module_id: &str, version: &str) -> String {
+    format!("Version {version} of module {module_id} not found.")
+}
+
+/// The largest value a component of a `SemanticVersion` may take: "Each number is
+/// at most 2,147,483,647" (`smithy_query(query="shape", shape="SemanticVersion")`),
+/// which is the largest signed 32-bit integer.
+pub const MAX_VERSION_COMPONENT: u64 = i32::MAX as u64;
+
+/// The words a `SemanticVersion` the caller submitted is refused with when a
+/// component of it is above the bound the shape documents, or `None` when every
+/// component is within it.
+///
+/// The shape's `@pattern` admits ten digits per component while its documentation
+/// bounds each component at [`MAX_VERSION_COMPONENT`], so a value the pattern lets
+/// through can still be outside the shape: that is a failure of the caller's INPUT,
+/// refused with the modelled `ValidationException` (HTTP 400) before any lookup,
+/// rather than reported as a version the catalog happens not to list. The bound is
+/// inclusive, so the largest admitted value is a version like any other and is
+/// answered for out of the catalog.
+#[must_use]
+pub fn version_out_of_range_message(version: &str) -> Option<String> {
+    let out_of_range = version
+        .split('.')
+        .any(|component| component.parse::<u64>().is_ok_and(|number| number > MAX_VERSION_COMPONENT));
+    out_of_range.then(|| {
+        format!("Invalid version: {version}. Each number is at most {MAX_VERSION_COMPONENT}.")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        find_available_module, listed_modules, version_order, AVAILABLE_MODULES,
-        MODULE_VERSION_STATUS_ACTIVE, MODULE_VERSION_STATUS_DEPRECATED,
-        SUBSCRIPTION_STATUS_ACTIVE, SUBSCRIPTION_TYPE_AWS_BUILT_IN,
+        find_available_module, listed_modules, module_not_found_message,
+        module_version_not_found_message, version_order, version_out_of_range_message,
+        AVAILABLE_MODULES, MAX_VERSION_COMPONENT, MODULE_VERSION_STATUS_ACTIVE,
+        MODULE_VERSION_STATUS_DEPRECATED, SUBSCRIPTION_STATUS_ACTIVE,
+        SUBSCRIPTION_TYPE_AWS_BUILT_IN,
     };
 
     /// Every entry of the catalog satisfies the model's own constraints on the
@@ -505,6 +531,124 @@ mod tests {
                     module.module_id,
                     earlier.version,
                     later.version
+                );
+            }
+        }
+    }
+
+    /// RULE: the catalog's built-ins are the modules the service publishes, so a
+    /// client naming a published id resolves it and that module lists the
+    /// published version.
+    ///
+    /// The rows are the published catalog, each with the version its
+    /// documentation gives; each is checked through the same readers the four
+    /// catalog reads answer from.
+    #[test]
+    fn the_catalog_holds_the_published_built_ins() {
+        // (the published moduleId, its moduleName, the version its documentation
+        // publishes)
+        let published: &[(&str, &str, &str)] = &[
+            ("module-noBid", "NoBidModule", "1.0.0"),
+            ("module-openrtbAttributeFilter", "OpenRtbAttributeModule", "2.0.0"),
+            ("module-rateLimiter", "RateLimiterModule", "1.0.0"),
+        ];
+        for (module_id, module_name, version) in published {
+            let case = module_id;
+            let module = find_available_module(module_id)
+                .unwrap_or_else(|| panic!("case {case:?}: expected the catalog to hold it"));
+            assert_eq!(
+                module.module_name, *module_name,
+                "case {case:?}: expected the published name, got {:?}",
+                module.module_name
+            );
+            assert!(
+                module.description.is_some(),
+                "case {case:?}: expected the module to carry a description"
+            );
+            let listed = module.listed_version(version);
+            assert!(
+                listed.is_some_and(|found| found.status == MODULE_VERSION_STATUS_ACTIVE),
+                "case {case:?}: expected the published version {version:?} to be listed and \
+                 attachable, got {listed:?}"
+            );
+            assert!(
+                listed_modules()
+                    .iter()
+                    .any(|reported| reported.module_id == *module_id),
+                "case {case:?}: expected the listing to report the published module"
+            );
+        }
+        assert_eq!(
+            AVAILABLE_MODULES.len(),
+            published.len(),
+            "expected the catalog to hold the published built-ins and nothing else, got {:?}",
+            AVAILABLE_MODULES
+                .iter()
+                .map(|module| module.module_id)
+                .collect::<Vec<&str>>()
+        );
+    }
+
+    /// RULE: a catalog read's not-found refusal names the resource it was asked
+    /// for — the module for a module read, the version and its module for the
+    /// version read — whichever ids the request carried.
+    #[test]
+    fn a_not_found_refusal_names_what_was_asked_for() {
+        // The ids span the forms the modelled `ModuleId` and `SemanticVersion`
+        // patterns admit: a published id, the shortest, and ones carrying every
+        // character class and the largest component the bound admits.
+        for (module_id, version) in [
+            ("module-noBid", "1.0.0"),
+            ("module-a", "0.0.0"),
+            ("module-aZ9", "2147483647.0.0"),
+        ] {
+            let module = module_not_found_message(module_id);
+            assert_eq!(
+                module,
+                format!("Module {module_id} not found."),
+                "case {module_id:?}: expected the module to be named, got {module:?}"
+            );
+            let both = module_version_not_found_message(module_id, version);
+            assert_eq!(
+                both,
+                format!("Version {version} of module {module_id} not found."),
+                "case {module_id:?}@{version:?}: expected both to be named, got {both:?}"
+            );
+        }
+    }
+
+    /// RULE: a `SemanticVersion` whose component is above the bound the shape
+    /// documents is outside the shape, so it is refused as input; the bound is
+    /// inclusive.
+    ///
+    /// The rows span each component of the value and both sides of the published
+    /// bound.
+    #[test]
+    fn a_version_component_above_the_published_bound_is_refused() {
+        let max = MAX_VERSION_COMPONENT;
+        // (case, the version label, whether it is refused)
+        let rows: &[(&str, String, bool)] = &[
+            ("the smallest version there is", "0.0.0".to_string(), false),
+            ("a version of the published shape", "1.0.0".to_string(), false),
+            ("the bound itself, in each component", format!("{max}.{max}.{max}"), false),
+            ("one past the bound, in the major", format!("{}.0.0", max + 1), true),
+            ("one past the bound, in the minor", format!("0.{}.0", max + 1), true),
+            ("one past the bound, in the patch", format!("0.0.{}", max + 1), true),
+            ("the largest the pattern admits", "9999999999.9999999999.9999999999".to_string(), true),
+        ];
+        for (case, version, refused) in rows {
+            let stated = version_out_of_range_message(version);
+            assert_eq!(
+                stated.is_some(),
+                *refused,
+                "case {case:?}: expected {version:?} to be {}, got {stated:?}",
+                if *refused { "refused" } else { "admitted" }
+            );
+            if let Some(stated) = stated {
+                assert_eq!(
+                    stated,
+                    format!("Invalid version: {version}. Each number is at most {max}."),
+                    "case {case:?}: expected the refusal to name the version and the bound"
                 );
             }
         }

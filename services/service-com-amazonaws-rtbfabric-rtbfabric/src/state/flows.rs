@@ -87,8 +87,8 @@ mod tests {
             name: name.to_string(),
             pipeline: FlowPipeline::Sequential(SequentialPipeline {
                 modules: vec![FlowModule {
-                    name: "Observe".to_string(),
-                    module_version_arn: "arn:aws:rtbfabric:us-east-1::modules/module-observe/versions/2.0.0"
+                    name: "NoBid".to_string(),
+                    module_version_arn: "arn:aws:rtbfabric:us-east-1::modules/module-noBid/versions/1.0.0"
                         .to_string(),
                     ..FlowModule::default()
                 }],

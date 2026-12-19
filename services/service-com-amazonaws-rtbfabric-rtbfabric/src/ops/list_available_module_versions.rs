@@ -193,7 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ListAvailableModuleVersionsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                        // The listing is addressed to a MODULE, so the refusal
+                        // names that module, exactly as the module reader's does
+                        // (`crate::state::module_not_found_message`).
+                        message: crate::state::module_not_found_message(&input.module_id),
                     },
                 )
                 .into(),

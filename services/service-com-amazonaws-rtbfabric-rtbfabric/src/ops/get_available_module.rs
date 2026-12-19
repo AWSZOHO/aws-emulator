@@ -172,11 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(module) = crate::state::find_available_module(&input.module_id) else {
             return Err(GetAvailableModuleErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    // Fixed text: this service's not-found names no id, so the
-                    // refusal says the same thing whichever module was addressed —
-                    // one the catalog does not hold and one the caller cannot
-                    // attach alike.
-                    message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                    // The refusal NAMES the module that was asked for: a catalog
+                    // entry is addressed by a published id rather than one this
+                    // service minted, so the caller is told which id resolved
+                    // nothing (`crate::state::module_not_found_message`).
+                    message: crate::state::module_not_found_message(&input.module_id),
                 },
             )
             .into());

@@ -76,7 +76,7 @@ mod tests {
             .map(|at| FlowModule {
                 name: format!("Module-{at}"),
                 module_version_arn:
-                    "arn:aws:rtbfabric:us-east-1::modules/module-observe/versions/2.0.0"
+                    "arn:aws:rtbfabric:us-east-1::modules/module-noBid/versions/1.0.0"
                         .to_string(),
                 ..FlowModule::default()
             })

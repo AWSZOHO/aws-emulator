@@ -5,7 +5,9 @@
 //! Reports one version of a module a caller can attach, out of the catalog the
 //! four module reads of this service share (`crate::state`). A version in any
 //! status other than `ACTIVE` or `DEPRECATED`, and a module the catalog does not
-//! hold, are both answered as a missing one.
+//! hold, are both answered as a missing one — named in the refusal. A version
+//! label outside the bound the modelled `SemanticVersion` documents is a bad
+//! REQUEST rather than a missing version, and is refused before the lookup.
 //!
 //! ## Shape of an operation
 //!
@@ -172,6 +174,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation of this service holds it.
         let _ = &self.engine;
 
+        // The modelled `SemanticVersion` bounds each of its components at
+        // `crate::state::MAX_VERSION_COMPONENT` while its `@pattern` admits ten
+        // digits, so a label the pattern lets through can still be outside the
+        // shape. That is a failure of the caller's INPUT, refused here before any
+        // lookup rather than reported as a version the catalog does not list.
+        if let Some(refusal) = crate::state::version_out_of_range_message(&input.version) {
+            return Err(
+                GetAvailableModuleVersionErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
+                })
+                .into(),
+            );
+        }
+
         // The version is addressed THROUGH its module, and only a version a read
         // of the catalog reports resolves: one the catalog does not hold, one of a
         // module it does not hold, and one in a status its readers do not report
@@ -185,10 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetAvailableModuleVersionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // Fixed text: this service's not-found names no id, so the
-                        // refusal says the same thing whichever version was
-                        // addressed.
-                        message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                        // The resource this read is addressed to is the VERSION, so
+                        // the refusal names it and the module it was addressed
+                        // through (`crate::state::module_version_not_found_message`).
+                        message: crate::state::module_version_not_found_message(
+                            &input.module_id,
+                            &input.version,
+                        ),
                     },
                 )
                 .into(),
