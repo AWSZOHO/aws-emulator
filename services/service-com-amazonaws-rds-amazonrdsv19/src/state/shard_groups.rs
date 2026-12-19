@@ -23,11 +23,15 @@ pub fn db_shard_group_arn(region: &str, identifier: &str) -> String {
 
 /// The immutable resource id RDS reports as `DBShardGroupResourceId`: "the Amazon Web
 /// Services Region-unique, immutable identifier for the DB shard group", of the same
-/// `<prefix>-` plus 26 server-minted characters form as [`mint_db_cluster_resource_id`].
-/// Both draw on the one store-wide counter, so no two resources of this service can be
-/// minted the same id.
+/// `<prefix>-` plus [`RESOURCE_ID_TOKEN_LEN`] server-minted characters form as
+/// [`mint_db_cluster_resource_id`], written in the base32 alphabet every resource id of
+/// this service is written in ([`minted_resource_id_token`]). Both draw on the one
+/// store-wide counter, so no two resources of this service can be minted the same id.
 pub fn mint_db_shard_group_resource_id(mint: u64) -> String {
-    format!("shardgroup-{}", minted_token("db-shard-group", mint, 26))
+    format!(
+        "shardgroup-{}",
+        minted_resource_id_token("db-shard-group", mint, RESOURCE_ID_TOKEN_LEN)
+    )
 }
 
 /// A stored Aurora Limitless Database DB shard group: everything the service persists

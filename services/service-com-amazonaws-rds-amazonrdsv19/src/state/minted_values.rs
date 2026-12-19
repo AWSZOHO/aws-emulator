@@ -21,6 +21,9 @@ use super::*;
 /// ([`mint_db_cluster_endpoint_resource_id`]), so the service mints one width rather than
 /// one per resource kind. A global database's id has its own width
 /// ([`mint_global_cluster_resource_id`]).
+///
+/// It is the width 16 opaque bytes are rendered in by the base32 alphabet such an id is
+/// written in ([`minted_resource_id_token`]).
 pub(crate) const RESOURCE_ID_TOKEN_LEN: usize = 26;
 
 /// One minting of a server-assigned, opaque token: `width` characters of the
@@ -43,6 +46,33 @@ pub(crate) const RESOURCE_ID_TOKEN_LEN: usize = 26;
 /// nothing here is hand-rolled.
 pub fn minted_token(label: &str, mint: u64, width: usize) -> String {
     super::minted_base36(&mint_seed(label, mint), width)
+}
+
+/// One minting of a server-assigned RESOURCE ID's token: `width` characters of the
+/// alphabet AWS writes the resource id of a regional resource of this service in — RFC
+/// 4648 base32's UPPERCASE alphabet, `A`-`Z` and the digits `2`-`7`, so never `0`, `1`,
+/// `8` or `9`.
+///
+/// A resource id of this family is a fixed-width base32 rendering of opaque bytes
+/// (`DbiResourceId`, `DbClusterResourceId`, and every other `<kind>-` plus
+/// [`RESOURCE_ID_TOKEN_LEN`] id below), so it carries only base32's digits — a token
+/// holding one of the four digits that alphabet leaves out is no id AWS ever published,
+/// and a client validating an id, or the resource-id segment of an ARN derived from one
+/// ([`super::cluster_automated_backup_arn`]), reads it as malformed. That is the one
+/// difference from [`minted_token`], whose digits-and-uppercase alphabet is the wider form
+/// other minted values of this service are written in; everything said there about
+/// uniqueness and stability holds here too, since the seed is the same.
+///
+/// The digest is the maintained `sha2` crate's and the alphabet `data-encoding`'s reading
+/// of base32, so neither is hand-rolled; `width` is bounded by what the digest's 64 bytes
+/// encode to.
+pub fn minted_resource_id_token(label: &str, mint: u64, width: usize) -> String {
+    use ::sha2::{Digest, Sha512};
+
+    let mut encoded =
+        ::data_encoding::BASE32_NOPAD.encode(Sha512::digest(mint_seed(label, mint).as_bytes()).as_slice());
+    encoded.truncate(width);
+    encoded
 }
 
 /// One minting of a server-assigned token written in LOWERCASE HEXADECIMAL: `width`
@@ -77,10 +107,14 @@ pub fn mint_seed(label: &str, mint: u64) -> String {
     format!("{label}:{mint}:{nonce}:{process}:{nanos}")
 }
 
-/// The immutable resource id RDS reports as `DbiResourceId`: `db-` plus 26
-/// uppercase characters, minted once per instance and never reused.
+/// The immutable resource id RDS reports as `DbiResourceId`: `db-` plus
+/// [`RESOURCE_ID_TOKEN_LEN`] characters of the base32 alphabet a resource id is written in
+/// ([`minted_resource_id_token`]), minted once per instance and never reused.
 pub fn mint_dbi_resource_id(mint: u64) -> String {
-    format!("db-{}", minted_token("db-instance", mint, RESOURCE_ID_TOKEN_LEN))
+    format!(
+        "db-{}",
+        minted_resource_id_token("db-instance", mint, RESOURCE_ID_TOKEN_LEN)
+    )
 }
 
 /// The DNS label RDS assigns an instance's endpoint between the identifier and the
@@ -115,10 +149,11 @@ pub fn mint_global_cluster_resource_id(mint: u64) -> String {
 const GLOBAL_CLUSTER_RESOURCE_ID_TOKEN_LEN: usize = 16;
 
 /// The immutable resource id RDS reports as `DbClusterResourceId`: "the Amazon Web
-/// Services Region-unique, immutable identifier for the DB cluster", `cluster-` plus 26
-/// characters of the same server-minted alphabet [`mint_dbi_resource_id`] draws on. Both
-/// are minted from the one store-wide counter and the per-minting seed, so no two
-/// resources of this service can be minted the same id.
+/// Services Region-unique, immutable identifier for the DB cluster", `cluster-` plus
+/// [`RESOURCE_ID_TOKEN_LEN`] characters of the same server-minted alphabet
+/// [`mint_dbi_resource_id`] draws on ([`minted_resource_id_token`]). Both are minted from
+/// the one store-wide counter and the per-minting seed, so no two resources of this service
+/// can be minted the same id.
 ///
 /// It is also the id a cluster automated backup's ARN names that backup by
 /// ([`super::cluster_automated_backup_arn`]), so the value is read by clients both as this
@@ -126,6 +161,6 @@ const GLOBAL_CLUSTER_RESOURCE_ID_TOKEN_LEN: usize = 16;
 pub fn mint_db_cluster_resource_id(mint: u64) -> String {
     format!(
         "cluster-{}",
-        minted_token("db-cluster", mint, RESOURCE_ID_TOKEN_LEN)
+        minted_resource_id_token("db-cluster", mint, RESOURCE_ID_TOKEN_LEN)
     )
 }

@@ -39,7 +39,7 @@ pub fn db_cluster_endpoint_arn(region: &str, identifier: &str) -> String {
 /// server-assigned id of a REGIONAL resource of this service carries
 /// ([`RESOURCE_ID_TOKEN_LEN`] — the width a DB cluster's own `DbClusterResourceId` and a DB
 /// instance's `DbiResourceId` are written in), minted once per endpoint and never reused
-/// ([`minted_token`]).
+/// ([`minted_resource_id_token`]).
 ///
 /// One width for every resource id this service mints, rather than one per resource kind: a
 /// custom endpoint's id is a server-assigned id of a regional resource exactly as those two
@@ -47,7 +47,7 @@ pub fn db_cluster_endpoint_arn(region: &str, identifier: &str) -> String {
 pub fn mint_db_cluster_endpoint_resource_id(mint: u64) -> String {
     format!(
         "cluster-endpoint-{}",
-        minted_token("db-cluster-endpoint", mint, RESOURCE_ID_TOKEN_LEN)
+        minted_resource_id_token("db-cluster-endpoint", mint, RESOURCE_ID_TOKEN_LEN)
     )
 }
 
