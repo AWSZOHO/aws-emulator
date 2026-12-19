@@ -27,7 +27,7 @@
 //! that prerequisite, and they span what the rule generalises over: a label whose published
 //! name carries the service's own capitalisation, a FEATURE principal ahead of the service's
 //! label, hyphenated labels whose published name is the feature's name, the ASCII case the
-//! request spells the principal in, and whether a `CustomSuffix` or a `Description` comes
+//! request spells the principal in, and whether a `Description` comes
 //! with the create.
 //!
 //! `tests/all/service_linked_role_registry.rs` is the suite for which values are served at
@@ -104,11 +104,11 @@ const CASES: &[Case] = &[
         description: None,
     },
     Case {
-        case: "a hyphenated feature label re-capitalised by the published name, suffixed",
+        case: "a hyphenated feature label re-capitalised by the published name",
         service_principal: "config-multiaccountsetup.amazonaws.com",
         published_role_name: "AWSServiceRoleForConfigMultiAccountSetup",
-        expected_role_name: "AWSServiceRoleForConfigMultiAccountSetup_delegated",
-        custom_suffix: Some("delegated"),
+        expected_role_name: "AWSServiceRoleForConfigMultiAccountSetup",
+        custom_suffix: None,
         description: None,
     },
     Case {

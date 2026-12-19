@@ -9,9 +9,10 @@
 //! not both" (`ContextProvider$SubjectTypeValue`, and the same sentence on
 //! `ContextProvider$SubjectTypeSourceKey`; `smithy_query(query="shape",
 //! shape="ContextProvider")`). A configuration naming both is refused as an invalid input
-//! parameter — HTTP 400, the awsQuery code `InvalidInput`, the one sentence naming the two
-//! members — and nothing is written: no provider is created, and a provider under update
-//! keeps the configuration it held. A configuration naming one of them, neither, or the EMPTY
+//! parameter — HTTP 400, the awsQuery code `InvalidInput`, the one sentence naming the setting
+//! and its two forms — and nothing is written: no provider is created, and a provider under
+//! update keeps the configuration it held. A configuration naming one of them, neither, or the
+//! EMPTY
 //! static value beside a source key ("an empty value indicates that no static subject type is
 //! set", `subjectTypeValueType`) names one derivation rather than two, so it is served and
 //! reads back as it was supplied.
@@ -38,10 +39,9 @@ const SUBJECT_SOURCE_KEY: &str = "sub";
 
 /// The sentence a configuration naming its subject type both ways must be refused with.
 /// Written out here rather than read from the implementation's constant: what this suite pins
-/// is the wording AWS documents for that pair, so a changed constant has to fail here rather
+/// is the wording IAM answers for that pair, so a changed constant has to fail here rather
 /// than agree with itself.
-const CONFLICT_MESSAGE: &str =
-    "Specify either SubjectTypeValue or SubjectTypeSourceKey, but not both.";
+const CONFLICT_MESSAGE: &str = "SubjectType must have exactly one of Value or SourceKey, not both.";
 
 /// One subject-type configuration a row supplies, and whether the service must refuse it.
 struct SubjectTypeCase {

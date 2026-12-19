@@ -241,7 +241,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // associated with the SAML provider" and "the ARN of the IAM Identity
                 // Center instance associated with the SAML provider": what the create or
                 // the last update supplied, and absent for a provider carrying neither.
-                context_provider: provider.context_provider.clone(),
+                // The configuration is reported through the one reading of it this crate
+                // holds (`crate::state::reported_context_provider`), which answers the
+                // empty key-mapping list for a configuration that maps nothing.
+                context_provider: crate::state::reported_context_provider(
+                    provider.context_provider.as_ref(),
+                ),
                 identity_center_instance_arn: provider.identity_center_instance_arn.clone(),
                 // "Resolved from the associated IAM Identity Center instance", which is a
                 // resource of that service rather than of IAM

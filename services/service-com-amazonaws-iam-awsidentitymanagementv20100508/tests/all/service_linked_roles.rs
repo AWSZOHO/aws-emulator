@@ -12,6 +12,8 @@
 //! principal's label count and case, whether a `CustomSuffix` is supplied, whether a
 //! `Description` is, and the length of the name the request names.
 
+use service_com_amazonaws_iam_awsidentitymanagementv20100508::state;
+
 use crate::user_lifecycle::{
     account_id, call, document_element, element, elements, error_code, router,
 };
@@ -96,12 +98,13 @@ const CASES: &[Case] = &[
         expected_role_name: "AWSServiceRoleForAutoScaling_debug",
     },
     // Published, three-label principal whose role name names the service rather
-    // than the principal's first label (`ops`).
+    // than the principal's first label (`ops`), and whose registered role takes no
+    // `CustomSuffix`.
     Case {
         service_principal: "ops.apigateway.amazonaws.com",
-        custom_suffix: Some("1"),
+        custom_suffix: None,
         description: Some("A three-label principal"),
-        expected_role_name: "AWSServiceRoleForAPIGateway_1",
+        expected_role_name: "AWSServiceRoleForAPIGateway",
     },
     // Published, and already carrying a `_` of its own.
     Case {
@@ -127,9 +130,16 @@ const CASES: &[Case] = &[
     // the same service however its ASCII case is spelled.
     Case {
         service_principal: "Macie.amazonaws.com",
+        custom_suffix: None,
+        description: None,
+        expected_role_name: "AWSServiceRoleForAmazonMacie",
+    },
+    // A suffix carrying a `_` of its own, for the service whose role takes a suffix.
+    Case {
+        service_principal: "autoscaling.amazonaws.com",
         custom_suffix: Some("Fleet_7"),
         description: None,
-        expected_role_name: "AWSServiceRoleForAmazonMacie_Fleet_7",
+        expected_role_name: "AWSServiceRoleForAutoScaling_Fleet_7",
     },
     // A label carrying a hyphen and the service's API version, which the published
     // name carries neither of.
@@ -397,7 +407,7 @@ async fn the_published_role_name_is_the_one_aws_publishes_whatever_case_the_prin
 async fn a_second_create_for_the_same_service_needs_a_different_suffix() {
     let router = router();
 
-    for case in CASES {
+    for (index, case) in CASES.iter().enumerate() {
         let label = case.service_principal;
         let (status, created) = call(&router, "CreateServiceLinkedRole", &create_params(case)).await;
         assert_eq!(status, 200, "case {label:?}: expected 200, got {status}: {created}");
@@ -439,10 +449,18 @@ async fn a_second_create_for_the_same_service_needs_a_different_suffix() {
             element(&fetched, "RoleId")
         );
 
-        // A different suffix is a different role name, so it is accepted.
+        // A different suffix is a different role name, so it is accepted — for a service
+        // whose registered role takes a suffix at all, since "some services do not support
+        // the CustomSuffix parameter" (`CreateServiceLinkedRole$CustomSuffix`) and a suffix
+        // supplied for one of those is refused whatever name it would build.
+        if !state::service_linked_role_accepts_custom_suffix(case.service_principal) {
+            continue;
+        }
+        // A suffix of this row's own, so two rows for one service do not ask for one name.
+        let second_suffix = format!("second{index}");
         let mut params = create_params(case);
         params.retain(|(name, _)| *name != "CustomSuffix");
-        params.push(("CustomSuffix", "second"));
+        params.push(("CustomSuffix", second_suffix.as_str()));
         let (status, body) = call(&router, "CreateServiceLinkedRole", &params).await;
         assert_eq!(
             status, 200,

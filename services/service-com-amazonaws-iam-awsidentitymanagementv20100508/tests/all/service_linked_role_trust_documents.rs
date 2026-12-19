@@ -83,7 +83,7 @@ fn cases() -> Vec<TrustDocumentCase> {
     });
     cases.push(TrustDocumentCase {
         case: "a role asked for under a custom suffix".to_string(),
-        service_name: "cloudtrail.amazonaws.com".to_string(),
+        service_name: "autoscaling.amazonaws.com".to_string(),
         custom_suffix: Some("probe"),
     });
     cases

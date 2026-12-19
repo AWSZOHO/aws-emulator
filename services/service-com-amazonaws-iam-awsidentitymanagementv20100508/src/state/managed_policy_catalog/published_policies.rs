@@ -1757,6 +1757,20 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The grant AWS publishes at the account root for a principal that creates and manages
+    // network interfaces in ANOTHER account's VPC — the cross-account networking permission a
+    // template attaches to the role doing so, published beside the two VPC access policies
+    // below it.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonVPCCrossAccountNetworkInterfaceOperations",
+        policy_id: "ANPAZQ3TKMWV5PLH7NR26",
+        default_version_id: "v3",
+        published: "2017-07-18T20:47:18Z",
+        revised: "2019-12-17T22:32:11Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonVPCFullAccess",
@@ -1910,6 +1924,23 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:GenerateCredentialReport","iam:GenerateServiceLastAccessedDetails","iam:Get*","iam:List*","iam:SimulateCustomPolicy","iam:SimulatePrincipalPolicy"],"Resource":"*"}]}"#),
     },
+    // The rest of the SELF-SERVICE family AWS publishes at the account root beside
+    // `IAMUserChangePassword` below: the grants an IAM user manages its own credentials
+    // through — its service-specific credentials, and its SSH public keys for CodeCommit.
+    // Each is published at the account root under the friendly name carried here, and a
+    // client that sets up self-service for its users attaches them beside the password one,
+    // so all three have to resolve. Their documents are grants this project has not read, so
+    // each carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "IAMSelfManageServiceSpecificCredentials",
+        policy_id: "ANPAZQ3TKMWV5PLH7NR24",
+        default_version_id: "v1",
+        published: "2016-07-27T20:35:17Z",
+        revised: "2016-07-27T20:35:17Z",
+        is_attachable: true,
+        document: None,
+    },
     // The policy AWS publishes for an IAM user to change its OWN console password, at the
     // account root: the grant the documented self-service password flow is set up with, which
     // is why a client attaches it before it calls `ChangePassword`.
@@ -1922,6 +1953,16 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2016-11-15T23:18:55Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:ChangePassword"],"Resource":["arn:aws:iam::*:user/${aws:username}"]},{"Effect":"Allow","Action":["iam:GetAccountPasswordPolicy"],"Resource":"*"}]}"#),
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "IAMUserSSHKeys",
+        policy_id: "ANPAZQ3TKMWV5PLH7NR25",
+        default_version_id: "v1",
+        published: "2015-07-09T17:08:54Z",
+        revised: "2015-07-09T17:08:54Z",
+        is_attachable: true,
+        document: None,
     },
     // The two halves of the Amazon Neptune access family.
     AwsManagedPolicy {

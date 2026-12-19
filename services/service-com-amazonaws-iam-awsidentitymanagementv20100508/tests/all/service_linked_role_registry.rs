@@ -80,7 +80,7 @@ const SERVED: &[Served] = &[
     },
     Served {
         case: "a custom suffix joined to the published name",
-        service_principal: "guardduty.amazonaws.com",
+        service_principal: "autoscaling.amazonaws.com",
         custom_suffix: Some("audit"),
     },
 ];

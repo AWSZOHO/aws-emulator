@@ -380,6 +380,16 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
         "replication.dynamodb.amazonaws.com",
         "AWSServiceRoleForDynamoDBReplication",
     ),
+    // AWS Lambda's REPLICATOR, the feature that copies a Lambda@Edge function to the
+    // Regions a CloudFront distribution serves from: it is reached through its own
+    // principal (`replicator.lambda`), and "Using service-linked roles for Lambda" names
+    // the role it links AWSServiceRoleForLambdaReplicator — named for the feature, which
+    // the principal's `lambda` label is no transformation of. A client that publishes a
+    // Lambda@Edge function meets this role, so the create has to be served under this name.
+    (
+        "replicator.lambda.amazonaws.com",
+        "AWSServiceRoleForLambdaReplicator",
+    ),
     // AWS Backup Audit Manager: reporting is a FEATURE of AWS Backup with its own
     // principal, and the role it links is named for the feature
     // (`...ForBackupReports`), not for the principal's first label (`reports`) —
@@ -436,6 +446,15 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     // the role AWS Transfer Family links to itself under its own `transfer` principal.
     ("transfer.amazonaws.com", "AWSServiceRoleForTransfer"),
     ("trustedadvisor.amazonaws.com", "AWSServiceRoleForTrustedAdvisor"),
+    // Amazon CloudFront's VPC ORIGIN feature, reached through its own principal
+    // (`vpcorigin.cloudfront`): "Using service-linked roles for CloudFront" names the role
+    // it links to reach the VPC resources an origin lives in,
+    // AWSServiceRoleForCloudFrontVPCOrigin — the service's own capitalisation and the
+    // feature behind it, which the principal's labels are no transformation of.
+    (
+        "vpcorigin.cloudfront.amazonaws.com",
+        "AWSServiceRoleForCloudFrontVPCOrigin",
+    ),
     // Amazon WorkSpaces Instances: the role the service requires in the account before
     // it will launch an instance, so the name every client reads back as that
     // prerequisite. "Using service-linked roles for WorkSpaces Instances" names
@@ -464,6 +483,51 @@ pub fn published_service_linked_role_name(service_principal: &str) -> Option<&'s
         .iter()
         .find(|(principal, _)| principal.eq_ignore_ascii_case(service_principal))
         .map(|(_, role_name)| *role_name)
+}
+
+/// The service principals whose service-linked role AWS publishes a CUSTOM SUFFIX for.
+///
+/// "Some services do not support the CustomSuffix parameter. If you provide an optional
+/// suffix and the operation fails, try the operation again without the suffix"
+/// (`CreateServiceLinkedRole$CustomSuffix`): whether a suffix may be combined with the
+/// service-provided prefix belongs to the SERVICE's registered role, not to the request, so
+/// it is published per service exactly as the role's name is. A principal this list does not
+/// name takes no suffix, and a create that supplies one for it is refused
+/// ([`service_linked_role_accepts_custom_suffix`]) rather than filed under a name that
+/// service will not recognise: the role's name is service-provided, and a suffix is part of it
+/// only where that service publishes support for one.
+///
+/// Source: the "Using service-linked roles for <service>" page of each service's own user
+/// guide, which says whether the role may carry a suffix. Amazon EC2 Auto Scaling's names the
+/// role `AWSServiceRoleForAutoScaling` and documents a suffixed form beside it, created so an
+/// account can hold more than one of them — "Service-linked roles for Amazon EC2 Auto
+/// Scaling", which is why a caller creating that role through the IAM API may pass one.
+///
+/// Sorted by principal, which is also the lookup key.
+pub const SERVICE_PRINCIPALS_TAKING_A_CUSTOM_SUFFIX: &[&str] = &["autoscaling.amazonaws.com"];
+
+/// Whether the service-linked role AWS publishes for `service_principal` may carry a
+/// `CustomSuffix` ([`SERVICE_PRINCIPALS_TAKING_A_CUSTOM_SUFFIX`]).
+///
+/// Matched without regard to ASCII case, for the same reason
+/// [`published_service_linked_role_name`] is: a service principal is a DNS-style name, so a
+/// differently-cased spelling addresses the same service.
+#[must_use]
+pub fn service_linked_role_accepts_custom_suffix(service_principal: &str) -> bool {
+    SERVICE_PRINCIPALS_TAKING_A_CUSTOM_SUFFIX
+        .iter()
+        .any(|principal| principal.eq_ignore_ascii_case(service_principal))
+}
+
+/// How IAM refuses a `CreateServiceLinkedRole` that supplies a `CustomSuffix` for a service
+/// whose role takes none.
+///
+/// Fixed text apart from the service principal, which is copied in exactly as the request
+/// spelled it in `AWSServiceName`: that value is what says which service was asked for, and
+/// the suffix itself is not named because no suffix at all would have been accepted.
+#[must_use]
+pub fn custom_suffix_not_allowed_message(service_principal: &str) -> String {
+    format!("Custom suffix is not allowed for {service_principal}")
 }
 
 /// The catalog row whose PUBLISHED role name is `role_name` — its POSITION in

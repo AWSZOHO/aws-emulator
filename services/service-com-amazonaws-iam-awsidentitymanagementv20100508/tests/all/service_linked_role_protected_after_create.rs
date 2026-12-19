@@ -257,7 +257,8 @@ async fn every_principal_that_registered_a_role_is_served_and_reads_back() {
 #[tokio::test]
 async fn a_registered_principal_resolves_whatever_case_and_suffix_the_request_carries() {
     // Rows: an upper-cased spelling, a mixed-case spelling, and a `CustomSuffix` beside the
-    // principal — each over one of the registered principals above.
+    // principal of the service whose role AWS publishes a suffixed form of ("some services do
+    // not support the CustomSuffix parameter", `CreateServiceLinkedRole$CustomSuffix`).
     let rows: &[(&str, &str, &str, Option<&str>)] = &[
         (
             "an upper-cased principal",
@@ -273,8 +274,8 @@ async fn a_registered_principal_resolves_whatever_case_and_suffix_the_request_ca
         ),
         (
             "a custom suffix joined to the published name",
-            "memorydb.amazonaws.com",
-            "AWSServiceRoleForMemoryDB_two",
+            "autoscaling.amazonaws.com",
+            "AWSServiceRoleForAutoScaling_two",
             Some("two"),
         ),
     ];

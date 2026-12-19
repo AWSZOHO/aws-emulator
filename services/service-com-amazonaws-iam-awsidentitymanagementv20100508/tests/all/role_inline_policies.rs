@@ -583,7 +583,7 @@ async fn a_service_linked_role_may_not_be_given_an_inline_policy() {
         ),
         (
             "a principal with a custom suffix",
-            "elasticbeanstalk.amazonaws.com",
+            "autoscaling.amazonaws.com",
             Some("debug"),
         ),
     ];

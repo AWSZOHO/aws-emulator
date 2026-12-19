@@ -238,8 +238,8 @@ async fn a_registered_principal_resolves_whatever_case_and_suffix_the_request_ca
         ),
         (
             "a custom suffix joined to the published name",
-            "braket.amazonaws.com",
-            "AWSServiceRoleForAmazonBraket_two",
+            "autoscaling.amazonaws.com",
+            "AWSServiceRoleForAutoScaling_two",
             Some("two"),
         ),
     ];

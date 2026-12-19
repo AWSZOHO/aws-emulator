@@ -273,7 +273,7 @@ async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_
         ),
         (
             "a role asked for under a custom suffix",
-            "cloudtrail.amazonaws.com",
+            "autoscaling.amazonaws.com",
             Some("probe"),
         ),
     ];

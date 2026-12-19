@@ -217,6 +217,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // A `CustomSuffix` is "combined with the service-provided prefix to form the complete
+        // role name", and "some services do not support the CustomSuffix parameter"
+        // (`$CustomSuffix`): whether the role AWS publishes for a service may carry one
+        // belongs to that service, so it is read from the same catalog that names the role
+        // (`crate::state::service_linked_role_accepts_custom_suffix`). A suffix supplied for a
+        // service whose role takes none is "an invalid … value … supplied for an input
+        // parameter" — refused before anything is written, so no role is filed under a name
+        // the owning service would not recognise.
+        if input.custom_suffix.is_some()
+            && !crate::state::service_linked_role_accepts_custom_suffix(&input.aws_service_name)
+        {
+            return Err(CreateServiceLinkedRoleErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::custom_suffix_not_allowed_message(
+                        &input.aws_service_name,
+                    )),
+                },
+            )
+            .into());
+        }
+
         let role_name =
             service_linked_role_name(published_role_name, input.custom_suffix.as_deref());
         // The name has to BE a role name: `roleNameType` bounds it at 64 characters, which

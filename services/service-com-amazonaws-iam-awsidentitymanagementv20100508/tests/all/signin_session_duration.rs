@@ -66,8 +66,8 @@ const OUT_OF_RANGE_DURATIONS: &[i32] = &[
 
 /// The one sentence a request that both names a duration and asks for its reset is refused
 /// with, which names the two members and quotes nothing of the request.
-const CONFLICT_MESSAGE: &str = "You cannot set ResetMaxSigninSessionDuration to true and \
-                                specify MaxSigninSessionDuration in the same request.";
+const CONFLICT_MESSAGE: &str = "MaxSigninSessionDuration and ResetMaxSigninSessionDuration \
+                                cannot both be specified.";
 
 // ---------------------------------------------------------------------------
 // The two records the setting lives on, driven through the same rule

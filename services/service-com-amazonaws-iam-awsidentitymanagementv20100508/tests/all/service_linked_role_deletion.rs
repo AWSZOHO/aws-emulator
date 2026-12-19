@@ -49,7 +49,7 @@ const CASES: &[Case] = &[
     },
     Case {
         service_principal: "ops.apigateway.amazonaws.com",
-        custom_suffix: Some("1"),
+        custom_suffix: None,
     },
     Case {
         service_principal: "ec2fleet.amazonaws.com",
@@ -57,6 +57,13 @@ const CASES: &[Case] = &[
     },
     Case {
         service_principal: "Macie.amazonaws.com",
+        custom_suffix: None,
+    },
+    // A suffix carrying a `_` of its own, on the service whose role AWS publishes a
+    // suffixed form of ("some services do not support the CustomSuffix parameter",
+    // `CreateServiceLinkedRole$CustomSuffix`).
+    Case {
+        service_principal: "autoscaling.amazonaws.com",
         custom_suffix: Some("Fleet_7"),
     },
     Case {

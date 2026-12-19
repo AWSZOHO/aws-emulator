@@ -73,9 +73,8 @@ pub fn setting_update<T>(
 /// Fixed text around the two MEMBERS the request carried: the conflict is between the
 /// members being there at all rather than between the values they hold, so the sentence
 /// names them and quotes nothing of what they carried. Its variable parts are those two
-/// member names, taken from the operation whose pair was read.
+/// member names, taken from the operation whose pair was read, and the member the request
+/// supplies the VALUE in is named first.
 pub fn conflicting_setting_message(value_member: &str, remove_member: &str) -> String {
-    format!(
-        "You cannot set {remove_member} to true and specify {value_member} in the same request."
-    )
+    format!("{value_member} and {remove_member} cannot both be specified.")
 }

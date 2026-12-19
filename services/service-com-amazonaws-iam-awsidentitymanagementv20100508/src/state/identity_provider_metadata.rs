@@ -197,16 +197,55 @@ pub fn context_provider_subject_type_refusal(context_provider: &ContextProvider)
     (names_static_type && names_source_key).then(conflicting_subject_type_message)
 }
 
+/// The `ContextProvider` a READ of a provider reports: the configuration the account holds,
+/// with its key-mapping list reported as the EMPTY list when the configuration carries no
+/// mapping.
+///
+/// "A list of source-to-target key mappings that define how keys from the external identity
+/// provider's assertion or token are mapped into trusted context keys. You can specify from 0
+/// to 10 mappings" (`ContextProvider$KeyDefinitionList`): zero mappings is a VALUE the member
+/// admits, so a configuration that maps nothing reports an empty list rather than leaving the
+/// member out — a client reading how an assertion's keys are mapped cannot tell "no mappings"
+/// from "the list was withheld", and what applies to a configuration carrying none is that
+/// nothing is mapped.
+///
+/// What the account HOLDS is still the configuration as it was supplied, so nothing here
+/// changes what an update reads or writes.
+///
+/// Args:
+///     held: the configuration the provider's record holds, if any.
+#[must_use]
+pub fn reported_context_provider(held: Option<&ContextProvider>) -> Option<ContextProvider> {
+    held.map(|configuration| ContextProvider {
+        key_definition_list: Some(configuration.key_definition_list.clone().unwrap_or_default()),
+        ..configuration.clone()
+    })
+}
+
+/// The SETTING both of those members supply a form of: each member's name is this setting
+/// followed by the form it carries (`Value`, `SourceKey`), which is how a refusal of the pair
+/// names them.
+pub const SUBJECT_TYPE_SETTING: &str = "SubjectType";
+
+/// The form a member supplies, as a refusal names it: the member's name with the setting it
+/// belongs to stripped off, so the two forms come from the model's own member names.
+fn subject_type_form(member: &str) -> &str {
+    member.strip_prefix(SUBJECT_TYPE_SETTING).unwrap_or(member)
+}
+
 /// How this service words the refusal of a context provider that names its subject type both
 /// ways.
 ///
-/// The documented sentence, whose only variable parts are the two MEMBERS it names — the
-/// conflict is between those members being supplied at all rather than between the values
-/// they carry, so the sentence quotes nothing of the request.
+/// Fixed text about the SETTING and the two forms it can be supplied in — the conflict is
+/// between those forms being supplied at all rather than between the values they carry, so the
+/// sentence quotes nothing of the request. Its variable parts are the setting and the two
+/// forms, taken from the names the model gives the pair of members
+/// ([`SUBJECT_TYPE_VALUE_MEMBER`], [`SUBJECT_TYPE_SOURCE_KEY_MEMBER`]).
 fn conflicting_subject_type_message() -> String {
     format!(
-        "Specify either {SUBJECT_TYPE_VALUE_MEMBER} or {SUBJECT_TYPE_SOURCE_KEY_MEMBER}, but \
-         not both."
+        "{SUBJECT_TYPE_SETTING} must have exactly one of {} or {}, not both.",
+        subject_type_form(SUBJECT_TYPE_VALUE_MEMBER),
+        subject_type_form(SUBJECT_TYPE_SOURCE_KEY_MEMBER)
     )
 }
 

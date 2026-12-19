@@ -85,11 +85,15 @@ async fn reported_description(router: &MultiServiceRouter, role_name: &str) -> S
 }
 
 /// The service principals (and optional custom suffixes) the rules are read over: a
-/// two-label principal, a three-label one, and one whose role carries a custom suffix.
+/// two-label principal, a three-label one, another two-label one, and one whose role carries
+/// a custom suffix — which is Amazon EC2 Auto Scaling's, the role AWS publishes a suffixed
+/// form of, since "some services do not support the CustomSuffix parameter"
+/// (`CreateServiceLinkedRole$CustomSuffix`).
 pub(crate) const LINKED_SERVICES: &[(&str, Option<&str>)] = &[
     ("autoscaling.amazonaws.com", None),
     ("ops.apigateway.amazonaws.com", None),
-    ("elasticbeanstalk.amazonaws.com", Some("ingest")),
+    ("elasticbeanstalk.amazonaws.com", None),
+    ("autoscaling.amazonaws.com", Some("ingest")),
 ];
 
 /// The longest description `roleDescriptionType` admits: its published length is 0..1000

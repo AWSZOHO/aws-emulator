@@ -34,8 +34,8 @@
 //!
 //! The rows differ along what the rule generalises over: the number of labels a principal
 //! carries, whether its published name is the service's own or one suffixed with the feature
-//! the principal names, the ASCII case the request spells it in, whether a `CustomSuffix`
-//! comes with it, and which service of the CloudWatch observability family it belongs to.
+//! the principal names, the ASCII case the request spells it in, and which service of the
+//! CloudWatch observability family it belongs to.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -113,12 +113,6 @@ const ONBOARDING: &[Onboarding] = &[
         service_principal: "application-signals.amazonaws.com",
         published_role_name: "AWSServiceRoleForCloudWatchApplicationSignals",
         custom_suffix: None,
-    },
-    Onboarding {
-        case: "a custom suffix joined to a published name",
-        service_principal: "observabilityadmin.amazonaws.com",
-        published_role_name: "AWSServiceRoleForObservabilityAdmin",
-        custom_suffix: Some("audit"),
     },
 ];
 

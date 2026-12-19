@@ -24,7 +24,7 @@
 //! generalises over: a one-word all-lower-case label whose published name is the service's
 //! name in mixed case, a hyphenated label, a label whose published name re-capitalises it,
 //! a label the published name spells out in full, the ASCII case the request spells the
-//! principal in, whether a `CustomSuffix` or a `Description` comes with it, and — for the
+//! principal in, whether a `Description` comes with it, and — for the
 //! refused side — a value no service publishes a role for at all.
 //!
 //! `tests/all/service_linked_role_registry.rs` is the suite for WHICH values are served
@@ -121,11 +121,11 @@ const CASES: &[Case] = &[
         description: None,
     },
     Case {
-        case: "a label the published name spells out in full, with a custom suffix",
+        case: "a label the published name spells out in full",
         service_principal: "ram.amazonaws.com",
         published_role_name: "AWSServiceRoleForResourceAccessManager",
-        expected_role_name: "AWSServiceRoleForResourceAccessManager_shared",
-        custom_suffix: Some("shared"),
+        expected_role_name: "AWSServiceRoleForResourceAccessManager",
+        custom_suffix: None,
         description: None,
     },
     Case {

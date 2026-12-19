@@ -116,6 +116,14 @@ impl ContextProviderCase {
     /// Assert that `reported` — the `ContextProvider` element of a read — carries exactly
     /// this configuration.
     fn assert_reported(&self, case: &str, reported: &str) {
+        // "You can specify from 0 to 10 mappings" (`ContextProvider$KeyDefinitionList`), so
+        // zero mappings is a value the member admits: the read reports the list whatever the
+        // configuration maps, and a configuration that maps nothing reports it EMPTY rather
+        // than leaving the member out.
+        assert!(
+            reported.contains("<KeyDefinitionList"),
+            "case {case:?}: the read must report the key mapping list, got {reported}"
+        );
         assert_eq!(
             element(reported, "SubjectSourceKey"),
             self.subject_source_key,
@@ -642,8 +650,8 @@ async fn supplying_a_setting_and_asking_for_its_removal_at_once_is_refused() {
         ContradictionCase {
             case: "the context provider",
             extra: both_context,
-            expected_message: "You cannot set RemoveContextProvider to true and specify \
-                               ContextProvider in the same request."
+            expected_message: "ContextProvider and RemoveContextProvider cannot both be \
+                               specified."
                 .to_string(),
         },
         ContradictionCase {
@@ -652,8 +660,8 @@ async fn supplying_a_setting_and_asking_for_its_removal_at_once_is_refused() {
                 param("IdentityCenterInstanceArn", OTHER_INSTANCE_ARN),
                 param("RemoveIdentityCenterInstance", "true"),
             ],
-            expected_message: "You cannot set RemoveIdentityCenterInstance to true and \
-                               specify IdentityCenterInstanceArn in the same request."
+            expected_message: "IdentityCenterInstanceArn and RemoveIdentityCenterInstance \
+                               cannot both be specified."
                 .to_string(),
         },
     ];
