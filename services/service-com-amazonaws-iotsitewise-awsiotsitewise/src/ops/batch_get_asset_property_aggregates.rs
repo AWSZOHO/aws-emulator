@@ -494,6 +494,22 @@ fn resolve_entry<'a>(
         ));
     }
 
+    // Which aggregate functions the resolved stream admits is decided by its DATA
+    // TYPE, through the one rule both aggregate readers are held to
+    // (`crate::state::unsupported_aggregate_type`): only COUNT counts data points
+    // whatever they hold, so a stream whose readings carry no number admits COUNT
+    // alone. An entry asking for a function this stream does not admit is refused
+    // rather than answered with no window at all.
+    if let Some(message) = store
+        .series_data_type(&stream)
+        .as_deref()
+        .and_then(|data_type| {
+            crate::state::unsupported_aggregate_type(data_type, &entry.aggregate_types)
+        })
+    {
+        return Err(("InvalidRequestException", message));
+    }
+
     // `Qualities` is modelled with length 1..1, so the runtime already refuses a
     // list of any other length; an entry that names none filters on the default
     // quality.

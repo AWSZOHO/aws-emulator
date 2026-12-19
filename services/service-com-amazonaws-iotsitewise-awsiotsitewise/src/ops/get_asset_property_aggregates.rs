@@ -360,6 +360,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| not_found(crate::state::property_alias_not_found_message(alias)))?,
         };
 
+        // Which aggregate functions this stream admits is decided by its DATA
+        // TYPE: only COUNT counts data points whatever they hold, while every
+        // other function reduces their numbers, so a stream whose readings carry
+        // no number admits COUNT alone (`crate::state::allowed_aggregate_types`,
+        // the line the window reduction itself draws). A request asking for a
+        // function this stream does not admit is refused here — before any bucket
+        // is computed — naming the functions it may ask for instead, rather than
+        // answered with the empty window list a reduction that can feed nothing
+        // would leave.
+        if let Some(message) = store
+            .series_data_type(&stream)
+            .as_deref()
+            .and_then(|data_type| {
+                crate::state::unsupported_aggregate_type(data_type, &aggregate_types)
+            })
+        {
+            return Err(invalid_request(message));
+        }
+
         // The aggregates themselves come from the ONE engine this crate has for them,
         // `crate::state::aggregated_values`, which `BatchGetAssetPropertyAggregates`
         // reads its series through too: the two operations cannot disagree about what a

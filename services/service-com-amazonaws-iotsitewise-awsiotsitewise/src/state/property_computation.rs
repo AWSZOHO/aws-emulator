@@ -199,9 +199,11 @@ impl Evaluation {
             let mut context = formula_context();
             // Every variable is bound to the value its property carried AT that
             // instant: a transform maps the data point that arrived together with
-            // the values its other inputs hold. An input carrying no number there
-            // — nothing yet, or a reading that is no number — leaves the formula
-            // nothing to map, so that instant has no data point.
+            // the values its other inputs held THEN, so a later write to one of
+            // them leaves this data point exactly as it was computed. An input
+            // carrying no number there — nothing yet, or a reading that is no
+            // number — leaves the formula nothing to map, so that instant has no
+            // data point.
             let bound = inputs.iter().all(|input| {
                 input
                     .number_at(at)
@@ -277,6 +279,10 @@ impl Evaluation {
                 continue;
             }
             let mut context = formula_context();
+            // The window's data point is computed with the variable values in
+            // force when the window CLOSED, so a later write to one of them
+            // never changes it.
+            let closed_at = timestamp_key(&timestamp_at_nanos(end));
             let bound = inputs
                 .iter()
                 .zip(per_variable.iter())
@@ -284,12 +290,13 @@ impl Evaluation {
                     // A variable naming a stream is bound to the data points of
                     // THIS window, which the aggregation functions of the formula
                     // reduce; one naming an attribute is bound to the one value
-                    // the asset carries for it, as the number it is, so a formula
-                    // combines a constant with an aggregation of its window.
+                    // the asset carried for it then, as the number it is, so a
+                    // formula combines a constant with an aggregation of its
+                    // window.
                     if !input.constant {
                         return bind_numbers(&mut context, &input.name, numbers);
                     }
-                    match input.constant_number() {
+                    match input.number_at(closed_at) {
                         Some(number) => bind_number(&mut context, &input.name, number),
                         None => bind_nothing(&mut context, &input.name),
                     }
@@ -379,41 +386,54 @@ struct Input {
 }
 
 impl Input {
-    /// The number this input is bound to at `at`: the asset's value for a
-    /// constant, and the newest reading at or before that instant otherwise.
+    /// The number this input is bound to at `at`: the value its property held at
+    /// that instant, which is the newest reading stamped at or before it.
+    ///
+    /// An attribute's value is updated by WRITING a new one to it ("you can update
+    /// an attribute's value after you create an asset"), so a constant input has a
+    /// series too and the value in force at an instant is read from it the same
+    /// way — which is what binds a computed data point to the variable values of
+    /// its own instant rather than to the newest ones, so writing a new attribute
+    /// value changes no data point already computed from an earlier input.
+    ///
+    /// Before the first stamped value of a CONSTANT the value in force is that
+    /// first value: an attribute's series begins at the value the asset was
+    /// materialised with (its model's `defaultValue`), which the asset has carried
+    /// since it existed, so an input data point stamped before that instant is
+    /// still mapped. A stream holds no reading before its first one at all, so
+    /// there is nothing to bind and that instant has no data point.
     fn number_at(&self, at: (i64, i32)) -> Option<f64> {
-        if self.constant {
-            return self.constant_number();
-        }
         // The series is ascending by timestamp, so the reading in force at `at` is
         // the one before the first reading past it.
         let past = self
             .series
             .partition_point(|sample| timestamp_key(&sample.timestamp) <= at);
-        numeric_value(&self.series.get(past.checked_sub(1)?)?.value)
-    }
-
-    /// The one number a constant input is bound to: the asset's current value for
-    /// it, which is the newest of the series an attribute's value lives in.
-    fn constant_number(&self) -> Option<f64> {
-        numeric_value(&self.series.last()?.value)
+        let in_force = match past.checked_sub(1) {
+            Some(index) => self.series.get(index),
+            None if self.constant => self.series.first(),
+            None => None,
+        };
+        numeric_value(&in_force?.value)
     }
 }
 
 /// Whether `(asset_id, property_id)` is an `attribute` — the definition carries
 /// `PropertyType.attribute` — so a formula reading it reads a constant.
+///
+/// Asked of the one resolver every reader of an asset property's TYPE takes
+/// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::asset_property_type_kind`]), so
+/// the question "what type is this property" has one answer across the service.
 fn is_attribute(
     store: &ComAmazonawsIotsitewiseAwsiotsitewiseState,
     asset_id: &str,
     property_id: &str,
 ) -> bool {
-    store
-        .assets
-        .get(asset_id)
-        .and_then(|asset| store.asset_models.get(&asset.asset_model_id))
-        .and_then(|model| store.asset_model_property_definition(model, property_id))
-        .is_some_and(|definition| definition.r#type.attribute.is_some())
+    store.asset_property_type_kind(asset_id, property_id) == Some(PROPERTY_TYPE_ATTRIBUTE)
 }
+
+/// The `PropertyType` member an `attribute` definition sets, as
+/// [`property_type_kind`] names it.
+const PROPERTY_TYPE_ATTRIBUTE: &str = "attribute";
 
 /// The formula a property definition carries.
 #[derive(Debug, Clone)]

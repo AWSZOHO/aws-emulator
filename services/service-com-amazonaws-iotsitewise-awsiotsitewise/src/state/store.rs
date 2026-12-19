@@ -528,6 +528,29 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             .find(|property| property.id.as_deref() == Some(property_id))
     }
 
+    /// Which of the four property types the asset property `(asset_id,
+    /// property_id)` carries, named as `PropertyType`'s own member — `None` when
+    /// this store holds no such property, or when its definition sets no single
+    /// type.
+    ///
+    /// Read off the asset MODEL's definition through
+    /// [`Self::asset_model_property_definition`] and classified by the one
+    /// function that decides what "the type of a property" is
+    /// ([`property_type_kind`]), so a property one of the model's composite models
+    /// contributes answers its type exactly as a top-level one does. The ONE
+    /// question every reader of an asset property's TYPE asks — which properties
+    /// hold a formula, and which accept a written data point.
+    pub fn asset_property_type_kind(
+        &self,
+        asset_id: &str,
+        property_id: &str,
+    ) -> Option<&'static str> {
+        let asset = self.assets.get(asset_id)?;
+        let model = self.asset_models.get(&asset.asset_model_id)?;
+        let definition = self.asset_model_property_definition(model, property_id)?;
+        property_type_kind(&definition.r#type)
+    }
+
     /// Every asset property an asset created from `model` carries, in the order
     /// a reader enumerates them, together with the value each one starts its
     /// series with.

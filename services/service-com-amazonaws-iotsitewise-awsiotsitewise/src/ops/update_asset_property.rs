@@ -269,6 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
         let property_id = asset.properties[at].id.clone();
+        let property_name = asset.properties[at].name.clone();
         let property_data_type = asset.properties[at].data_type.clone();
         let property_data_type_spec = asset.properties[at].data_type_spec.clone();
         let asset_model_id = asset.asset_model_id.clone();
@@ -281,14 +282,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some((bound_asset, bound_property)) = store.property_alias_index.get(alias) {
                 if bound_asset != &asset_id || bound_property != &property_id {
                     let bound_asset = bound_asset.clone();
-                    let bound_property = bound_property.clone();
                     let arn = store.stored_asset_arn(&region, &bound_asset);
                     return Err(UpdateAssetPropertyError::Modeled(
                         UpdateAssetPropertyErrorModeled::ConflictingOperationException(
                             ConflictingOperationException {
+                                // The service states the refusal over the property
+                                // THIS request is updating — the alias it asked
+                                // for, and that property's name and id as the
+                                // store holds them — so a client that sent several
+                                // updates learns which of its own properties was
+                                // refused. Which property holds the alias is not
+                                // part of the sentence; the resource members below
+                                // name the holding asset, which is the resource the
+                                // request conflicted with.
                                 message: format!(
-                                    "The property alias {alias} is already associated with \
-                                     property {bound_property} of asset {bound_asset}."
+                                    "Given alias {alias} for property {property_name} with ID \
+                                     {property_id} already in use by another property or data \
+                                     stream"
                                 ),
                                 resource_id: bound_asset,
                                 resource_arn: arn,

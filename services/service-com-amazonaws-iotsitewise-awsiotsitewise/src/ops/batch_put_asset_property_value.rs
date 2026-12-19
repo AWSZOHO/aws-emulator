@@ -295,6 +295,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
+            // Only an INGESTED series can be written to: a `transform` or a
+            // `metric` property holds what its expression computes over the
+            // properties its variables name, so a data point written into one is
+            // refused whole rather than stored where no reader of that property
+            // would ever report it. The gate and its sentence are the service's
+            // one rule about which property types accept a written data point
+            // (`crate::state::unwritable_property_type`), which the bulk-import
+            // landing is held to as well; the refused entry reports every
+            // timestamp it asked to write, since not one of them was stored.
+            if let Some(property_type) = store.unwritable_property_type(&stream) {
+                error_entries.push(error_entry(
+                    entry,
+                    "InvalidRequestException",
+                    crate::state::property_type_not_writable_message(property_type),
+                ));
+                continue;
+            }
+
             // The account's rule over data streams no asset property is
             // associated with, applied to the stream the entry RESOLVED to: while
             // the configuration does not accept such streams, an entry landing on
@@ -743,12 +761,13 @@ fn reject_value(
     if set[0] == expected || set[0] == "nullValue" {
         None
     } else {
+        // The service states one sentence for a value that is no reading of the
+        // property's declared type: the fixed text and the type the property
+        // declares. Which member the entry set instead is not part of it — the
+        // entry carries it, so the refusal does not repeat it.
         Some((
             "InvalidRequestException",
-            format!(
-                "The property has data type {data_type}, so its value must be a {expected}, not a {}.",
-                set[0]
-            ),
+            format!("Property value does not match data type {data_type}"),
         ))
     }
 }

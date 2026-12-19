@@ -172,6 +172,11 @@ use crate::ops::types::{
 // * `dataset_refusals` — what every operation addressing a dataset refuses a
 //   request with: how a dataset's absence is stated, and the per-source-type
 //   detail a dataset source has to carry.
+// * `aggregate_types` — which `AggregateType`s a stream's data type admits, and
+//   what an aggregate read naming one it does not is refused with.
+// * `property_writability` — which property types accept a written data point,
+//   and what an ingestion into one that does not is refused with.
+mod aggregate_types;
 mod asset_model_settle;
 mod assistant;
 mod asset_records;
@@ -190,6 +195,7 @@ mod paths;
 mod pipeline_task_records;
 mod property_computation;
 mod property_formulas;
+mod property_writability;
 mod storage_configuration;
 mod store;
 mod time_series_identity;
@@ -198,6 +204,7 @@ mod workspace_records;
 mod gateway_refusals;
 pub use gateway_refusals::*;
 
+pub use aggregate_types::*;
 pub use asset_model_settle::*;
 pub use asset_records::*;
 pub use assistant::*;
@@ -216,6 +223,7 @@ pub use paths::*;
 pub use pipeline_task_records::*;
 pub use property_computation::*;
 pub use property_formulas::*;
+pub use property_writability::*;
 pub use storage_configuration::*;
 pub use time_series_identity::*;
 pub use time_series_refusals::*;

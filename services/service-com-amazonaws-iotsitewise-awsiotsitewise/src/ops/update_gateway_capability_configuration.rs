@@ -206,6 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(invalid_request)?;
 
+        // What the document CONTAINS is held to the capability's own quota: the
+        // OPC UA collector's document lists the data sources the gateway collects
+        // from, and a gateway collects from at most
+        // `crate::state::MAX_OPC_UA_SOURCES` of them. A document over the quota is
+        // refused before anything is stored, so the gateway keeps the document it
+        // already holds, and the refusal states the quota — the only way a client
+        // sizing its source list discovers it.
+        if let Some(message) = crate::state::capability_document_over_quota(
+            &input.capability_namespace,
+            &input.capability_configuration,
+        ) {
+            return Err(limit_exceeded(message));
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         let gateway = store.gateways.get_mut(&input.gateway_id).ok_or_else(|| {

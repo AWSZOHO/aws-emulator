@@ -705,10 +705,12 @@ async fn a_non_numeric_reading_is_counted_but_feeds_no_numeric_aggregate() {
         "writing a string reading: expected no errorEntries, got {put}"
     );
 
-    // A non-numeric reading is still a DATA POINT of its window, so COUNT reports it,
-    // but it can feed none of the numeric aggregates — so a window that was asked for
-    // only those is not reported at all. This is the rule
-    // `crate::state::aggregated_values` applies for both aggregate operations.
+    // A non-numeric reading is still a DATA POINT of its window, so COUNT reports
+    // it; every other aggregate function reduces the NUMBERS of a window's data
+    // points, so a stream whose readings carry no number does not admit one at all
+    // and a request naming one is refused rather than answered with no window. This
+    // is the rule `crate::state::allowed_aggregate_types` states for both aggregate
+    // operations.
     let cases: [(&str, &str, Option<f64>); 6] = [
         ("COUNT", "count", Some(1.0)),
         ("AVERAGE", "average", None),
@@ -732,19 +734,30 @@ async fn a_non_numeric_reading_is_counted_but_feeds_no_numeric_aggregate() {
             None,
         )
         .await;
-        assert_eq!(status, 200, "case {aggregate_type:?}: got {status} {body}");
         match expected {
-            Some(count) => assert_eq!(
-                reported(&body, member),
-                vec![(base() + window_seconds("1h"), count)],
-                "case {aggregate_type:?}: expected {member} {count}, got {body}"
-            ),
-            None => assert_eq!(
-                body["aggregatedValues"].as_array().map(Vec::len),
-                Some(0),
-                "case {aggregate_type:?}: a string reading feeds no numeric aggregate, \
-                 so no window is reported, got {body}"
-            ),
+            Some(count) => {
+                assert_eq!(status, 200, "case {aggregate_type:?}: got {status} {body}");
+                assert_eq!(
+                    reported(&body, member),
+                    vec![(base() + window_seconds("1h"), count)],
+                    "case {aggregate_type:?}: expected {member} {count}, got {body}"
+                );
+            }
+            None => {
+                assert_eq!(status, 400, "case {aggregate_type:?}: got {status} {body}");
+                assert_eq!(
+                    body["__type"], "InvalidRequestException",
+                    "case {aggregate_type:?}: expected the modelled request error, got {body}"
+                );
+                assert_eq!(
+                    body["message"],
+                    format!(
+                        "Aggregate type {aggregate_type} is not implemented for property data \
+                         type STRING. The following aggregate types are allowed: [COUNT]"
+                    ),
+                    "case {aggregate_type:?}: expected the allowed-type sentence, got {body}"
+                );
+            }
         }
     }
 }

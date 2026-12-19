@@ -335,6 +335,14 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                 // `import_rows` keeps no row that names neither form.
                 (None, None) => None,
             };
+            // A `transform` or a `metric` property holds what its expression
+            // computes, so it accepts no written data point — the same rule the
+            // per-entry ingest gate applies ([`Self::unwritable_property_type`]) —
+            // and a row naming one lands nowhere, which makes it a FAILED row.
+            // Judged on the RESOLVED stream, so the alias form and the
+            // `(assetId, propertyId)` form cannot disagree: an alias an asset
+            // property carries resolves to that property's own stream.
+            let stream = stream.filter(|stream| self.unwritable_property_type(stream).is_none());
             match stream.filter(|stream| self.record_stream_value(stream, row.sample.clone())) {
                 Some(_) => outcome.stored += 1,
                 None => outcome.failed += 1,
