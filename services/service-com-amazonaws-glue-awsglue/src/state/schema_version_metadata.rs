@@ -137,6 +137,68 @@ impl AddressedSchemaVersion {
     }
 }
 
+/// Which of the attributes a schema-version metadata call addresses a version by the request
+/// carried.
+///
+/// The three operations over a version's metadata address a version alike, and they decide
+/// WHETHER a request addresses one from the presence of those attributes alone: the version's
+/// own id, or a schema set — its registry-and-schema name pair, or its ARN — together with a
+/// selector saying which of that set's versions is meant. A request whose attributes form
+/// none of the three addresses is a bad parameter, refused with the presence of each attribute
+/// stated back ([`messages::schema_version_address_required`]), before anything is resolved.
+///
+/// The flags are what the request carried, not what it resolved to: an absent member and one
+/// sent as `""` say the same thing about which attribute was carried, and `isLatestVersion` is
+/// a boolean whose modelled default is `false`, so what it reports is whether the request
+/// asked for the latest version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SchemaVersionAddressPresence {
+    /// Whether the request carried a `SchemaVersionId`, which addresses a version on its own.
+    pub schema_version_id: bool,
+    /// Whether the `SchemaId` carried a `RegistryName`.
+    pub registry_name: bool,
+    /// Whether the `SchemaId` carried a `SchemaName`.
+    pub schema_name: bool,
+    /// Whether the `SchemaId` carried a `SchemaArn`.
+    pub schema_arn: bool,
+    /// Whether the `SchemaVersionNumber` asked for "the latest version available for the
+    /// schema".
+    pub is_latest_version: bool,
+    /// Whether the `SchemaVersionNumber` carried "the version number of the schema".
+    pub version_number: bool,
+}
+
+impl SchemaVersionAddressPresence {
+    /// The attributes `schema_id`, `version_number` and `version_id` carry between them.
+    pub fn of(
+        schema_id: Option<&SchemaId>,
+        version_number: Option<&SchemaVersionNumber>,
+        version_id: Option<&str>,
+    ) -> Self {
+        Self {
+            schema_version_id: non_empty(version_id).is_some(),
+            registry_name: schema_id
+                .is_some_and(|schema_id| non_empty(schema_id.registry_name.as_deref()).is_some()),
+            schema_name: schema_id
+                .is_some_and(|schema_id| non_empty(schema_id.schema_name.as_deref()).is_some()),
+            schema_arn: schema_id
+                .is_some_and(|schema_id| non_empty(schema_id.schema_arn.as_deref()).is_some()),
+            is_latest_version: version_number.is_some_and(|asked| asked.latest_version),
+            version_number: version_number.is_some_and(|asked| asked.version_number.is_some()),
+        }
+    }
+
+    /// Whether the attributes carried form one of the three addresses of a schema version.
+    pub fn addresses_a_version(&self) -> bool {
+        // "The latest version available for the schema" or "the version number of the schema"
+        // (`SchemaVersionNumber`): either of the two says which version of a schema set is
+        // meant, and a wrapper carrying neither says nothing about any.
+        let selects_a_version = self.is_latest_version || self.version_number;
+        let names_a_schema_set = self.schema_arn || (self.registry_name && self.schema_name);
+        self.schema_version_id || (names_a_schema_set && selects_a_version)
+    }
+}
+
 /// What ONE metadata key of a schema version holds, as a read reports it: the value the key
 /// reports now, and the values put under the same key before it.
 #[derive(Debug, Clone)]
@@ -276,8 +338,13 @@ impl ComAmazonawsGlueAwsglueState {
     /// and a read cannot disagree about what a request named. A version is addressed either
     /// by its own `SchemaVersionId` — which "is the whole address of a version", naming
     /// neither registry nor schema — or by a `SchemaId` resolving a schema set plus a
-    /// `SchemaVersionNumber` saying which of its versions is meant, exactly as a version
-    /// READ resolves one (`crate::ops::get_schema_version`).
+    /// `SchemaVersionNumber` saying which of its versions is meant.
+    ///
+    /// WHETHER a request addresses a version is decided FIRST, from the presence of those
+    /// attributes alone ([`SchemaVersionAddressPresence`]): a request whose attributes form
+    /// none of the three addresses is a bad parameter, and one whose attributes form one of
+    /// them is resolved — including a selector naming the latest version AND a version number,
+    /// which addresses a version by each of the two the surface accepts rather than none.
     pub fn locate_schema_version(
         &self,
         schema_id: Option<&SchemaId>,
@@ -289,6 +356,17 @@ impl ComAmazonawsGlueAwsglueState {
         /// wording every schema-registry miss answers.
         fn schema_missing() -> SchemaVersionFault {
             SchemaVersionFault::Missing(messages::SCHEMA_NOT_FOUND.to_string())
+        }
+
+        /// The refusal a request addressing no version at all earns, stating the presence of
+        /// every attribute the address is formed from.
+        fn addresses_none(presence: &SchemaVersionAddressPresence) -> SchemaVersionFault {
+            SchemaVersionFault::Invalid(messages::schema_version_address_required(presence))
+        }
+
+        let presence = SchemaVersionAddressPresence::of(schema_id, version_number, version_id);
+        if !presence.addresses_a_version() {
+            return Err(addresses_none(&presence));
         }
 
         // An absent `SchemaVersionId` and one sent as `""` say the same thing about which
@@ -306,15 +384,33 @@ impl ComAmazonawsGlueAwsglueState {
                 }
             },
             None => {
+                // The presence check above admits no request past it that carries neither, so
+                // this answers the same refusal rather than inventing a second one.
                 let (Some(schema_id), Some(version_number)) = (schema_id, version_number) else {
-                    return Err(SchemaVersionFault::Invalid(
-                        SCHEMA_VERSION_REQUIRES_ID_OR_NUMBER.to_string(),
-                    ));
+                    return Err(addresses_none(&presence));
                 };
-                // `SchemaId` may name the schema set by name or by ARN, and a reference that
-                // names neither is a bad parameter rather than a miss.
-                let reference =
-                    schema_reference(schema_id, region).map_err(SchemaVersionFault::Invalid)?;
+                // The schema set is read from the address the request carried, in the order
+                // this surface's own sentence enumerates the forms: the set's own ARN, else
+                // the registry-and-schema name pair. A request carrying BOTH forms is served
+                // by the ARN rather than refused — the sentence requires one of the forms to
+                // be PRESENT and states no exclusivity, unlike the `SchemaId` reads whose
+                // refusal does ([`SCHEMA_ID_ALLOWS_ONLY_ONE`]).
+                let reference = match non_empty(schema_id.schema_arn.as_deref()) {
+                    Some(arn) => {
+                        schema_arn_reference(arn, region).map_err(SchemaVersionFault::Invalid)?
+                    }
+                    // Both names are present past the presence check, so neither fallback is
+                    // reachable from a request: they name the registry a schema-registry call
+                    // defaults to, and no schema at all.
+                    None => Reference::Local((
+                        non_empty(schema_id.registry_name.as_deref())
+                            .unwrap_or(DEFAULT_REGISTRY_NAME)
+                            .to_string(),
+                        non_empty(schema_id.schema_name.as_deref())
+                            .unwrap_or_default()
+                            .to_string(),
+                    )),
+                };
                 // A schema ARN of another account or another Region names a schema of an
                 // estate this endpoint does not serve, so it names none here whatever this
                 // store holds under that name.
@@ -325,17 +421,14 @@ impl ComAmazonawsGlueAwsglueState {
                 let Some(schema) = self.schema(&registry_name, &schema_name) else {
                     return Err(schema_missing());
                 };
-                // "The latest version available for the schema" or "the version number of
-                // the schema": exactly one of the two names a version, so a value carrying
-                // neither names none and one carrying both names two.
+                // "The latest version available for the schema" or "the version number of the
+                // schema": a request asking for the latest is served the latest, whatever
+                // number it names beside it, and one that asks for a number is served that
+                // version.
                 let version = match (version_number.latest_version, version_number.version_number) {
-                    (true, None) => schema.latest_version(),
+                    (true, _) => schema.latest_version(),
                     (false, Some(number)) => schema.version(number),
-                    _ => {
-                        return Err(SchemaVersionFault::Invalid(
-                            SCHEMA_VERSION_NUMBER_REQUIRES_ONE.to_string(),
-                        ))
-                    }
+                    (false, None) => return Err(addresses_none(&presence)),
                 };
                 let Some(version) = version else {
                     return Err(SchemaVersionFault::Missing(schema_version_miss(

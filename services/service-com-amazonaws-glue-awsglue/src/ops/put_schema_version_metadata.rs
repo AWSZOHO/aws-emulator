@@ -239,6 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     AlreadyExistsException {
                         message: Some(
                             crate::state::messages::schema_version_metadata_already_exists(
+                                &located.version_id,
                                 metadata_key,
                                 metadata_value,
                             ),

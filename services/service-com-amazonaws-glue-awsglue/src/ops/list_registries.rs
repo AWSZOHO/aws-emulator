@@ -182,6 +182,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has finished draining is not listed.
         let mut store = state.lock();
         store.settle_due_registry_removals(::std::time::SystemTime::now());
+        // Taken off the store before the records it is about to report are borrowed; a clone
+        // shares the positions this store issued ([`crate::state::PageTokens`]).
+        let token_key = store.page_tokens.clone();
         // The namespace is keyed by registry name and iterated in key order, so one page
         // follows another deterministically. "Registries in the Deleting status will not be
         // included in the results", so one a delete is draining is left out of the set the
@@ -192,11 +195,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|entry| entry.status != crate::state::REGISTRY_STATUS_DELETING)
             .collect();
 
-        // "A continuation token, if this is a continuation call": it is the last name of
-        // the previous page, so this page resumes at the first stored name strictly after
-        // it — which stays correct across registries created or deleted between two calls.
+        // "A continuation token, if this is a continuation call": the token is opaque and
+        // bound to THIS listing ([`crate::state::pagination`]), so a value this store did not
+        // issue for it names no position and is refused rather than resolved against a name
+        // that happens to sort somewhere. The position it names is the registry the next page
+        // resumes AFTER, so a page resumes at the first name sorting strictly after it — which
+        // stays correct across registries created or deleted between two calls.
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => matching.partition_point(|entry| entry.name.as_str() <= cursor),
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(invalid_input(
+                        crate::state::messages::pagination_token_not_valid(token),
+                    ));
+                };
+                matching.partition_point(|entry| entry.name.as_str() <= cursor.as_str())
+            }
             None => 0,
         };
         // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose
@@ -219,7 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // last": it names the last entry of the page, taken from the page itself so there
         // is no index arithmetic to underflow on an empty page.
         let next_token = if end < matching.len() {
-            page.last().and_then(|item| item.registry_name.clone())
+            page.last().and_then(|item| item.registry_name.as_deref()).map(|name| {
+                crate::state::encode_page_token(&token_key, &token_scope, name)
+            })
         } else {
             None
         };
@@ -231,4 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// This operation's modelled refusal for a request member whose value this listing cannot
+/// read: a `NextToken` naming no position of its own enumeration.
+fn invalid_input(message: String) -> ListRegistriesError {
+    ListRegistriesErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }

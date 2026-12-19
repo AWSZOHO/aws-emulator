@@ -12,6 +12,12 @@
 //! key reporting the value most recently put under it, the time THAT pair was put, and the
 //! values it replaced as "other metadata belonging to the same metadata key".
 //!
+//! The two members this read judges ITSELF, rather than leaving them to the request boundary,
+//! are the `SchemaVersionId` — a value outside the grammar of an id this service mints is a bad
+//! parameter naming that member — and the `MaxResults`: a page LARGER than the member's
+//! maximum is refused naming that parameter, and a value below the smallest page it admits
+//! names no page size at all and is served the documented default.
+//!
 //! Reporting only: nothing is written, so two reads of an untouched version answer the same.
 //! "Search key-value pairs for metadata, if they are not provided all the metadata
 //! information will be fetched" — a `MetadataList` keeps the pairs that satisfy one of its
@@ -180,12 +186,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is served in, the way every other schema-registry operation resolves one.
         let region = crate::state::request_region(ctx.parts());
 
-        // "Maximum number of results required per page. If the value is not supplied, this
-        // will be defaulted to 25 per page." The clamp re-states the modelled range here so
-        // the page size is never 0 even if the boundary validator ever stops enforcing it.
-        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE))
-            .unwrap_or(DEFAULT_PAGE_SIZE as usize)
-            .clamp(1, MAX_PAGE_SIZE as usize);
+        // The page size this read serves is the READ's own verdict rather than the request
+        // boundary's, as it is for the registry's listings: a page LARGER than the maximum the
+        // member declares earns this operation's own modelled `InvalidInputException` naming
+        // the parameter ([`crate::state::messages::metadata_page_size_outside_range`]).
+        let page_size = match input.max_results {
+            Some(requested) if requested > MAX_PAGE_SIZE => {
+                return Err(invalid_input(
+                    crate::state::messages::metadata_page_size_outside_range(
+                        requested,
+                        MIN_PAGE_SIZE,
+                        MAX_PAGE_SIZE,
+                    ),
+                ))
+            }
+            Some(requested) if requested >= MIN_PAGE_SIZE => requested,
+            // A value below the smallest page the member admits names no page size at all, so
+            // the read is served the size the member documents for a request that supplies
+            // none — "if the value is not supplied, this will be defaulted to 25 per page" —
+            // rather than a page of no entries, which no walk could advance through.
+            _ => DEFAULT_PAGE_SIZE,
+        };
+        let page_size = usize::try_from(page_size).unwrap_or(DEFAULT_PAGE_SIZE as usize);
         // "Search key-value pairs for metadata": both members of a search pair are optional,
         // so one may name a key, a value or the pair itself, and a pair is kept when it
         // satisfies at least one of them.
@@ -198,6 +220,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 value: pair.metadata_value.as_deref().filter(|value| !value.is_empty()),
             })
             .collect();
+
+        // "The unique version ID of the schema version": the registry judges the member's own
+        // grammar rather than leaving it to the request boundary, so a value outside the shape
+        // of an id this service mints is a bad parameter naming that member, in this
+        // operation's own modelled error. An absent member and one sent as `""` say the same
+        // thing about which member the request addressed a version by.
+        let requested_version_id = input
+            .schema_version_id
+            .as_deref()
+            .filter(|version_id| !version_id.is_empty());
+        if let Some(version_id) = requested_version_id {
+            if !crate::state::is_schema_version_id(version_id) {
+                return Err(invalid_input(
+                    crate::state::messages::parameter_value_not_valid(
+                        crate::state::SCHEMA_VERSION_ID_PARAMETER,
+                    ),
+                ));
+            }
+        }
 
         // Reporting only: the stored pairs are projected out and nothing is written.
         let store = state.lock();
@@ -218,6 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // version it names is held; nothing a caller sent can reach this.
             return Err(store_unavailable());
         };
+        let version_id = located.version_id.clone();
 
         let views = version.metadata_views(&search);
         // The keys are in key order, and the token names the key the next page resumes
@@ -226,14 +268,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bound to THIS listing of THIS version ([`crate::state::pagination`]), so a value
         // this store did not mint for it names no position and is refused rather than
         // resolved against a key that happens to sort somewhere.
-        let token_scope = crate::state::listing_scope(Self::NAME, &[&located.version_id]);
+        let token_scope = crate::state::listing_scope(Self::NAME, &[&version_id]);
         let start = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) =
                     crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
                 else {
                     return Err(invalid_input(
-                        crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                        crate::state::messages::pagination_token_not_valid(token),
                     ));
                 };
                 views.partition_point(|view| view.key <= cursor.as_str())
@@ -293,7 +335,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .collect(),
             ),
-            schema_version_id: Some(located.version_id.clone()),
+            schema_version_id: Some(version_id),
             next_token,
         })
     }
@@ -307,6 +349,9 @@ const DEFAULT_PAGE_SIZE: i32 = 25;
 /// `QuerySchemaVersionMetadataMaxResults` (range 1..50).
 const MAX_PAGE_SIZE: i32 = 50;
 
+/// The smallest page it will serve, the other end of that same range.
+const MIN_PAGE_SIZE: i32 = 1;
+
 /// This operation's modelled refusal for a request it cannot act on: "The input provided
 /// was not valid."
 fn invalid_input(message: String) -> QuerySchemaVersionMetadataError {
@@ -319,20 +364,22 @@ fn invalid_input(message: String) -> QuerySchemaVersionMetadataError {
 
 /// The refusal a request addressing no schema version this store holds earns, in this
 /// operation's own error channel: a request that addresses none at all is a bad parameter,
-/// and one addressing a version this endpoint does not hold is a miss.
+/// and one addressing a schema set this endpoint holds none of is a miss.
 fn refusal(fault: crate::state::SchemaVersionFault) -> QuerySchemaVersionMetadataError {
     match fault {
         crate::state::SchemaVersionFault::Invalid(message) => invalid_input(message),
-        crate::state::SchemaVersionFault::Missing(message) => {
-            QuerySchemaVersionMetadataErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(message),
-                    from_federation_source: None,
-                },
-            )
-            .into()
-        }
+        crate::state::SchemaVersionFault::Missing(message) => entity_not_found(message),
     }
+}
+
+/// This operation's modelled refusal for an address naming a schema set, or a version of one,
+/// this endpoint holds none of: "A specified entity does not exist".
+fn entity_not_found(message: String) -> QuerySchemaVersionMetadataError {
+    QuerySchemaVersionMetadataErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }
 
 /// An unreachable store, reported as the server fault it is rather than as a client error

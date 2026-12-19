@@ -11,7 +11,22 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#QuerySchemaVersionMetadataInput")]
+// `SchemaVersionId` carries `skip_validation`: what this READ is of is the metadata recorded
+// UNDER a version id, and the id is the KEY it is recorded under rather than a resource the
+// read resolves — so the registry does not hold the member to the shape of an id it mints
+// (`SchemaVersionIdString`, length 36, the UUID pattern) and reports no metadata for a value
+// nothing is recorded under instead of refusing it. The handler
+// (`crate::ops::query_schema_version_metadata`) reads it as sent.
+//
+// `MaxResults` carries it for the reason the registry's listings do
+// (`crate::ops::types::get_security_configurations_types`): a page size outside the range the
+// member declares is this operation's own `InvalidInputException` naming the parameter, not
+// the cross-service `ValidationException` the boundary walk answers with, and the handler
+// applies the range the read serves.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#QuerySchemaVersionMetadataInput",
+    skip_validation = ["SchemaVersionId", "MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct QuerySchemaVersionMetadataInput {
     pub schema_id: Option<SchemaId>,

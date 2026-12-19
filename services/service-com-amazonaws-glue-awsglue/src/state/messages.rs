@@ -356,6 +356,22 @@ pub fn max_results_outside_range(maximum: i64, minimum: i64, requested: &str) ->
     )
 }
 
+/// The METADATA read whose `MaxResults` is outside the `@range` its modelled type declares
+/// (`QuerySchemaVersionMetadataMaxResults`, range 1..50).
+///
+/// RECORDED template, and NOT the listings' sentence ([`max_results_outside_range`]): the
+/// metadata read words the same refusal its own way, which is why the two are two strings. The
+/// fixed text names the parameter as the API documents it and the variable parts are the value
+/// the request sent, the value nothing at or below which is served — one below the minimum,
+/// which is how this sentence states the lower end — and the maximum the member admits.
+pub fn metadata_page_size_outside_range(requested: i32, minimum: i32, maximum: i32) -> String {
+    format!(
+        "Parameter Name: Max Results. The value: {requested} should be greater than {} and \
+         less than {maximum}",
+        minimum.saturating_sub(1)
+    )
+}
+
 /// `DeleteSchemaVersions` whose `Versions` names the schema set's check-pointed
 /// version. Stated by the operation: "When the range of version numbers contain check
 /// pointed version, the API will … not proceed with the deletion. You have to remove
@@ -2465,21 +2481,49 @@ pub fn schema_already_exists(schema_name: &str) -> String {
 pub const METADATA_PAIR_REQUIRES_BOTH: &str =
     "MetadataKey and MetadataValue have to be provided.";
 
+/// A schema-version METADATA call whose members do not address one schema version.
+///
+/// RECORDED template, shared by the three operations over a version's metadata, which
+/// address a version alike ([`super::SchemaVersionAddressPresence`]). The fixed text
+/// enumerates the three addresses the surface accepts, naming each attribute as the WIRE
+/// spells it, and the variable parts are the six presence flags read off the request \u2014 so the
+/// caller is told both what an address is and which attributes its own call carried.
+pub fn schema_version_address_required(
+    presence: &super::SchemaVersionAddressPresence,
+) -> String {
+    format!(
+        "One of schemaVersionId / schemaName and registryName and schemaVersionNumber \
+         (isLatestVersion or versionNumber) / schemaArn and schemaVersionNumber (isLatestVersion \
+         or versionNumber) has to be present in the request. The presence of the attributes is \
+         as follows: schemaVersionId: {}, registryName: {}, schemaName: {}, schemaArn: {}, \
+         schemaVersionNumber: (isLatestVersion: {}, versionNumber: {}).",
+        presence.schema_version_id,
+        presence.registry_name,
+        presence.schema_name,
+        presence.schema_arn,
+        presence.is_latest_version,
+        presence.version_number,
+    )
+}
+
 /// `PutSchemaVersionMetadata` for a key value pair the addressed schema version already
 /// holds.
 ///
-/// NOT recorded: the sentence follows the template of the recorded create collision above
-/// ([`schema_already_exists`]) — the fixed collision sentence, then the MEMBERS the request
-/// addressed the pair by, spelled as the model spells them. Both are variable, because a
-/// pair is addressed by both of them: putting another value under a key the version already
-/// has is not a collision.
+/// RECORDED template, and NOT the create collision's sentence above
+/// ([`schema_already_exists`]): the metadata surface states the collision over the RESOURCE a
+/// pair is — one key and one value ON one schema version — so all three of those are variable
+/// and the rest is fixed text. The version is named by the id of the version the request
+/// RESOLVED, and the two members of the pair by the values the request sent for them, each
+/// spelled the way this sentence spells an attribute rather than the way the model spells the
+/// member.
 pub fn schema_version_metadata_already_exists(
+    schema_version_id: &str,
     metadata_key: &str,
     metadata_value: &str,
 ) -> String {
     format!(
-        "Metadata key value pair already exists. MetadataKey: {metadata_key}, MetadataValue: \
-         {metadata_value}"
+        "Resource already exist for schema version id: {schema_version_id}, metadata key: \
+         {metadata_key}, metadata value: {metadata_value}"
     )
 }
 

@@ -215,37 +215,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Reporting only: the stored versions are projected out and nothing is written.
         let store = state.lock();
+        // Taken off the store before the records it is about to report are borrowed; a clone
+        // shares the positions this store issued ([`crate::state::PageTokens`]).
+        let token_key = store.page_tokens.clone();
         let Some(schema) = store.schema(&registry_name, &schema_name) else {
             return Err(schema_not_found(&input.schema_id));
         };
         let schema_arn = crate::state::schema_arn(&region, &schema.registry_name, &schema.name);
 
         // The versions are held in registration order, so their numbers ascend and one page
-        // follows another deterministically. "A continuation token, if this is a
-        // continuation call": it is the last version number of the previous page, so this
+        // follows another deterministically. "A continuation token, if this is a continuation
+        // call": the token is opaque and bound to THIS listing of THIS schema set
+        // ([`crate::state::pagination`]), so a value this store did not issue for it names no
+        // position and is refused rather than resolved against a number that happens to sort
+        // somewhere. The position it names is the version the next page resumes AFTER, so a
         // page resumes at the first version strictly after it — which stays correct across
         // versions registered or deleted between two calls.
+        let token_scope =
+            crate::state::listing_scope(Self::NAME, &[&registry_name, &schema_name]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => match crate::state::parse_version_counter(cursor) {
-                Some(resume_after) => schema.versions.partition_point(|version| {
-                    // A stored version number is positive ([`FIRST_SCHEMA_VERSION`]), so
-                    // the conversion holds for every version the set can carry.
-                    u64::try_from(version.version_number).is_ok_and(|number| number <= resume_after)
-                }),
-                // Only this service ever writes the token, and it writes a version number;
-                // a value that spells none names no place in the listing.
-                None => {
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
                     return Err(ListSchemaVersionsErrorModeled::InvalidInputException(
                         InvalidInputException {
-                            message: Some(crate::state::messages::parameter_value_not_valid(
-                                NEXT_TOKEN_MEMBER,
+                            message: Some(crate::state::messages::pagination_token_not_valid(
+                                token,
                             )),
                             from_federation_source: None,
                         },
                     )
-                    .into())
-                }
-            },
+                    .into());
+                };
+                schema
+                    .versions
+                    .partition_point(|version| page_cursor(version.version_number) <= cursor)
+            }
             None => 0,
         };
         // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
@@ -270,7 +275,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = if end < schema.versions.len() {
             page.last()
                 .and_then(|item| item.version_number)
-                .map(|version_number| version_number.to_string())
+                .map(|version_number| {
+                    crate::state::encode_page_token(
+                        &token_key,
+                        &token_scope,
+                        &page_cursor(version_number),
+                    )
+                })
         } else {
             None
         };
@@ -284,8 +295,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The member a malformed continuation token is refused on, spelled as the model spells it.
-const NEXT_TOKEN_MEMBER: &str = "NextToken";
+/// The position one version holds in this listing, as the continuation token's cursor spells
+/// it: the version number, left-padded so the text sorts the way the numbers do.
+///
+/// A cursor is compared as text ([`crate::state::decode_page_token`]), so a number spelled as
+/// it reads would sort 10 before 9; the width is that of the largest version number a schema
+/// set can take (the modelled `VersionLongNumber`, range 1..100000).
+fn page_cursor(version_number: i64) -> String {
+    format!("{version_number:016}")
+}
 
 /// This operation's modelled refusal for a `SchemaId` that resolves to a schema set this
 /// endpoint holds none of: the refusal reports the ADDRESS the listing looked the set up by

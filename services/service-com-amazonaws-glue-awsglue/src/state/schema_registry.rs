@@ -132,6 +132,38 @@ pub const REGISTRY_ARN_PARAMETER: &str = "registryArn";
 /// The same for the member a schema set's ARN is sent at, `SchemaId$SchemaArn`.
 pub const SCHEMA_ARN_PARAMETER: &str = "schemaArn";
 
+/// The same for the member a schema version's own id is sent at, `SchemaVersionId`.
+pub const SCHEMA_VERSION_ID_PARAMETER: &str = "schemaVersionId";
+
+/// Whether `version_id` is spelled as a `SchemaVersionId`.
+///
+/// The shape of every id this service mints for a version ([`new_schema_version_id`]), as the
+/// model pins it (`SchemaVersionIdString`, length 36, pattern
+/// `^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`): five groups of lowercase
+/// hexadecimal digits of fixed widths, separated by `-`. A value outside it is no id of any
+/// version, which is a verdict on the VALUE — so an operation that reads the member answers it
+/// as a bad parameter naming the member ([`messages::parameter_value_not_valid`]) rather than
+/// as a version this endpoint happens not to hold.
+pub fn is_schema_version_id(version_id: &str) -> bool {
+    /// The widths of the pattern's five groups, in order.
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+
+    let mut groups = version_id.split('-');
+    for width in GROUPS {
+        let Some(group) = groups.next() else {
+            return false;
+        };
+        if group.len() != width
+            || !group
+                .bytes()
+                .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return false;
+        }
+    }
+    groups.next().is_none()
+}
+
 /// The ARN resource-type segment of a schema set. A schema lives inside a registry, so its
 /// resource portion carries BOTH names: `schema/<registry>/<schema>`.
 pub const SCHEMA_ARN_SEGMENT: &str = "schema";
@@ -398,6 +430,37 @@ pub fn complete_schema_reference(
     schema_reference(schema_id, region)
 }
 
+/// The registry and schema names a schema set's own `SchemaArn` names, as served in `region`.
+///
+/// The ONE reading of that ARN, so no two operations can disagree about what one names:
+/// `schema/<registry>/<schema>` is exactly two names, so a value naming another resource type,
+/// carrying a further `/`, or spelled as no Glue ARN at all is a bad parameter reported at the
+/// member it was sent at. An ARN of another account or another Region is well formed and names
+/// an estate this endpoint does not serve ([`Reference::Elsewhere`]).
+pub fn schema_arn_reference(
+    arn: &str,
+    region: &str,
+) -> Result<Reference<(String, String)>, String> {
+    let not_a_schema = || messages::parameter_value_not_valid(SCHEMA_ARN_PARAMETER);
+    let Some(parsed) = parse_glue_arn(arn) else {
+        return Err(not_a_schema());
+    };
+    // `schema/<registry>/<schema>`: exactly two names, so a schema name carrying a further
+    // `/` is not this ARN's shape.
+    let names = parsed
+        .resource_of_type(SCHEMA_ARN_SEGMENT)
+        .and_then(|resource| resource.split_once('/'))
+        .filter(|(registry, schema)| !registry.is_empty() && !schema.contains('/'))
+        .map(|(registry, schema)| (registry.to_string(), schema.to_string()));
+    let Some(names) = names else {
+        return Err(not_a_schema());
+    };
+    if !parsed.is_local(region) {
+        return Ok(Reference::Elsewhere(names));
+    }
+    Ok(Reference::Local(names))
+}
+
 /// The registry and schema names a `SchemaId` names, as served in `region`.
 ///
 /// A `SchemaId` that names a schema by name and no registry addresses the registry a
@@ -420,26 +483,12 @@ pub fn schema_reference(
         return Err(SCHEMA_ID_ALLOWS_ONLY_ONE.to_string());
     }
     let from_arn = match non_empty(schema_id.schema_arn.as_deref()) {
-        Some(arn) => {
-            let not_a_schema = || messages::parameter_value_not_valid(SCHEMA_ARN_PARAMETER);
-            let Some(parsed) = parse_glue_arn(arn) else {
-                return Err(not_a_schema());
-            };
-            // `schema/<registry>/<schema>`: exactly two names, so a schema name carrying a
-            // further `/` is not this ARN's shape.
-            let names = parsed
-                .resource_of_type(SCHEMA_ARN_SEGMENT)
-                .and_then(|resource| resource.split_once('/'))
-                .filter(|(registry, schema)| !registry.is_empty() && !schema.contains('/'))
-                .map(|(registry, schema)| (registry.to_string(), schema.to_string()));
-            let Some(names) = names else {
-                return Err(not_a_schema());
-            };
-            if !parsed.is_local(region) {
-                return Ok(Reference::Elsewhere(names));
-            }
-            Some(names)
-        }
+        Some(arn) => match schema_arn_reference(arn, region)? {
+            // Answered here: an ARN of another estate names no schema set of this one,
+            // whichever member the rest of the wrapper carries.
+            Reference::Elsewhere(names) => return Ok(Reference::Elsewhere(names)),
+            Reference::Local(names) => Some(names),
+        },
         None => None,
     };
     let by_name = non_empty(schema_id.schema_name.as_deref()).map(|schema| {
