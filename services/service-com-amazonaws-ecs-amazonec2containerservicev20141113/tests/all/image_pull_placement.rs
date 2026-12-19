@@ -678,7 +678,11 @@ async fn a_task_is_stopped_when_its_placement_cannot_reach_the_image_registry() 
 /// in each AWS Region", with "a default subnet in each Availability Zone" (Amazon VPC User
 /// Guide, "Default VPCs"), so this is the placement a caller that created no network of its
 /// own launches into.
-async fn default_subnet(router: &MultiServiceRouter, case: &str) -> String {
+///
+/// `pub(crate)` because the SERVICE-level suites place into that same network
+/// ([`crate::service_actions_over_every_placement_network`]): one reading of "the account's own
+/// default subnet" for every suite that needs one, so none of them can resolve it differently.
+pub(crate) async fn default_subnet(router: &MultiServiceRouter, case: &str) -> String {
     let vpcs = ec2_form(
         router,
         "DescribeVpcs",
