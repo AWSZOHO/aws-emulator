@@ -651,6 +651,36 @@ pub const HOST_KEY_STORAGE_SECRETS_MANAGER: &str = "SECRETS_MANAGER";
 /// the key stored by Transfer Family itself.
 pub const DEFAULT_HOST_KEY_STORAGE_TYPE: &str = HOST_KEY_STORAGE_SERVICE_MANAGED;
 
+/// The refusal text for a host-key write that names `KmsKey` while the key's effective
+/// storage is not [`HOST_KEY_STORAGE_SECRETS_MANAGER`].
+///
+/// `KmsKey` is "the Amazon Resource Name (ARN) of the KMS key used to encrypt the
+/// Secrets Manager secret that stores the host key", so the member configures the
+/// encryption of a secret that exists only under Secrets Manager storage: paired with
+/// service-managed storage it asks for something the storage the same request states has
+/// no place for. FIXED text for that condition — it names neither the server, the key,
+/// the key ARN nor the member path, every one of which the request already carries.
+pub const KMS_KEY_NEEDS_SECRETS_MANAGER: &str =
+    "KmsKey is only supported for host keys with SECRETS_MANAGER storage type";
+
+/// The refusal a host-key write owes when it names `KmsKey` for a key whose EFFECTIVE
+/// storage (`storage_type`: the one the request names, else the one the record already
+/// holds, else the import default) is not Secrets Manager — `None` when the pair is
+/// consistent and the write may proceed.
+///
+/// Both writes of a host key take the same two members
+/// (`smithy_query(query="operation",operation="ImportHostKey,UpdateHostKey")`), so both
+/// ask this one question, and neither writes anything when the answer is a refusal.
+pub fn kms_key_refusal(
+    kms_key: Option<&str>,
+    storage_type: &str,
+) -> Option<InvalidRequestException> {
+    let paired_with_a_secret = storage_type == HOST_KEY_STORAGE_SECRETS_MANAGER;
+    (kms_key.is_some() && !paired_with_a_secret).then(|| InvalidRequestException {
+        message: KMS_KEY_NEEDS_SECRETS_MANAGER.to_string(),
+    })
+}
+
 /// How many host keys ONE server holds before `ImportHostKey` refuses instead of
 /// growing.
 ///
@@ -3642,15 +3672,18 @@ pub fn web_app_arn(region: &str, web_app_id: &str) -> String {
     ::engine::emulator_arn(ARN_SERVICE, region, &format!("webapp/{web_app_id}"))
 }
 
-/// The DNS label suffix of the host name in a web app's own endpoint URL.
+/// The segment that names the WEB APP plane under the reserved data-plane marker every
+/// address this emulator serves at its own front door is written under
+/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`):
+/// `/_aws/transfer-webapp/<WebAppId>`.
 ///
 /// `WebAppEndpoint` is documented as "the unique URL for your Transfer Family web app
 /// ... the value that you use when you configure Origins on CloudFront", i.e. a URL
-/// whose host is unique to the web app in its Region. The service publishes no host-name
-/// grammar, so this suffix is the emulator's OWN: what matters, and what
-/// [`web_app_endpoint`] guarantees, is that the name is derived from the web app's id
-/// and Region and so is unique, stable across reads, and different for two web apps.
-/// The emulator serves no web app UI, so nothing resolves this name.
+/// unique to the web app. The HOST of that URL has to be the one this emulator answers
+/// on — a client that is handed any other name either resolves nothing or leaves the
+/// emulated environment for public AWS — and one host of this process serves every web
+/// app it holds, so what the host cannot carry (WHICH web app) is carried in the PATH,
+/// exactly as the shared data-plane reading states.
 const WEB_APP_ENDPOINT_SUFFIX: &str = "transfer-webapp";
 
 /// The scheme every URL this service reports a web app under carries.
@@ -3658,15 +3691,56 @@ const WEB_APP_ENDPOINT_SUFFIX: &str = "transfer-webapp";
 /// A web app is reached over HTTPS, and both members that report one of its endpoints
 /// are documented as a URL, so each is ABSOLUTE: a URL parser, a CloudFront origin
 /// configuration or an HTTP client is handed a scheme rather than a bare host it would
-/// resolve against its own base.
+/// resolve against its own base. It is also the scheme every address of this process is
+/// dialled over, since each of its listeners presents a certificate for it.
 const WEB_APP_URL_SCHEME: &str = "https://";
 
-/// `https://<WebAppId>.transfer-webapp.<region>.on.aws` — the web app's own endpoint
-/// URL. Derived from the id and the Region, never stored input; see
-/// [`WEB_APP_ENDPOINT_SUFFIX`] for the host name and [`WEB_APP_URL_SCHEME`] for why it
-/// is absolute.
-pub fn web_app_endpoint(region: &str, web_app_id: &str) -> String {
-    format!("{WEB_APP_URL_SCHEME}{web_app_id}.{WEB_APP_ENDPOINT_SUFFIX}.{region}.on.aws")
+/// The path ONE web app is addressed at on this emulator's own endpoint: the reserved
+/// data-plane marker, this plane's label ([`WEB_APP_ENDPOINT_SUFFIX`]) and the web app's
+/// own id, which is what keeps two web apps' URLs distinct under one host.
+///
+/// `WebAppId` is modelled `^webapp-[0-9a-f]{17}$`, every character of which is already a
+/// path character, so nothing needs escaping.
+pub fn web_app_path(web_app_id: &str) -> String {
+    format!(
+        "/{namespace}/{WEB_APP_ENDPOINT_SUFFIX}/{web_app_id}",
+        namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
+    )
+}
+
+/// `https://<the address this emulator is reached at>/_aws/transfer-webapp/<WebAppId>` —
+/// the web app's own endpoint URL.
+///
+/// The AUTHORITY is this emulator's own, read with the workspace's one reading of the
+/// address a plane served at this emulator's front door announces for a value it PERSISTS
+/// and hands to LATER callers
+/// (`service_common::data_plane_addressing::announced_bound_emulator_authority`): the
+/// endpoint this very request addressed where its host names the interface this process's
+/// listeners are bound on, else the endpoint this process is served at. The per-web-app
+/// label lives in the PATH ([`web_app_path`]), so each web app still gets its own stable
+/// URL, distinct from every other's.
+///
+/// Composed ONCE, by the create, and stored on the record, so every later read of that
+/// web app reports the same string.
+///
+/// This emulator serves no web app USER INTERFACE at that address: the browser surface a
+/// web app presents authenticates its users through IAM Identity Center, and the
+/// modelled API is the whole of what a client drives here. What the member owes is an
+/// address of the RESPONDER — a client that follows it reaches this emulator rather than
+/// leaving the emulated environment for a zone AWS serves — and that is what it carries.
+pub fn web_app_endpoint(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    web_app_id: &str,
+) -> String {
+    let served = ctx.endpoint();
+    let authority = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+        ctx.parts(),
+        served.as_str(),
+    );
+    format!(
+        "{WEB_APP_URL_SCHEME}{authority}{path}",
+        path = web_app_path(web_app_id)
+    )
 }
 
 /// The `AccessEndpoint` of a web app whose create named none.

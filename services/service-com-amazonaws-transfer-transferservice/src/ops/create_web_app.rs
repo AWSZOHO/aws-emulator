@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let web_app_id = guard.mint_id("webapp");
-        let web_app_endpoint = st::web_app_endpoint(&region, &web_app_id);
+        let web_app_endpoint = st::web_app_endpoint(ctx, &web_app_id);
 
         // The identity provider as every reader reports it: the instance and role the
         // caller named, plus the Identity Center application this create registers in

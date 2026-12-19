@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::harness::{
-    assert_members, is_modelled_vpc_endpoint_id, is_modelled_web_app_id, member_of, Emulator,
-    ACCOUNT, REGION, ROLE,
+    announced_web_app_url, assert_members, is_modelled_vpc_endpoint_id, is_modelled_web_app_id,
+    member_of, Emulator, ACCOUNT, EMULATOR_BASE, REGION, ROLE,
 };
 
 /// An IAM Identity Center instance ARN satisfying `IdentityCenterInstanceArn`'s
@@ -119,7 +119,7 @@ async fn describe_web_app_rebuilds_every_created_member_from_stored_state() {
                 json!({
                     // The documented default: no custom URL was given, so the access
                     // endpoint is the `https://` URL of the web app's own endpoint.
-                    "AccessEndpoint": format!("https://{id}.transfer-webapp.{REGION}.on.aws"),
+                    "AccessEndpoint": announced_web_app_url(EMULATOR_BASE, id),
                     "WebAppEndpointPolicy": "STANDARD",
                     "EndpointType": "PUBLIC",
                     // The model documents no `WebAppUnits` default, so none is invented.
@@ -164,7 +164,7 @@ async fn describe_web_app_rebuilds_every_created_member_from_stored_state() {
             }),
             |id| {
                 json!({
-                    "AccessEndpoint": format!("https://{id}.transfer-webapp.{REGION}.on.aws"),
+                    "AccessEndpoint": announced_web_app_url(EMULATOR_BASE, id),
                     "WebAppEndpointPolicy": "STANDARD",
                     "EndpointType": "PUBLIC",
                     "WebAppUnits": {"Provisioned": 4},
@@ -245,7 +245,7 @@ async fn describe_web_app_rebuilds_every_created_member_from_stored_state() {
             &json!({
                 "WebAppId": web_app_id,
                 "Arn": format!("arn:aws:transfer:{REGION}:{ACCOUNT}:webapp/{web_app_id}"),
-                "WebAppEndpoint": format!("https://{web_app_id}.transfer-webapp.{REGION}.on.aws"),
+                "WebAppEndpoint": announced_web_app_url(EMULATOR_BASE, &web_app_id),
             }),
         );
 
@@ -478,8 +478,9 @@ async fn the_identity_center_application_arn_is_minted_inside_the_named_instance
 // The signing Region reaches the ARN and the derived endpoints.
 // ---------------------------------------------------------------------------
 
-/// RULE: a web app's ARN and its derived endpoints carry the Region the create was
-/// signed for, not a fixed one.
+/// RULE: a web app's ARN carries the Region the create was signed for, not a fixed one,
+/// while its derived endpoints name the address this emulator answers on — where a web
+/// app answers is a property of the responder, not of the Region the call was signed for.
 ///
 /// The rows are Regions in three different partitions' commercial geographies, so a
 /// handler that hardcoded one fails.
@@ -503,8 +504,8 @@ async fn the_web_app_arn_and_endpoints_carry_the_signing_region() {
             &web_app,
             &json!({
                 "Arn": format!("arn:aws:transfer:{region}:{ACCOUNT}:webapp/{web_app_id}"),
-                "WebAppEndpoint": format!("https://{web_app_id}.transfer-webapp.{region}.on.aws"),
-                "AccessEndpoint": format!("https://{web_app_id}.transfer-webapp.{region}.on.aws"),
+                "WebAppEndpoint": announced_web_app_url(EMULATOR_BASE, &web_app_id),
+                "AccessEndpoint": announced_web_app_url(EMULATOR_BASE, &web_app_id),
             }),
         );
     }

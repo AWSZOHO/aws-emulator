@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The form of the endpoint URLs a web app reports.
+//! The form and the HOST of the endpoint URLs a web app reports.
 //!
 //! RULE under test: a web-app endpoint member the model documents as a URL is reported
-//! as an ABSOLUTE `https://` URL — never a bare host name a client would resolve
-//! against its own base — and it carries exactly one scheme, so the default
-//! `AccessEndpoint` of a web app whose create named no custom URL is the web app's own
-//! endpoint URL itself rather than that URL with a second scheme prefixed onto it.
+//! as an ABSOLUTE `https://` URL carrying exactly one scheme, and its HOST is the
+//! address this emulator ANSWERED the call on — never a host in a zone AWS serves and
+//! never a name this emulator invented — with the web app's own id carried in the PATH,
+//! so two web apps still get distinct, stable URLs under that one host. A create that
+//! named no custom `AccessEndpoint` reports that same URL for both members.
 //!
 //! The rows span what the rule generalises over: whether the create names a custom
 //! `AccessEndpoint`, which `EndpointType` the endpoint configuration selects, which
-//! Region the call is signed for, how many web apps the store holds, and which reader
+//! Region the call is signed for, which endpoint the emulator is served at, which host
+//! the caller addressed it at, how many web apps the store holds, and which reader
 //! projects the record (`DescribeWebApp`, `ListWebApps`).
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use crate::harness::{member_of, Emulator, REGION, ROLE};
+use crate::harness::{announced_web_app_url, member_of, Emulator, EMULATOR_BASE, REGION, ROLE};
 
 /// The scheme both documented URL members carry.
 const SCHEME: &str = "https://";
@@ -58,7 +60,8 @@ async fn create_web_app(emulator: &Emulator, case: &str, region: &str, request: 
         .to_string()
 }
 
-/// Describe one web app in `region` and hand back the `WebApp` structure.
+/// Describe one web app in `region` through `emulator` and hand back the `WebApp`
+/// structure.
 async fn describe_web_app(
     emulator: &Emulator,
     case: &str,
@@ -110,10 +113,10 @@ fn assert_absolute_https(case: &str, member: &str, url: &str) {
 // Both documented URL members, over the create's whole surface
 // ---------------------------------------------------------------------------
 
-/// RULE: `WebAppEndpoint` and `AccessEndpoint` are both absolute `https://` URLs, the
-/// web app's own endpoint URL names a host derived from its id and the signing Region,
-/// and a create that named no custom access URL reports the two members as the SAME
-/// single-scheme URL.
+/// RULE: `WebAppEndpoint` and `AccessEndpoint` are both absolute `https://` URLs whose
+/// host is the address this emulator is reached at, the web app's own id is carried in
+/// the path so no two web apps share a URL, and a create that named no custom access URL
+/// reports the two members as the SAME single-scheme URL.
 #[tokio::test]
 async fn both_web_app_endpoint_members_are_absolute_https_urls() {
     let emulator = Emulator::new();
@@ -159,13 +162,14 @@ async fn both_web_app_endpoint_members_are_absolute_https_urls() {
         assert_absolute_https(case, "WebAppEndpoint", &web_app_endpoint);
         assert_absolute_https(case, "AccessEndpoint", &access_endpoint);
 
-        // The web app's own endpoint names a host derived from its id and the Region
-        // the create was signed for, so it is unique to this web app.
+        // The web app's own endpoint is announced on the address this emulator is
+        // served at, with the web app's id in the path, so it is unique to this web app
+        // and reaches the emulator that reported it.
         assert_eq!(
             web_app_endpoint,
-            format!("{SCHEME}{web_app_id}.transfer-webapp.{REGION}.on.aws"),
-            "case {case:?}: expected the endpoint URL derived from the id and the Region, \
-             got {web_app_endpoint:?}"
+            announced_web_app_url(EMULATOR_BASE, &web_app_id),
+            "case {case:?}: expected the endpoint URL announced on this emulator's own \
+             endpoint, got {web_app_endpoint:?}"
         );
         assert!(
             endpoints.insert(web_app_endpoint.clone()),
@@ -215,13 +219,14 @@ async fn both_web_app_endpoint_members_are_absolute_https_urls() {
     }
 }
 
-/// RULE: the endpoint URL carries the Region the create was signed for, and stays an
-/// absolute `https://` URL in every one of them.
+/// RULE: the endpoint URL names the address this emulator is reached at whatever Region
+/// the create was signed for — the Region decides the ARN, not where the web app answers
+/// — and stays an absolute `https://` URL in every one of them.
 ///
-/// The rows are Regions in three different geographies, so a handler that hardcoded one
-/// fails.
+/// The rows are Regions in three different geographies, so a handler that put a Region
+/// into the announced host fails.
 #[tokio::test]
-async fn the_endpoint_url_carries_the_signing_region_under_one_scheme() {
+async fn the_endpoint_url_names_this_emulator_in_every_signing_region() {
     let emulator = Emulator::new();
 
     for region in ["us-east-1", "us-west-2", "eu-central-1", "ap-southeast-2"] {
@@ -233,8 +238,8 @@ async fn the_endpoint_url_carries_the_signing_region_under_one_scheme() {
         assert_absolute_https(&case, "WebAppEndpoint", &web_app_endpoint);
         assert_eq!(
             web_app_endpoint,
-            format!("{SCHEME}{web_app_id}.transfer-webapp.{region}.on.aws"),
-            "case {case:?}: expected the endpoint URL to carry the signing Region, got \
+            announced_web_app_url(EMULATOR_BASE, &web_app_id),
+            "case {case:?}: expected the endpoint URL to name this emulator, got \
              {web_app_endpoint:?}"
         );
         assert_eq!(
@@ -243,4 +248,102 @@ async fn the_endpoint_url_carries_the_signing_region_under_one_scheme() {
             "case {case:?}: expected the default AccessEndpoint to be that same URL"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The announced host FOLLOWS the address this emulator is reached at
+// ---------------------------------------------------------------------------
+
+/// RULE: the host both URL members name is the address this emulator answers on — the
+/// endpoint it is served at, or the one the caller addressed it at where that names the
+/// interface its listeners are bound on — so it is never a host in a zone AWS serves and
+/// never a name of this emulator's own invention.
+///
+/// The rows span the endpoints an emulator is served at: served on no port at all, a
+/// loopback address with a port, a loopback NAME with another port, and a routable
+/// address — each a different authority, so a handler that wrote a fixed host fails on
+/// every row but one.
+#[tokio::test]
+async fn the_announced_host_is_the_endpoint_this_emulator_is_served_at() {
+    let served_bases: [(&str, &str); 4] = [
+        ("an emulator served on no port", EMULATOR_BASE),
+        ("a loopback address with a port", "https://127.0.0.1:9297"),
+        ("a loopback name with another port", "https://localhost:39355"),
+        ("a routable address", "https://198.51.100.7:8443"),
+    ];
+
+    for (case, base) in served_bases {
+        let emulator = match base == EMULATOR_BASE {
+            true => Emulator::new(),
+            false => Emulator::served_at(base),
+        };
+        let web_app_id = create_web_app(&emulator, case, REGION, create_request(json!({}))).await;
+        let record = describe_web_app(&emulator, case, REGION, &web_app_id).await;
+
+        for member in ["WebAppEndpoint", "AccessEndpoint"] {
+            let url = text(case, &record, member);
+            assert_absolute_https(case, member, &url);
+            assert_eq!(
+                url,
+                announced_web_app_url(base, &web_app_id),
+                "case {case:?}: expected {member} announced on {base:?}, got {url:?}"
+            );
+            assert!(
+                !host_of(&url).ends_with(".aws") && !host_of(&url).ends_with(".amazonaws.com"),
+                "case {case:?}: expected {member} to name no host AWS serves, got {url:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a client that resolved and dialled this emulator at a host of its own is
+/// announced THAT host, so the URL it is handed reaches the endpoint it is already
+/// talking to.
+///
+/// The rows are the loopback interface written the three ways a client writes it, each
+/// with a different port, on an emulator served at a different address again — so the
+/// announced value can only come from the request.
+#[tokio::test]
+async fn the_announced_host_follows_the_endpoint_the_caller_addressed() {
+    let emulator = Emulator::served_at("https://198.51.100.7:8443");
+
+    for (case, addressed) in [
+        ("a loopback address with a port", "127.0.0.1:9297"),
+        ("the loopback name with another port", "localhost:44285"),
+        ("an IPv6 loopback literal", "[::1]:9297"),
+    ] {
+        let created = emulator
+            .call_addressed_at(addressed, "CreateWebApp", create_request(json!({})))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected CreateWebApp 200, got {} with body {}",
+            created.status, created.body
+        );
+        let web_app_id = created
+            .get("WebAppId")
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a WebAppId, got {}", created.body))
+            .to_string();
+
+        let record = describe_web_app(&emulator, case, REGION, &web_app_id).await;
+        for member in ["WebAppEndpoint", "AccessEndpoint"] {
+            let url = text(case, &record, member);
+            assert_eq!(
+                url,
+                announced_web_app_url(&format!("{SCHEME}{addressed}"), &web_app_id),
+                "case {case:?}: expected {member} announced on the addressed {addressed:?}, \
+                 got {url:?}"
+            );
+        }
+    }
+}
+
+/// The host of an absolute URL, without its scheme, path or query.
+fn host_of(url: &str) -> String {
+    url.trim_start_matches(SCHEME)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }

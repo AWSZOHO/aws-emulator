@@ -12,6 +12,12 @@
 //! partial-update reading `UpdateCertificate` gives its own members — so updating one
 //! member never resets another to a default.
 //!
+//! `KmsKey` is the one member that is not a value to store but a CONSISTENCY statement
+//! about the storage: it names the KMS key encrypting the Secrets Manager secret that
+//! holds the private material, so an update pairing it with a key whose effective
+//! `StorageType` is `SERVICE_MANAGED` is refused with the modelled
+//! `InvalidRequestException` and rewrites nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -206,18 +212,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that resolved it once, so an update naming neither leaves both as the stored
         // record holds them. Everything else the record carries is derived from the
         // key's own material, which no update supplies.
+        //
+        // `KmsKey` names the key that would encrypt the Secrets Manager secret holding
+        // the private material, so it is meaningful only where the key's EFFECTIVE
+        // storage — the one this request names, else the one the record already holds —
+        // keeps that material in such a secret. Paired with service-managed storage the
+        // request is refused with the modelled `InvalidRequestException` (HTTP 400), and
+        // it is refused BEFORE any member is rewritten, so a refused update leaves the
+        // stored `Description` and `StorageType` exactly as they were.
+        let storage_type = input
+            .storage_type
+            .clone()
+            .unwrap_or_else(|| stored.storage_type.clone());
+        if let Some(refusal) = st::kms_key_refusal(input.kms_key.as_deref(), &storage_type) {
+            return Err(UpdateHostKeyErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         if let Some(description) = input.description {
             stored.description = Some(description);
         }
         if let Some(storage_type) = input.storage_type {
             stored.storage_type = storage_type;
         }
-        // `KmsKey` names the key that would encrypt the Secrets Manager secret holding
-        // the private material. This emulator keeps no private material and holds no
-        // such secret — which is why `DescribeHostKey` reports no `SecretId` — so there
-        // is nothing for it to encrypt and no modelled member reports it back; it is
-        // read the same way `ImportHostKey` reads it.
-        let _ = &input.kms_key;
 
         Ok(UpdateHostKeyOutput {
             server_id: input.server_id,

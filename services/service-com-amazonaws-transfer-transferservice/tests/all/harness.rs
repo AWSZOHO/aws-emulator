@@ -123,6 +123,25 @@ pub(crate) const IDENTITY_CENTER_INSTANCES: [&str; 3] = [
     "arn:aws:sso:::instance/ssoins-a.b-c.d-e.f-g1h2",
 ];
 
+/// The base URL an emulator of this harness is SERVED at, which is what a handler reads
+/// from `ctx.endpoint()`: an emulator mounted in a test process is served on no port, so
+/// it is the framework's own base for that case
+/// ([`smithy_server_runtime::UNSERVED_URL_BASE`]). An address this service ANNOUNCES is
+/// an address of this emulator, so this is the base every such address is written under —
+/// and [`Emulator::served_at`] is the same emulator served somewhere else, which is what
+/// lets a suite assert the address FOLLOWS the endpoint rather than naming a fixed host.
+pub(crate) const EMULATOR_BASE: &str = smithy_server_runtime::UNSERVED_URL_BASE;
+
+/// The URL one web app is announced at under `base`: the address the emulator is reached
+/// at, then the reserved data-plane marker, this plane's label and the web app's own id
+/// (`/_aws/transfer-webapp/<WebAppId>`).
+///
+/// Written out here rather than read from the crate under test, so a suite's expectation
+/// is the URL a CLIENT composes and not whatever the handler computed.
+pub(crate) fn announced_web_app_url(base: &str, web_app_id: &str) -> String {
+    format!("{base}/_aws/transfer-webapp/{web_app_id}")
+}
+
 /// One emulator: the shared engine plus the transfer service mounted on a router.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
@@ -270,6 +289,20 @@ impl Emulator {
     /// third.
     pub(crate) fn with_connector_peers_and_lambda() -> Self {
         Self::mounting(&[Peer::SecretsManager, Peer::S3, Peer::Lambda])
+    }
+
+    /// One emulator SERVED at `base` — the base URL a handler reads from
+    /// `ctx.endpoint()`, in place of [`EMULATOR_BASE`] — for a suite that asserts an
+    /// address this service announces is an address of the emulator ANSWERING the call.
+    ///
+    /// `base` must be an absolute `https://` URL with a host and nothing after it, which
+    /// is what the framework's endpoint accepts; no port is opened by naming one.
+    pub(crate) fn served_at(base: &str) -> Self {
+        let mut emulator = Self::mounting(&[]);
+        let endpoint = smithy_server_runtime::EndpointUrl::parse(base)
+            .unwrap_or_else(|| panic!("{base:?} is an endpoint URL this emulator can be served at"));
+        emulator.router.set_url_base(endpoint);
+        emulator
     }
 
     /// The transfer service, plus each `peers` entry, over ONE shared engine.
@@ -553,6 +586,34 @@ impl Emulator {
         target: &str,
         body: Value,
     ) -> Answer {
+        self.call_service_addressed_at(None, region, signing_name, target, body)
+            .await
+    }
+
+    /// Dispatch `op` the way a client that resolved `host` and dialled it would: the
+    /// request carries that `Host`, which is the address it ADDRESSED this emulator at.
+    /// For a suite that asserts an announced address follows the endpoint a caller
+    /// reached rather than a fixed name.
+    pub(crate) async fn call_addressed_at(&self, host: &str, op: &str, body: Value) -> Answer {
+        self.call_service_addressed_at(
+            Some(host),
+            REGION,
+            "transfer",
+            &format!("TransferService.{op}"),
+            body,
+        )
+        .await
+    }
+
+    /// [`Self::call_service`] with the `Host` header a client wrote, when it wrote one.
+    async fn call_service_addressed_at(
+        &self,
+        host: Option<&str>,
+        region: &str,
+        signing_name: &str,
+        target: &str,
+        body: Value,
+    ) -> Answer {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -564,7 +625,12 @@ impl Emulator {
                     "AWS4-HMAC-SHA256 Credential={ACCESS_KEY_ID}/20240101/{region}/{signing_name}/\
                      aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
                 ),
-            )
+            );
+        let request = match host {
+            Some(host) => request.header("host", host),
+            None => request,
+        };
+        let request = request
             .body(bytes::Bytes::from(
                 serde_json::to_vec(&body).expect("the test request body serializes"),
             ))

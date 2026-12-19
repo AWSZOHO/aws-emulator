@@ -194,6 +194,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `StorageType` is resolved once, by the write, so a reader reports the storage
+        // the key has rather than re-applying the default — and `KmsKey`, which names
+        // the key that would encrypt the Secrets Manager secret holding the private
+        // material, is meaningful only where that resolved storage keeps the material in
+        // such a secret. Paired with service-managed storage the import is refused with
+        // the modelled `InvalidRequestException` (HTTP 400), before the store is reached
+        // at all, so nothing is written.
+        let storage_type = input
+            .storage_type
+            .clone()
+            .unwrap_or_else(|| st::DEFAULT_HOST_KEY_STORAGE_TYPE.to_string());
+        if let Some(refusal) = st::kms_key_refusal(input.kms_key.as_deref(), &storage_type) {
+            return Err(ImportHostKeyErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         let state = st::service_state(&*self.engine).ok_or_else(|| {
             ImportHostKeyErrorModeled::InternalServiceError(InternalServiceError {
                 message: "the transfer service state is unavailable".to_string(),
@@ -262,11 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             public_key: imported.public_key,
             description: input.description,
             date_imported: st::now_reported(),
-            // Resolved once, by the write, so a reader reports the storage the key has
-            // rather than re-applying the default.
-            storage_type: input
-                .storage_type
-                .unwrap_or_else(|| st::DEFAULT_HOST_KEY_STORAGE_TYPE.to_string()),
+            storage_type,
             tags: input.tags.unwrap_or_default(),
         };
         guard
