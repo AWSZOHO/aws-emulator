@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAgentDownload
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAgentDownload`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAgentDownload::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports WHERE the agent installer of the appliance the request names is downloaded
+//! from, for the platform it asks for, and WHICH agent build that installer carries.
+//!
+//! The installer an appliance hands out is the agent build matching the software version
+//! the appliance itself runs, and that version is reported by the appliance's NODES
+//! ([`crate::state::Appliance::agent_version`]). An appliance no node has come up on
+//! therefore serves no installer, and the call is refused 404 `ResourceNotFoundException`
+//! rather than answered with an address nothing is published at.
+//!
+//! Every address this reports leads back to THIS emulator: the installer and the
+//! appliance's own certificate bundle are query-signed by the emulator's own signer, and
+//! the installer's signing certificate is the public (unsigned) address its member
+//! documents.
 //!
 //! ## Shape of an operation
 //!
@@ -85,9 +90,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `GetAgentDownloadError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#GetAgentDownload")]
+// `ResourceNotFoundException` and `InternalServerException` are widened in through
+// `extra_errors`: this MODEL declares the service's common errors on the SERVICE shape
+// rather than on each operation, so an operation reaches the ones it answers that way (the
+// shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#GetAgentDownload",
+    extra_errors = ["ResourceNotFoundException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetAgentDownloadErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -141,18 +155,212 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAgentDownload` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAgentDownloadErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAgentDownload"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetAgentDownloadError::from(GetAgentDownloadErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        let mut store = state.lock();
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
+            return Err(GetAgentDownloadErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // A read reports the appliance as of NOW: the management-status transition the
+        // clock already owes it was due at its own instant whether or not anybody called.
+        // That is the only write this read makes.
+        appliance.settle(now);
+
+        // The installer an appliance serves is the agent build matching the software
+        // version the appliance runs, and that version is reported by its nodes. An
+        // appliance no node has come up on serves no installer, so there is no agent to
+        // download for ANY platform — the agent, not the appliance, is what the request
+        // names and this emulator does not hold.
+        let Some(agent_version) = appliance.agent_version().map(str::to_string) else {
+            return Err(
+                GetAgentDownloadErrorModeled::ResourceNotFoundException(agent_not_found()).into(),
+            );
+        };
+        let appliance_arn = appliance.arn.clone();
+        // Nothing below reads or writes the store: the addresses are this request's answer,
+        // not a change to the appliance.
+        drop(store);
+
+        // The appliance's own id, which every address this answers is scoped by: the agent
+        // installer and the certificate bundle belong to ONE appliance.
+        let appliance_id = ::service_common::arn::resource_id_of_type(
+            &appliance_arn,
+            crate::state::APPLIANCE_RESOURCE_TYPE,
+        )
+        .unwrap_or(appliance_arn.as_str());
+
+        let Some(installer_format) = installer_format(&input.platform) else {
+            // Unreachable from the wire: `AgentPlatform` is a modelled enum, so a platform
+            // outside it is refused at the request boundary before this handler runs. A
+            // platform this service publishes no installer format for is still refused
+            // rather than answered with an address nothing is published at.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                invalid_parameter("Platform is", "not a platform an agent installer is published for")
+                    .message,
+            ));
+        };
+
+        Ok(GetAgentDownloadOutput {
+            agent_download_url: signed_address(
+                ctx,
+                &installer_path(appliance_id, &input.platform, &agent_version, installer_format),
+                AGENT_INSTALLER_URL_VALIDITY,
+            ),
+            agent_version,
+            // "Public URL of the certificate that signed the installer": public, so it is
+            // the emulator's own address with no signature of its own, and it is the
+            // service's rather than one appliance's — one certificate signs every installer
+            // this service publishes.
+            signing_certificate_download_url: Some(signing_certificate_url(ctx)),
+            // "Presigned URL for this appliance's agent certificate bundle".
+            agent_certificate_bundle_download_url: Some(signed_address(
+                ctx,
+                &certificate_bundle_path(appliance_id),
+                AGENT_CERTIFICATE_BUNDLE_URL_VALIDITY,
+            )),
+        })
     }
 }
+
+/// The `ResourceNotFoundException` this operation answers when the appliance it resolved
+/// serves no agent installer, because no node of it has reported the build it runs.
+///
+/// Entirely fixed text: what the caller has to correct is not a value of the request — the
+/// appliance it names is the appliance it meant, and every platform is answered the same
+/// way — but the appliance's own state, so nothing of the request or of the store is
+/// interpolated.
+#[must_use]
+fn agent_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: AGENT_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
+
+/// See [`agent_not_found`].
+///
+/// The terse form this service's refusals take — its recorded 404 for an appliance it does
+/// not hold is "Appliance not found: <id>" and its refusal of a continuation token it never
+/// issued is "Invalid NextToken" — naming the resource that was not found, with no value of
+/// the request spliced in: the agent is what is missing, and every platform is answered the
+/// same way.
+const AGENT_NOT_FOUND_MESSAGE: &str = "Agent not found";
+
+/// The installation format the installer for `platform` is downloaded as, as the file
+/// extension that format's artifact carries, or `None` for a platform this service
+/// publishes no installer for.
+///
+/// `AgentPlatform`'s values ARE the platform together with the installation format —
+/// `GetAgentDownloadInput$Platform` is "The platform and installation format for the agent
+/// download", and the values are `WINDOWS | LINUX_RPM | LINUX_SUSE_RPM | LINUX_DEB |
+/// LINUX_SCRIPT` (`smithy_query(query="shape",shape="AgentPlatform")`) — so each value
+/// names a different artifact: a Windows installer executable, an RPM package (one built
+/// for SUSE, one for every other RPM distribution), a Debian package, and an installation
+/// shell script.
+#[must_use]
+fn installer_format(platform: &str) -> Option<&'static str> {
+    match platform {
+        "WINDOWS" => Some("exe"),
+        "LINUX_RPM" | "LINUX_SUSE_RPM" => Some("rpm"),
+        "LINUX_DEB" => Some("deb"),
+        "LINUX_SCRIPT" => Some("sh"),
+        _ => None,
+    }
+}
+
+/// Where the agent installer of ONE appliance, for ONE platform and ONE agent build, is
+/// downloaded from.
+///
+/// Every segment comes from stored state and from the request: the appliance the installer
+/// belongs to, the platform it is built for and the build it carries, so two platforms of
+/// one appliance and two builds of one platform are different addresses.
+#[must_use]
+fn installer_path(
+    appliance_id: &str,
+    platform: &str,
+    agent_version: &str,
+    installer_format: &str,
+) -> String {
+    format!(
+        "{DOWNLOAD_PATH_PREFIX}/appliance/{appliance_id}/{platform}/\
+         {AGENT_INSTALLER_NAME}-{agent_version}.{installer_format}"
+    )
+}
+
+/// Where ONE appliance's agent certificate bundle is downloaded from. Scoped by the
+/// appliance, because the bundle is "this appliance's".
+#[must_use]
+fn certificate_bundle_path(appliance_id: &str) -> String {
+    format!("{DOWNLOAD_PATH_PREFIX}/appliance/{appliance_id}/{CERTIFICATE_BUNDLE_NAME}")
+}
+
+/// `path`, query-signed by the emulator's own signer so the address the caller follows
+/// later leads back to THIS emulator rather than to a host only AWS serves.
+///
+/// Nothing about a stored appliance id or this emulator's own endpoint makes a request
+/// unsignable, so the fallback is unreachable in practice; it names the same address on the
+/// same endpoint, just without a signature.
+#[must_use]
+fn signed_address(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    path: &str,
+    valid_for: ::std::time::Duration,
+) -> String {
+    let request = ::smithy_server_runtime::SignedUrlRequest::new(
+        ::http::Method::GET,
+        ctx.identity().signing_name(),
+        path,
+    );
+    match ctx.url_signer().sign(request, valid_for) {
+        Ok(signed) => signed.as_str().to_string(),
+        Err(_) => format!("{}{path}", ctx.endpoint().as_str().trim_end_matches('/')),
+    }
+}
+
+/// Where the certificate that signed this service's installers is published: the
+/// emulator's own address, with no signature and no expiry of its own, because the member
+/// that carries it is a "Public URL".
+///
+/// One certificate signs every installer this service publishes, so this address is the
+/// service's rather than one appliance's.
+#[must_use]
+fn signing_certificate_url(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
+    format!(
+        "{}{DOWNLOAD_PATH_PREFIX}/{SIGNING_CERTIFICATE_NAME}",
+        ctx.endpoint().as_str().trim_end_matches('/')
+    )
+}
+
+/// The path prefix every address this operation reports carries.
+const DOWNLOAD_PATH_PREFIX: &str = "/agent-downloads";
+
+/// The file name of an agent installer, before the build it carries and the installation
+/// format it is packaged as.
+const AGENT_INSTALLER_NAME: &str = "aws-backup-agent";
+
+/// The file name of an appliance's agent certificate bundle.
+const CERTIFICATE_BUNDLE_NAME: &str = "agent-certificate-bundle.pem";
+
+/// The file name of the certificate that signed this service's installers.
+const SIGNING_CERTIFICATE_NAME: &str = "aws-backup-agent-signing-certificate.pem";
+
+/// How long the presigned URL of an appliance's agent certificate bundle stays valid:
+/// fifteen minutes, which `GetAgentDownloadOutput$AgentCertificateBundleDownloadUrl`
+/// documents ("Valid for 15 minutes").
+const AGENT_CERTIFICATE_BUNDLE_URL_VALIDITY: ::std::time::Duration =
+    ::std::time::Duration::from_secs(15 * 60);
+
+/// How long the presigned URL of the agent installer stays valid.
+///
+/// The model publishes no validity for it, so this span is the emulator's own: the
+/// installer is fetched by the same installation the certificate bundle is passed to, so it
+/// is issued for the one span that member publishes.
+const AGENT_INSTALLER_URL_VALIDITY: ::std::time::Duration = AGENT_CERTIFICATE_BUNDLE_URL_VALIDITY;

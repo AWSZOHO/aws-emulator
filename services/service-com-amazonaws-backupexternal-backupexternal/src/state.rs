@@ -457,6 +457,16 @@ pub struct Appliance {
     /// The appliance's daily auto-upgrade settings, as `PutAgentUpgradeSettings` last set
     /// them and `GetAgentUpgradeSettings` reports them.
     pub agent_upgrade: AgentUpgradeSettings,
+    /// `SoftwareVersion`: the build the appliance runs, which is the build its NODES report
+    /// (`ApplianceNodeListMember$SoftwareVersion`, "The software version of the appliance
+    /// node").
+    ///
+    /// A node registers itself with the appliance when the appliance image is deployed and
+    /// activated with the token the create minted — no operation of this model registers
+    /// one, which is why `VerifyNodes` takes node ARNs it expects to exist already — so an
+    /// appliance created through this API holds no node and reports no software version
+    /// until one has come up. [`Appliance::agent_version`] is what reads it.
+    pub software_version: Option<String>,
 }
 
 impl Appliance {
@@ -507,7 +517,26 @@ impl Appliance {
             // a create configures none: a new appliance upgrades no agent automatically
             // until a caller asks for it.
             agent_upgrade: AgentUpgradeSettings::default(),
+            // No node has come up on a just-created appliance, so nothing has reported a
+            // build it runs.
+            software_version: None,
         }
+    }
+
+    /// The agent build this appliance serves installers for (`GetAgentDownload`'s
+    /// `AgentVersion`, "The version of the agent available for download"), and `None` while
+    /// it serves none.
+    ///
+    /// The installer an appliance hands out is the agent build matching the software
+    /// version the appliance itself runs, so an appliance no node has reported a build for
+    /// — one that holds no node at all, or one that is already gone — has no agent to
+    /// download.
+    #[must_use]
+    pub fn agent_version(&self) -> Option<&str> {
+        if self.is_deleted() {
+            return None;
+        }
+        self.software_version.as_deref()
     }
 
     /// Materialise the management-status transition the clock already owes this appliance
@@ -628,9 +657,9 @@ impl Appliance {
             // Configuring the daily window (`PutAgentUpgradeSettings`) runs none, and no
             // other operation of this slice upgrades an agent, so none has run.
             patched_at: None,
-            // The software version is what a running appliance's agent reports, and no
-            // agent has reported one.
-            software_version: None,
+            // The software version is what a running appliance's nodes report, and an
+            // appliance none has come up on reports none.
+            software_version: self.software_version.clone(),
             tags: self.tag_map(),
         }
     }
