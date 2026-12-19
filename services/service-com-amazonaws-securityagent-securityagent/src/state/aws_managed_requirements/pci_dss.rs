@@ -13,12 +13,8 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the account-data classification, anti-malware, anti-phishing,
-//! application-and-system-account, audit-log-protection and automated-audit-log-review
-//! requirements below), and where
-//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (the
-//! cardholder-data-encryption-scope requirement below, whose recorded opening is quoted
-//! but whose closing clauses are not).
+//! application-and-system-account, audit-log-protection, automated-audit-log-review and
+//! cardholder-data-encryption-scope requirements below).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! should-statement about what the workload, its components or its accounts have to do,
 //! opening "Workloads that ... should ...", "Workload system components should ..." or "The
@@ -176,26 +172,24 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
         description: "Workloads that handle cardholder data should architect encryption and \
                       key management such that encrypted cardholder data is isolated from \
                       decryption keys and key management processes. Encryption alone is \
-                      insufficient to remove cardholder data from PCI DSS scope; ciphertext \
-                      the workload itself can decrypt, or whose keys it or its service \
-                      providers manage, stays in scope. The architecture should identify \
-                      every location cardholder data is stored, the cryptography applied to \
-                      each, and the separation between the stored ciphertext and the key \
-                      management function, with access to clear-text keys limited to the \
-                      fewest custodians the operation requires. The design should ensure \
-                      that compromising a data store does not also yield the means to \
-                      decrypt what it holds.",
+                      insufficient to remove cardholder data from PCI DSS scope; the design \
+                      should ensure that systems storing encrypted cardholder data do not \
+                      co-reside with or have access to decryption keys. Where third-party \
+                      service providers are involved, responsibilities for encryption, key \
+                      management, and applicable security controls should be clearly \
+                      defined and documented.",
         domain: "ProtectAccountData",
         evaluation: "Check that every store of cardholder data is covered by cryptography, \
-                     that the decryption keys and the processes managing them sit under an \
-                     access path separate from the data, that the components able to \
-                     decrypt are treated as in scope, and that clear-text key access is \
-                     held by the fewest custodians.",
+                     that no system holding the ciphertext co-resides with or can reach \
+                     the decryption keys and the processes managing them, and that the \
+                     encryption, key management and security control responsibilities of \
+                     each third-party service provider involved are documented.",
         remediation: Some(
             "Encrypt every store of cardholder data, move the keys and their management to \
-             a service whose access path is separate from the data store's, keep the \
-             components able to decrypt inside the assessed scope, and limit clear-text \
-             key access to named custodians.",
+             a service whose access path is separate from the data store's so the store \
+             neither co-resides with nor can reach them, and document which encryption, \
+             key management and security control responsibilities each third-party service \
+             provider carries.",
         ),
     },
     AwsManagedRequirement {

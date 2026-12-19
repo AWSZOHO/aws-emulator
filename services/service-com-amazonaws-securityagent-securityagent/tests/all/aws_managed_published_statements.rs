@@ -12,17 +12,17 @@
 //!
 //! * the statements whose published wording is on record are asserted WHOLE, byte for
 //!   byte, through both readers of a stored requirement and on two independent boots;
-//! * the statements whose record stops partway are asserted to OPEN on the recorded words,
-//!   byte for byte, and to continue past them, so the recorded part of the statement is
-//!   pinned without claiming a wording for the part that is not recorded, and the
-//!   obligations the record quotes out of the middle or the end of a statement — its
-//!   enumerations, its parenthetical examples, its framework vocabulary — are asserted to
-//!   appear in it word for word;
+//! * a statement whose record quotes its opening and its close but not everything between
+//!   them is asserted to OPEN and to CLOSE on those published words, byte for byte, so the
+//!   recorded parts are pinned without claiming a wording for the part that is not
+//!   recorded, and the obligations the record quotes out of the middle or the end of a
+//!   statement — its enumerations, its parenthetical examples, its framework vocabulary —
+//!   are asserted to appear in it word for word;
 //! * every other statement of those packs is asserted to carry its pack's published form,
 //!   so a statement swapped for prose of another voice fails here even though no recording
 //!   quotes it.
 //!
-//! The base pack is a row of its own in the second case: its rules are published as single
+//! The base pack is a row of its own in the last case: its rules are published as single
 //! statements in a different voice, so the form asserted is per pack rather than a blanket
 //! shape every managed requirement is bent into.
 
@@ -94,7 +94,7 @@ async fn batch_get_one(
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
 /// statement varies with, and along the subject the statement is written about — the
 /// workload, its components, its accounts or its architecture document.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 16] = [
+const RECORDED_STATEMENTS: [(&str, &str, &str); 18] = [
     (
         "srp-am-nist-csf",
         "continuous-workload-cybersecurity-risk-management",
@@ -302,7 +302,93 @@ const RECORDED_STATEMENTS: [(&str, &str, &str); 16] = [
          access restrictions, logging, retention policies) based on its sensitivity \
          level.",
     ),
+    (
+        "srp-am-nist-csf",
+        "forensic-readiness-and-evidence-integrity-for-workloads",
+        "Workloads should be designed to support forensic investigation by producing \
+         comprehensive, tamper-evident audit trails and operational telemetry. This \
+         includes capturing sufficient event data (actions, actors, timestamps, and \
+         context) to enable root cause analysis, preserving the integrity and provenance \
+         of that data so findings are reliable and legally admissible, and generating \
+         enough telemetry to estimate the magnitude and scope of an incident. Evidence \
+         integrity techniques — such as write-once or append-only log storage, \
+         cryptographic hashing, and chain-of-custody controls — are recommended to ensure \
+         investigation records cannot be altered after the fact.",
+    ),
+    (
+        "srp-am-pci-dss",
+        "cardholder-data-encryption-scope-isolation",
+        "Workloads that handle cardholder data should architect encryption and key \
+         management such that encrypted cardholder data is isolated from decryption keys \
+         and key management processes. Encryption alone is insufficient to remove \
+         cardholder data from PCI DSS scope; the design should ensure that systems storing \
+         encrypted cardholder data do not co-reside with or have access to decryption \
+         keys. Where third-party service providers are involved, responsibilities for \
+         encryption, key management, and applicable security controls should be clearly \
+         defined and documented.",
+    ),
 ];
+
+/// The published `description` of a managed requirement whose record quotes its OPENING and
+/// its CLOSING words but not everything in between: the pack, the requirement, the opening
+/// word for word and the closing word for word.
+///
+/// Source: the recorded `description` of this requirement on step `task#4` of the
+/// `securityagent-catalog-list-security-requirements` fixture, as the reports that filed the
+/// paraphrase quote it — one report quotes where the statement opens, the next quotes the
+/// two sentences it closes on. Like the whole statements above, both halves are fixed
+/// catalog content: no id, region, limit or timestamp from a request or from state. They are
+/// asserted as an opening and an ending rather than as one string because the record does
+/// not say what, if anything, the statement says between them.
+const RECORDED_STATEMENT_EDGES: [(&str, &str, &str, &str); 1] = [(
+    "srp-am-well-architected",
+    "automated-security-testing-architecture",
+    "Architecture documents must define how security requirements are validated and \
+     verified before deployment to production.",
+    "The architecture must demonstrate testing or verification mechanisms that identify \
+     security issues before release, whether through automated testing, security reviews, \
+     compliance validation, or other verification methods. The design must show how \
+     validation is integrated into the development or deployment process to provide early \
+     detection of security issues, reducing the risk of deploying systems with security \
+     vulnerabilities or misconfigurations.",
+)];
+
+/// RULE: where the record quotes a managed requirement's published statement at its opening
+/// and at its close, the emulator reproduces both in place — the statement opens on the
+/// published words and closes on the published words — so the catalog says what the
+/// requirement published rather than what a restatement of it is about.
+///
+/// The rows are every statement recorded that way, crossed with the two readers that project
+/// a stored requirement, because catalog content does not vary with the reader.
+#[tokio::test]
+async fn a_recorded_statement_opens_and_closes_on_its_published_words() {
+    let router = emulator();
+
+    for (pack_id, name, opening, ending) in RECORDED_STATEMENT_EDGES {
+        let case = format!("{pack_id} / {name}");
+        let summaries = list_all(&router, pack_id, &case).await;
+        let summary = summaries
+            .iter()
+            .find(|summary| member(summary, "name").as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
+        let record = batch_get_one(&router, pack_id, name, &case).await;
+
+        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
+            let description = member(payload, "description")
+                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
+            assert!(
+                description.starts_with(opening),
+                "case {case:?} through {reader}: expected the statement to open on the \
+                 published words {opening:?}, got {description:?}"
+            );
+            assert!(
+                description.ends_with(ending),
+                "case {case:?} through {reader}: expected the statement to close on the \
+                 published words {ending:?}, got {description:?}"
+            );
+        }
+    }
+}
 
 /// RULE: a managed requirement's `description` is the statement its pack publishes, word
 /// for word — the whole string is the content, so a shortened, re-voiced or extended
@@ -385,80 +471,6 @@ fn sentences(statement: &str) -> usize {
             }
         })
         .count()
-}
-
-/// The published `description` of the managed requirements the corpus quotes the OPENING of
-/// only: the pack, the requirement, and the opening word for word up to the point the
-/// record stops.
-///
-/// Source: the recorded `description` of each of these requirements on its step of the
-/// `securityagent-catalog-list-security-requirements` fixture, quoted as far as the report
-/// that filed the paraphrase states it. Like the whole statements above, every row is fixed
-/// catalog content — no id, region, limit or timestamp from a request or from state.
-///
-/// The rows span the three framework packs and both ways a quotation can stop: after a
-/// complete clause of the statement (the encryption-scope row, whose record stops at the
-/// semicolon) and partway through its first sentence (the forensic-readiness and
-/// security-testing rows).
-const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 3] = [
-    (
-        "srp-am-nist-csf",
-        "forensic-readiness-and-evidence-integrity-for-workloads",
-        "Workloads should be designed to support forensic investigation by producing \
-         comprehensive, tamper-evident audit trails and operational telemetry",
-    ),
-    (
-        "srp-am-pci-dss",
-        "cardholder-data-encryption-scope-isolation",
-        "Workloads that handle cardholder data should architect encryption and key \
-         management such that encrypted cardholder data is isolated from decryption keys \
-         and key management processes. Encryption alone is insufficient to remove \
-         cardholder data from PCI DSS scope;",
-    ),
-    (
-        "srp-am-well-architected",
-        "automated-security-testing-architecture",
-        "Architecture documents must define how security requirements are validated and \
-         verified before deployment to production",
-    ),
-];
-
-/// RULE: where only the opening of a managed requirement's published statement is on
-/// record, the emulator reproduces those words exactly and continues the same statement —
-/// so the catalog says what the requirement published, not what a restatement of it is
-/// about.
-///
-/// The rows are every statement whose opening is on record, crossed with the two readers
-/// that project a stored requirement, because catalog content does not vary with the
-/// reader.
-#[tokio::test]
-async fn a_recorded_statement_opening_is_reproduced_word_for_word() {
-    let router = emulator();
-
-    for (pack_id, name, opening) in RECORDED_STATEMENT_OPENINGS {
-        let case = format!("{pack_id} / {name}");
-        let summaries = list_all(&router, pack_id, &case).await;
-        let summary = summaries
-            .iter()
-            .find(|summary| member(summary, "name").as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
-        let record = batch_get_one(&router, pack_id, name, &case).await;
-
-        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
-            let description = member(payload, "description")
-                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
-            assert!(
-                description.starts_with(opening),
-                "case {case:?} through {reader}: expected the statement to open on the \
-                 published words {opening:?}, got {description:?}"
-            );
-            assert!(
-                description.len() > opening.len(),
-                "case {case:?} through {reader}: expected the statement to continue past \
-                 the words on record, got {description:?}"
-            );
-        }
-    }
 }
 
 /// RULE: the statements of one managed pack are published in ONE voice — the voice its
@@ -545,8 +557,8 @@ async fn every_managed_statement_carries_its_packs_published_form() {
 ///
 /// These rows are what a paraphrase loses even when it keeps the statement's opening and
 /// its voice, so they are asserted separately from the whole statements above: they hold
-/// both for a statement whose whole wording is on record and for one whose record stops
-/// partway, and they span the three framework packs.
+/// both for a statement whose whole wording is on record and for one whose record quotes
+/// only its edges, and they span the three framework packs.
 const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 4] = [
     (
         "srp-am-nist-csf",

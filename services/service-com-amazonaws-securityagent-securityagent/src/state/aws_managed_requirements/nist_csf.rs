@@ -13,11 +13,9 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the adverse-event, AI-component, compliance-driven, comprehensive-logging and
-//! continuous-risk-management requirements below), and where it quotes part of a statement
-//! only, that part is verbatim and the clauses around it continue in this pack's voice (the
-//! forensic-readiness requirement below, whose recorded opening and recorded obligations
-//! are quoted but whose remaining clauses are not). The statements the corpus has not quoted are
+//! string (the adverse-event, AI-component, compliance-driven, comprehensive-logging,
+//! continuous-risk-management and forensic-readiness requirements below). The statements
+//! the corpus has not quoted are
 //! written in this pack's published voice — a workload-design statement opening "Workloads
 //! should be designed to ...", "Workloads that ... should ..." or "Workload architectures
 //! should ...", the enumerated specifics it includes, and a closing clause stating what the
@@ -168,24 +166,27 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         name: "forensic-readiness-and-evidence-integrity-for-workloads",
         description: "Workloads should be designed to support forensic investigation by \
                       producing comprehensive, tamper-evident audit trails and operational \
-                      telemetry that capture sufficient event data (actions, actors, \
-                      timestamps, and context) to reconstruct what happened, and by \
+                      telemetry. This includes capturing sufficient event data (actions, \
+                      actors, timestamps, and context) to enable root cause analysis, \
                       preserving the integrity and provenance of that data so findings are \
-                      reliable and legally admissible. This includes identifying the \
-                      artifacts an investigator would require, keeping them where \
-                      responders can reach them under incident conditions, and protecting \
-                      them from modification or deletion by the identities the incident \
-                      may have compromised.",
+                      reliable and legally admissible, and generating enough telemetry to \
+                      estimate the magnitude and scope of an incident. Evidence integrity \
+                      techniques — such as write-once or append-only log storage, \
+                      cryptographic hashing, and chain-of-custody controls — are \
+                      recommended to ensure investigation records cannot be altered after \
+                      the fact.",
         domain: "Respond",
-        evaluation: "Check that the audit trails and telemetry the workload produces are \
-                     tamper-evident and carry the actions, actors, timestamps and context \
-                     an investigation needs, and that their integrity and provenance are \
-                     preserved outside the control of the identities under investigation.",
+        evaluation: "Check that the audit trails and telemetry the workload produces carry \
+                     the actions, actors, timestamps and context a root cause analysis \
+                     needs, that they are sufficient to estimate the magnitude and scope \
+                     of an incident, and that write-once or append-only storage, \
+                     cryptographic hashing and chain-of-custody controls preserve their \
+                     integrity and provenance.",
         remediation: Some(
-            "Identify the forensic artifacts the workload must preserve, record the \
-             actions, actors, timestamps and context of each event in them, copy them to a \
-             destination the compromised identities cannot alter, and preserve their \
-             integrity and provenance.",
+            "Record the actions, actors, timestamps and context of each event, emit enough \
+             telemetry to size the incident, and keep the records in write-once or \
+             append-only storage under cryptographic hashing and chain-of-custody controls \
+             so they cannot be altered after the fact.",
         ),
     },
     AwsManagedRequirement {

@@ -15,11 +15,11 @@
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the authenticated-network, automated-certificate-management,
 //! credential-governance, automated-data-classification and
-//! automated-remediation-with-oversight requirements below), and where
-//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (the
-//! automated-security-testing requirement below, whose recorded opening is quoted but
-//! whose closing clauses are not).
+//! automated-remediation-with-oversight requirements below), and where it quotes a
+//! statement's opening and its closing sentences only, both are verbatim and nothing is
+//! written between them in this pack's voice (the automated-security-testing requirement
+//! below, whose recorded opening and recorded close are quoted but whose middle, if it has
+//! one, is not).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
 //! ...", followed by what the design must specify, what the architecture must demonstrate
@@ -173,20 +173,25 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     AwsManagedRequirement {
         name: "automated-security-testing-architecture",
         description: "Architecture documents must define how security requirements are \
-                      validated and verified before deployment to production. The design \
-                      must specify the static, dependency, secret, configuration and \
-                      dynamic tests that run and where in the delivery pipeline each one \
-                      runs. The architecture must demonstrate which findings stop a \
-                      release. The design must show how the test suite is kept current with \
-                      the threats the workload faces.",
+                      validated and verified before deployment to production. The \
+                      architecture must demonstrate testing or verification mechanisms that \
+                      identify security issues before release, whether through automated \
+                      testing, security reviews, compliance validation, or other \
+                      verification methods. The design must show how validation is \
+                      integrated into the development or deployment process to provide \
+                      early detection of security issues, reducing the risk of deploying \
+                      systems with security vulnerabilities or misconfigurations.",
         domain: "ApplicationSecurity",
-        evaluation: "Check that static, dependency, secret, configuration and dynamic \
-                     tests validate the workload's security requirements in the delivery \
-                     pipeline before a deployment to production, that defined findings \
-                     block the release, and that the suite is kept current.",
+        evaluation: "Check that the workload's security requirements are validated before \
+                     a release reaches production — by automated testing, security review, \
+                     compliance validation or another verification method — and that the \
+                     validation is integrated into the development or deployment process \
+                     so security issues are detected early.",
         remediation: Some(
-            "Add the static, dependency, secret, configuration and dynamic security tests \
-             to the pipeline, and block a release on the findings that matter.",
+            "Integrate the verification of the workload's security requirements into its \
+             development or deployment process, whether as automated tests, security \
+             reviews or compliance validation, so issues surface before a release is \
+             deployed.",
         ),
     },
     AwsManagedRequirement {
