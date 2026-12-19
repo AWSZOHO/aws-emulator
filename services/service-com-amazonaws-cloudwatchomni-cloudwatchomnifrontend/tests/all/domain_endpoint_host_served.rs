@@ -30,12 +30,17 @@ use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
 use omni::ops::types::Domain;
 
-/// The address this suite's requests reach the emulator at, and so the authority its domains
-/// are announced on: a loopback NAME, because this suite drives the HOST addressing and a name
-/// is the address that takes an identity as its leftmost label. (An address literal admits no
-/// label, and such an endpoint carries its identity in the local path instead —
-/// `crate::domain_endpoint_owned_address` covers that half.)
+/// The address this suite's FETCHES state when they address this emulator's own endpoint —
+/// the local plane path a client configured with one endpoint uses.
 const REACHED_ADDRESS: &str = "localhost:9297";
+
+/// How this suite's calls reach the emulator, and so the authority its domains are announced
+/// on: a request carrying NO address of this emulator's own is announced the NAME this process
+/// is SERVED under, and a name is the address that takes an identity as its leftmost label,
+/// which is the addressing this suite drives. (An address literal and the reserved loopback
+/// name admit no label, and such an endpoint carries its identity in the local path instead —
+/// `crate::domain_endpoint_owned_address` covers that half.)
+const ANNOUNCING_REQUEST: Option<&str> = None;
 
 /// The `host[:port]` an announced endpoint URL is dialled at — everything between the scheme
 /// and the path, as written.
@@ -67,7 +72,7 @@ fn the_custom_endpoint(case: &str, domain: &Domain) -> String {
 #[tokio::test]
 async fn a_request_at_an_announced_host_is_answered_the_domains_page() {
     let omni = Omni::new();
-    let parts = signed_parts(Some(REACHED_ADDRESS), MODELLED_TARGET);
+    let parts = signed_parts(ANNOUNCING_REQUEST, MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-answered-here").await;
     let id_host = announced_host("domainEndpointUrl", &created.domain_endpoint_url);
     let name_host = announced_host(
@@ -144,7 +149,7 @@ async fn a_request_at_an_announced_host_is_answered_the_domains_page() {
 #[tokio::test]
 async fn a_host_or_path_this_emulator_announced_nothing_at_renders_no_domain() {
     let omni = Omni::new();
-    let parts = signed_parts(Some(REACHED_ADDRESS), MODELLED_TARGET);
+    let parts = signed_parts(ANNOUNCING_REQUEST, MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-nothing-else").await;
     let id_host = announced_host("domainEndpointUrl", &created.domain_endpoint_url);
     let suffix = id_host
@@ -202,7 +207,7 @@ async fn a_host_or_path_this_emulator_announced_nothing_at_renders_no_domain() {
 #[tokio::test]
 async fn a_rename_moves_the_host_the_name_labelled_endpoint_is_answered_at() {
     let omni = Omni::new();
-    let parts = signed_parts(Some(REACHED_ADDRESS), MODELLED_TARGET);
+    let parts = signed_parts(ANNOUNCING_REQUEST, MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-moves-first").await;
     let id_host = announced_host("domainEndpointUrl", &created.domain_endpoint_url);
     let mut previous = announced_host(
@@ -258,7 +263,7 @@ async fn a_rename_moves_the_host_the_name_labelled_endpoint_is_answered_at() {
 #[tokio::test]
 async fn a_fetch_presenting_no_credential_is_answered_one_challenge_carrying_no_domain() {
     let omni = Omni::new();
-    let parts = signed_parts(Some(REACHED_ADDRESS), MODELLED_TARGET);
+    let parts = signed_parts(ANNOUNCING_REQUEST, MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-challenged").await;
     let name = created.name.clone().expect("the create reports its name");
     let id_host = announced_host("domainEndpointUrl", &created.domain_endpoint_url);

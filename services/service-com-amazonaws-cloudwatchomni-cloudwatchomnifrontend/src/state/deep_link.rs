@@ -395,14 +395,17 @@ mod tests {
         }
 
         // Rows differ along the condition each one fails: the text is not a URL, the scheme,
-        // the host (another host, the announced name as the prefix of another, the announced
-        // name on another port, and this emulator's own endpoint with no identity label in
-        // front of it), the path — another path of the domain's endpoint — the query string and
-        // the fragment.
+        // the host (another host, the announced host as the prefix of another, the announced
+        // host on another port), the path — another path of the domain's endpoint, and the
+        // callback path at the root of the address this emulator is reached at, which addresses
+        // no domain — the query string and the fragment.
         let endpoint = domain.domain_endpoint_url.clone();
         let announced_host = endpoint
             .strip_prefix("https://")
             .expect("a domain endpoint is an https URL")
+            .split('/')
+            .next()
+            .unwrap_or_default()
             .to_string();
         let announced_name = announced_host
             .split(':')
@@ -437,9 +440,9 @@ mod tests {
                 REDIRECT_PATH_REQUIRED,
             ),
             (
-                "this emulator's own endpoint, with no identity label in front of it",
+                "the callback path with no domain addressed in front of it",
                 format!("https://{TEST_AUTHORITY}{DEEP_LINK_REDIRECT_PATH}"),
-                UNRECOGNIZED_DOMAIN,
+                REDIRECT_PATH_REQUIRED,
             ),
             (
                 "the path with a query string",
