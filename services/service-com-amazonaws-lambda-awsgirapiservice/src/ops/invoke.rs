@@ -863,8 +863,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     layer_zips: crate::state::layer_archives(&resolved_config.layers),
                     layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
                     // The event the DELIVERY hands the handler carries the durable execution
-                    // this invocation started — its ARN and its current checkpoint token —
-                    // under the same rule the synchronous run's event carries them
+                    // this invocation started — its ARN, its current checkpoint token and the
+                    // state the run begins from — under the same rule the synchronous run's
+                    // event carries them
                     // (`crate::state::durable_run::durable_handler_event`); an invocation of a
                     // function configured for nothing durable starts none, and its event is
                     // the payload the caller sent.
@@ -873,7 +874,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         started.checkpoint_token.as_deref(),
                     ) {
                         (Some(arn), Some(token)) => {
-                            crate::state::durable_run::durable_handler_event(&payload, arn, token)
+                            crate::state::durable_run::durable_handler_event(
+                                &payload,
+                                arn,
+                                token,
+                                &started.initial_execution_state,
+                            )
                         }
                         _ => payload.clone(),
                     },
@@ -1292,6 +1298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &invocation.payload,
                     arn,
                     token,
+                    &started_durable.initial_execution_state,
                 ),
                 ..invocation
             },
@@ -1325,19 +1332,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The run was the durable execution's own, so the execution ends in the status this
         // invocation came to: a caller polling the handle it was answered sees a terminal
         // status rather than `RUNNING` for ever (`crate::state::durable_run`).
-        if let Some(name) = &started_durable.execution_name {
-            crate::state::durable_run::settle(
-                &state,
-                &function_name,
-                name,
-                &crate::state::durable_run::run_outcome(&invoked),
-            );
-            // Both statuses the execution moved into during this call — `RUNNING` and the
-            // one its run settled on — are recorded here, and the clock this store runs
-            // publishes each as its own event off this response path.
-            crate::state::durable_events::publish(&*self.engine, ctx.callback());
-        }
+        let settled = match &started_durable.execution_name {
+            Some(name) => {
+                let settled = crate::state::durable_run::settle(
+                    &state,
+                    &function_name,
+                    name,
+                    &crate::state::durable_run::run_outcome(&invoked),
+                );
+                // Both statuses the execution moved into during this call — `RUNNING` and the
+                // one its run settled on — are recorded here, and the clock this store runs
+                // publishes each as its own event off this response path.
+                crate::state::durable_events::publish(&*self.engine, ctx.callback());
+                settled
+            }
+            None => None,
+        };
         let invoked = invoked.map_err(unrunnable)?;
+        // What a SYNCHRONOUS invocation answers is what the execution it started came to, and
+        // an execution ended by its own `ExecutionTimeout` — "this timeout applies to the
+        // entire durable execution, not individual function invocations" — came to that
+        // timeout rather than to anything the handler or its sandbox reported. "An unhandled
+        // error is still HTTP 200", so it is answered as the unhandled failure it is, carrying
+        // the execution's own error document.
+        let timed_out = settled
+            .filter(|(status, _)| status == crate::state::EXECUTION_STATUS_TIMED_OUT)
+            .and_then(|(_, error)| error);
+        if let Some(error) = timed_out {
+            return Ok(InvokeOutput {
+                status_code: REQUEST_RESPONSE_STATUS,
+                executed_version: Some(executed_version),
+                function_error: Some(
+                    crate::state::execution::FUNCTION_ERROR_UNHANDLED.to_string(),
+                ),
+                log_result: match log_type.as_deref() {
+                    Some(LOG_TYPE_TAIL) => Some(invoked.log_tail()),
+                    _ => None,
+                },
+                payload: Some(crate::state::durable_run::error_document(&error)),
+                durable_execution_arn: started_durable.durable_execution_arn,
+            });
+        }
         Ok(InvokeOutput {
             status_code: REQUEST_RESPONSE_STATUS,
             executed_version: Some(executed_version),
@@ -1577,11 +1612,12 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeError {
 /// ARN to answer for it and whether the invocation was de-duplicated onto one already
 /// started.
 ///
-/// An invocation starts one when it is an invocation of a DURABLE function (one whose
+/// An invocation starts one only when it is an invocation of a DURABLE function: one whose
 /// resolved configuration carries a `DurableConfig`, which is "Configuration settings for
-/// durable functions"), or when the caller named a `DurableExecutionName`, which is the
-/// name a durable execution is addressed by. Every other invocation starts none, so no
-/// execution is registered for a function that has none.
+/// durable functions". Every other invocation starts none, whatever it names — a
+/// `DurableExecutionName` names the execution a durable invocation starts and makes no
+/// invocation durable, so a function that is not durable RUNS every invocation it is sent and
+/// answers no `DurableExecutionArn` for any of them, however often one name is reused.
 ///
 /// The name is the one the request named, or a generated one: "If not specified, Lambda
 /// generates a unique identifier automatically." A name the function already holds never
@@ -1601,7 +1637,7 @@ fn start_durable_execution(
     let durable = record
         .config_of(version)
         .is_some_and(|config| config.durable_config.is_some());
-    if !durable && requested_name.is_none() {
+    if !durable {
         return Ok(StartedDurableExecution::default());
     }
     let name = requested_name
@@ -1625,6 +1661,13 @@ fn start_durable_execution(
                 .get(&name)
                 .and_then(|execution| execution.current_checkpoint_token())
                 .map(str::to_string),
+            // …and so is the state the run begins from, read off that same record
+            // (`crate::state::durable_run::initial_execution_state`).
+            initial_execution_state: record
+                .durable_executions
+                .get(&name)
+                .map(crate::state::durable_run::initial_execution_state)
+                .unwrap_or_default(),
             execution_name: Some(name),
             deduplicated: false,
         }),
@@ -1638,6 +1681,7 @@ fn start_durable_execution(
                 // to settle: the execution already started is the running one.
                 execution_name: None,
                 checkpoint_token: None,
+                initial_execution_state: ::serde_json::Value::default(),
                 deduplicated: true,
             })
         }
@@ -1693,6 +1737,10 @@ struct StartedDurableExecution {
     /// ([`crate::state::durable_run::durable_handler_event`]); absent when this invocation
     /// started no execution, and for a repeat that runs nothing.
     checkpoint_token: Option<String>,
+    /// The execution STATE the run begins from, which travels in the same event
+    /// ([`crate::state::durable_run::initial_execution_state`]); the JSON `null` of
+    /// `Value::default()` where this invocation started no execution.
+    initial_execution_state: ::serde_json::Value,
     /// Whether this invocation named an execution the function already held, carrying the
     /// same payload — the repeat the model answers with "the existing execution instead of
     /// creating a duplicate", which therefore performs nothing a second time.

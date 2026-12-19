@@ -47,23 +47,80 @@ pub const DURABLE_EXECUTION_ARN_MEMBER: &str = "DurableExecutionArn";
 /// See [`DURABLE_EXECUTION_ARN_MEMBER`].
 pub const CHECKPOINT_TOKEN_MEMBER: &str = "CheckpointToken";
 
+/// The member that event carries the execution state the run begins from in:
+/// `InitialExecutionState`.
+///
+/// A durable handler is written against a programming model that REPLAYS: the SDK inside the
+/// function resumes the execution from the operations it has already taken, so the event the
+/// run is handed states them — the same `Operations` that `GetDurableExecutionState` reports and
+/// that a checkpoint answers under `NewExecutionState`. Neither value is derivable inside the
+/// handler, so it travels in the event beside the pair above.
+pub const INITIAL_EXECUTION_STATE_MEMBER: &str = "InitialExecutionState";
+
+/// The members the execution state document carries, which are the model's own for the state a
+/// checkpoint answers (`smithy_query(query="shape", shape="CheckpointUpdatedExecutionState")`:
+/// `Operations` and `NextMarker`).
+const OPERATIONS_MEMBER: &str = "Operations";
+/// See [`OPERATIONS_MEMBER`].
+const NEXT_MARKER_MEMBER: &str = "NextMarker";
+
+/// The `OperationStatus` of the execution's own operation while the execution is running
+/// (`smithy_query(query="shape", shape="OperationStatus")`: `STARTED`, …), which is the status
+/// `GetDurableExecutionState` reports it in from its `ExecutionStarted` event.
+const OPERATION_STATUS_STARTED: &str = "STARTED";
+
+/// The EXECUTION STATE a run begins from: the operations the execution has already taken, as
+/// the `Operation` documents every reader of them reports.
+///
+/// A run is handed its event when the execution STARTS, and the one operation an execution
+/// holds then is the execution ITSELF — the operation `GetDurableExecutionState` reports under
+/// the execution's own id, folded from the `ExecutionStarted` event the start appends
+/// ([`super::FunctionRecord::start_durable_execution`]) — so that is what this document
+/// carries. It is read off the stored execution rather than composed from the request: an
+/// execution whose history does not open with that event reports no operation at all.
+#[must_use]
+pub fn initial_execution_state(execution: &DurableExecutionRecord) -> ::serde_json::Value {
+    let operations: Vec<::serde_json::Value> = execution
+        .history
+        .iter()
+        .filter_map(|event| {
+            let details = event.execution_started_details.as_ref()?;
+            Some(::serde_json::json!({
+                "Id": execution.execution_id,
+                "Type": super::durable_steps::EXECUTION_TYPE,
+                "Status": OPERATION_STATUS_STARTED,
+                "StartTimestamp": event.event_timestamp.map(|at| at.as_secs_f64()),
+                "ExecutionDetails": { "InputPayload": details.input.payload },
+            }))
+        })
+        .collect();
+    ::serde_json::json!({
+        OPERATIONS_MEMBER: operations,
+        // Every operation the execution holds is reported in the one document, so no further
+        // page of them is announced.
+        NEXT_MARKER_MEMBER: ::serde_json::Value::Null,
+    })
+}
+
 /// The EVENT the handler of a durable invocation is given: the payload the caller sent, with
-/// the execution's ARN and its current checkpoint token added to it.
+/// the execution's ARN, its current checkpoint token and the execution state the run begins
+/// from added to it.
 ///
 /// A payload that is not a JSON OBJECT carries nothing addressable: there is no member position
-/// to state the pair at, so such a payload is handed over exactly as it arrived rather than
+/// to state them at, so such a payload is handed over exactly as it arrived rather than
 /// wrapped in something the caller did not send. The caller's own members are never replaced
-/// either — a payload that already states one of the two keeps the value it sent, which is what
+/// either — a payload that already states one of them keeps the value it sent, which is what
 /// keeps this from rewriting a handler's own data.
 ///
 /// The payload the execution RECORDS is the caller's own (`InputPayload`, "the input payload
 /// that was provided when the execution was started"), so only the event the run is handed
-/// carries the pair.
+/// carries them.
 #[must_use]
 pub fn durable_handler_event(
     payload: &[u8],
     execution_arn: &str,
     checkpoint_token: &str,
+    initial_execution_state: &::serde_json::Value,
 ) -> Vec<u8> {
     let Ok(::serde_json::Value::Object(mut event)) =
         ::serde_json::from_slice::<::serde_json::Value>(payload)
@@ -76,6 +133,9 @@ pub fn durable_handler_event(
     event
         .entry(CHECKPOINT_TOKEN_MEMBER.to_string())
         .or_insert_with(|| ::serde_json::Value::String(checkpoint_token.to_string()));
+    event
+        .entry(INITIAL_EXECUTION_STATE_MEMBER.to_string())
+        .or_insert_with(|| initial_execution_state.clone());
     ::serde_json::Value::Object(event)
         .to_string()
         .into_bytes()
@@ -149,31 +209,58 @@ pub fn run_outcome(run: &Result<Invoked, Unrunnable>) -> DurableOutcome {
 }
 
 /// Settle the durable execution `name` of `function` on `outcome`, if the store still holds
-/// it.
+/// it, and report what the execution came to: its `Status` and the error it holds.
 ///
 /// Nothing is created here: an execution the store no longer holds — a function deleted
-/// while its invocation ran — is one there is nothing to settle.
+/// while its invocation ran — is one there is nothing to settle, and nothing is reported for
+/// it.
 pub fn settle(
     state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
     function: &str,
     name: &str,
     outcome: &DurableOutcome,
-) {
+) -> Option<(String, Option<ErrorObject>)> {
     let mut store = state.lock();
     let now = SystemTime::now();
-    let Some(execution) = store
+    let execution = store
         .functions
         .get_mut(function)
-        .and_then(|function| function.durable_executions.get_mut(name))
-    else {
-        return;
-    };
+        .and_then(|function| function.durable_executions.get_mut(name))?;
     // Whatever the clock ALREADY owed is applied first, so a run that finishes after its
     // execution's `ExecutionTimeout` fell due does not overwrite the timeout that was owed
     // at that earlier instant, and a run a bound of time ended just before that instant
     // leaves the execution to the timeout it still owes ([`DurableOutcome::OutOfTime`]).
     execution.materialize(now);
     execution.settle(outcome, now);
+    Some((execution.status.clone(), execution.error.clone()))
+}
+
+/// The error document an invocation whose run the EXECUTION's own timeout ended answers, as a
+/// runtime's error document is written: the members the execution holds and no others.
+///
+/// A synchronous invocation reports what the execution it started came to, and an execution
+/// its `ExecutionTimeout` ended came to that timeout
+/// ([`super::durable_pause::execution_timed_out_error`]) rather than to anything the handler
+/// or its sandbox reported — "this timeout applies to the entire durable execution, not
+/// individual function invocations".
+#[must_use]
+pub fn error_document(error: &ErrorObject) -> Vec<u8> {
+    let mut document = ::serde_json::Map::new();
+    if let Some(message) = &error.error_message {
+        document.insert(
+            ERROR_MESSAGE_MEMBER.to_string(),
+            ::serde_json::Value::String(message.clone()),
+        );
+    }
+    if let Some(kind) = &error.error_type {
+        document.insert(
+            ERROR_TYPE_MEMBER.to_string(),
+            ::serde_json::Value::String(kind.clone()),
+        );
+    }
+    ::serde_json::Value::Object(document)
+        .to_string()
+        .into_bytes()
 }
 
 /// Why the function an invocation addressed never ran, in one sentence — the same reading

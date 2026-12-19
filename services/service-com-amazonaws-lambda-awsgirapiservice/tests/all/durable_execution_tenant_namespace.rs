@@ -177,6 +177,10 @@ async fn create_function(engine: &Arc<engine::InMemoryEngine>, router: &MultiSer
             "Runtime": "python3.12",
             "Handler": "index.handler",
             "Timeout": 30,
+            // The function is a DURABLE function: a durable execution is a resource of one
+            // whose configuration carries a `DurableConfig` ("configuration settings for
+            // durable functions"), so only an invocation of such a function starts one.
+            "DurableConfig": { "ExecutionTimeout": 3_600 },
             // Every invocation below names a tenant, which is what an invocation of a
             // function configured for TENANT ISOLATION does: an environment of such a
             // function is dedicated to the tenant it serves, and an invocation of a function

@@ -47,7 +47,7 @@ use super::*;
 use crate::ops::{
     CallbackFailedDetails, CallbackStartedDetails, CallbackSucceededDetails,
     CallbackTimedOutDetails, ChainedInvokeFailedDetails, ChainedInvokeStartedDetails,
-    ChainedInvokeStoppedDetails, ChainedInvokeSucceededDetails,
+    ChainedInvokeStoppedDetails, ChainedInvokeSucceededDetails, ChainedInvokeTimedOutDetails,
 };
 
 /// The member names of the document the runtime's durable SDK reports one checkpoint as.
@@ -124,6 +124,22 @@ pub const FAIL_ACTION: &str = "FAIL";
 /// See [`START_ACTION`].
 pub const CANCEL_ACTION: &str = "CANCEL";
 
+/// What the RUN names the outcome of a chained invocation whose child execution ended at its
+/// own `ExecutionTimeout`, and the one a caller STOPPED.
+///
+/// The model has an `EventType` for each of them ([`EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT`] and
+/// [`EVENT_TYPE_CHAINED_INVOKE_STOPPED`]) and no `OperationAction` that names either
+/// (`smithy_query(query="shape", shape="OperationAction")`: `START`, `SUCCEED`, `FAIL`, `RETRY`,
+/// `CANCEL`), because the invocation is Lambda's to perform and so the outcome is Lambda's to
+/// classify: what the child execution came to is the CHILD's own to report
+/// ([`super::execution::durable_sdk_guest`] reads it back from the child), and the run names the
+/// event that outcome is. No `CheckpointDurableExecution` request can carry either value — the
+/// walk ahead of that handler admits only the enum's own members — so these name the run's own
+/// checkpoints alone.
+pub const TIMED_OUT_ACTION: &str = "TIMED_OUT";
+/// See [`TIMED_OUT_ACTION`].
+pub const STOPPED_ACTION: &str = "STOPPED";
+
 /// The model's `EventType` for a step that was scheduled (`smithy_query(query="shape",
 /// shape="EventType")`).
 pub const EVENT_TYPE_STEP_STARTED: &str = "StepStarted";
@@ -167,6 +183,10 @@ pub const EVENT_TYPE_CHAINED_INVOKE_SUCCEEDED: &str = "ChainedInvokeSucceeded";
 /// The model's `EventType` for a CHAINED INVOCATION that did not answer — the service
 /// refused it, or the function it invoked failed; see [`EVENT_TYPE_STEP_STARTED`].
 pub const EVENT_TYPE_CHAINED_INVOKE_FAILED: &str = "ChainedInvokeFailed";
+
+/// The model's `EventType` for a CHAINED INVOCATION whose child execution ended at its own
+/// `ExecutionTimeout`; see [`EVENT_TYPE_STEP_STARTED`].
+pub const EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT: &str = "ChainedInvokeTimedOut";
 
 /// The model's `EventType` for a CHAINED INVOCATION something cut off before it answered,
 /// which is the operation being CANCELLED; see [`EVENT_TYPE_STEP_STARTED`].
@@ -317,7 +337,14 @@ impl Checkpoint {
             (CHAINED_INVOKE_TYPE, START_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_STARTED),
             (CHAINED_INVOKE_TYPE, SUCCEED_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_SUCCEEDED),
             (CHAINED_INVOKE_TYPE, FAIL_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_FAILED),
-            (CHAINED_INVOKE_TYPE, CANCEL_ACTION) => Some(EVENT_TYPE_CHAINED_INVOKE_STOPPED),
+            (CHAINED_INVOKE_TYPE, CANCEL_ACTION | STOPPED_ACTION) => {
+                Some(EVENT_TYPE_CHAINED_INVOKE_STOPPED)
+            }
+            // …and the one whose child execution ran past its own `ExecutionTimeout`, which the
+            // run names itself ([`TIMED_OUT_ACTION`]).
+            (CHAINED_INVOKE_TYPE, TIMED_OUT_ACTION) => {
+                Some(EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT)
+            }
             // A CALLBACK: the one the handler minted and is waiting on, the one a client
             // completed or failed, and the one whose window the clock closed — which is the
             // operation being CANCELLED, the action the model has for an operation nothing
@@ -532,6 +559,10 @@ pub fn append_checkpoint(
         EVENT_TYPE_CHAINED_INVOKE_STOPPED => {
             event.chained_invoke_stopped_details =
                 Some(ChainedInvokeStoppedDetails { error: failure() });
+        }
+        EVENT_TYPE_CHAINED_INVOKE_TIMED_OUT => {
+            event.chained_invoke_timed_out_details =
+                Some(ChainedInvokeTimedOutDetails { error: failure() });
         }
         // The CALLBACK events, each carrying the one details member of its own type: the id the
         // handler's durable context minted and the timeouts it was configured with, the result

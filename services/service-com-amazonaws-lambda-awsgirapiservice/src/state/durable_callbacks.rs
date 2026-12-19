@@ -107,6 +107,10 @@ pub const CALLBACK_TIMED_OUT_ERROR_TYPE: &str = "CallbackTimeout";
 pub struct CallbackRecord {
     /// The operation's own id, which the history events of this callback carry as `Event$Id`.
     pub operation_id: String,
+    /// The id of the operation this one runs INSIDE, which `Operation$ParentId` reports
+    /// ("the unique identifier of the parent operation, if this operation is running within a
+    /// child context"); `None` for a callback the execution itself took.
+    pub parent_id: Option<String>,
     /// The operation's customer-provided name, where the handler named one.
     pub name: Option<String>,
     /// When the callback was minted, which `Operation$StartTimestamp` reports for it.
@@ -358,13 +362,31 @@ fn started_for_run(
         ));
     }
     let name = text("name").filter(|name| !name.is_empty());
+    // The operation this callback runs INSIDE, where a child context took it
+    // (`OperationUpdate$ParentId`), held to the same width as the operation's own id — and
+    // REFUSED past it, the way the id and the name above are, rather than recorded as a callback
+    // of no parent at all.
+    let parent_id = text("parentId").filter(|parent| !parent.is_empty());
+    if parent_id
+        .as_ref()
+        .is_some_and(|parent| parent.len() > MAX_OPERATION_ID_BYTES)
+    {
+        return Err(format!(
+            "a callback's parent operation id carries at most {MAX_OPERATION_ID_BYTES} bytes"
+        ));
+    }
     if name.as_ref().is_some_and(|name| name.len() > MAX_OPERATION_NAME_BYTES) {
         return Err(format!(
             "a callback's name carries at most {MAX_OPERATION_NAME_BYTES} bytes"
         ));
     }
-    let timeout_seconds = seconds("timeoutSeconds");
-    let heartbeat_timeout_seconds = seconds("heartbeatTimeoutSeconds");
+    let opening = CallbackOpening {
+        operation_id: operation,
+        parent_id,
+        name,
+        timeout_seconds: seconds("timeoutSeconds"),
+        heartbeat_timeout_seconds: seconds("heartbeatTimeoutSeconds"),
+    };
     let now = execution_instant(SystemTime::now());
     let mut store = state.lock();
     let held = store
@@ -375,35 +397,84 @@ fn started_for_run(
     // Whatever the clock already owed is applied first, so a callback is never minted onto an
     // execution whose own timeout has fallen due.
     held.materialize(now);
-    if held.status != EXECUTION_STATUS_RUNNING {
+    let callback_id = open_callback(held, function, execution, &opening, now)?;
+    Ok(::serde_json::json!({ "callbackId": callback_id }))
+}
+
+/// What ONE callback to be MINTED is named with: the operation it belongs to, the context it
+/// runs inside, its name and the two windows it is configured with.
+///
+/// The members are the model's own ([`crate::ops::OperationUpdate`]'s `Id`, `ParentId`, `Name`
+/// and `CallbackOptions`), so a callback the RUN mints in process and one a
+/// `CheckpointDurableExecution` update opens are the same thing and are opened by the same
+/// code ([`open_callback`]).
+#[derive(Debug, Clone, Default)]
+pub struct CallbackOpening {
+    /// The operation's own id, which the history events of this callback carry as `Event$Id`.
+    pub operation_id: String,
+    /// The id of the operation this one runs INSIDE, where a child context took it.
+    pub parent_id: Option<String>,
+    /// The operation's customer-provided name, where one was named.
+    pub name: Option<String>,
+    /// The `CallbackOptions$TimeoutSeconds` it is configured with, and `None` for no timeout.
+    pub timeout_seconds: Option<i32>,
+    /// Its `CallbackOptions$HeartbeatTimeoutSeconds`, and `None` where heartbeats are disabled.
+    pub heartbeat_timeout_seconds: Option<i32>,
+}
+
+/// MINT the callback `opening` names on `execution` and answer the id a client signals it by.
+///
+/// The id is minted from where the callback IS ([`mint_callback_id`]), the callback is
+/// registered on the execution as WAITING, and the execution's history takes the
+/// `CallbackStarted` event carrying that id and the windows it was configured with. The
+/// windows are measured from `now`, the instant the callback was minted.
+///
+/// `Err` with the reason for an execution that can mint none: one whose history is closed —
+/// it is no longer `RUNNING`, so a callback of it could take no event — and one already
+/// holding [`MAX_EXECUTION_CALLBACKS`]. The operation's id and name are held to the lengths
+/// the model gives them by the caller that reads them off a request.
+pub fn open_callback(
+    execution: &mut DurableExecutionRecord,
+    function: &str,
+    execution_name: &str,
+    opening: &CallbackOpening,
+    now: SystemTime,
+) -> Result<String, String> {
+    if execution.status != EXECUTION_STATUS_RUNNING {
         return Err("this run's durable execution is no longer running".to_string());
     }
-    if held.callbacks.len() >= MAX_EXECUTION_CALLBACKS {
+    if execution.callbacks.len() >= MAX_EXECUTION_CALLBACKS {
         return Err(format!(
             "one durable execution may mint {MAX_EXECUTION_CALLBACKS} callbacks"
         ));
     }
-    let callback_id = mint_callback_id(function, execution, &held.execution_id, &operation);
+    let callback_id = mint_callback_id(
+        function,
+        execution_name,
+        &execution.execution_id,
+        &opening.operation_id,
+    );
     let due = |configured: Option<i32>| {
         configured
             .and_then(|seconds| u64::try_from(seconds).ok())
             .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
     };
-    held.callbacks.insert(
+    execution.callbacks.insert(
         callback_id.clone(),
         CallbackRecord {
-            operation_id: operation.clone(),
-            name: name.clone(),
+            operation_id: opening.operation_id.clone(),
+            parent_id: opening.parent_id.clone(),
+            name: opening.name.clone(),
             started: now,
             ended: None,
             reported: false,
-            timeout_seconds,
-            heartbeat_timeout_seconds,
-            timeout_due: due(timeout_seconds),
+            timeout_seconds: opening.timeout_seconds,
+            heartbeat_timeout_seconds: opening.heartbeat_timeout_seconds,
+            timeout_due: due(opening.timeout_seconds),
             // The first heartbeat is due that span after the callback was minted, which is
             // what "the heartbeat timeout for the callback operation" is measured from until
             // one arrives.
-            heartbeat_due: due(heartbeat_timeout_seconds),
+            heartbeat_due: due(opening.heartbeat_timeout_seconds),
             state: CALLBACK_STATE_WAITING.to_string(),
             result: None,
             error: None,
@@ -414,16 +485,29 @@ fn started_for_run(
     let checkpoint = durable_steps::Checkpoint {
         operation: CALLBACK_TYPE.to_string(),
         action: durable_steps::START_ACTION.to_string(),
-        id: Some(operation),
-        name,
+        id: Some(opening.operation_id.clone()),
+        parent_id: opening.parent_id.clone(),
+        name: opening.name.clone(),
         attempt: 1,
         callback_id: Some(callback_id.clone()),
-        callback_timeout_seconds: timeout_seconds,
-        callback_heartbeat_timeout_seconds: heartbeat_timeout_seconds,
+        callback_timeout_seconds: opening.timeout_seconds,
+        callback_heartbeat_timeout_seconds: opening.heartbeat_timeout_seconds,
         ..durable_steps::Checkpoint::default()
     };
-    durable_steps::append_checkpoint(held, &checkpoint, now);
-    Ok(::serde_json::json!({ "callbackId": callback_id }))
+    durable_steps::append_checkpoint(execution, &checkpoint, now);
+    Ok(callback_id)
+}
+
+/// The callback `callback_id` addresses on `execution`, as the operation a checkpoint reports
+/// it as (`CheckpointDurableExecution$NewExecutionState`), and `None` for an id that addresses
+/// no callback of it.
+#[must_use]
+pub fn reported_callback(
+    execution: &DurableExecutionRecord,
+    callback_id: &str,
+) -> Option<crate::ops::Operation> {
+    let callback = execution.callbacks.get(callback_id)?;
+    Some(reported_operation(callback_id.to_string(), callback))
 }
 
 /// What the callback the run is waiting on has come to.
@@ -560,38 +644,48 @@ pub fn callbacks_updated_since_last_checkpoint(
         if let Some(held) = execution.callbacks.get_mut(&callback_id) {
             held.reported = true;
         }
-        updated.push(crate::ops::Operation {
-            id: callback.operation_id.clone(),
-            parent_id: None,
-            name: callback.name.clone(),
-            r#type: CALLBACK_TYPE.to_string(),
-            sub_type: None,
-            start_timestamp: ::aws_smithy_types::DateTime::from(callback.started),
-            end_timestamp: callback.ended.map(::aws_smithy_types::DateTime::from),
-            // The `OperationStatus` the callback's own state is
-            // (`smithy_query(query="shape", shape="OperationStatus")`: `STARTED`, `PENDING`,
-            // `READY`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `TIMED_OUT`, `STOPPED`).
-            status: match callback.state.as_str() {
-                CALLBACK_STATE_SUCCEEDED => "SUCCEEDED",
-                CALLBACK_STATE_FAILED => "FAILED",
-                _ => "TIMED_OUT",
-            }
-            .to_string(),
-            execution_details: None,
-            context_details: None,
-            step_details: None,
-            wait_details: None,
-            // "Contains details about a callback operation": the id a client signalled and
-            // what that signal carried.
-            callback_details: Some(crate::ops::CallbackDetails {
-                callback_id: Some(callback_id),
-                result: callback.result.clone(),
-                error: callback.error.clone(),
-            }),
-            chained_invoke_details: None,
-        });
+        updated.push(reported_operation(callback_id, &callback));
     }
     updated
+}
+
+/// One callback as the `Operation` a checkpoint reports it as: the operation it belongs to,
+/// where it sits, the status its own state is and what it came to.
+///
+/// The STATUS is the `OperationStatus` the callback's state is
+/// (`smithy_query(query="shape", shape="OperationStatus")`: `STARTED`, `PENDING`, `READY`,
+/// `SUCCEEDED`, `FAILED`, `CANCELLED`, `TIMED_OUT`, `STOPPED`) — a callback that is still
+/// waiting is the operation that STARTED, and one whose window closed with nothing signalled
+/// is the one that TIMED OUT.
+fn reported_operation(callback_id: String, callback: &CallbackRecord) -> crate::ops::Operation {
+    crate::ops::Operation {
+        id: callback.operation_id.clone(),
+        parent_id: callback.parent_id.clone(),
+        name: callback.name.clone(),
+        r#type: CALLBACK_TYPE.to_string(),
+        sub_type: None,
+        start_timestamp: ::aws_smithy_types::DateTime::from(callback.started),
+        end_timestamp: callback.ended.map(::aws_smithy_types::DateTime::from),
+        status: match callback.state.as_str() {
+            CALLBACK_STATE_WAITING => "STARTED",
+            CALLBACK_STATE_SUCCEEDED => "SUCCEEDED",
+            CALLBACK_STATE_FAILED => "FAILED",
+            _ => "TIMED_OUT",
+        }
+        .to_string(),
+        execution_details: None,
+        context_details: None,
+        step_details: None,
+        wait_details: None,
+        // "Contains details about a callback operation": the id a client signals it by and
+        // what a signal carried.
+        callback_details: Some(crate::ops::CallbackDetails {
+            callback_id: Some(callback_id),
+            result: callback.result.clone(),
+            error: callback.error.clone(),
+        }),
+        chained_invoke_details: None,
+    }
 }
 
 /// What a client signalling a callback did to it.

@@ -357,12 +357,12 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         // `@pattern`, walked by the framework ahead of every handler, and it bounds none of
         // the free parts by WIDTH itself. The widths the values this service mints happen to
         // have are no part of the identifier's grammar either, so a part of that form is
-        // looked UP however wide it is — up to the width the MODEL declares elsewhere for the
-        // thing that part names, which is the one width the identifier is read on: the
-        // execution's name is the member's own value (`DurableExecutionName`, 1..64) and the
-        // execution's id is the id its own operation is identified by (`Operation$Id`, 1..64),
-        // so a name or id past that bound names nothing this endpoint could ever have minted
-        // and the value is the parameter violation it is.
+        // looked UP however wide it is — the execution's NAME included, since a name no
+        // execution was started under names the execution that is MISSING rather than a value
+        // that is no identifier (recorded: corpus `simparity-behavioral-aws-v1`, trace
+        // `lambda.stop-durable-execution-name-past-64-chars-rejected`). The execution's id is
+        // read on the one width the model declares for it (`Operation$Id`, 1..64), because the
+        // execution's own operation IS the execution.
         IdentifierRow {
             case: "an execution name at the maximum its own name shape declares",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(64))),
@@ -371,7 +371,7 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "an execution name wider than that maximum",
             arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(65))),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Execution,
         },
         IdentifierRow {
             case: "a function name at the documented limit on a bare name",
@@ -401,6 +401,12 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             arn: handle.replace("arn:aws:", "arn:not-a-partition:"),
             unresolvable: Unresolvable::Identifier,
         },
+        // The VERSION the function part is qualified by names a version this endpoint could
+        // have MINTED: `$LATEST`, its published pointer, or a number this service counts its
+        // published versions in. A run of digits past that is no version of any function, so
+        // the handle addresses nothing — which is what a handle padded out to the member's own
+        // maximum width does (recorded: corpus `simparity-behavioral-aws-v1`, trace
+        // `lambda.checkpoint-durable-execution-arn-over-1024-chars-rejected`).
         IdentifierRow {
             case: "the highest version number this service counts versions in",
             arn: handle.replace(":$LATEST/", &format!(":{}/", u64::MAX)),
@@ -409,12 +415,12 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "a run of digits past every version number this service counts in",
             arn: handle.replace(":$LATEST/", ":18446744073709551616/"),
-            unresolvable: Unresolvable::Function,
+            unresolvable: Unresolvable::Identifier,
         },
         IdentifierRow {
             case: "a run of digits far past any version number",
             arn: handle.replace(":$LATEST/", &format!(":{}/", "9".repeat(100))),
-            unresolvable: Unresolvable::Function,
+            unresolvable: Unresolvable::Identifier,
         },
         IdentifierRow {
             case: "an execution id narrower than the form this service mints",

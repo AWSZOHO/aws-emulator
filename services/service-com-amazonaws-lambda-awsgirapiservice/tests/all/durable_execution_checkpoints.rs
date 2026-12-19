@@ -1302,20 +1302,12 @@ async fn a_checkpoint_carries_at_most_the_updates_one_may_carry() {
 /// update this emulator cannot apply applies none of them — and the token it carried is still
 /// the current one afterwards.
 ///
-/// The rows differ along which update cannot be applied: one of an operation this emulator
-/// keeps none of (a callback), and one whose action on the EXECUTION itself is not a move
-/// this emulator makes (nothing retries or cancels an execution through a checkpoint).
+/// The rows differ along which update cannot be applied: one whose action on the EXECUTION
+/// itself is not a move this emulator makes (nothing retries or cancels an execution through a
+/// checkpoint), and one carried after the update that closes the history.
 #[tokio::test]
 async fn a_checkpoint_this_emulator_cannot_apply_applies_nothing() {
     let rows = [
-        (
-            "a callback, an operation this emulator keeps none of",
-            json!([
-                { "Id": "step-1", "Type": "STEP", "Action": "START" },
-                { "Id": "cb-1", "Type": "CALLBACK", "Action": "START",
-                  "CallbackOptions": { "TimeoutSeconds": 60, "HeartbeatTimeoutSeconds": 10 } },
-            ]),
-        ),
         (
             "an action on the execution itself that no checkpoint makes",
             json!([

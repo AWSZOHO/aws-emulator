@@ -479,6 +479,20 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             });
         }
 
+        // A DURABLE function serves no response-streaming invocation: a durable execution's
+        // run reports what it did through the checkpoints its handler takes, and what the
+        // invocation answers is that execution's own result — "the ARN of the durable execution
+        // that was started" is a member of the buffered entry point's answer alone, and this
+        // one has no member for it. So an invocation of a function whose resolved configuration
+        // carries a `DurableConfig` ("configuration settings for durable functions") is refused
+        // here, before the function is reached, rather than run as an invocation that starts no
+        // execution at all.
+        if resolved_config.durable_config.is_some() {
+            return Err(invalid_parameter(
+                DURABLE_RESPONSE_STREAMING_MESSAGE.to_string(),
+            ));
+        }
+
         // "Tenant isolation mode allows for invocation to be sent to a corresponding
         // execution environment dedicated to a specific tenant ID": a response-streaming
         // invocation is an invocation of the function, so a function configured that way
@@ -1050,6 +1064,19 @@ fn refused_request(refusal: RequestRefusal) -> InvokeWithResponseStreamError {
     };
     crate::scaffolded::Scaffolded::validation(stated.unwrap_or_else(|| refusal.stated()))
 }
+
+/// What an invocation of a DURABLE function through this entry point is refused with: response
+/// streaming is not one of the ways a durable function is invoked, so the request names a
+/// function this entry point does not serve.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-function-response-stream-invoke-rejected`, where a response-streaming
+/// invocation of a durable function is refused rather than run. The recording discloses that
+/// the call is REFUSED and not the sentence it is refused with, so the wording here is this
+/// service's own for that refusal.
+const DURABLE_RESPONSE_STREAMING_MESSAGE: &str =
+    "The function is configured for durable execution, which does not support response \
+     streaming invocations";
 
 /// The modelled 400 for a `FunctionName`/`Qualifier` pair that names no single resource.
 fn invalid_parameter(message: String) -> InvokeWithResponseStreamError {

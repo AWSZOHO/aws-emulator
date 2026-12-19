@@ -58,7 +58,11 @@
 //!   host function that records a checkpoint ([`super::super::durable_steps`]), so the
 //!   execution's history carries the chain the handler really took. A chained invocation that
 //!   did not answer raises `CallableRuntimeError` carrying the error the service or the invoked
-//!   function reported, so an uncaught one fails the execution with that error.
+//!   function reported, so an uncaught one fails the execution with that error. An invocation of
+//!   a DURABLE function is an execution of its own, so what it came to is that CHILD's own to
+//!   report: a child its `ExecutionTimeout` ended, and one a caller stopped, did not answer the
+//!   operation at all, and the operation records the event the model has for that outcome
+//!   carrying the error the child holds.
 //! * `Duration` is the span type the model's own operations take, with the constructors a
 //!   handler writes (`from_millis`, `from_seconds`, `from_minutes`, `from_hours`,
 //!   `from_days`) and the readings it gives back.
@@ -70,6 +74,16 @@
 //!   ([`super::super::durable_callbacks`]), which is where the `CallbackStarted` history event
 //!   carrying the id is appended; `WaitForCallbackConfig` is the configuration a handler names
 //!   the timeouts in.
+//! * `context.create_callback(…)` MINTS that same callback without waiting for it and answers
+//!   the handle the handler carries the id out on (`Callback.callback_id`), so a handler may
+//!   hand the id to the external work, take other operations of the execution, and wait for the
+//!   callback afterwards — through the handle's own `result()` or by handing the handle to
+//!   `context.wait_for_callback(…)`. One callback is minted once however it is waited for.
+//! * `context.run_in_child_context(work, …)` runs `work` inside a CHILD CONTEXT of the
+//!   execution: the context is one operation of the execution, checkpointed as the one that
+//!   started and then the one that returned or raised, and every operation `work` takes through
+//!   the child context it is handed is recorded as running INSIDE it
+//!   (`OperationUpdate$ParentId`).
 
 use super::package::PackageModule;
 
@@ -182,6 +196,7 @@ _host = __import__("_lambda_host")
 
 __all__ = [
     "CallableRuntimeError",
+    "Callback",
     "CallbackConfig",
     "CallbackFailureError",
     "CallbackTimeoutError",
@@ -566,6 +581,10 @@ _INVOKE_TYPE = "RequestResponse"
 # model names them (`OperationUpdate$Type`, `OperationUpdate$Action`).
 _CHAINED_INVOKE = "CHAINED_INVOKE"
 
+# The `OperationType` of a CHILD CONTEXT a handler runs operations inside; see
+# `_CHAINED_INVOKE`.
+_CONTEXT = "CONTEXT"
+
 
 def _first_named(options, *names):
     """The first of `names` that `options` carries a value under."""
@@ -690,6 +709,72 @@ def _invoked_result(text):
         return _json.loads(text)
     except ValueError:
         return text
+
+
+# The member an invocation of a DURABLE function answers its execution's handle in
+# (`Invoke$DurableExecutionArn`), and the read that reports what that execution came to
+# (`GetDurableExecution$Status`).
+_DURABLE_EXECUTION_ARN = "DurableExecutionArn"
+_GET_EXECUTION_OPERATION = "GetDurableExecution"
+_EXECUTION_STATUS = "Status"
+_EXECUTION_ERROR = "Error"
+
+# The `OperationAction` the run names a chained invocation's own outcome by, for the two
+# outcomes that are the CHILD EXECUTION's rather than a failure of the invoked function
+# ([`super::super::durable_steps`] maps each to the model's own `EventType` for it): an
+# execution its `ExecutionTimeout` ended, and one a caller stopped.
+_CHAIN_OUTCOMES = {
+    "TIMED_OUT": "TIMED_OUT",
+    "STOPPED": "STOPPED",
+}
+
+
+def _chain_outcome(child_arn):
+    """How a chained invocation ENDED, read off the CHILD EXECUTION itself, as the action the
+    operation is checkpointed with and the error that execution carries — and `None` where the
+    invocation's own answer is what the operation records.
+
+    An invocation of a durable function is an execution of its own, and what that execution came
+    to is the child's to report: an execution its own `ExecutionTimeout` ended TIMED OUT, and one
+    a caller stopped is STOPPED — outcomes of the execution rather than failures of the function,
+    which the operation records as the events the model has for them, carrying the error the
+    child itself holds. It is READ, through the same seam every other call of a run is made by,
+    so nothing here guesses the outcome from the error the child's run reported.
+
+    `None` for an invocation that started no durable execution at all, for a child this run
+    cannot read, and for one that came to any other status — a child that SUCCEEDED answered, and
+    a child that FAILED is the failure the invocation itself reports.
+    """
+    if not isinstance(child_arn, str) or not child_arn:
+        return None
+    answered = _host.aws(
+        _INVOKE_SERVICE,
+        _GET_EXECUTION_OPERATION,
+        "",
+        _json.dumps({_DURABLE_EXECUTION_ARN: child_arn}),
+    )
+    try:
+        answered = _json.loads(answered)
+    except ValueError:
+        return None
+    if not isinstance(answered, dict):
+        return None
+    status = answered.get("status") or 0
+    if not 200 <= status < 300:
+        return None
+    document = _answered_document(answered)
+    action = _CHAIN_OUTCOMES.get(document.get(_EXECUTION_STATUS))
+    if action is None:
+        return None
+    held = document.get(_EXECUTION_ERROR)
+    error = held if isinstance(held, dict) else {}
+    return (
+        action,
+        {
+            "errorType": error.get("ErrorType"),
+            "errorMessage": error.get("ErrorMessage"),
+        },
+    )
 
 
 # How long this model waits between two readings of a callback it is waiting on, in seconds, when
@@ -854,18 +939,61 @@ class _DeferredStep:
         raise self._unrun()
 
 
+class Callback:
+    """One CALLBACK of this execution, as `DurableContext.create_callback` hands it back.
+
+    The handler carries `callback_id` to whatever runs the external work, and then waits for
+    that work to signal it: `result()` is the wait, answering what a client sent with
+    `SendDurableExecutionCallbackSuccess`, raising `CallbackFailureError` for a client that
+    failed it and `CallbackTimeoutError` for a window that closed with nothing signalled.
+    """
+
+    def __init__(self, context, callback_id):
+        self._context = context
+        self.callback_id = callback_id
+
+    @property
+    def id(self):
+        """The id a client signals this callback by, under the shorter name too."""
+        return self.callback_id
+
+    def result(self, *args, **kwargs):
+        """Wait for this callback and answer what was sent to it."""
+        return self._context.wait_for_callback(self)
+
+    # The same wait under the names a handler reads it best by: waiting FOR the callback and
+    # waiting ON it are one operation, taken once however it is named.
+    wait = result
+    wait_for_result = result
+
+    def __str__(self):
+        return self.callback_id
+
+    def __repr__(self):
+        return "Callback(callback_id=%r)" % (self.callback_id,)
+
+
 class DurableContext:
     """One invocation's context, with this model's durable operations on it.
 
     Every member this class does not define is the invocation context's own.
+
+    A context built with a `parent` is a CHILD context — the one
+    `DurableContext.run_in_child_context` runs its callable with — so every operation it takes
+    is checkpointed as running inside that parent (`OperationUpdate$ParentId`). The operations
+    of a child are numbered by the context the run began with (`root`), so one execution never
+    names two operations alike.
     """
 
-    def __init__(self, context):
+    def __init__(self, context, parent=None, root=None):
         self._context = context
+        self._parent = parent
+        self._root = root if root is not None else self
         self._steps = 0
         self._waits = 0
         self._callbacks = 0
         self._invokes = 0
+        self._contexts = 0
 
     def __getattr__(self, name):
         return getattr(self._context, name)
@@ -878,6 +1006,164 @@ class DurableContext:
         """The invocation context this durable context was built from."""
         return self._context
 
+    def _numbered(self, kind):
+        """The id of the next operation of `kind` this EXECUTION takes.
+
+        The count is the root context's, so an operation a child context takes is numbered
+        beside the ones the handler itself took rather than starting again at one.
+        """
+        root = self._root
+        held = getattr(root, "_" + kind, 0) + 1
+        setattr(root, "_" + kind, held)
+        return "%s-%d" % (kind[:-1] if kind.endswith("s") else kind, held)
+
+    def run_in_child_context(self, work, *args, **kwargs):
+        """Run `work` inside a CHILD CONTEXT of this execution and answer what it returned.
+
+        A child context is one OPERATION of the execution, so it is checkpointed as one: the
+        context that STARTED, then the one that returned — or the one that RAISED, carrying
+        the error it raised — and every operation `work` itself takes is recorded as running
+        INSIDE it (`OperationUpdate$ParentId`: "the unique identifier of the parent operation,
+        if this operation is running within a child context").
+
+        `work` is called with the CHILD context first and then the arguments this call was
+        given, the way a step's work is, so the operations it takes belong to the child. An
+        exception it raises is re-raised here, after the context it failed is recorded.
+        """
+        name = kwargs.pop("name", None)
+        config = kwargs.pop("config", None)
+        if isinstance(work, _DeferredStep):
+            # A `@durable_step` callable the handler CALLED names its work and arguments;
+            # running it in a child context runs that work there.
+            name = name or work.name
+            args = tuple(work.args) + tuple(args)
+            kwargs = dict(work.kwargs, **kwargs)
+            work = work.work
+        target = getattr(work, "__wrapped__", work)
+        if not callable(target):
+            raise TypeError(
+                "a child context runs a callable, not %r" % (type(work),)
+            )
+        if name is None:
+            name = _member(config, "name") or getattr(target, "__name__", None)
+        identifier = self._numbered("contexts")
+        child = DurableContext(self._context, parent=identifier, root=self._root)
+        self._checkpoint("START", identifier, name, 1, operation=_CONTEXT)
+        try:
+            result = target(child, *args, **kwargs)
+        except Exception as error:
+            self._checkpoint(
+                "FAIL",
+                identifier,
+                name,
+                1,
+                operation=_CONTEXT,
+                error={
+                    "errorType": type(error).__name__,
+                    "errorMessage": str(error),
+                },
+            )
+            raise
+        self._checkpoint(
+            "SUCCEED",
+            identifier,
+            name,
+            1,
+            operation=_CONTEXT,
+            payload=_result_payload(result),
+        )
+        return result
+
+    def create_callback(
+        self, work=None, config=None, name=None, timeout=None, heartbeat_timeout=None, **options
+    ):
+        """MINT one callback of this execution and answer the handle a handler waits on.
+
+        The durable context mints the id — "callback IDs are generated by the
+        `DurableContext`" (`CallbackStartedDetails$CallbackId`) — the execution takes the
+        `CallbackStarted` event carrying it and the timeouts the call was configured with, and
+        the handle that comes back carries that id for the handler to send wherever the
+        external work is. `work`, where the handler passed one, is called with the id as well,
+        exactly as `wait_for_callback` calls it.
+
+        Nothing is waited for here: the WAIT is `Callback.result()`, or this context's own
+        `wait_for_callback(handle)`, so a handler may hand the id out and do other work of the
+        execution before it waits.
+        """
+        held = config if config is not None else options.get("callback_config")
+        if timeout is None:
+            timeout = _member(held, "timeout", "timeout_seconds", "timeoutSeconds")
+        if heartbeat_timeout is None:
+            heartbeat_timeout = _member(
+                held, "heartbeat_timeout", "heartbeat_timeout_seconds", "heartbeatTimeoutSeconds"
+            )
+        if name is None:
+            name = _member(held, "name")
+        identifier = self._numbered("callbacks")
+        asked = {
+            "action": "START",
+            "id": identifier,
+            "timeoutSeconds": _whole_seconds(timeout),
+            "heartbeatTimeoutSeconds": _whole_seconds(heartbeat_timeout),
+        }
+        if name is not None:
+            asked["name"] = str(name)
+        if self._parent is not None:
+            asked["parentId"] = str(self._parent)
+        started = _callback_call(asked)
+        callback = Callback(self, started["callbackId"])
+        # The handler's own callable is what carries the id to the external system, so it is
+        # called with the id the context minted — and with this context too, for a callable
+        # that takes one.
+        _hand_callback_to(work, self, callback.callback_id)
+        return callback
+
+    def _awaited_callback(self, callback_id):
+        """Wait for the callback `callback_id` and answer what was sent to it.
+
+        The window is the HOST's, and so is the instant it closes, so a reading only ever
+        reports what already happened: this loop looks again until the callback is no longer
+        waiting.
+        """
+        while True:
+            answered = _callback_call({"action": "POLL", "callbackId": callback_id})
+            state = answered.get("state")
+            if state == "SUCCEEDED":
+                result = answered.get("result")
+                if result is None:
+                    return None
+                if not isinstance(result, str):
+                    # A client's result reaches the handler as the value it is; only the text
+                    # a client sent is a document to be read.
+                    return result
+                try:
+                    return _json.loads(result)
+                except ValueError:
+                    # A client may send a result that is not JSON, and what the waiting
+                    # handler receives is then the text itself.
+                    return result
+            if state == "FAILED":
+                error = answered.get("error") or {}
+                raise CallbackFailureError(
+                    error.get("errorMessage") or error.get("errorType") or ""
+                )
+            if state == "TIMED_OUT":
+                error = answered.get("error") or {}
+                raise CallbackTimeoutError(error.get("errorMessage") or "")
+            # Still waiting: the window is the host's, and so is the instant it closes. The
+            # wait between two readings is this EXECUTION's wait rather than the invocation's —
+            # a durable execution suspends while it waits for something outside itself — so the
+            # host takes it inside the reading above and nothing of the run's own span is spent
+            # on it.
+            #
+            # A reading the host did NOT wait inside says so, and then the wait is taken HERE,
+            # through the standard library's own sleep, which this runtime clamps to what the
+            # run has left. So every turn of this loop waits once: the ones the host suspends
+            # cost the run nothing, and once it suspends no more the waits are the run's own and
+            # its deadline is what ends the wait.
+            if not answered.get("waited"):
+                time.sleep(_CALLBACK_POLL_SECONDS)
+
     def wait(self, duration, name=None, **options):
         """Wait for `duration` before the handler continues.
 
@@ -888,8 +1174,7 @@ class DurableContext:
         seconds = _seconds_of(duration)
         if seconds < 0:
             seconds = 0.0
-        self._waits += 1
-        identifier = "wait-%d" % self._waits
+        identifier = self._numbered("waits")
         self._checkpoint(
             "START", identifier, name, 1, operation="WAIT", wait_seconds=seconds
         )
@@ -929,65 +1214,17 @@ class DurableContext:
         HOST's: a durable execution SUSPENDS while it waits for something outside itself, so
         neither the span a client takes to signal the callback nor the window it closes after is
         spent by this invocation's own run.
+
+        A callback this context ALREADY minted (`create_callback`) may be handed here instead
+        of a callable: the wait is then the wait for that callback, and nothing is minted a
+        second time.
         """
-        held = config if config is not None else options.get("callback_config")
-        if timeout is None:
-            timeout = _member(held, "timeout", "timeout_seconds", "timeoutSeconds")
-        heartbeat = _member(
-            held, "heartbeat_timeout", "heartbeat_timeout_seconds", "heartbeatTimeoutSeconds"
+        if isinstance(work, Callback):
+            return self._awaited_callback(work.callback_id)
+        callback = self.create_callback(
+            work, config=config, name=name, timeout=timeout, **options
         )
-        if name is None:
-            name = _member(held, "name")
-        self._callbacks += 1
-        identifier = "callback-%d" % self._callbacks
-        asked = {
-            "action": "START",
-            "id": identifier,
-            "timeoutSeconds": _whole_seconds(timeout),
-            "heartbeatTimeoutSeconds": _whole_seconds(heartbeat),
-        }
-        if name is not None:
-            asked["name"] = str(name)
-        started = _callback_call(asked)
-        callback_id = started["callbackId"]
-        # The handler's own callable is what carries the id to the external system, so it is
-        # called with the id the context minted — and with this context too, for a callable
-        # that takes one.
-        _hand_callback_to(work, self, callback_id)
-        while True:
-            answered = _callback_call({"action": "POLL", "callbackId": callback_id})
-            state = answered.get("state")
-            if state == "SUCCEEDED":
-                result = answered.get("result")
-                if result is None:
-                    return None
-                try:
-                    return _json.loads(result)
-                except ValueError:
-                    # A client may send a result that is not JSON, and what the waiting
-                    # handler receives is then the text itself.
-                    return result
-            if state == "FAILED":
-                error = answered.get("error") or {}
-                raise CallbackFailureError(
-                    error.get("errorMessage") or error.get("errorType") or ""
-                )
-            if state == "TIMED_OUT":
-                error = answered.get("error") or {}
-                raise CallbackTimeoutError(error.get("errorMessage") or "")
-            # Still waiting: the window is the host's, and so is the instant it closes. The
-            # wait between two readings is this EXECUTION's wait rather than the invocation's —
-            # a durable execution suspends while it waits for something outside itself — so the
-            # host takes it inside the reading above and nothing of the run's own span is spent
-            # on it.
-            #
-            # A reading the host did NOT wait inside says so, and then the wait is taken HERE,
-            # through the standard library's own sleep, which this runtime clamps to what the
-            # run has left. So every turn of this loop waits once: the ones the host suspends
-            # cost the run nothing, and once it suspends no more the waits are the run's own and
-            # its deadline is what ends the wait.
-            if not answered.get("waited"):
-                time.sleep(_CALLBACK_POLL_SECONDS)
+        return self._awaited_callback(callback.callback_id)
 
     def invoke(self, function_name=None, payload=None, config=None, name=None, **options):
         """Invoke ANOTHER function as one CHAINED INVOCATION of this execution, and answer
@@ -1031,8 +1268,7 @@ class DurableContext:
         if name is None:
             name = _member(config, "name")
         input_text = _invoke_payload_text(held)
-        self._invokes += 1
-        identifier = "invoke-%d" % self._invokes
+        identifier = self._numbered("invokes")
         self._checkpoint(
             "START",
             identifier,
@@ -1065,6 +1301,21 @@ class DurableContext:
                 _refused_class(answered, document),
             )
         carried = _answered_text(answered, document, "Payload")
+        # WHICH outcome a chained invocation of a DURABLE function came to is the CHILD
+        # EXECUTION's own to report: one its own `ExecutionTimeout` ended, and one a caller
+        # stopped, did not answer this operation at all, whatever the invocation itself reported
+        # ([`_chain_outcome`]).
+        outcome = _chain_outcome(document.get(_DURABLE_EXECUTION_ARN))
+        if outcome is not None:
+            action, error = outcome
+            raise self._chain_failed(
+                identifier,
+                name,
+                target,
+                error.get("errorMessage") or "",
+                error.get("errorType"),
+                outcome=action,
+            )
         if document.get("FunctionError"):
             # The function RAN and failed. What such an invocation answers is that run's own
             # error document, which is the error this operation failed with.
@@ -1088,16 +1339,18 @@ class DurableContext:
         )
         return _invoked_result(carried)
 
-    def _chain_failed(self, identifier, name, target, message, code):
-        """Checkpoint the chained invocation `identifier` as FAILED, and answer the error to
-        raise for it.
+    def _chain_failed(self, identifier, name, target, message, code, outcome=None):
+        """Checkpoint the chained invocation `identifier` as the outcome it came to, and answer
+        the error to raise for it.
 
         The CHECKPOINT carries the error class the service or the invoked function named, which
         is what the operation's own history event reports; what the handler is RAISED is the
-        model's own error for an operation whose work did not answer.
+        model's own error for an operation whose work did not answer. `outcome` is what the
+        invocation came to where that is the CHILD EXECUTION's own outcome rather than a failure
+        of the invoked function ([`_chain_outcome`]), and a plain failure otherwise.
         """
         self._checkpoint(
-            "FAIL",
+            "FAIL" if outcome is None else outcome,
             identifier,
             name,
             1,
@@ -1164,8 +1417,7 @@ class DurableContext:
             )
         strategy = _retry_strategy_of(config)
         attempts = _max_attempts_of(strategy)
-        self._steps += 1
-        identifier = "step-%d" % self._steps
+        identifier = self._numbered("steps")
         self._checkpoint("START", identifier, name, 1)
         attempt = 1
         # Every attempt, and every interval between two of them, is spent INSIDE the
@@ -1225,6 +1477,11 @@ class DurableContext:
             "id": identifier,
             "attempt": attempt,
         }
+        if self._parent is not None:
+            # `OperationUpdate$ParentId`: "the unique identifier of the parent operation, if
+            # this operation is running within a child context" — which is what this context
+            # is, for every operation taken through it.
+            record["parentId"] = str(self._parent)
         if wait_seconds is not None:
             # `WaitOptions$WaitSeconds` and `WaitStartedDetails$Duration` are whole numbers
             # of seconds, so a span named finer than that is reported as the nearest second.

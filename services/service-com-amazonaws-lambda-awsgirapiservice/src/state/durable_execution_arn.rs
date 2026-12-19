@@ -16,7 +16,8 @@
 //!   of the two parts the infix leads is wider than the model declares the thing it names to
 //!   be — so no execution of this endpoint is addressed at all: a parameter violation
 //!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
-//! * the FUNCTION the identifier names is not one this account holds at the version it names:
+//! * the FUNCTION the identifier names is not one this account holds at the version it names —
+//!   or is not a DURABLE function at that version, which holds no durable execution either:
 //!   the missing resource is the function, named with the whole sentence this API date gives
 //!   it ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`], the same one
 //!   `ListDurableExecutionsByFunction` answers for a `FunctionName` that resolves to nothing);
@@ -41,10 +42,13 @@
 //! What is read HERE is only what the model cannot state: the value splits into those parts at
 //! the infix, the function part is a FULL function ARN carrying a version, the PARTITION and
 //! the Region that ARN names are the ones this endpoint serves — an ARN of any other partition
-//! or Region addresses no execution this endpoint could resolve — and each of the three parts
-//! the model writes as an unbounded run of its alphabet is no WIDER than the thing it names may
-//! be: the function's bare name ([`super::MAX_BARE_FUNCTION_NAME_LEN`]), the execution's name
-//! ([`MAX_EXECUTION_NAME_LEN`]) and the execution's own id ([`MAX_EXECUTION_ID_LEN`]).
+//! or Region addresses no execution this endpoint could resolve — and each of the parts the
+//! model writes as an unbounded run of its alphabet is no WIDER than the thing it names may
+//! be: the function's bare name ([`super::MAX_BARE_FUNCTION_NAME_LEN`]) and the execution's own
+//! id ([`MAX_EXECUTION_ID_LEN`]), while the version the function part is qualified by names one
+//! this endpoint could have minted ([`names_a_mintable_version`]). The EXECUTION's name is not
+//! one of them: a handle carrying a name no execution was started under addresses the execution
+//! that is missing, not a value that is no identifier.
 //!
 //! Nothing beyond that is a parameter violation. The widths the parts happen to have in the
 //! values this service MINTS are not part of the identifier's grammar, so an ARN whose parts
@@ -135,15 +139,6 @@ pub fn durable_execution_not_found_message(arn: &str) -> String {
 /// exactly this.
 pub const DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE: &str = "Durable Execution does not exist";
 
-/// The widest the EXECUTION NAME part of a `DurableExecutionArn` may be written: the
-/// `@length` maximum the model gives the member that name is submitted and reported under
-/// (`smithy_query(query="shape",shape="DurableExecutionName")` — 1..64).
-///
-/// The composite identifier carries the execution's own name, so the name inside it is the
-/// same value that member holds: a wider run of the pattern's alphabet is a name no execution
-/// of this endpoint was ever started under, however the pattern spells the part.
-pub const MAX_EXECUTION_NAME_LEN: usize = 64;
-
 /// The widest the EXECUTION ID part of a `DurableExecutionArn` may be written: the `@length`
 /// maximum the model gives the id an operation of an execution is identified by
 /// (`smithy_query(query="shape",shape="Operation")`, `Operation$Id` — 1..64).
@@ -178,6 +173,27 @@ fn names_the_served_partition(function_reference: &str) -> bool {
         .is_some_and(|arn| arn.partition == super::runtime_version::SERVED_PARTITION)
 }
 
+/// Whether `qualifier` names a VERSION this endpoint could have minted.
+///
+/// The function part of the handle is qualified by the version the execution runs under, and
+/// the member's `@pattern` writes that part as `$LATEST`, its published pointer, or an
+/// UNBOUNDED run of digits. A published version is a NUMBER, and this service reads one as the
+/// whole number its own versions are counted in ([`super::FunctionRecord::resolved_version`] and
+/// every other reading of a version qualifier in this crate parse it as a `u64`), so a run of
+/// digits that is no such number is a version no function of this account could be at: the
+/// handle carrying it addresses nothing this endpoint could resolve, while every digit run that
+/// IS one is looked up and answers the function it fails to find.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.checkpoint-durable-execution-arn-over-1024-chars-rejected`, where a handle padded
+/// out to the member's own 1024-character maximum is refused as the identifier it fails to be
+/// rather than looked up.
+fn names_a_mintable_version(qualifier: &str) -> bool {
+    qualifier == VERSION_LATEST
+        || qualifier == VERSION_LATEST_PUBLISHED
+        || qualifier.parse::<u64>().is_ok()
+}
+
 /// Resolve a `DurableExecutionArn` to the function record that holds the execution and the
 /// name the execution is keyed by.
 ///
@@ -208,16 +224,21 @@ pub fn resolve_durable_execution<'a>(
         return Err(invalid());
     }
     // …and each of those two parts is no WIDER than the model declares the thing it names to
-    // be: the execution's name is the member's own value ([`MAX_EXECUTION_NAME_LEN`]) and the
-    // execution's id is the id its own operation is identified by ([`MAX_EXECUTION_ID_LEN`]).
-    // The member's `@pattern` writes both parts as unbounded runs, so this is the one thing
-    // about their width the model states elsewhere — and a part past its bound names nothing
-    // this endpoint could ever have minted, so the value is read as the identifier it fails to
-    // be rather than looked up. `@length` counts characters, so the parts are measured in
-    // characters too.
-    if name.chars().count() > MAX_EXECUTION_NAME_LEN
-        || execution_id.chars().count() > MAX_EXECUTION_ID_LEN
-    {
+    // be: the execution's id is the id its own operation is identified by
+    // ([`MAX_EXECUTION_ID_LEN`]). The member's `@pattern` writes the part as an unbounded run,
+    // so this is the one thing about its width the model states elsewhere — and a part past
+    // its bound names nothing this endpoint could ever have minted, so the value is read as
+    // the identifier it fails to be rather than looked up. `@length` counts characters, so the
+    // part is measured in characters too.
+    //
+    // The execution's NAME is not bounded here: the width of the name inside the handle is not
+    // part of the identifier's grammar, so a handle carrying a name wider than any execution
+    // was started under addresses an execution the function does not hold — the missing
+    // resource — rather than a value that is no identifier. Recorded behaviour: corpus
+    // `simparity-behavioral-aws-v1`, trace
+    // `lambda.stop-durable-execution-name-past-64-chars-rejected`, where a stop naming a
+    // 65-character execution name is answered the not-found of the EXECUTION.
+    if execution_id.chars().count() > MAX_EXECUTION_ID_LEN {
         return Err(invalid());
     }
     // The function part of the identifier is a FULL function ARN qualified by the version the
@@ -230,13 +251,16 @@ pub fn resolve_durable_execution<'a>(
         .is_some_and(|reference| {
             reference.was_arn
                 && reference.region.as_deref() == Some(region)
-                && reference.qualifier.is_some()
+                && reference
+                    .qualifier
+                    .as_deref()
+                    .is_some_and(names_a_mintable_version)
                 // …and the FUNCTION the ARN names is one a function could be named: the
                 // handle carries the BARE name ("if you specify only the function name, it is
                 // limited to 64 characters in length", `super::MAX_BARE_FUNCTION_NAME_LEN`),
                 // so a wider run of the pattern's alphabet names no function this account
-                // could hold and the handle addresses nothing — the same reading the two
-                // parts the infix leads are given above.
+                // could hold and the handle addresses nothing — the same reading the
+                // execution's id is given above.
                 && reference.name.chars().count() <= super::MAX_BARE_FUNCTION_NAME_LEN
         })
         && names_the_served_partition(function_reference);
@@ -250,6 +274,19 @@ pub fn resolve_durable_execution<'a>(
         .map_err(|_| {
             DurableExecutionFailure::FunctionAbsent(DURABLE_FUNCTION_NOT_FOUND_MESSAGE.to_string())
         })?;
+    // …and neither does a function that is not a DURABLE function at the version named: a
+    // durable execution is a resource OF a function configured for durable execution ("durable
+    // functions", `DurableConfig`), so a handle whose function part names a function without
+    // one names no function this API could hold an execution under — the FUNCTION is the
+    // missing resource, exactly as it is for a function nobody created.
+    if record
+        .config_of(&version)
+        .is_none_or(|config| config.durable_config.is_none())
+    {
+        return Err(DurableExecutionFailure::FunctionAbsent(
+            DURABLE_FUNCTION_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
     let held = record
         .durable_executions
         .get(name)

@@ -72,6 +72,16 @@
 //!   owner's grant to give ([`crate::state::layer_authorization`]) and stays with the
 //!   operations that address one.
 //! * **Who the caller is and what it holds**, which is the shared reading above.
+//! * **The durable-execution RUNTIME calls a function's own run makes.** A durable function's
+//!   handler drives the execution it is the run of with the `CheckpointToken` Lambda handed it
+//!   in its event ([`crate::state::durable_run`]), and that token is what authorizes the call:
+//!   it identifies the current checkpoint state of one execution, it is minted by this service
+//!   and rotated on every checkpoint, and the operations that take one are "used by the Lambda
+//!   durable functions SDK" rather than by a client. So a call made WITH a function's own
+//!   execution-role credential ([`crate::state::source_function_credentials`]), to one of those
+//!   operations, about a durable execution of THAT function, is served on its token; the
+//!   token's own refusal is the operation's ([`crate::state::INVALID_CHECKPOINT_TOKEN_MESSAGE`]).
+//!   Every other caller of them — a client signing for itself — is decided here as usual.
 
 use ::std::sync::Arc;
 
@@ -271,6 +281,64 @@ fn requested_vpc_config(document: &Value) -> Option<VpcConfig> {
     })
 }
 
+/// The operations of the durable-execution RUNTIME surface: the ones a durable function's own
+/// handler drives its execution through, each taking the `CheckpointToken` Lambda issued that
+/// run (`smithy_query(query="operation",
+/// operation="CheckpointDurableExecution,GetDurableExecutionState")` — a required member of the
+/// checkpoint's request and a required query parameter of the state read).
+///
+/// A call to one of them from the function's own code is authorized by that token rather than by
+/// an identity policy (see the module docs).
+const DURABLE_RUNTIME_OPERATIONS: &[&str] =
+    &["CheckpointDurableExecution", "GetDurableExecutionState"];
+
+/// What the durable-execution part of a handle separates the function from the execution by,
+/// which is how the FUNCTION a `DurableExecutionArn` belongs to is told from the whole handle
+/// ([`crate::state::DURABLE_EXECUTION_ARN_INFIX`]).
+fn durable_execution_of(resource: &str) -> Option<&str> {
+    resource
+        .split_once(&format!("/{}/", crate::state::DURABLE_EXECUTION_ARN_INFIX))
+        .map(|(function_reference, _)| function_reference)
+}
+
+/// Whether this request is one of the durable-execution RUNTIME calls a function's OWN run
+/// makes about its OWN execution — the calls the checkpoint token authorizes.
+///
+/// Three things have to hold, and the two that matter are facts a client cannot choose for
+/// itself: the operation is one of [`DURABLE_RUNTIME_OPERATIONS`]; the credential the request was
+/// signed with is a function's execution-role session, recorded under the access key id the
+/// signature was verified against ([`crate::state::source_function_credentials`]); and the
+/// durable execution the request addresses is one OF that function. A call about another
+/// function's execution, and a call no function's run made, is decided by IAM as every other
+/// control-plane call is.
+fn runs_its_own_durable_execution<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+) -> bool {
+    if !DURABLE_RUNTIME_OPERATIONS.contains(&operation) {
+        return false;
+    }
+    let Some(function_reference) = durable_execution_of(resource) else {
+        return false;
+    };
+    let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
+    let Some(source_function) = crate::state::source_function_of(
+        engine,
+        &access_key_id,
+        ::std::time::SystemTime::now(),
+    ) else {
+        return false;
+    };
+    // The handle's function part is the function's ARN QUALIFIED by the version the execution
+    // runs under, and the key carries the UNQUALIFIED one, so the execution belongs to this
+    // function exactly when the handle names it at some qualifier of its own.
+    function_reference
+        .strip_prefix(source_function.as_str())
+        .is_some_and(|qualifier| qualifier.starts_with(':'))
+}
+
 /// One modelled control-plane operation served behind this service's authorization gate.
 ///
 /// It wraps the operation at the TYPED seam ([`Operation`]), so the gate is handed the
@@ -317,15 +385,19 @@ where
         let (context, published) = published_conditions(&*self.engine, O::NAME, &document);
         // Taken BEFORE the operation runs and before this service's store is locked, which is
         // the lock order the gate documents: a refused call changes nothing and reads nothing
-        // back.
-        crate::state::caller_authorization::authorize_caller(
-            &*self.engine,
-            ctx,
-            &crate::state::published_action(O::NAME),
-            &resource,
-            &context,
-            &published,
-        )?;
+        // back. The durable-execution RUNTIME calls a function's own run makes about its own
+        // execution are not decided here at all: the checkpoint token they carry is what
+        // authorizes them (see the module docs).
+        if !runs_its_own_durable_execution(&*self.engine, ctx, O::NAME, &resource) {
+            crate::state::caller_authorization::authorize_caller(
+                &*self.engine,
+                ctx,
+                &crate::state::published_action(O::NAME),
+                &resource,
+                &context,
+                &published,
+            )?;
+        }
         self.operation.handle(input, ctx).await
     }
 }

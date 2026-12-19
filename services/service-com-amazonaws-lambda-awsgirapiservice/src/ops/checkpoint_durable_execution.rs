@@ -203,11 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // The OPTIONS those updates carry are judged against the ranges the MODEL declares
-        // for them, which is a fact about the request rather than about any execution: it is
-        // answered before the token is read and before anything is resolved, and in the
-        // boundary's own words ([`option_range_violation`]).
-        if let Some(refusal) = option_range_violation(updates) {
+        // The VALUES those updates carry are judged against what the MODEL declares for each
+        // of them — the lengths and patterns of the update's own members, and the ranges of
+        // its options — which is a fact about the request rather than about any execution: it
+        // is answered before the token is read and before anything is resolved, and in the
+        // boundary's own words ([`update_constraint_violation`]).
+        if let Some(refusal) = update_constraint_violation(updates) {
             return Err(crate::scaffolded::Scaffolded::validation(refusal));
         }
 
@@ -292,6 +293,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(|failure| invalid_parameter(failure.into_message()))?;
+        // The key this function's executions are held under, which is what a callback id is
+        // minted from ([`crate::state::durable_callbacks::mint_callback_id`]).
+        let function_key = record.config.name.clone();
         let Some(execution) = record.durable_executions.get_mut(&name) else {
             return Err(invalid_parameter(
                 crate::state::durable_execution_not_found_message(&input.durable_execution_arn),
@@ -327,9 +331,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`durable_steps::MAX_STEP_EVENTS`, the events one history may be grown by).
         let recordable = planned
             .iter()
-            .filter(|update| {
-                matches!(update, PlannedUpdate::Recorded(checkpoint)
-                    if checkpoint.event_type().is_some())
+            .filter(|update| match update {
+                PlannedUpdate::Recorded(checkpoint) => checkpoint.event_type().is_some(),
+                // A callback that is OPENED takes its `CallbackStarted` event, so it needs
+                // room too.
+                PlannedUpdate::OpensCallback(_) => true,
+                _ => false,
             })
             .count();
         let recorded = execution.history.len();
@@ -339,6 +346,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "This execution's history holds {recorded} of the {} events one may record, \
                  so it has no room for the {recordable} event(s) this checkpoint records.",
                 crate::state::durable_steps::MAX_STEP_EVENTS
+            )));
+        }
+
+        // …and so is one whose callbacks this execution has no room for: a callback OPENED by an
+        // update is one this execution holds for as long as it holds the execution
+        // (`durable_callbacks::MAX_EXECUTION_CALLBACKS`), so a checkpoint that would take it past
+        // that ceiling is refused whole rather than applied in part.
+        let opening = planned
+            .iter()
+            .filter(|update| matches!(update, PlannedUpdate::OpensCallback(_)))
+            .count();
+        let held = execution.callbacks.len();
+        let callbacks = crate::state::durable_callbacks::MAX_EXECUTION_CALLBACKS;
+        if opening > callbacks.saturating_sub(held) {
+            return Err(invalid_parameter(format!(
+                "This execution holds {held} of the {callbacks} callbacks one may mint, so it \
+                 has no room for the {opening} callback(s) this checkpoint opens."
             )));
         }
 
@@ -363,6 +387,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The updates, applied in the order the request carried them: each one appends the
         // history event it is, by the same appender the run's own checkpoints go through, and
         // an update of the EXECUTION itself settles the execution on what it reports.
+        //
+        // A callback OPENED by one of them is reported back in this answer, which is how the
+        // SDK driving the execution learns the id it was minted
+        // (`crate::state::durable_callbacks::open_callback`).
+        let mut opened: Vec<String> = Vec::new();
         for update in &planned {
             match update {
                 PlannedUpdate::Recorded(checkpoint) => {
@@ -389,6 +418,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 PlannedUpdate::Settles(outcome) => execution.settle(outcome, now),
                 PlannedUpdate::Nothing => (),
+                PlannedUpdate::OpensCallback(opening) => {
+                    // Both reasons a mint is refused are already settled above: an execution
+                    // whose history is closed takes no event at all (the appender's own rule,
+                    // which every update here is subject to) and one at its callback ceiling was
+                    // refused whole. What is left is the mint itself, which is the same reading
+                    // the run's in-process mint takes.
+                    if let Ok(callback_id) = crate::state::durable_callbacks::open_callback(
+                        execution,
+                        &function_key,
+                        &name,
+                        opening,
+                        now,
+                    ) {
+                        opened.push(callback_id);
+                    }
+                }
             }
         }
 
@@ -399,8 +444,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Operations that have been updated since the last checkpoint, such as completed
         // asynchronous work like timers or callbacks": the callbacks of this execution that a
         // client signalled — or whose window the clock closed — since the last checkpoint,
-        // each reported once (`crate::state::durable_callbacks`).
-        let updated = crate::state::callbacks_updated_since_last_checkpoint(execution);
+        // each reported once (`crate::state::durable_callbacks`), and the ones this very
+        // checkpoint OPENED, which is where the id each was minted is reported back.
+        let mut updated = crate::state::callbacks_updated_since_last_checkpoint(execution);
+        updated.extend(opened.iter().filter_map(|callback_id| {
+            crate::state::durable_callbacks::reported_callback(execution, callback_id)
+        }));
         if let Some(client_token) = input.client_token.as_deref() {
             execution.remember_checkpoint(client_token, checkpoint_token.clone(), now);
         }
@@ -428,24 +477,30 @@ const CALLBACK_TIMEOUT_RANGE: DeclaredRange = ("callbackOptions.timeoutSeconds",
 const CALLBACK_HEARTBEAT_RANGE: DeclaredRange =
     ("callbackOptions.heartbeatTimeoutSeconds", 0, 99_999_999);
 
-/// The whole refusal the FIRST option outside its declared range earns, and `None` for a
-/// checkpoint whose options are all inside theirs.
+/// The whole refusal the FIRST value of an update outside its own declared form earns, and
+/// `None` for a checkpoint whose updates are all inside theirs.
 ///
 /// WHY it is stated here: the boundary walk ahead of this handler reports the constraints it
-/// reaches, and the `@range` of a member nested inside an element of `Updates` is not one of
-/// them — so a value outside it would otherwise reach the handler and be applied. The clause
-/// is the boundary's own in every part: the requirement the framework words for the bound that
-/// was broken, the clause a member's violation is stated in, quoting the value the request
-/// carried, and the envelope that counts it — stated at the member path that walk would have
-/// reported, `updates.<1-based position>.member.<options>.<option>`.
+/// reaches, and of a member nested inside an element of `Updates` it reaches the ENUM alone —
+/// so a value outside that member's `@length`, its `@pattern` or its `@range` would otherwise
+/// reach the handler and be recorded. The clause is the boundary's own in every part: the
+/// requirement the framework words for the bound that was broken, the clause a member's
+/// violation is stated in, quoting the value the request carried, and the envelope that counts
+/// it — stated at the member path that walk would have reported,
+/// `updates.<1-based position>.member.<member>`.
 ///
 /// The updates are read in the order the request carried them and the FIRST violation is the
 /// one stated, as the walk reports the first clause of a refusal; the work is one pass over
-/// the updates the request carried, which the count bound above has already capped. Each
-/// option travels WITH the range it is declared under, so the member a clause names cannot
+/// the updates the request carried, which the count bound above has already capped. Each value
+/// travels WITH the declaration it is judged against, so the member a clause names cannot
 /// drift from the value it quotes.
-fn option_range_violation(updates: &[OperationUpdate]) -> Option<String> {
+fn update_constraint_violation(updates: &[OperationUpdate]) -> Option<String> {
     for (position, update) in updates.iter().enumerate() {
+        // The TEXT members of the update itself, each judged against the `@length` and the
+        // `@pattern` the model declares for it, before the options below.
+        if let Some(clause) = text_member_violation(update, position) {
+            return Some(clause);
+        }
         let carried: [(DeclaredRange, Option<i32>); 4] = [
             (
                 STEP_DELAY_RANGE,
@@ -503,6 +558,95 @@ fn option_range_violation(updates: &[OperationUpdate]) -> Option<String> {
     None
 }
 
+/// The `@length` MAXIMUM the model declares for one TEXT member of an `OperationUpdate`, as
+/// `(member, max)`: the member is named as a violation path spells it, under the update that
+/// carries it.
+///
+/// Source: `smithy_query(query="shape", shape="OperationUpdate")` — `Id` and `ParentId` are
+/// `@length(min: 1, max: 64)`, `Name` is `@length(min: 1, max: 256)` and `SubType` is
+/// `@length(min: 1, max: 32)`.
+type DeclaredLength = (&'static str, i64);
+
+/// The maxima the update's own text members carry, one row each.
+const OPERATION_ID_LENGTH: DeclaredLength = ("id", 64);
+/// See [`OPERATION_ID_LENGTH`].
+const PARENT_ID_LENGTH: DeclaredLength = ("parentId", 64);
+/// See [`OPERATION_ID_LENGTH`].
+const OPERATION_NAME_LENGTH: DeclaredLength = ("name", 256);
+/// See [`OPERATION_ID_LENGTH`].
+const SUB_TYPE_LENGTH: DeclaredLength = ("subType", 32);
+
+/// The `@length` maximum the model declares for an update's `Payload`
+/// (`OperationUpdate$Payload`: `@length(min: 0, max: 6291456)`), whose value a clause never
+/// quotes because the member is `@sensitive`.
+const PAYLOAD_MAX_LENGTH: i64 = 6_291_456;
+
+/// The whole refusal the FIRST member of `update` wider than its own declared maximum earns,
+/// and `None` for one whose members are all inside theirs.
+///
+/// Stated here for the reason the option ranges above are: of a member nested inside an element
+/// of `Updates`, the boundary walk ahead of this handler reaches the enum, the `@pattern` and
+/// the `@length` MINIMUM — and not the `@length` maximum or the `@range`, so a value past one of
+/// those would otherwise reach the handler and be recorded. Every part of the clause is the
+/// boundary's own, stated at the member path that walk would have reported,
+/// `updates.<1-based position>.member.<member>`.
+///
+/// The members are read in the order the model declares them, so a request carrying more than
+/// one over-wide value is reported on the first of them — the way the walk states the first
+/// clause of a refusal.
+fn text_member_violation(update: &OperationUpdate, position: usize) -> Option<String> {
+    let carried: [(DeclaredLength, Option<&str>); 4] = [
+        (OPERATION_ID_LENGTH, Some(update.id.as_str())),
+        (PARENT_ID_LENGTH, update.parent_id.as_deref()),
+        (OPERATION_NAME_LENGTH, update.name.as_deref()),
+        (SUB_TYPE_LENGTH, update.sub_type.as_deref()),
+    ];
+    for ((member, max), value) in carried {
+        let Some(value) = value else {
+            continue;
+        };
+        // `@length` counts characters, the way the framework's own walk counts them.
+        if i64::try_from(value.chars().count()).unwrap_or(i64::MAX) > max {
+            return Some(stated_member_clause(
+                member,
+                position,
+                Some(value),
+                ::smithy_server_runtime::ViolationKind::MaxLength(max),
+            ));
+        }
+    }
+    // …and the payload the update carries, whose own value no clause quotes: the member is
+    // `@sensitive`, so the clause states the bound and nothing of the data.
+    let payload = update.payload.as_deref()?;
+    let width = i64::try_from(payload.chars().count()).unwrap_or(i64::MAX);
+    (width > PAYLOAD_MAX_LENGTH).then(|| {
+        stated_member_clause(
+            "payload",
+            position,
+            None,
+            ::smithy_server_runtime::ViolationKind::MaxLength(PAYLOAD_MAX_LENGTH),
+        )
+    })
+}
+
+/// The whole refusal one member of the update at `position` earns for `broken`, as the walk
+/// ahead of this handler would have stated it: the clause at that member's own path, quoting
+/// the value where the member is one a clause quotes, inside the envelope that counts it.
+fn stated_member_clause(
+    member: &str,
+    position: usize,
+    quoted: Option<&str>,
+    broken: ::smithy_server_runtime::ViolationKind,
+) -> String {
+    let clause = ::service_common::validation_message::collection_clause(
+        &format!("updates.{}.member.{member}", position + 1),
+        quoted,
+        &::service_common::validation_message::requirement(broken),
+    );
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
 /// What ONE update of a checkpoint does to the execution.
 enum PlannedUpdate {
     /// It is one operation of the execution, recorded as the history event it is
@@ -515,6 +659,10 @@ enum PlannedUpdate {
     /// It changes nothing about the execution: the execution has already started, so an
     /// update that reports it starting reports what the history already carries.
     Nothing,
+    /// It OPENS a callback of the execution: the execution mints the id, takes the
+    /// `CallbackStarted` event carrying it, and the answer reports the operation the callback
+    /// now is ([`crate::state::durable_callbacks::open_callback`]).
+    OpensCallback(crate::state::durable_callbacks::CallbackOpening),
 }
 
 /// `update` read as what it does to the execution, or the refusal for one this emulator keeps
@@ -522,13 +670,17 @@ enum PlannedUpdate {
 ///
 /// The model's `OperationType` covers six kinds of operation, and this emulator's durable
 /// executions hold all six: the execution itself, the contexts, the steps, the waits, the
-/// CHAINED INVOCATIONS and the CALLBACKS a durable handler runs. A CALLBACK is not one a
-/// CHECKPOINT can carry, though: its id is minted by the durable context of the run that waits
-/// on it (`CallbackStartedDetails$CallbackId`: "callback IDs are generated by the DurableContext
-/// when a durable function calls ctx.waitForCallback") and `OperationUpdate` carries no member
-/// for one, so a checkpoint could name no callback either to start or to complete — the run's
-/// own durable context starts them and `SendDurableExecutionCallback*` completes them. A
-/// checkpoint of one is refused rather than answered as applied.
+/// CHAINED INVOCATIONS and the CALLBACKS a durable handler runs.
+///
+/// A CALLBACK is the one whose START does more than record an event: the callback's id is
+/// MINTED rather than carried by the request (`CallbackStartedDetails$CallbackId`: "callback
+/// IDs are generated by the DurableContext when a durable function calls ctx.waitForCallback",
+/// and `OperationUpdate` carries no member for one), so an update that starts one opens a
+/// callback of this execution and the answer reports its id back under `NewExecutionState` —
+/// which is how the SDK driving the execution learns the id it has to hand to the external
+/// work. Every other action on a callback is the operation's own history event, exactly as it
+/// is for the other types; a client completes one through
+/// `SendDurableExecutionCallbackSuccess` or `…Failure`.
 fn planned_update(
     update: &OperationUpdate,
 ) -> Result<PlannedUpdate, CheckpointDurableExecutionError> {
@@ -600,15 +752,45 @@ fn planned_update(
             })))
         }
         operation if operation == crate::state::durable_callbacks::CALLBACK_TYPE => {
-            Err(invalid_parameter(
-                "A callback's id is generated by the DurableContext when a durable function \
-                 calls ctx.waitForCallback, and an OperationUpdate carries none, so a \
-                 checkpoint update of operation type CALLBACK is not supported by this \
-                 emulator: a callback of a durable execution is started by its own run and \
-                 completed through SendDurableExecutionCallbackSuccess or \
-                 SendDurableExecutionCallbackFailure."
-                    .to_string(),
-            ))
+            match update.action.as_str() {
+                // The START of a callback MINTS it: "callback IDs are generated by the
+                // DurableContext when a durable function calls ctx.waitForCallback", and an
+                // `OperationUpdate` carries no member for one, so the id is this execution's to
+                // mint and to report back under `NewExecutionState`. The windows it is opened
+                // with are its own options' ("the timeout for the callback operation in
+                // seconds. If not specified or set to 0, the callback has no timeout", and the
+                // same for the heartbeat timeout, which 0 disables).
+                START_ACTION => Ok(PlannedUpdate::OpensCallback(
+                    crate::state::durable_callbacks::CallbackOpening {
+                        operation_id: update.id.clone(),
+                        parent_id: update.parent_id.clone(),
+                        name: update.name.clone(),
+                        timeout_seconds: update
+                            .callback_options
+                            .as_ref()
+                            .map(|options| options.timeout_seconds)
+                            .filter(|seconds| *seconds > 0),
+                        heartbeat_timeout_seconds: update
+                            .callback_options
+                            .as_ref()
+                            .map(|options| options.heartbeat_timeout_seconds)
+                            .filter(|seconds| *seconds > 0),
+                    },
+                )),
+                // Every other action on a callback is the history event that action is, exactly
+                // as it is for the other operation types.
+                action => Ok(PlannedUpdate::Recorded(Box::new(Checkpoint {
+                    operation: operation.to_string(),
+                    action: action.to_string(),
+                    id: Some(update.id.clone()),
+                    parent_id: update.parent_id.clone(),
+                    name: update.name.clone(),
+                    attempt: 1,
+                    payload: update.payload.clone(),
+                    error: update.error.clone(),
+                    ..Checkpoint::default()
+                }))),
+            }
         }
         operation => Err(invalid_parameter(format!(
             "Checkpoint updates of operation type {operation} are not supported by this \

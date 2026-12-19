@@ -15,8 +15,8 @@
 //!
 //! Every assertion is over real HTTP requests through the router, so an event no call
 //! recorded fails here. The rows differ along what the rule generalises over: how the
-//! function is configured (with a `DurableConfig` and at each published `ExecutionTimeout`
-//! bound, and without one at all), the payload the execution started from, how many
+//! function is configured (at each published `ExecutionTimeout` bound, and with a durable
+//! configuration naming no timeout at all), the payload the execution started from, how many
 //! events the execution recorded, the direction asked for, the page size (one, several,
 //! every event, more than there are, the documented default and the published maximum)
 //! and the marker a page continues from, whether execution data is asked for, and which
@@ -196,9 +196,11 @@ fn at<'a>(event: &'a Value, path: &str) -> Option<&'a Value> {
     Some(current)
 }
 
-/// Create the function `name`, bringing it to the state an invocation needs. `timeout`
-/// gives it the `DurableConfig` that makes it a durable function, with that
-/// `ExecutionTimeout`; `None` leaves it a plain function.
+/// Create the function `name`, bringing it to the state an invocation needs. The function is
+/// always a DURABLE function — a durable execution is a resource of one whose configuration
+/// carries a `DurableConfig` — and `timeout` is the `ExecutionTimeout` that configuration
+/// names; `None` is the durable configuration that names none, so the execution runs under no
+/// timeout at all.
 async fn create_durable_function(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -212,9 +214,10 @@ async fn create_durable_function(
         "Handler": "index.handler",
         "Code": { "ZipFile": zip_file(&package_bytes(64)) },
     });
-    if let Some(seconds) = timeout {
-        body["DurableConfig"] = json!({ "KMSKeyArn": KMS_KEY, "ExecutionTimeout": seconds });
-    }
+    body["DurableConfig"] = match timeout {
+        Some(seconds) => json!({ "KMSKeyArn": KMS_KEY, "ExecutionTimeout": seconds }),
+        None => json!({ "KMSKeyArn": KMS_KEY }),
+    };
     let created = create_function(router, &body).await;
     assert_eq!(
         created.status,
@@ -305,9 +308,9 @@ impl HistoryCase {
     }
 }
 
-/// The rows: a durable function at each published `ExecutionTimeout` bound and a plain one
-/// with no `DurableConfig` at all, started from an empty payload, a JSON object and a JSON
-/// array, read while still running and after the configured timeout fell due.
+/// The rows: a durable function at each published `ExecutionTimeout` bound and one whose
+/// durable configuration names no timeout at all, started from an empty payload, a JSON object
+/// and a JSON array, read while still running and after the configured timeout fell due.
 fn history_cases() -> Vec<HistoryCase> {
     vec![
         HistoryCase {
@@ -332,7 +335,7 @@ fn history_cases() -> Vec<HistoryCase> {
             types: vec![EVENT_EXECUTION_STARTED],
         },
         HistoryCase {
-            case: "a function with no DurableConfig, so the execution runs under no timeout",
+            case: "a durable configuration naming no timeout, so the execution runs under none",
             timeout: None,
             payload: br#"{"plain":true}"#,
             started_secs_ago: 600,

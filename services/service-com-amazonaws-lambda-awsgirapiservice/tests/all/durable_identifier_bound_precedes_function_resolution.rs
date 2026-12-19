@@ -13,18 +13,19 @@
 //! is looked up however wide the whole value is, and a value past the MEMBER's own `@length`
 //! maximum is the framework's constraint refusal (`400 ValidationException`) naming that
 //! bound.** The widths come from the model: the member itself is `@length(min: 1, max: 1024)`
-//! (`smithy_query(query="shape",shape="DurableExecutionArn")`), the execution name inside it is
-//! the member that name is submitted under (`DurableExecutionName`, 1..64), the execution id is
+//! (`smithy_query(query="shape",shape="DurableExecutionArn")`), the execution id inside it is
 //! the id its own operation is identified by (`Operation$Id`, 1..64) and the function part
-//! carries the bare name AWS documents a 64-character limit on.
+//! carries the bare name AWS documents a 64-character limit on, while the version it is
+//! qualified by names one this endpoint could have minted. The execution's NAME is read on no
+//! width at all: a name no execution was started under names the execution that is MISSING.
 //!
 //! The rows differ along what the rule generalises over: WHICH part is over-wide (the
-//! execution's id, its name, the function's name), how far past its bound the part reaches (one
-//! character, and padded out until the whole identifier sits at and just below the member's own
-//! maximum), which part the padding goes into (the id, and the version digits — the same total
-//! width with every part in bounds), whether the function the identifier names is one this
-//! account holds, and the operation driven. The recorded case — an identifier padded in its id
-//! out to exactly the member's maximum, naming a function nobody created — is ONE row.
+//! execution's id, the function's name, the version digits), how far past its bound the part
+//! reaches (one character, and padded out until the whole identifier sits at and just below the
+//! member's own maximum), which part the padding goes into (the version digits and the id),
+//! whether the function the identifier names is one this account holds, and the operation
+//! driven. The recorded case — an identifier padded out to exactly the member's maximum, naming
+//! a function nobody created — is ONE row.
 //!
 //! Every row drives a real HTTP request through the router, so what is asserted is the wire
 //! behaviour (status, error code, message); the live execution the held rows were derived from
@@ -66,8 +67,7 @@ const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 /// (`smithy_query(query="shape",shape="DurableExecutionArn")` — 1..1024).
 const DURABLE_EXECUTION_ARN_MAX: usize = 1_024;
 
-/// The `@length` maximum the model gives the execution's NAME
-/// (`smithy_query(query="shape",shape="DurableExecutionName")` — 1..64) and its ID
+/// The `@length` maximum the model gives the execution's ID
 /// (`smithy_query(query="shape",shape="Operation")`, `Operation$Id` — 1..64), which is also the
 /// documented limit on a function name given without an ARN.
 const PART_MAX: usize = 64;
@@ -249,9 +249,16 @@ async fn create_active(
 /// account holds and for one it does not.
 fn rows(base: &Handle) -> Vec<Row> {
     vec![
-        // The recorded case: the id segment padded until the whole identifier sits exactly at
-        // the member's own maximum, which keeps it inside the `@pattern` and inside `@length`,
-        // so the framework hands it to the handler — where the ID is what is too wide.
+        // The recorded case: the identifier padded until the whole value sits exactly at the
+        // member's own maximum, which keeps it inside the `@pattern` and inside `@length`, so
+        // the framework hands it to the handler — where the VERSION it names is no version this
+        // endpoint could have minted (recorded: corpus `simparity-behavioral-aws-v1`, trace
+        // `lambda.checkpoint-durable-execution-arn-over-1024-chars-rejected`).
+        Row {
+            case: "an identifier at the member's own maximum width padded in its version digits",
+            handle: base.padded_in_qualifier(DURABLE_EXECUTION_ARN_MAX),
+            unresolvable: Unresolvable::Identifier,
+        },
         Row {
             case: "an identifier padded in its id out to the member's own maximum width",
             handle: base.padded_in_id(DURABLE_EXECUTION_ARN_MAX),
@@ -273,13 +280,17 @@ fn rows(base: &Handle) -> Vec<Row> {
             handle: base.with_id("x".repeat(PART_MAX)),
             unresolvable: Unresolvable::Execution,
         },
+        // The execution's NAME is not read on any width: a name no execution was started
+        // under names the execution that is MISSING, whatever its width (recorded: corpus
+        // `simparity-behavioral-aws-v1`, trace
+        // `lambda.stop-durable-execution-name-past-64-chars-rejected`).
         Row {
             case: "an execution name one character past the name's own maximum",
             handle: Handle {
                 name: "e".repeat(PART_MAX + 1),
                 ..base.clone()
             },
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Execution,
         },
         Row {
             case: "an execution name at the name's own maximum",
@@ -289,6 +300,17 @@ fn rows(base: &Handle) -> Vec<Row> {
             },
             unresolvable: Unresolvable::Execution,
         },
+        // …and a part inside its own bound is LOOKED UP, whatever it names: a version in the form
+        // the identifier admits that the function never published names the FUNCTION that is
+        // missing rather than a value that is no identifier.
+        Row {
+            case: "a version number the function never published",
+            handle: Handle {
+                qualifier: "7".to_string(),
+                ..base.clone()
+            },
+            unresolvable: Unresolvable::Function,
+        },
         Row {
             case: "a function name one character past the limit on a bare name",
             handle: Handle {
@@ -296,14 +318,6 @@ fn rows(base: &Handle) -> Vec<Row> {
                 ..base.clone()
             },
             unresolvable: Unresolvable::Identifier,
-        },
-        // The SAME total width as the recorded row, with every part inside its own bound: the
-        // gate is on the parts, not on how wide the whole value happens to be, so this one is
-        // looked up — and the version it names is one no function published.
-        Row {
-            case: "an identifier at the member's own maximum width padded in its version digits",
-            handle: base.padded_in_qualifier(DURABLE_EXECUTION_ARN_MAX),
-            unresolvable: Unresolvable::Function,
         },
     ]
 }

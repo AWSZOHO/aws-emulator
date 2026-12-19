@@ -289,8 +289,9 @@ struct HandleCase {
 /// qualifier form, with a name at each published bound, with a name carrying every
 /// character class the pattern admits and with none at all; the asynchronous invocation
 /// whose answer "only includes a status code" and this handle; the dry run, which
-/// "[v]alidate[s] parameter values" and invokes nothing; and the plain function, which
-/// starts an execution only for the invocation that NAMES one.
+/// "[v]alidate[s] parameter values" and invokes nothing; and the plain function, which starts
+/// no execution at all — a `DurableExecutionName` names the execution a DURABLE function's
+/// invocation starts and makes no invocation durable.
 fn handle_cases() -> Vec<HandleCase> {
     vec![
         HandleCase {
@@ -374,7 +375,7 @@ fn handle_cases() -> Vec<HandleCase> {
             payload: br#"{"marker":"named"}"#,
             version: VERSION_LATEST,
             status: 200,
-            starts_execution: true,
+            starts_execution: false,
             ran_in_the_call: true,
         },
     ]

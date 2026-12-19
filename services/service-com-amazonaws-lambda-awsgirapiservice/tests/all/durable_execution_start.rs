@@ -301,14 +301,6 @@ fn start_cases() -> Vec<StartCase> {
             payload: br#"{"generated":true}"#,
             version: VERSION_LATEST,
         },
-        StartCase {
-            case: "a function with no DurableConfig whose invocation names an execution",
-            durable: false,
-            query: "",
-            requested_name: Some("named-on-a-plain-function".to_string()),
-            payload: b"{}",
-            version: VERSION_LATEST,
-        },
     ]
 }
 
@@ -683,10 +675,12 @@ struct NoStartCase {
     status: u16,
 }
 
-/// The rows: an invocation of a function that is not durable and names no execution, and
-/// a dry run of a durable function. A SYNCHRONOUS invocation of a durable function does
-/// start one — "This is returned when invoking a durable function" is not qualified by the
-/// invocation type — and is covered by `invoke_durable_execution_handle`.
+/// The rows: an invocation of a function that is not durable — whether or not it NAMES an
+/// execution, because a `DurableExecutionName` names the execution a durable function's
+/// invocation starts and makes no invocation durable — and a dry run of a durable function. A
+/// SYNCHRONOUS invocation of a durable function does start one — "This is returned when
+/// invoking a durable function" is not qualified by the invocation type — and is covered by
+/// `invoke_durable_execution_handle`.
 fn no_start_cases() -> Vec<NoStartCase> {
     vec![
         NoStartCase {
@@ -694,6 +688,13 @@ fn no_start_cases() -> Vec<NoStartCase> {
             durable: false,
             invocation_type: "Event",
             requested_name: None,
+            status: 202,
+        },
+        NoStartCase {
+            case: "a function with no DurableConfig whose invocation names an execution",
+            durable: false,
+            invocation_type: "Event",
+            requested_name: Some("named-on-a-plain-function"),
             status: 202,
         },
         NoStartCase {

@@ -11,8 +11,11 @@
 //! sentence), and a parameter violation is kept for a value that addresses no execution of this
 //! endpoint at all.** The qualifier alternation is the one the model writes
 //! (`smithy_query(query="shape",shape="DurableExecutionArn")`): the unpublished version's
-//! label, that label's published pointer, or a run of digits — so no one of them may draw a
-//! syntax refusal, and the operations differ in nothing but the resource each reports.
+//! label, that label's published pointer, or a run of digits spelling a version this endpoint
+//! could have MINTED — so no one of them may draw a syntax refusal, and the operations differ
+//! in nothing but the resource each reports; a run of digits past every version this service
+//! counts in names no version of any function, so it addresses nothing and is the parameter
+//! violation it is.
 //!
 //! The rows differ along what the rule generalises over: the qualifier FORM carried (each
 //! branch of the alternation, numbers of one and of several digits, and a run of digits past
@@ -54,11 +57,12 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// resolve: it names the missing resource and nothing of the request.
 const FUNCTION_NOT_FOUND: &str = "Function not found";
 
-/// Every qualifier form the modelled `DurableExecutionArn` admits, read off the alternation in
-/// the member's own `@pattern`
+/// Every qualifier form the modelled `DurableExecutionArn` admits that names a version this
+/// endpoint could have MINTED, read off the alternation in the member's own `@pattern`
 /// (`smithy_query(query="shape",shape="DurableExecutionArn")`:
 /// `(\$LATEST(?:\.PUBLISHED)?|[0-9]+)`) — the unpublished version's label, that label's
-/// published pointer, and any run of digits, whatever number it spells.
+/// published pointer, and a run of digits spelling a number this service counts its published
+/// versions in.
 const QUALIFIER_FORMS: &[(&str, &str)] = &[
     ("the unpublished version's label", "$LATEST"),
     (
@@ -68,11 +72,12 @@ const QUALIFIER_FORMS: &[(&str, &str)] = &[
     ("the first published version number", "1"),
     ("a published version number of several digits", "137"),
     ("a run of digits no version is counted from", "0"),
-    (
-        "a run of digits past every version this service counts in",
-        "18446744073709551616",
-    ),
 ];
+
+/// A run of digits the pattern admits that spells no version this service could have minted: a
+/// qualifier past every number its published versions are counted in, so the handle addresses
+/// nothing this endpoint could resolve.
+const UNMINTABLE_QUALIFIER: &str = "18446744073709551616";
 
 /// Every operation addressed by a `DurableExecutionArn` that models `ResourceNotFoundException`
 /// (`smithy_query(query="operation",operation="GetDurableExecution,GetDurableExecutionHistory,\
@@ -268,6 +273,34 @@ async fn every_modelled_qualifier_form_resolves_to_the_absent_function() {
                 "case {case:?}: expected {FUNCTION_NOT_FOUND:?}, got {reported:?}"
             );
         }
+    }
+
+    // …and a run of digits the pattern admits that spells no version this endpoint could have
+    // MINTED addresses nothing at all, so it is the parameter violation it is rather than the
+    // not-found of a function.
+    let unmintable = durable_arn(
+        REGION,
+        "absent-function-unmintable",
+        UNMINTABLE_QUALIFIER,
+        "run-unmintable",
+        "0123456789abcdef0123456789abcdef",
+    );
+    for operation in NOT_FOUND_OPERATIONS {
+        let case = format!("{operation} on an ARN qualified by a version no mint counts to");
+        let answer = drive(&router, operation, &unmintable).await;
+        assert_eq!(
+            (answer.status, answer.error_code().contains(INVALID_PARAMETER)),
+            (400, true),
+            "case {case:?}: expected 400 {INVALID_PARAMETER}, got {} {}",
+            answer.status,
+            body_of(&answer)
+        );
+        let reported = message(&answer);
+        assert_eq!(
+            reported,
+            format!("Invalid durable execution arn: '{unmintable}'"),
+            "case {case:?}: expected the identifier's own refusal, got {reported:?}"
+        );
     }
 }
 
