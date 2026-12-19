@@ -47,10 +47,11 @@ pub const REPLICATION_COMPLETION_DELAY: Duration = Duration::from_secs(3);
 /// (`GetTable$managedByService`): S3 Tables' own replication principal, which
 /// the operation that sets a configuration names as the one a replication role
 /// is passed to ("roles to be passed to replication.s3tables.amazonaws.com",
-/// `PutTableReplication`). A replica is a table S3 Tables creates on the
-/// account's behalf rather than one a caller created, so it is held under that
-/// principal — which is also what keeps a caller's own table of the same name
-/// from ever being taken over by one.
+/// `PutTableReplication`). A replica is the table replication maintains rather
+/// than one a caller created, so it is held under that principal — which is also
+/// what keeps a caller's own table of the same name from ever being taken over
+/// by one. It says nothing about WHOSE table the replica is: that is the `type`
+/// member, which a replica takes from the table it is a copy of.
 pub const REPLICATION_SERVICE_PRINCIPAL: &str = "replication.s3tables.amazonaws.com";
 
 /// How this service states a destination replication can never write the replica
@@ -240,7 +241,10 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
     /// the source table's own namespace and name, in a namespace created there
     /// when the destination holds none of that name — which is why setting a
     /// configuration takes permission to create a namespace and a table at the
-    /// destination (`PutTableReplication`).
+    /// destination (`PutTableReplication`). It is a COPY of the source table, so
+    /// it carries the source's own `type`: replication maintains the copy, which
+    /// the replica reports through `managedByService`, and that is a different
+    /// question from whose table it is.
     ///
     /// IDEMPOTENT, and it never takes anything over: a destination table bucket
     /// this store does not hold takes no replica (a configuration may name one
@@ -256,7 +260,16 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
         destinations: &[String],
         now: SystemTime,
     ) -> Vec<String> {
-        let Some(location) = self.tables_by_arn.get(source_table_arn).cloned() else {
+        // Where the source stands, and whose table it is: a replica is a COPY of it, so its
+        // ownership is settled by the table it was copied from — replication maintains the
+        // copy, which the replica reports through `managedByService`, but copying a table
+        // does not transfer it. Both come off the source record, so a source this store no
+        // longer holds leaves every destination exactly as it is.
+        let (Some(location), Some(source_table_type)) = (
+            self.tables_by_arn.get(source_table_arn).cloned(),
+            self.table_by_arn(source_table_arn)
+                .map(|source| source.table_type),
+        ) else {
             return Vec::new();
         };
         let mut provisioned = Vec::with_capacity(destinations.len());
@@ -275,11 +288,15 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             {
                 continue;
             }
-            if let Ok(replica) = self.create_service_managed_table(
+            if let Ok(replica) = self.create_service_managed_table_with_provenance(
                 destination,
                 &location.namespace,
                 &location.name,
                 REPLICATION_SERVICE_PRINCIPAL,
+                super::ServiceManagedTableProvenance {
+                    table_id: None,
+                    table_type: source_table_type,
+                },
                 now,
             ) {
                 provisioned.push(replica);

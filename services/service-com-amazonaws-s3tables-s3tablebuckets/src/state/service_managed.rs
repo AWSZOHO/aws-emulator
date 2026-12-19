@@ -46,6 +46,24 @@ pub enum ServiceManagedTableRefusal {
     NamespaceFull,
 }
 
+/// What a table a service provisions carries beyond its name: the id its ARN is built on,
+/// and WHOSE table it is.
+///
+/// The two values a provisioning service cannot always leave to this store. `table_id` is the
+/// ARN's last segment, minted here for every service that does not publish the ARN itself
+/// ([`ComAmazonawsS3tablesS3tablebucketsState::create_service_managed_table_with_id`] says
+/// why one does). `table_type` is the modelled `type` member: a service that provisions a
+/// table OF ITS OWN takes [`TableType::Aws`], while a table provisioned as a COPY of another
+/// table carries the type of the table it copies, since copying a table does not change whose
+/// it is — the service that maintains the copy is reported by `managedByService` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceManagedTableProvenance<'a> {
+    /// The id the table's ARN carries, or `None` to mint one here.
+    pub table_id: Option<&'a str>,
+    /// The `type` the table is created with and keeps for the life of its record.
+    pub table_type: TableType,
+}
+
 /// Why a table bucket could not take the NAMESPACE a service asked it to hold, or the
 /// managed table bucket itself could not be created.
 ///
@@ -243,7 +261,10 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
     /// service-provisioned table carries: its `type` is the modelled `aws` rather than
     /// `customer`, it reports the managing service, and it carries no table metadata of its
     /// own — a service that commits the table's first metadata file does so through the
-    /// catalog, exactly as a caller-created table with no `metadata` in its create does.
+    /// catalog, exactly as a caller-created table with no `metadata` in its create does. A
+    /// service that provisions a table as a COPY of another table takes
+    /// [`Self::create_service_managed_table_with_provenance`] instead, because whose table a
+    /// copy is follows the table it was copied from.
     ///
     /// IDEMPOTENT for the service that owns the table: a namespace that already holds a table
     /// of that name managed by `managed_by_service` is already provisioned, so nothing is
@@ -285,6 +306,39 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
         table_id: Option<&str>,
         now: SystemTime,
     ) -> Result<String, ServiceManagedTableRefusal> {
+        self.create_service_managed_table_with_provenance(
+            table_bucket_arn,
+            namespace,
+            name,
+            managed_by_service,
+            ServiceManagedTableProvenance {
+                table_id,
+                // A service that reaches this entry point provisions a table of its OWN, which
+                // is "a table Amazon Web Services created on the account's behalf".
+                table_type: TableType::Aws,
+            },
+            now,
+        )
+    }
+
+    /// That same create, with everything a provisioning service may have to settle itself:
+    /// the id the table's ARN carries AND whose table it is
+    /// ([`ServiceManagedTableProvenance`]).
+    ///
+    /// For a table a service does not provision for itself but DERIVES from another table —
+    /// the replica replication leaves at a destination is a copy of the source table — whose
+    /// table it is follows the table it was copied from rather than the service that keeps the
+    /// copy up to date; that service is reported by `managedByService`, which is the member
+    /// the model documents for it.
+    pub fn create_service_managed_table_with_provenance(
+        &mut self,
+        table_bucket_arn: &str,
+        namespace: &str,
+        name: &str,
+        managed_by_service: &str,
+        provenance: ServiceManagedTableProvenance<'_>,
+        now: SystemTime,
+    ) -> Result<String, ServiceManagedTableRefusal> {
         let bucket = self
             .table_buckets
             .get(table_bucket_arn)
@@ -314,7 +368,7 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             return Err(ServiceManagedTableRefusal::NamespaceFull);
         }
 
-        let table_id = match table_id {
+        let table_id = match provenance.table_id {
             Some(published) => published.to_string(),
             None => self.mint_table_id(),
         };
@@ -332,9 +386,10 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
         let table = Table {
             name: name.to_string(),
             table_arn: table_arn.clone(),
-            // "A table Amazon Web Services created on the account's behalf", which is what a
-            // table a service provisions is.
-            table_type: TableType::Aws,
+            // Whose table this is: the modelled `aws` for a table a service provisions for
+            // ITSELF, and the copied table's own value for one provisioned as a copy of
+            // another table ([`ServiceManagedTableProvenance`]).
+            table_type: provenance.table_type,
             managed_by_service: Some(managed_by_service.to_string()),
             namespace: namespace_names,
             namespace_id,
