@@ -397,6 +397,10 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// How many build workflow ids this store has minted; the uniqueness half of a minted
     /// id.
     pub minted_automated_reasoning_policy_build_workflows: u64,
+    /// How many build RESULT ASSET ids this store has minted; the uniqueness half of a minted
+    /// id, counted across every build workflow because the id is minted per asset rather than
+    /// per workflow.
+    pub minted_automated_reasoning_policy_build_result_assets: u64,
     /// Every stored Automated Reasoning policy test, keyed by
     /// `(AutomatedReasoningPolicyArn, testCaseId)` — the pair
     /// `GetAutomatedReasoningPolicyTestCase` addresses a test by, because a test belongs to

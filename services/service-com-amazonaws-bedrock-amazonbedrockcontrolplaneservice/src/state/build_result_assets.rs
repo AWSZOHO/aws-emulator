@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The RESULT ASSETS of an Automated Reasoning policy build workflow: the artifacts a
+//! COMPLETED build has published, the catalogue that lists them, and the reading of a policy
+//! definition's own quality that one of them is.
+//!
+//! One file per concern of this service's store: the record the assets are held on lives with
+//! the rest of the build workflow family ([`super::automated_reasoning_policies`]), and what
+//! each asset IS — how a build publishes it out of what it ran on — lives here, exactly as the
+//! scenario set's own derivation does ([`super::policy_scenarios`]).
+
+use crate::ops::types::{
+    AutomatedReasoningPolicyBuildResultAssetManifest,
+    AutomatedReasoningPolicyBuildResultAssetManifestEntry,
+    AutomatedReasoningPolicyDefinitionQualityReport, AutomatedReasoningPolicyDefinitionRule,
+    AutomatedReasoningPolicyDefinitionTypeValuePair, AutomatedReasoningPolicyDefinitionVariable,
+    AutomatedReasoningPolicyDisjointRuleSet, AutomatedReasoningPolicySourceDocument,
+};
+
+use super::*;
+
+/// `AutomatedReasoningPolicyBuildResultAssetType$POLICY_DEFINITION` — the asset a build
+/// publishes the policy definition it produced under
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssetType")`).
+pub const BUILD_RESULT_ASSET_POLICY_DEFINITION: &str = "POLICY_DEFINITION";
+
+/// `AutomatedReasoningPolicyBuildResultAssetType$QUALITY_REPORT` — the asset the analysis of
+/// that definition's own quality is published under ([`definition_quality_report`]).
+pub const BUILD_RESULT_ASSET_QUALITY_REPORT: &str = "QUALITY_REPORT";
+
+/// `AutomatedReasoningPolicyBuildResultAssetType$POLICY_SCENARIOS` — the asset the scenario set
+/// a scenario-generating build produced is published under
+/// ([`super::generated_policy_scenarios`]).
+pub const BUILD_RESULT_ASSET_POLICY_SCENARIOS: &str = "POLICY_SCENARIOS";
+
+/// `AutomatedReasoningPolicyBuildResultAssetType$SOURCE_DOCUMENT` — the asset each document the
+/// build ran on is published under, addressed by the `assetId` that document's manifest entry
+/// states.
+pub const BUILD_RESULT_ASSET_SOURCE_DOCUMENT: &str = "SOURCE_DOCUMENT";
+
+/// `AutomatedReasoningPolicyBuildResultAssetType$ASSET_MANIFEST` — the catalogue of the assets
+/// a build published ([`build_result_asset_manifest`]).
+pub const BUILD_RESULT_ASSET_MANIFEST: &str = "ASSET_MANIFEST";
+
+/// What a read of a build workflow's result assets answers as its `ResourceNotFoundException`
+/// message when that workflow has published no asset of the type the request named: a build
+/// that has not run to completion yet, and a completed build that produced nothing of that
+/// kind.
+///
+/// A message with NO variable parts, like every other refusal of a resource addressed by this
+/// policy's pair of identifiers, and worded as this service words the absence of the other
+/// child set of a build workflow ([`super::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]): the
+/// sentence states which resource is missing and names neither the workflow nor the asset type
+/// the request carried.
+pub const AUTOMATED_REASONING_POLICY_NO_BUILD_ASSETS: &str = "No assets found";
+
+/// What a read of a `SOURCE_DOCUMENT` result asset that named no `assetId` is refused with as
+/// its `ValidationException` message.
+///
+/// The requirement is the member's own: `assetId` "is required when retrieving SOURCE_DOCUMENT
+/// assets, as multiple source documents may have been used in the workflow"
+/// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflowResultAssets")`),
+/// so the sentence states that requirement and the asset type it is stated for, and nothing
+/// about the workflow the request addressed.
+pub const BUILD_RESULT_ASSET_ID_REQUIRED: &str =
+    "assetId is required when retrieving SOURCE_DOCUMENT assets.";
+
+/// One source document a build workflow ran on, held with the `assetId` its own result asset is
+/// addressed by.
+///
+/// The bytes are kept because a completed build PUBLISHES them: a `SOURCE_DOCUMENT` asset is
+/// "a source document that was used as input during the build workflow", which "allows you to
+/// retrieve the original documents that were processed to generate the policy"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssets")`), so what a
+/// read of that asset answers with is the document the start carried rather than a rendering of
+/// it. The hash is NOT held beside them: it is a function of the content alone
+/// ([`Self::document_hash`]), so deriving it on each read is what keeps the two from ever
+/// disagreeing.
+#[derive(Debug, Clone)]
+pub struct AutomatedReasoningPolicyBuildDocumentRecord {
+    /// `AutomatedReasoningPolicyBuildResultAssetId` — minted by
+    /// [`ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::mint_build_result_asset_id`],
+    /// and what a read of this document as a result asset addresses it by.
+    pub asset_id: String,
+    /// `documentName`, as the start's `sourceContent` carried it.
+    pub name: String,
+    /// `documentContentType` of that same document.
+    pub content_type: String,
+    /// `documentDescription` of that same document, absent when it carried none.
+    pub description: Option<String>,
+    /// The document's own bytes, as the start carried them
+    /// (`AutomatedReasoningPolicyBuildDocumentBlob`, `@length(1, 5000000)`).
+    pub content: Vec<u8>,
+}
+
+impl AutomatedReasoningPolicyBuildDocumentRecord {
+    /// `documentHash` — "a SHA-256 hash of the document content, used for verification and
+    /// integrity checking", `@length(64, 64)`, so the digest is rendered as the 64 hexadecimal
+    /// characters of a SHA-256
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicySourceDocument")`).
+    ///
+    /// A function of the CONTENT alone, which is what makes it the integrity check the member
+    /// documents: the same bytes hash to the same value whatever the document was named.
+    #[must_use]
+    pub fn document_hash(&self) -> String {
+        use ::sha2::{Digest, Sha256};
+
+        ::hex::encode(Sha256::digest(&self.content))
+    }
+
+    /// This document as the `SOURCE_DOCUMENT` result asset a read of it answers with.
+    #[must_use]
+    pub fn published(&self) -> AutomatedReasoningPolicySourceDocument {
+        AutomatedReasoningPolicySourceDocument {
+            document: self.content.clone(),
+            document_content_type: self.content_type.clone(),
+            document_name: self.name.clone(),
+            document_description: self.description.clone(),
+            document_hash: self.document_hash(),
+        }
+    }
+}
+
+/// The manifest of `workflow`: one entry per asset that build HAS published, so the catalogue
+/// lists exactly the assets a read of this workflow's assets answers with.
+///
+/// The manifest is "a catalog of all assets that can be retrieved, including their types,
+/// names, and identifiers"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssets")`), so an
+/// asset this build produced none of is an asset the catalogue does not name — a build still
+/// running has published nothing at all, and a completed one publishes the definition it ran
+/// on, the quality of that definition, the scenarios it generated and each document it ran on.
+/// The entries are stated in the order
+/// `AutomatedReasoningPolicyBuildResultAssetType` declares those types, with one entry per
+/// source document in the order the start carried them; `assetName` and `assetId` are stated
+/// for the one asset type a workflow may hold several of, since they are what tells those
+/// several apart.
+#[must_use]
+pub fn build_result_asset_manifest(
+    workflow: &AutomatedReasoningPolicyBuildWorkflowRecord,
+) -> AutomatedReasoningPolicyBuildResultAssetManifest {
+    let mut entries: Vec<AutomatedReasoningPolicyBuildResultAssetManifestEntry> = Vec::new();
+    if workflow.built_definition().is_some() {
+        entries.push(asset_entry(BUILD_RESULT_ASSET_QUALITY_REPORT));
+        entries.push(asset_entry(BUILD_RESULT_ASSET_POLICY_DEFINITION));
+    }
+    if !workflow.generated_scenarios().is_empty() {
+        entries.push(asset_entry(BUILD_RESULT_ASSET_POLICY_SCENARIOS));
+    }
+    if workflow.has_result_assets() {
+        for document in &workflow.documents {
+            entries.push(AutomatedReasoningPolicyBuildResultAssetManifestEntry {
+                asset_type: BUILD_RESULT_ASSET_SOURCE_DOCUMENT.to_string(),
+                asset_name: Some(document.name.clone()),
+                asset_id: Some(document.asset_id.clone()),
+            });
+        }
+    }
+    AutomatedReasoningPolicyBuildResultAssetManifest { entries }
+}
+
+/// A manifest entry for an asset type a workflow holds ONE of: `assetName` and `assetId` are
+/// what tell several assets of one type apart, so an asset there is only one of states neither
+/// (both members are optional, "if applicable").
+fn asset_entry(asset_type: &str) -> AutomatedReasoningPolicyBuildResultAssetManifestEntry {
+    AutomatedReasoningPolicyBuildResultAssetManifestEntry {
+        asset_type: asset_type.to_string(),
+        asset_name: None,
+        asset_id: None,
+    }
+}
+
+/// The policy definition a completed build PUBLISHES as its `POLICY_DEFINITION` asset: the
+/// definition it ran on, in the form every read of a definition publishes one in
+/// ([`super::policy_definition_content`]), with each rule stating its human-readable form.
+///
+/// `alternateExpression` is "the human-readable form of the rule expression"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionRule")`), which a rule
+/// a writer spelled may carry or leave out while a build PUBLISHES one for each of its rules —
+/// the same member the scenarios of that same build state for the same conditions, where a rule
+/// carrying no human-readable form of its own states its own expression as one
+/// ([`super::generated_policy_scenarios`]). So the definition a build publishes and the scenarios
+/// it generated state one rule's condition the same way, and a rule that spelled a
+/// human-readable form keeps the one it spelled.
+///
+/// This is the published ASSET rather than the stored definition: the definition a read of the
+/// policy's own revision exports is the one it was written with, since that document is what its
+/// `definitionHash` is taken over ([`super::policy_definition_hash`]).
+#[must_use]
+pub fn published_build_definition(
+    definition: &AutomatedReasoningPolicyDefinition,
+) -> AutomatedReasoningPolicyDefinition {
+    let mut published = policy_definition_content(Some(definition));
+    for rule in published.rules.iter_mut().flatten() {
+        if rule.alternate_expression.is_none() {
+            rule.alternate_expression = Some(rule.expression.clone());
+        }
+    }
+    published
+}
+
+/// The quality of `definition`, as the `QUALITY_REPORT` asset reports it: "a comprehensive
+/// analysis of the quality and completeness of an Automated Reasoning policy definition,
+/// highlighting potential issues and optimization opportunities"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionQualityReport")`).
+///
+/// Every member is read off the definition's own text, which is the only evidence a definition
+/// carries:
+///
+/// * the three counts are the sizes of its three lists;
+/// * a custom type is UNUSED where no variable is declared of it and no rule names it, a
+///   variable is unused where no rule names it, and a type value is unused where no rule names
+///   it — "defined but not referenced by any variables or rules" — each read with
+///   [`super::expression_references`], the same word-level reading of a rule's text that
+///   decides whether the rule names a concept the definition declares at all;
+/// * the DISJOINT rule sets are the groups the rules fall into once those that share a variable
+///   are put together ([`disjoint_rule_sets`]).
+///
+/// `conflictingRules` are the rules that "may conflict with each other, potentially leading to
+/// inconsistent policy behavior": whether two constraints can hold at once is a question about
+/// what the logic MEANS rather than about the text it is written in, so this analysis
+/// establishes none and the list it reports is empty — a report naming rules it has not shown to
+/// conflict would be a finding nothing established.
+#[must_use]
+pub fn definition_quality_report(
+    definition: &AutomatedReasoningPolicyDefinition,
+) -> AutomatedReasoningPolicyDefinitionQualityReport {
+    // Read through the published form of a definition, so an absent list is the empty list and
+    // the report of a definition that states no types reads like the report of one that states
+    // an empty list of them.
+    let content = policy_definition_content(Some(definition));
+    let types = content.types.unwrap_or_default();
+    let variables = content.variables.unwrap_or_default();
+    let rules = content.rules.unwrap_or_default();
+
+    let mut references: BTreeSet<String> = BTreeSet::new();
+    for rule in &rules {
+        references.extend(expression_references(&rule.expression));
+    }
+
+    let unused_types: Vec<String> = types
+        .iter()
+        .filter(|declared| {
+            !variables
+                .iter()
+                .any(|variable| variable.r#type == declared.name)
+                && !is_referenced(&declared.name, &references)
+        })
+        .map(|declared| declared.name.clone())
+        .collect();
+    let unused_type_values: Vec<AutomatedReasoningPolicyDefinitionTypeValuePair> = types
+        .iter()
+        .flat_map(|declared| {
+            declared
+                .values
+                .iter()
+                .filter(|value| !is_referenced(&value.value, &references))
+                .map(|value| AutomatedReasoningPolicyDefinitionTypeValuePair {
+                    type_name: declared.name.clone(),
+                    value_name: value.value.clone(),
+                })
+        })
+        .collect();
+    let unused_variables: Vec<String> = variables
+        .iter()
+        .filter(|variable| !is_referenced(&variable.name, &references))
+        .map(|variable| variable.name.clone())
+        .collect();
+
+    AutomatedReasoningPolicyDefinitionQualityReport {
+        type_count: count_of(types.len()),
+        variable_count: count_of(variables.len()),
+        rule_count: count_of(rules.len()),
+        unused_types,
+        unused_type_values,
+        unused_variables,
+        conflicting_rules: Vec::new(),
+        disjoint_rule_sets: disjoint_rule_sets(&rules, &variables),
+    }
+}
+
+/// A count of a definition's elements as the report states it: the three counts are `Integer`
+/// members, and every list a definition states is bounded far below that type's range
+/// (`@length(max: 150)` types, `@length(max: 600)` variables, `@length(max: 1500)` rules), so
+/// the conversion cannot lose a count this service admits.
+fn count_of(held: usize) -> i32 {
+    i32::try_from(held).unwrap_or(i32::MAX)
+}
+
+/// The groups `rules` fall into once every two rules that share a variable are put together:
+/// "groups of rules that operate on completely separate sets of variables, indicating the
+/// policy may be addressing multiple unrelated concerns"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionQualityReport")`).
+///
+/// Each group states the variables its rules are written over and the ids of those rules. A
+/// rule that names no variable the definition declares is in no group: it operates on no
+/// variable, so it makes no set of them separate from another. Groups are reported only where
+/// there are TWO or more of them, because one group is one set of variables rather than
+/// separate sets — a policy whose every rule is connected to every other has no disjoint set
+/// to report.
+fn disjoint_rule_sets(
+    rules: &[AutomatedReasoningPolicyDefinitionRule],
+    variables: &[AutomatedReasoningPolicyDefinitionVariable],
+) -> Vec<AutomatedReasoningPolicyDisjointRuleSet> {
+    let mut groups: Vec<(BTreeSet<String>, BTreeSet<String>)> = Vec::new();
+    for rule in rules {
+        let references = expression_references(&rule.expression);
+        let named: BTreeSet<String> = variables
+            .iter()
+            .filter(|variable| is_referenced(&variable.name, &references))
+            .map(|variable| variable.name.clone())
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        // Every group this rule shares a variable with becomes one group with it: a rule is
+        // what connects the variables it is written over, so two sets a rule straddles are not
+        // separate sets at all.
+        let mut merged_variables = named;
+        let mut merged_rules: BTreeSet<String> = [rule.id.clone()].into_iter().collect();
+        let mut separate: Vec<(BTreeSet<String>, BTreeSet<String>)> = Vec::new();
+        for (group_variables, group_rules) in groups.drain(..) {
+            if group_variables.is_disjoint(&merged_variables) {
+                separate.push((group_variables, group_rules));
+            } else {
+                merged_variables.extend(group_variables);
+                merged_rules.extend(group_rules);
+            }
+        }
+        separate.push((merged_variables, merged_rules));
+        groups = separate;
+    }
+    if groups.len() < 2 {
+        return Vec::new();
+    }
+    // The groups in the order the DEFINITION states their first rule, so the report reads in the
+    // order the definition does rather than in the order the grouping merged them.
+    groups.sort_by_key(|(_, group_rules)| {
+        rules
+            .iter()
+            .position(|rule| group_rules.contains(&rule.id))
+            .unwrap_or(usize::MAX)
+    });
+    groups
+        .into_iter()
+        .map(|(group_variables, group_rules)| AutomatedReasoningPolicyDisjointRuleSet {
+            variables: group_variables.into_iter().collect(),
+            // The rules of a group in the order the DEFINITION states them, so the report reads
+            // in the order the definition does rather than in the order the grouping merged
+            // them.
+            rules: rules
+                .iter()
+                .filter(|rule| group_rules.contains(&rule.id))
+                .map(|rule| rule.id.clone())
+                .collect(),
+        })
+        .collect()
+}

@@ -325,24 +325,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_build_workflow_id(now);
-        let document = source_document(&input.source_content);
+        // The policy DEFINITION this build runs on: the one the start's own `sourceContent`
+        // carries where it carries one, and the policy's draft definition otherwise. Fixed HERE
+        // rather than read per request, so what a build ran on is what it published however
+        // that draft is written later; it is both what the completed build answers as its
+        // `POLICY_DEFINITION` result asset and what its scenario set is derived from.
+        let definition = input.source_content.policy_definition.clone().or_else(|| {
+            store
+                .automated_reasoning_policy(&input.policy_arn)
+                .and_then(|policy| policy.definition.clone())
+        });
+        // Each source document the start carried, held with the `assetId` the completed build
+        // publishes it as a `SOURCE_DOCUMENT` result asset under — minted here, because the
+        // documents a build ran on are fixed by the start as everything else it ran on is.
+        let documents: Vec<crate::state::AutomatedReasoningPolicyBuildDocumentRecord> =
+            source_documents(&input.source_content)
+                .into_iter()
+                .map(|document| crate::state::AutomatedReasoningPolicyBuildDocumentRecord {
+                    asset_id: store.mint_build_result_asset_id(now),
+                    name: document.document_name.clone(),
+                    content_type: document.document_content_type.clone(),
+                    description: document.document_description.clone(),
+                    content: document.document.clone(),
+                })
+                .collect();
         // The scenario set this build will have produced when it completes, derived HERE from
-        // the definition the build runs on: the one the start's own `sourceContent` carries
-        // where it carries one — "an existing policy definition that serves as the starting
-        // point for the build workflow" — and the policy's draft definition otherwise. Only a
-        // scenario-generating build produces scenarios at all
-        // ([`crate::state::generated_policy_scenarios`]); every other kind leaves the workflow
-        // with the empty set, which is why a read of its next scenario finds none.
+        // the definition the build runs on. Only a scenario-generating build produces scenarios
+        // at all ([`crate::state::generated_policy_scenarios`]); every other kind leaves the
+        // workflow with the empty set, which is why a read of its next scenario finds none.
         let scenarios = if input.build_workflow_type
             == crate::state::BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS
         {
-            crate::state::generated_policy_scenarios(
-                input.source_content.policy_definition.as_ref().or_else(|| {
-                    store
-                        .automated_reasoning_policy(&input.policy_arn)
-                        .and_then(|policy| policy.definition.as_ref())
-                }),
-            )
+            crate::state::generated_policy_scenarios(definition.as_ref())
         } else {
             Vec::new()
         };
@@ -366,10 +380,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             completed_due_at: Some(clock.completed_at),
             // Nothing has asked for this workflow to stop, so it is owed no cancellation.
             cancelled_due_at: None,
-            document_name: document.map(|document| document.document_name.clone()),
-            document_content_type: document
-                .map(|document| document.document_content_type.clone()),
-            document_description: document.and_then(|document| document.document_description.clone()),
+            documents,
+            definition,
             // A workflow nothing has annotated yet holds the EMPTY annotation set: the
             // corrections the `sourceContent` carries are what this build is RUN ON, not the
             // set a read of this workflow's annotations reports, which is what a write to
@@ -469,26 +481,29 @@ fn content_form(content: &AutomatedReasoningPolicyWorkflowTypeContent) -> &'stat
     }
 }
 
-/// The source document a start's `sourceContent` carries, if any: the first entry of
+/// The source documents a start's `sourceContent` carries, in the order it states them:
 /// whichever document list its `workflowContent` names.
 ///
 /// `AutomatedReasoningPolicyWorkflowTypeContent` carries documents under three of its four
-/// members — `documents` (`@length(1, 1)`), the fidelity report content's own `documents`
-/// and the iterative refinement content's `documents` — while `policyRepairAssets` carries
+/// members — `documents` (`@length(1, 1)`), the fidelity report content's own `documents` and
+/// the iterative refinement content's `documents` — while `policyRepairAssets` carries
 /// annotations instead, so a repair names no document
 /// (`smithy_query(query="closure",operation="StartAutomatedReasoningPolicyBuildWorkflow")`).
-fn source_document(
+fn source_documents(
     source: &AutomatedReasoningPolicyBuildWorkflowSource,
-) -> Option<&AutomatedReasoningPolicyBuildWorkflowDocument> {
-    match source.workflow_content.as_ref()? {
-        AutomatedReasoningPolicyWorkflowTypeContent::Documents(documents) => documents.first(),
-        AutomatedReasoningPolicyWorkflowTypeContent::generateFidelityReportContent(
+) -> Vec<&AutomatedReasoningPolicyBuildWorkflowDocument> {
+    let Some(content) = source.workflow_content.as_ref() else {
+        return Vec::new();
+    };
+    match content {
+        AutomatedReasoningPolicyWorkflowTypeContent::Documents(documents)
+        | AutomatedReasoningPolicyWorkflowTypeContent::generateFidelityReportContent(
             AutomatedReasoningPolicyGenerateFidelityReportContent::Documents(documents),
-        ) => documents.first(),
+        ) => documents.iter().collect(),
         AutomatedReasoningPolicyWorkflowTypeContent::iterativeRefinementContent(content) => {
-            content.documents.first()
+            content.documents.iter().collect()
         }
-        AutomatedReasoningPolicyWorkflowTypeContent::policyRepairAssets(_) => None,
+        AutomatedReasoningPolicyWorkflowTypeContent::policyRepairAssets(_) => Vec::new(),
     }
 }
 

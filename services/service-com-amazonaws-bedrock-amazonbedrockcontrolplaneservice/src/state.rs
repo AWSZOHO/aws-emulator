@@ -342,6 +342,11 @@ pub use annotations::*;
 mod policy_scenarios;
 pub use policy_scenarios::*;
 
+/// The RESULT ASSETS of an Automated Reasoning policy build workflow: the artifacts a completed
+/// build has published, the catalogue that lists them, and the quality report one of them is.
+mod build_result_assets;
+pub use build_result_assets::*;
+
 /// The CHECK a run of an Automated Reasoning policy test performs: what a completed run
 /// reports as its findings and the result they aggregate to, and the verdict the test's own
 /// expected result decides.

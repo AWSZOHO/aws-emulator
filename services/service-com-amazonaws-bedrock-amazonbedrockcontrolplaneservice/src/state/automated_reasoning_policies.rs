@@ -341,11 +341,13 @@ pub const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_CONFLICT: &str =
 /// `StartAutomatedReasoningPolicyBuildWorkflow` minted, the document that request named,
 /// and the status `GetAutomatedReasoningPolicyBuildWorkflow` reports.
 ///
-/// The source DOCUMENTS themselves are not kept: a build workflow's reads report only a
-/// document's name, content type and description
-/// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflow")`),
-/// so holding the up-to-5-MB blob a start carried would grow the store with bytes no
-/// operation reads.
+/// The source DOCUMENTS themselves are kept, bytes and all: a completed build PUBLISHES each
+/// of them as one of its result assets — `AutomatedReasoningPolicyBuildResultAssetType`'s
+/// `SOURCE_DOCUMENT` is "a source document that was used as input during the build workflow",
+/// which "allows you to retrieve the original documents that were processed to generate the
+/// policy" (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssets")`) —
+/// so the blob a start carried is a blob a later read answers with rather than bytes nothing
+/// reads. What that costs is bounded on both sides, as [`Self::documents`] states.
 ///
 /// `status` is a `&'static str` for the reason [`ModelImportJobRecord::status`] is: it is a
 /// value this emulator derives rather than one a request names.
@@ -385,13 +387,32 @@ pub struct AutomatedReasoningPolicyBuildWorkflowRecord {
     /// When [`Self::status`] is owed its move to [`BUILD_WORKFLOW_STATUS_CANCELLED`], or
     /// `None` while no cancellation is in flight.
     pub cancelled_due_at: Option<SystemTime>,
-    /// `documentName` of the source document the start carried, or `None` when it carried
-    /// no document at all.
-    pub document_name: Option<String>,
-    /// `documentContentType` of that same document.
-    pub document_content_type: Option<String>,
-    /// `documentDescription` of that same document, absent when the document carried none.
-    pub document_description: Option<String>,
+    /// The source documents the start carried, in the order its `sourceContent` stated them,
+    /// and the EMPTY list when it carried none at all. A read of the WORKFLOW reports the
+    /// first of them ([`Self::source_document`]); a read of its result assets reports
+    /// whichever one an `assetId` names ([`AutomatedReasoningPolicyBuildDocumentRecord`]).
+    ///
+    /// What one start may add here is bounded by the members that carry the documents: a
+    /// document's bytes are `@length(1, 5000000)`
+    /// (`AutomatedReasoningPolicyBuildDocumentBlob`) and a start carries at most one of them,
+    /// or five for an iterative refinement
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyWorkflowTypeContent")`),
+    /// each refused before this record is written; how many starts a caller may make is
+    /// bounded by [`MAX_BUILD_WORKFLOWS_PER_POLICY`] and
+    /// [`MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT`].
+    pub documents: Vec<AutomatedReasoningPolicyBuildDocumentRecord>,
+    /// The policy DEFINITION this build ran on, which a completed build publishes as its
+    /// `POLICY_DEFINITION` result asset ([`Self::built_definition`]).
+    ///
+    /// Fixed by the START, like every other thing a build is run on: the definition the
+    /// start's own `sourceContent` carried where it carried one — "an existing policy
+    /// definition that serves as the starting point for the build workflow"
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowSource")`) —
+    /// and the policy's draft definition at that instant otherwise, so a later write to that
+    /// draft leaves what a build has already run on as it was. It is the definition
+    /// [`Self::scenarios`] is derived from, so the scenarios a build published and the
+    /// definition it published are two readings of one thing.
+    pub definition: Option<AutomatedReasoningPolicyDefinition>,
     /// The workflow's ANNOTATION SET: the corrections to the policy's rules, variables and
     /// types this build carries, which `GetAutomatedReasoningPolicyAnnotations` reports
     /// with the hash of the set ([`annotation_set_hash`]) and
@@ -459,6 +480,34 @@ impl AutomatedReasoningPolicyBuildWorkflowRecord {
             || self.status == BUILD_WORKFLOW_STATUS_CANCELLED
     }
 
+    /// Whether this build has RUN: a completed build is the one that has result assets to
+    /// report, since what this operation family reads is "the resulting assets from a
+    /// completed Automated Reasoning policy build workflow"
+    /// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflowResultAssets")`).
+    /// Settle the record first ([`Self::settle`]), so the question is answered as of the
+    /// instant the caller asked.
+    #[must_use]
+    pub fn has_result_assets(&self) -> bool {
+        self.status == BUILD_WORKFLOW_STATUS_COMPLETED
+    }
+
+    /// The source document a read of the WORKFLOW reports: the first of the documents the
+    /// start carried, since that read reports ONE document's name, content type and
+    /// description
+    /// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflow")`).
+    #[must_use]
+    pub fn source_document(&self) -> Option<&AutomatedReasoningPolicyBuildDocumentRecord> {
+        self.documents.first()
+    }
+
+    /// The policy definition this build HAS published: [`Self::definition`] once the build has
+    /// run to completion, and nothing at all before that — on the same terms, and for the same
+    /// reason, as [`Self::generated_scenarios`].
+    #[must_use]
+    pub fn built_definition(&self) -> Option<&AutomatedReasoningPolicyDefinition> {
+        self.definition.as_ref().filter(|_| self.has_result_assets())
+    }
+
     /// The test scenarios this build HAS generated: [`Self::scenarios`] once the build has
     /// run to completion, and nothing at all before that.
     ///
@@ -470,7 +519,7 @@ impl AutomatedReasoningPolicyBuildWorkflowRecord {
     /// the caller asked.
     #[must_use]
     pub fn generated_scenarios(&self) -> &[AutomatedReasoningPolicyScenario] {
-        if self.status == BUILD_WORKFLOW_STATUS_COMPLETED {
+        if self.has_result_assets() {
             &self.scenarios
         } else {
             &[]
@@ -1057,6 +1106,45 @@ fn names_an_undeclared_concept(expression: &str, declared: &BTreeSet<&str>) -> b
             && !AUTOMATED_REASONING_POLICY_EXPRESSION_WORDS
                 .contains(&named.to_lowercase().as_str())
     })
+}
+
+/// Every name a rule `expression` REFERENCES: the words it names outside its quoted literals,
+/// each whole quoted literal's text, and the words inside those literals.
+///
+/// The words are read with [`NAME_WORD`], so what counts as naming something is what the model
+/// admits as a name, exactly as [`names_an_undeclared_concept`] reads them. The quoted literals
+/// are referenced TOO rather than taken out, because a type's VALUE is written as one where a
+/// rule compares against it, so the text between the quotes is how that value is named; a value
+/// whose name is several words is therefore matched whole as well as word by word.
+///
+/// What a read of this set answers is "is this declared name written anywhere in this rule",
+/// which is how the quality of a definition is reported over its own text
+/// ([`super::definition_quality_report`]) — a syntactic reading, and the only one a definition's
+/// text supports without reasoning about what its logic MEANS.
+#[must_use]
+pub fn expression_references(expression: &str) -> BTreeSet<String> {
+    let mut references: BTreeSet<String> = NAME_WORD
+        .find_iter(expression)
+        .map(|named| named.as_str())
+        .filter(|named| named.starts_with(|first: char| first.is_alphabetic()))
+        .map(ToString::to_string)
+        .collect();
+    for literal in QUOTED_LITERAL.find_iter(expression) {
+        let text = literal.as_str();
+        let text = &text[1..text.len().saturating_sub(1)];
+        if !text.is_empty() {
+            references.insert(text.to_string());
+        }
+    }
+    references
+}
+
+/// Whether `name` — a variable's, a custom type's or a type value's, which the model admits as
+/// one or more words — is referenced by `references` ([`expression_references`]): written whole,
+/// or with every word of it written.
+#[must_use]
+pub fn is_referenced(name: &str, references: &BTreeSet<String>) -> bool {
+    references.contains(name) || name.split(' ').all(|word| references.contains(word))
 }
 
 /// What a request addressing an Automated Reasoning policy this account holds no record of

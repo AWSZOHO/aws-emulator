@@ -192,14 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        let document = workflow.source_document();
         Ok(GetAutomatedReasoningPolicyBuildWorkflowOutput {
             policy_arn: workflow.policy_arn.clone(),
             build_workflow_id: workflow.id.clone(),
             status: workflow.status.to_string(),
             build_workflow_type: workflow.workflow_type.clone(),
-            document_name: workflow.document_name.clone(),
-            document_content_type: workflow.document_content_type.clone(),
-            document_description: workflow.document_description.clone(),
+            document_name: document.map(|document| document.name.clone()),
+            document_content_type: document.map(|document| document.content_type.clone()),
+            document_description: document.and_then(|document| document.description.clone()),
             created_at: crate::state::date_time(workflow.created_at),
             updated_at: crate::state::date_time(workflow.updated_at),
         })

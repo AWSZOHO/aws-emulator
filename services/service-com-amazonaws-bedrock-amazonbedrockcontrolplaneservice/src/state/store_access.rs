@@ -193,6 +193,21 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         )
     }
 
+    /// Mint a fresh `AutomatedReasoningPolicyBuildResultAssetId`: the lowercase hyphenated
+    /// UUID that member's pattern admits (`^[0-9a-fA-F\-]+$`, `@length(max: 36)`), unique
+    /// within this store because [`minted_uuid`] hashes this store's mint count in.
+    ///
+    /// Minted like a `buildWorkflowId` because it identifies a resource of the same family the
+    /// same way: an asset the caller addresses by id, and one this emulator names rather than
+    /// a request does.
+    pub fn mint_build_result_asset_id(&mut self, now: SystemTime) -> String {
+        self.minted_automated_reasoning_policy_build_result_assets += 1;
+        minted_uuid(
+            self.minted_automated_reasoning_policy_build_result_assets,
+            now,
+        )
+    }
+
     /// The build workflow `(policy_arn, build_workflow_id)` names, with any status
     /// transition the clock has made due at `now` materialised first — so every caller
     /// reads the status the workflow holds at `now`, whichever operation asked.
