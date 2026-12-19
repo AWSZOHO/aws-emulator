@@ -36,7 +36,9 @@ use super::{
 /// The resource portion a license-asset-group ARN carries before its id, so a
 /// generated ARN reads
 /// `arn:aws:license-manager:<region>:<account>:license-asset-group:lag-<32 hex>` —
-/// the same shape the regional resources of this service carry, with the group's own
+/// the same shape the regional resources of this service carry
+/// (`smithy_query(query="doc",shape="TagResourceRequest",member="ResourceArn")` spells
+/// a license configuration and a report generator that way), with the group's own
 /// resource word.
 pub const ASSET_GROUP_ARN_RESOURCE_PREFIX: &str = "license-asset-group:";
 
@@ -47,6 +49,7 @@ pub const ASSET_GROUP_ID_PREFIX: &str = "lag-";
 /// Number of hex characters after [`ASSET_GROUP_ID_PREFIX`] in a group id, the same
 /// width every id this service mints carries.
 pub const ASSET_GROUP_ID_HEX_LEN: usize = 32;
+
 /// How many license asset groups this emulator holds at once, matching the bound on
 /// the other resources this store keeps: every map in it is finite, so no sequence of
 /// accepted requests can grow one without end.
@@ -60,9 +63,44 @@ pub const MAX_ASSET_GROUPS: usize = 500;
 /// in this terminal status and owes the clock no transition.
 pub const ASSET_GROUP_STATUS_ACTIVE: &str = "ACTIVE";
 
+/// The status a group an `UpdateLicenseAssetGroup` has disabled carries: the second
+/// of the two statuses that update may set
+/// (`smithy_query(query="doc",shape="UpdateLicenseAssetGroupRequest",member="Status")`).
+pub const ASSET_GROUP_STATUS_DISABLED: &str = "DISABLED";
+
 /// The status `DeleteLicenseAssetGroup` answers with: the terminal value the same
 /// enum declares for a group that has been deleted.
 pub const ASSET_GROUP_STATUS_DELETED: &str = "DELETED";
+
+/// The statuses an `UpdateLicenseAssetGroup` may move a group to.
+///
+/// `LicenseAssetGroupStatus` declares three values, but the update's own `Status`
+/// member documents only two of them as possible
+/// (`smithy_query(query="doc",shape="UpdateLicenseAssetGroupRequest",member="Status")`):
+/// the terminal `DELETED` belongs to the delete, which drops the record rather than
+/// moving it, so an update naming it is refused.
+pub const ASSET_GROUP_UPDATE_STATUS_VALUES: &[&str] =
+    &[ASSET_GROUP_STATUS_ACTIVE, ASSET_GROUP_STATUS_DISABLED];
+
+/// How this service refuses an `UpdateLicenseAssetGroup` that would change the usage
+/// dimensions the group was created against.
+///
+/// Fully fixed text, in the shape of this module's other sentences about the resource
+/// ([`ASSET_RULESET_GROUPED_MESSAGE`], and the ruleset's own rule sentence
+/// [`super::too_many_rules_message`]): the resource type, then the rule, interpolating
+/// neither the group nor the dimensions, because what a caller can act on is that the
+/// dimensions of a stored group are not a member an update may rewrite.
+pub const ASSET_GROUP_USAGE_DIMENSION_MESSAGE: &str =
+    "LicenseAssetGroup UsageDimension cannot be updated.";
+
+/// How this service refuses an `UpdateLicenseAssetGroup` that would change which
+/// license asset rulesets the group is associated with.
+///
+/// Fully fixed text, in the shape of the sentence beside it: the association is settled
+/// by the create, so what a caller can act on is that the member must repeat the
+/// rulesets the group already names.
+pub const ASSET_GROUP_ASSOCIATION_MESSAGE: &str =
+    "LicenseAssetGroup AssociatedLicenseAssetRulesetARNs cannot be updated.";
 
 /// How `DeleteLicenseAssetRuleset` refuses a ruleset a stored license asset group
 /// still names.
@@ -98,14 +136,21 @@ pub struct StoredAssetGroup {
     /// The rulesets this group is associated with, in the order the request listed
     /// them. A ruleset named here by a stored group cannot be deleted.
     pub associated_ruleset_arns: Vec<String>,
-    /// The properties the group carries, absent when the request carried none.
-    pub properties: Option<Vec<LicenseAssetGroupProperty>>,
+    /// The properties the group carries, in the order the last write listed them —
+    /// EMPTY when none were carried, never absent: the member is a list AWS reports
+    /// for every group, so "no properties" is an empty list rather than a missing key.
+    pub properties: Vec<LicenseAssetGroupProperty>,
     /// The status this group carries: [`ASSET_GROUP_STATUS_ACTIVE`] from the create
-    /// that minted it.
+    /// that minted it, until an update moves it.
     pub status: String,
     /// The `ClientToken` of the request that minted this group, so a repeat of it
     /// mints nothing.
     pub client_token: String,
+    /// The `ClientToken` of the `UpdateLicenseAssetGroup` this record last accepted,
+    /// so the repeat of that request applies nothing a second time. One slot rather
+    /// than a growing list: it is the retry of the update in flight that a caller
+    /// repeats a token for, and the record stays finite however many updates it takes.
+    pub update_client_token: Option<String>,
 }
 
 impl StoredAssetGroup {
@@ -121,7 +166,9 @@ impl StoredAssetGroup {
             description: self.description.clone(),
             license_asset_group_configurations: Some(self.configurations.clone()),
             associated_license_asset_ruleset_ar_ns: self.associated_ruleset_arns.clone(),
-            properties: self.properties.clone(),
+            // Always a list, empty for a group that carries no properties: a reader
+            // that iterates the member finds it present either way.
+            properties: Some(self.properties.clone()),
             license_asset_group_arn: self.arn.clone(),
             status: self.status.clone(),
             status_message: None,
@@ -141,8 +188,8 @@ pub fn asset_group_arn(region: &str, id: &str) -> String {
 }
 
 /// Whether `arn` is spelled like a license-asset-group ARN this service mints: one
-/// whose resource part is [`ASSET_GROUP_ARN_RESOURCE_PREFIX`] followed by an
-/// [`ASSET_GROUP_ID_PREFIX`] id of [`ASSET_GROUP_ID_HEX_LEN`] hex characters.
+/// whose resource part is [`ASSET_GROUP_ARN_RESOURCE_PREFIX`] followed by a canonical
+/// UUID.
 ///
 /// It says nothing about whether the store HOLDS one — that is
 /// [`ComAmazonawsLicensemanagerAwslicensemanagerState::asset_group`]'s answer, and it
@@ -203,6 +250,70 @@ pub fn asset_group_input_rejection(input: &AssetGroupInput<'_>) -> Option<String
         .or_else(|| input.tags.and_then(tag_list_rejection))
 }
 
+/// The members an accepted `UpdateLicenseAssetGroup` writes onto a stored group.
+///
+/// Every member the update may change is here, each owned, so the write itself is a
+/// single pass over the record. `None` is a member the request did not carry, which
+/// keeps its stored value; `AssociatedLicenseAssetRulesetARNs` is `@required` on the
+/// update (`smithy_query(query="operation",operation="UpdateLicenseAssetGroup")`), so
+/// it always arrives and always replaces the stored list.
+#[derive(Debug)]
+pub struct AssetGroupUpdate {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub configurations: Option<Vec<LicenseAssetGroupConfiguration>>,
+    pub associated_ruleset_arns: Vec<String>,
+    /// The properties the group is to carry from now on: the list REPLACES the stored
+    /// one wholesale, so a key the request omits is gone from the group.
+    pub properties: Option<Vec<LicenseAssetGroupProperty>>,
+    pub status: Option<String>,
+    /// The `ClientToken` the update arrived with, recorded on the record it changes.
+    pub client_token: String,
+}
+
+/// The usage dimensions `configurations` name, in one order, so two configuration
+/// lists can be compared as the SET of dimensions they state.
+///
+/// `UsageDimension` is the only member a `LicenseAssetGroupConfiguration` carries
+/// (`smithy_query(query="shape",shape="LicenseAssetGroupConfiguration")`), and it is
+/// optional, so a configuration that states none is compared as the absence it is
+/// rather than dropped.
+fn usage_dimensions(configurations: &[LicenseAssetGroupConfiguration]) -> Vec<Option<&str>> {
+    let mut dimensions: Vec<Option<&str>> = configurations
+        .iter()
+        .map(|configuration| configuration.usage_dimension.as_deref())
+        .collect();
+    dimensions.sort_unstable();
+    dimensions
+}
+
+/// Whether `requested` states usage dimensions other than the ones `stored` holds —
+/// the change a stored group does not accept.
+///
+/// The comparison is over the dimensions themselves and not over the order a request
+/// happened to list them in, so repeating a group's own configurations in any order is
+/// no change at all.
+pub fn usage_dimensions_differ(
+    stored: &[LicenseAssetGroupConfiguration],
+    requested: &[LicenseAssetGroupConfiguration],
+) -> bool {
+    usage_dimensions(stored) != usage_dimensions(requested)
+}
+
+/// Whether `requested` names rulesets other than the ones `stored` is associated with
+/// — the change a stored group does not accept.
+///
+/// Compared as the SET of rulesets rather than as the list a request happened to order
+/// them in, so repeating a group's own association in any order is no change at all.
+pub fn associations_differ(stored: &[String], requested: &[String]) -> bool {
+    fn sorted(arns: &[String]) -> Vec<&str> {
+        let mut arns: Vec<&str> = arns.iter().map(String::as_str).collect();
+        arns.sort_unstable();
+        arns
+    }
+    sorted(stored) != sorted(requested)
+}
+
 /// Why the properties a group carries are unacceptable, or `None` when all of them
 /// fit.
 fn properties_rejection(properties: &[LicenseAssetGroupProperty]) -> Option<String> {
@@ -254,9 +365,52 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         true
     }
 
+    /// Apply an accepted `UpdateLicenseAssetGroup` to the stored group `arn` names,
+    /// answering the status the group carries afterwards. `None` when no stored group
+    /// is held under that ARN, in which case nothing changed.
+    ///
+    /// The identity stays exactly as the create minted it — the ARN this record is
+    /// keyed by, its id, and the `ClientToken` it was minted under — so every handle a
+    /// client holds keeps naming this group, and the next read reports what the update
+    /// wrote for every member it carried. A member the request omits keeps its stored
+    /// value; `Properties` and `AssociatedLicenseAssetRulesetARNs` replace their stored
+    /// lists wholesale, because each is the whole set the group is to carry rather than
+    /// an addition to it.
+    ///
+    /// The repeat of an update already applied under the same `ClientToken` writes
+    /// nothing and reports the status the group already carries, the way a repeated
+    /// create reports the group it already minted.
+    pub fn update_asset_group(&mut self, arn: &str, update: AssetGroupUpdate) -> Option<String> {
+        let group = self.asset_groups.get_mut(arn)?;
+        if !update.client_token.is_empty()
+            && group.update_client_token.as_deref() == Some(update.client_token.as_str())
+        {
+            return Some(group.status.clone());
+        }
+        if let Some(name) = update.name {
+            group.name = name;
+        }
+        if let Some(description) = update.description {
+            group.description = Some(description);
+        }
+        if let Some(configurations) = update.configurations {
+            group.configurations = configurations;
+        }
+        group.associated_ruleset_arns = update.associated_ruleset_arns;
+        if let Some(properties) = update.properties {
+            group.properties = properties;
+        }
+        if let Some(status) = update.status {
+            group.status = status;
+        }
+        group.update_client_token =
+            (!update.client_token.is_empty()).then_some(update.client_token);
+        Some(group.status.clone())
+    }
+
     /// Remove the group `arn` names, with its tags and the client token it was minted
     /// under. `None` when nothing matched.
-    ///
+    ///    ///
     /// What the removal gives up is the group's ASSOCIATIONS: every ruleset it named
     /// becomes deletable again, which is what makes the ordinary teardown order —
     /// delete the group, then the rulesets it held — work.
@@ -298,27 +452,38 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
 mod tests {
     use super::*;
 
+    /// A sample id of the form this service mints a group id in, for a spelling the
+    /// test varies one part of at a time.
+    fn sample_id() -> String {
+        format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 1)
+    }
+
     /// What this service mints is what it recognises: a minted group ARN is spelled
     /// like one, and text that differs from it in any one part of the resource — the
-    /// resource word, the id prefix, the id's width or its alphabet — is not.
+    /// resource word, the id's form, its width or its alphabet — is not.
     #[test]
     fn a_minted_group_arn_is_the_only_spelling_recognised_as_one() {
-        let minted = asset_group_arn("us-west-2", &format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 1));
-        let cases: [(&str, String, bool); 7] = [
+        let minted = asset_group_arn("us-west-2", &sample_id());
+        let cases: [(&str, String, bool); 8] = [
             ("the minted ARN", minted.clone(), true),
             (
                 "another Region's minted ARN",
-                asset_group_arn("eu-west-1", &format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 2)),
+                asset_group_arn("eu-west-1", &sample_id()),
                 true,
             ),
             (
                 "a Region-less minted ARN",
-                asset_group_arn("", &format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 3)),
+                asset_group_arn("", &sample_id()),
                 true,
             ),
             (
                 "a ruleset's resource word",
                 minted.replace("license-asset-group", "license-asset-ruleset"),
+                false,
+            ),
+            (
+                "a UUID instead of this service's prefixed resource id",
+                asset_group_arn("us-west-2", "0189b4ff-7c2e-4b1a-9f3d-2c6a8e5d4b31"),
                 false,
             ),
             (

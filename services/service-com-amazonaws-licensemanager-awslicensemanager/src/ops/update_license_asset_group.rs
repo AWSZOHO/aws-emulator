@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateLicenseAssetGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateLicenseAssetGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateLicenseAssetGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies an update to the one license asset group [`crate::state`] holds under the
+//! `LicenseAssetGroupArn` the request carries: the members the request carried are
+//! written onto the stored record — `Name`, `Description`, the configurations, the
+//! associated rulesets, the `Properties` list wholesale and the `Status` — so the next
+//! `GetLicenseAssetGroup` reports what this update persisted. A repeat under the same
+//! `ClientToken` applies nothing a second time. The usage dimensions a group was
+//! created against are fixed, so an update naming other ones is refused and the stored
+//! group is left exactly as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +164,144 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateLicenseAssetGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateLicenseAssetGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateLicenseAssetGroup"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        // The modelled lengths of `Name` and `Description` and the ARN grammar of every
+        // entry of `AssociatedLicenseAssetRulesetARNs` are refused before this handler
+        // runs. What is checked here is what the model publishes no bound for: the size
+        // of the lists the request carries and the length of the strings inside them —
+        // the same rule a create's body is judged by, because both persist one body.
+        if let Some(why) =
+            crate::state::asset_group_input_rejection(&crate::state::AssetGroupInput {
+                name: input.name.as_deref(),
+                description: input.description.as_deref(),
+                configurations: input
+                    .license_asset_group_configurations
+                    .as_deref()
+                    .unwrap_or_default(),
+                associated_ruleset_arns: &input.associated_license_asset_ruleset_ar_ns,
+                properties: input.properties.as_deref(),
+                tags: None,
+            })
+        {
+            return Err(invalid_parameter(why));
+        }
+
+        // `Status` targets the modelled enum, so a value outside it is refused before
+        // this handler runs; what is refused HERE is the one modelled value this
+        // operation does not take — the terminal status that belongs to the delete.
+        if let Some(status) = input.status.as_deref() {
+            if !crate::state::ASSET_GROUP_UPDATE_STATUS_VALUES.contains(&status) {
+                return Err(invalid_parameter(
+                    crate::state::invalid_parameter_value_message(STATUS_MEMBER, status),
+                ));
+            }
+        }
+
+        let mut store = state.lock();
+
+        // The group this update addresses, resolved before anything about the request
+        // is applied: an ARN that resolves to nothing — one deleted, or never created —
+        // is refused in the one sentence this service states for an unresolvable group
+        // ARN, the same one its read states.
+        let (stored_configurations, stored_associations) = store
+            .asset_group(&input.license_asset_group_arn)
+            .map(|group| {
+                (
+                    group.configurations.clone(),
+                    group.associated_ruleset_arns.clone(),
+                )
+            })
+            .ok_or_else(unresolved_group)?;
+
+        // The configurations are what the group MEASURES, so their usage dimensions are
+        // fixed at create time: an update may repeat them, in any order, but naming
+        // other dimensions is refused and the stored group is left as it was.
+        if let Some(requested) = input.license_asset_group_configurations.as_deref() {
+            if crate::state::usage_dimensions_differ(&stored_configurations, requested) {
+                return Err(validation_failure(
+                    crate::state::ASSET_GROUP_USAGE_DIMENSION_MESSAGE,
+                ));
+            }
+        }
+
+        // The association is settled by the create: the `@required` member has to
+        // repeat the rulesets the stored group names, and an update that names another
+        // set is refused rather than re-associating the group. Every ARN it may carry is
+        // therefore one the create already resolved to a stored ruleset, and a ruleset a
+        // group names cannot be deleted
+        // ([`crate::state::ComAmazonawsLicensemanagerAwslicensemanagerState::asset_ruleset_is_grouped`]),
+        // so this needs no second existence check.
+        if crate::state::associations_differ(
+            &stored_associations,
+            &input.associated_license_asset_ruleset_ar_ns,
+        ) {
+            return Err(validation_failure(
+                crate::state::ASSET_GROUP_ASSOCIATION_MESSAGE,
+            ));
+        }
+
+        // What the request carried is written onto the stored record, so the next read
+        // of this group reports it: the renamed `Name`, the new `Description`, the
+        // configurations, the associated rulesets, the `Properties` list wholesale and
+        // the `Status`. The ARN and the id stay as the create minted them.
+        let status = store
+            .update_asset_group(
+                &input.license_asset_group_arn,
+                crate::state::AssetGroupUpdate {
+                    name: input.name,
+                    description: input.description,
+                    configurations: input.license_asset_group_configurations,
+                    associated_ruleset_arns: input.associated_license_asset_ruleset_ar_ns,
+                    properties: input.properties,
+                    status: input.status,
+                    client_token: input.client_token,
+                },
+            )
+            .ok_or_else(unresolved_group)?;
+
+        crate::state::record_mutation(Self::NAME, &input.license_asset_group_arn, ctx.parts());
+        Ok(UpdateLicenseAssetGroupOutput {
+            license_asset_group_arn: input.license_asset_group_arn,
+            status,
+        })
     }
+}
+
+/// The lowerCamel wire name of the status member, as this service's refusals of a
+/// parameter value name it.
+const STATUS_MEMBER: &str = "status";
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> UpdateLicenseAssetGroupError {
+    UpdateLicenseAssetGroupErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license asset group store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> UpdateLicenseAssetGroupError {
+    UpdateLicenseAssetGroupErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message.into()),
+        },
+    )
+    .into()
+}
+
+/// The modelled 400 this service answers for a request that breaks a rule about the
+/// group itself, which is not a bound any modelled constraint publishes.
+fn validation_failure(message: impl Into<String>) -> UpdateLicenseAssetGroupError {
+    UpdateLicenseAssetGroupErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a `LicenseAssetGroupArn` that resolves to
+/// no stored group: the fixed sentence `GetLicenseAssetGroup` states for one, because
+/// both resolve a group by the same ARN.
+fn unresolved_group() -> UpdateLicenseAssetGroupError {
+    validation_failure(crate::state::INVALID_ASSET_GROUP_ARN_MESSAGE)
 }

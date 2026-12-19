@@ -213,11 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             configurations: input.license_asset_group_configurations,
             associated_ruleset_arns: input.associated_license_asset_ruleset_ar_ns,
-            properties: input.properties,
+            // A group that carried no properties carries the empty list, which is what
+            // a read reports: the member is always a list, never an absent key.
+            properties: input.properties.unwrap_or_default(),
             // A created group is usable at once, so it is minted in the terminal
             // status and owes the clock no transition.
             status: crate::state::ASSET_GROUP_STATUS_ACTIVE.to_string(),
             client_token: input.client_token,
+            // No update has been accepted on a group this call is minting.
+            update_client_token: None,
         };
         // The store is finite, and `insert_asset_group` is what enforces that: a create
         // that would take it past its cap stores nothing. This operation models no
