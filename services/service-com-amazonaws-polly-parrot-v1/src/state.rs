@@ -1032,16 +1032,36 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
 /// a voice's own gender and engines rather than reading nothing.
 ///
 /// Every row is a generative-only voice, which is what the newer `VoiceId` values are.
+///
+/// For such a voice the model declares the ID and nothing else: it carries no gender,
+/// no language and no engine for it, and the published voice table [`VOICE_CATALOG`]'s
+/// rows are read from does not list the voice either. A row here therefore records the
+/// least resolving the id needs — a generative voice, the gender its name carries, and
+/// a language the model's `LanguageCode` enum declares, read as the language of the
+/// region the name belongs to (its nearest modelled neighbour where the enum declares
+/// no language for that region), since the updates that added these ids added no
+/// language code. None of it reaches a client: a voice in this table is resolved for a
+/// synthesis request and is never reported by a discovery call. The size of this
+/// table is therefore how far `VoiceId` runs ahead of the published table, and a voice
+/// moves out of it when that table lists it.
 pub const UNLISTED_VOICES: &[StoredVoice] = &[
     voice("Kenneth", "Male", "en-US", "US English", &[], &["generative"]),
+    voice("Nick", "Male", "en-US", "US English", &[], &["generative"]),
+    voice("Sadie", "Female", "en-US", "US English", &[], &["generative"]),
     voice("Tina", "Female", "en-US", "US English", &[], &["generative"]),
     voice("Curtis", "Male", "en-GB", "British English", &[], &["generative"]),
+    voice("Spencer", "Male", "en-GB", "British English", &[], &["generative"]),
     voice("Nate", "Male", "en-AU", "Australian English", &[], &["generative"]),
+    voice("Kieran", "Male", "en-IE", "Irish English", &[], &["generative"]),
     voice("Kiara", "Female", "en-IN", "Indian English", &[], &["generative"]),
     voice("Arjun", "Male", "hi-IN", "Hindi", &[], &["generative"]),
+    voice("Maitane", "Female", "es-ES", "Castilian Spanish", &[], &["generative"]),
+    voice("Tereixa", "Female", "es-ES", "Castilian Spanish", &[], &["generative"]),
     voice("Carolina", "Female", "es-MX", "Mexican Spanish", &[], &["generative"]),
     voice("Carlos", "Male", "es-US", "US Spanish", &[], &["generative"]),
     voice("Leo", "Male", "pt-BR", "Brazilian Portuguese", &[], &["generative"]),
+    voice("Gergely", "Male", "cs-CZ", "Czech", &[], &["generative"]),
+    voice("Lubomir", "Male", "cs-CZ", "Czech", &[], &["generative"]),
     voice("Hyunduk", "Male", "ko-KR", "Korean", &[], &["generative"]),
 ];
 

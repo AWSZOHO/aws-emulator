@@ -18,12 +18,14 @@
 //! (single-engine voices, every pair, and the three-engine sets) crossed with every
 //! modelled `Engine` value, so each row is both a refusal case and a success case for
 //! the voices that do support it, plus the request that names no engine at all (the
-//! default engine, which is `standard`).
+//! default engine, which is `standard`), plus every modelled `VoiceId` the catalog does
+//! NOT report — because the check is made against the voice the id names, which the
+//! service resolves whether or not a discovery call offers it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
-use service_com_amazonaws_polly_parrot_v1::ops::types::ENGINE_VALUES;
+use service_com_amazonaws_polly_parrot_v1::ops::types::{ENGINE_VALUES, VOICE_ID_VALUES};
 
 use crate::lexicons_and_speech::{error_code, json, voices, Polly};
 use crate::support::message_slot;
@@ -199,6 +201,68 @@ async fn the_default_engine_is_checked_against_the_voice_too() {
         "the catalog must offer {VOICES_PER_SIDE} voices on each side of the default \
          engine, got {refused} refusals and {served} served requests"
     );
+}
+
+/// RULE: a `VoiceId` the model declares resolves to exactly ONE voice, whether or not
+/// `DescribeVoices` reports it — so a synthesis request naming an id the catalog does
+/// not report is served on the engines that voice is offered on and refused, with the
+/// same mismatch sentence, on the rest. A modelled id that resolved to nothing would be
+/// refused on every engine (or served on every engine, unchecked), which is what this
+/// pins.
+///
+/// The rows are the modelled ids `DescribeVoices` does NOT report, read off the
+/// response rather than named by hand, crossed with every modelled `Engine` value — so
+/// the table grows with the enum and spans the half of it the first test, which reads
+/// its rows from the reported catalog, cannot reach.
+#[tokio::test]
+async fn a_modeled_voice_the_catalog_does_not_report_still_resolves_to_its_own_voice() {
+    let polly = Polly::new();
+    let reported: BTreeSet<String> = supported_engines(&polly).await.into_keys().collect();
+    let unreported: Vec<&&str> = VOICE_ID_VALUES
+        .iter()
+        .filter(|id| !reported.contains(**id))
+        .collect();
+    assert!(
+        !unreported.is_empty(),
+        "the model's VoiceId enum must run ahead of the reported catalog, got {} \
+         modelled ids and {} reported",
+        VOICE_ID_VALUES.len(),
+        reported.len()
+    );
+
+    for id in unreported {
+        let mut served: Vec<&str> = Vec::new();
+        for engine in ENGINE_VALUES {
+            let case = format!("unreported voice {id} on engine {engine}");
+            let response = polly
+                .synthesize(&serde_json::json!({
+                    "Text": "hi",
+                    "VoiceId": id,
+                    "Engine": engine,
+                    "OutputFormat": "mp3",
+                }))
+                .await;
+            if response.status().as_u16() == 200 {
+                assert!(
+                    !response.body().is_empty(),
+                    "case {case:?}: a served request must carry an audio stream"
+                );
+                served.push(engine);
+            } else {
+                assert_mismatch_refusal(&case, &response, engine);
+            }
+        }
+        assert!(
+            !served.is_empty(),
+            "case {id:?}: a modelled voice id must resolve to a voice offered on at \
+             least one engine, got refusals on every one of {ENGINE_VALUES:?}"
+        );
+        assert!(
+            served.len() < ENGINE_VALUES.len(),
+            "case {id:?}: a voice is offered on the engines its own row names, not on \
+             every modelled engine, got {served:?}"
+        );
+    }
 }
 
 /// RULE's boundary: `EngineNotSupportedException` is declared by the model for this
