@@ -218,20 +218,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = st::request_region(ctx.parts());
         let created_by = st::caller_principal_arn(ctx.parts());
 
-        if let Some(reason) =
-            st::enum_violation("DetailType", &input.detail_type, DETAIL_TYPE_VALUES)
-        {
-            return Err(invalid(reason));
-        }
+        // `DetailType` and `Status` carry no check here: each targets a modelled enum, so
+        // a value outside its value set is refused by the framework's constraint walk
+        // before this handler runs, worded by `crate::service::validation` — the one
+        // wording this service states a modelled constraint with. What follows is only
+        // what the MODEL cannot express.
         let status = input
             .status
             .clone()
             .unwrap_or_else(|| st::DEFAULT_RULE_STATUS.to_string());
-        if let Some(reason) =
-            st::enum_violation("Status", &status, NOTIFICATION_RULE_STATUS_VALUES)
-        {
-            return Err(invalid(reason));
-        }
         // The resource a rule fires for must be of a type this service supports: the
         // modelled pattern accepts any service's ARN, so the type restriction is the
         // service's and is enforced here, with the service's own fixed text.

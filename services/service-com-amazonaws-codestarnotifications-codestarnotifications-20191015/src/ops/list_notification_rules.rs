@@ -138,21 +138,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = st::request_region(ctx.parts());
         let filters = input.filters.clone().unwrap_or_default();
         // Check and collapse the request's filters ONCE, before the store lock is taken:
-        // the bound on how many a request may carry, the filter names this operation's
-        // own enum lists, and the OR-within-a-name / AND-across-names grouping
-        // (`Filters`' own documentation) are the same for every listing this service
-        // serves, so they live in `crate::state` — the grouping here and the match over
-        // it below.
+        // the bound on how many a request may carry and the OR-within-a-name /
+        // AND-across-names grouping (`Filters`' own documentation) are the same for every
+        // listing this service serves, so they live in `crate::state` — the grouping here
+        // and the match over it below. A filter NAME outside this listing's own enum is
+        // refused by the framework's constraint walk before this handler runs.
         let pairs: Vec<(&str, &str)> = filters
             .iter()
             .map(|filter| (filter.name.as_str(), filter.value.as_str()))
             .collect();
-        let grouped = st::grouped_filters(&pairs, LIST_NOTIFICATION_RULES_FILTER_NAME_VALUES)
-            .map_err(|reason| {
-                ListNotificationRulesErrorModeled::ValidationException(ValidationException {
-                    message: Some(reason),
-                })
-            })?;
+        let grouped = st::grouped_filters(&pairs).map_err(|reason| {
+            ListNotificationRulesErrorModeled::ValidationException(ValidationException {
+                message: Some(reason),
+            })
+        })?;
 
         // Where this page resumes, and how a token minted against a DIFFERENT order is
         // refused — one this service never issued, one another of its listings issued, and

@@ -38,6 +38,12 @@
 //! every operation — a `Name`'s `@pattern` and `@length`, a `TargetAddress`'s `@length`
 //! wherever it is nested, a `Resource`'s or a `ClientRequestToken`'s `@pattern` alike.
 //!
+//! Because this is the WHOLE wording, no handler re-checks a modelled constraint: the walk
+//! refuses a value no enum's value set lists, a value outside a `@length` or a `@pattern`
+//! and an absent `@required` member before any handler runs, so a handler states only the
+//! rules the MODEL cannot express — which resource types this service supports, which
+//! event types it publishes, how many `Filters` entries one request may carry.
+//!
 //! A violation class this module has no wording for declines the WHOLE refusal (`None`),
 //! which keeps the framework's own sentence rather than inventing one: [`ViolationKind`]
 //! is `#[non_exhaustive]`, so a class can be added upstream.

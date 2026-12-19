@@ -956,6 +956,231 @@ async fn a_bound_refusal_states_the_one_text_declared_beside_the_bound() {
     );
 }
 
+/// One row of the enum-value table: a request that states one unlisted value, and what
+/// the clause it earns names.
+struct EnumRefusal {
+    case: String,
+    path: &'static str,
+    /// The member's path on the WIRE, as the framework's walk reports it.
+    member_path: &'static str,
+    request: Value,
+    submitted: String,
+    /// The value set the member's enum declares, in the model's own order.
+    allowed: &'static [&'static str],
+}
+
+/// RULE: a value a modelled enum does not list is refused in this service's ONE
+/// input-constraint dialect — `N validation error(s) detected: ` over a clause naming the
+/// member's WIRE path, quoting the submitted value and stating the enum's value set in the
+/// model's own order — whichever operation carries the member and however deeply it is
+/// nested, and the refused request leaves the store as it was.
+///
+/// The rows differ along what the rule generalises over: which enum (`DetailType`,
+/// `NotificationRuleStatus` and the three filter-name enums), which operation carries the
+/// member, whether the member is top level or an element of a list, and the FORM of the
+/// unlisted value (a listed value lower-cased, a near miss of one, a value another enum of
+/// this model lists, and one longer than any listed value). The value sets and their order
+/// are the model's own
+/// (`smithy_query(query="shape",shape="DetailType,NotificationRuleStatus,ListEventTypesFilterName,ListNotificationRulesFilterName,ListTargetsFilterName")`).
+#[tokio::test]
+async fn an_unlisted_enum_value_is_refused_in_the_one_constraint_dialect() {
+    // The value sets, in the order the model declares them — which is not the order the
+    // generated `*_VALUES` slices hold them in, so a clause built from a slice would state
+    // a different set.
+    const DETAIL_TYPE: &[&str] = &["BASIC", "FULL"];
+    const RULE_STATUS: &[&str] = &["ENABLED", "DISABLED"];
+
+    let arn = absent_rule_arn("us-east-1", "22222222-2222-4222-8222-222222222222");
+    let long = "DETAIL_TYPE_".repeat(8);
+
+    let mut rows: Vec<EnumRefusal> = Vec::new();
+
+    for (value_case, refused) in [
+        ("a listed value lower-cased", "basic".to_string()),
+        ("a near miss of a listed value", "FULLY".to_string()),
+        (
+            "a value another enum of this model lists",
+            "RESOURCE_TYPE".to_string(),
+        ),
+        ("a value longer than any listed value", long.clone()),
+    ] {
+        let mut created = create_body("detail-type-case");
+        created["Name"] = json!(format!("detail-type-{}", rows.len()));
+        created["DetailType"] = json!(refused);
+        rows.push(EnumRefusal {
+            case: format!("{value_case} as the DetailType of CreateNotificationRule"),
+            path: "/createNotificationRule",
+            member_path: "detailType",
+            request: created,
+            submitted: refused.clone(),
+            allowed: DETAIL_TYPE,
+        });
+        rows.push(EnumRefusal {
+            case: format!("{value_case} as the DetailType of UpdateNotificationRule"),
+            path: "/updateNotificationRule",
+            member_path: "detailType",
+            request: json!({ "Arn": arn, "DetailType": refused }),
+            submitted: refused,
+            allowed: DETAIL_TYPE,
+        });
+    }
+
+    for (value_case, refused) in [
+        ("a listed value lower-cased", "enabled".to_string()),
+        ("a near miss of a listed value", "ENABLE".to_string()),
+        (
+            "a value another enum of this model lists",
+            "TARGET_STATUS".to_string(),
+        ),
+        ("a value longer than any listed value", long.clone()),
+    ] {
+        let mut created = create_body("status-case");
+        created["Name"] = json!(format!("status-{}", rows.len()));
+        created["Status"] = json!(refused);
+        rows.push(EnumRefusal {
+            case: format!("{value_case} as the Status of CreateNotificationRule"),
+            path: "/createNotificationRule",
+            member_path: "status",
+            request: created,
+            submitted: refused.clone(),
+            allowed: RULE_STATUS,
+        });
+        rows.push(EnumRefusal {
+            case: format!("{value_case} as the Status of UpdateNotificationRule"),
+            path: "/updateNotificationRule",
+            member_path: "status",
+            request: json!({ "Arn": arn, "Status": refused }),
+            submitted: refused,
+            allowed: RULE_STATUS,
+        });
+    }
+
+    // The same rule on a member nested in a LIST element: each listing's filter name. The
+    // refused name is the second element, so the clause states that element's own index —
+    // the path numbers list elements from 1.
+    let listings: [(&'static str, &str, &str, &'static [&'static str]); 3] = [
+        (
+            "/listEventTypes",
+            "RESOURCE_TYPE",
+            "SERVICE",
+            &["RESOURCE_TYPE", "SERVICE_NAME"],
+        ),
+        (
+            "/listNotificationRules",
+            "RESOURCE",
+            "RESOURCES",
+            &["EVENT_TYPE_ID", "CREATED_BY", "RESOURCE", "TARGET_ADDRESS"],
+        ),
+        (
+            "/listTargets",
+            "TARGET_TYPE",
+            "target_type",
+            &["TARGET_TYPE", "TARGET_ADDRESS", "TARGET_STATUS"],
+        ),
+    ];
+    for (path, listed, refused, allowed) in listings {
+        rows.push(EnumRefusal {
+            case: format!("an unlisted filter name on {path}"),
+            path,
+            member_path: "filters.2.member.name",
+            request: json!({
+                "Filters": [
+                    { "Name": listed, "Value": "v-0" },
+                    { "Name": refused, "Value": "v-1" },
+                ],
+            }),
+            submitted: refused.to_string(),
+            allowed,
+        });
+    }
+
+    let emulator = Emulator::new();
+
+    for EnumRefusal {
+        case,
+        path,
+        member_path,
+        request,
+        submitted,
+        allowed,
+    } in rows
+    {
+        let (status, body) = emulator.post(path, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: an unlisted enum value is a 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: got {body}"
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{submitted}' at '{member_path}' failed to \
+             satisfy constraint: Member must satisfy enum value set: [{}]",
+            allowed.join(", ")
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // And the refused requests changed nothing: the name a refused create submitted is
+    // still free, and a refused update left every member of the stored rule as it was —
+    // including the member the same request stated a LISTED value for.
+    let mut refused_create = create_body("enum-refusal-name");
+    refused_create["DetailType"] = json!("LOW");
+    let (status, body) = emulator
+        .post("/createNotificationRule", &refused_create)
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"a refused create\": expected 400, got {status} with {body}"
+    );
+
+    let mut accepted = create_body("enum-refusal-name");
+    accepted["DetailType"] = json!("FULL");
+    accepted["Status"] = json!("DISABLED");
+    let created = emulator
+        .ok(
+            "the same name after a refused create",
+            "/createNotificationRule",
+            &accepted,
+        )
+        .await;
+    let created_arn = string(&created, "Arn");
+
+    let (status, body) = emulator
+        .post(
+            "/updateNotificationRule",
+            &json!({ "Arn": created_arn, "DetailType": "BASIC", "Status": "enabled" }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"a refused update\": expected 400, got {status} with {body}"
+    );
+    let described = emulator
+        .ok(
+            "the rule after a refused update",
+            "/describeNotificationRule",
+            &json!({ "Arn": created_arn }),
+        )
+        .await;
+    assert_eq!(
+        string(&described, "DetailType"),
+        "FULL",
+        "case \"the rule after a refused update\": the detail type is untouched, got {described}"
+    );
+    assert_eq!(
+        string(&described, "Status"),
+        "DISABLED",
+        "case \"the rule after a refused update\": the status is untouched, got {described}"
+    );
+}
+
 /// RULE (the same one, on the bounds that cap the STORE rather than one rule): the
 /// per-region rule bound and the whole-store rule bound each have their own single text,
 /// declared beside the bound, and the create path states that text rather than rendering a

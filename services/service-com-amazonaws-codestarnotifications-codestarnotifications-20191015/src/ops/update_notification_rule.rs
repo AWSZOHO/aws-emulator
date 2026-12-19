@@ -180,19 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid(reason));
             }
         }
-        if let Some(detail_type) = input.detail_type.as_deref() {
-            if let Some(reason) = st::enum_violation("DetailType", detail_type, DETAIL_TYPE_VALUES)
-            {
-                return Err(invalid(reason));
-            }
-        }
-        if let Some(status) = input.status.as_deref() {
-            if let Some(reason) =
-                st::enum_violation("Status", status, NOTIFICATION_RULE_STATUS_VALUES)
-            {
-                return Err(invalid(reason));
-            }
-        }
+        // `DetailType` and `Status` carry no check here: each targets a modelled enum, so
+        // a value outside its value set is refused by the framework's constraint walk
+        // before this handler runs, worded by `crate::service::validation` — the one
+        // wording this service states a modelled constraint with. What this handler
+        // applies is only what the MODEL cannot express.
         let new_targets = match input.targets.as_deref() {
             Some(targets) => {
                 // The same restriction the create path applies to a target type: a rule

@@ -1127,12 +1127,14 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// documents, so a later match is one pass over the collapsed list rather than a re-scan
 /// of the request per item per name. That match is [`matches_grouped_filters`].
 ///
-/// `allowed_names` is the operation's own filter-name enum (`*_FILTER_NAME_VALUES`).
-/// `Err` carries the reason a request is refused — too many entries, or a name the enum
-/// does not list — which each handler words in its own modelled `ValidationException`.
+/// A filter NAME is not checked here: it targets a modelled enum, so a name no listing
+/// lists is refused by the framework's constraint walk before a handler runs, and worded
+/// by [`crate::service::validation`] — the one wording this service states a modelled
+/// constraint with. `Err` carries the reason a request is refused for the one condition
+/// the model does not express, the entry count, which each handler words in its own
+/// modelled `ValidationException`.
 pub fn grouped_filters<'a>(
     filters: &[(&'a str, &'a str)],
-    allowed_names: &[&str],
 ) -> Result<Vec<(&'a str, Vec<&'a str>)>, String> {
     if filters.len() > MAX_FILTERS {
         return Err(format!(
@@ -1142,9 +1144,6 @@ pub fn grouped_filters<'a>(
     }
     let mut grouped: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
     for (name, value) in filters {
-        if let Some(reason) = enum_violation("Filters name", name, allowed_names) {
-            return Err(reason);
-        }
         match grouped.iter_mut().find(|(grouped, _)| grouped == name) {
             Some((_, values)) => values.push(value),
             None => grouped.push((name, vec![value])),
@@ -1196,14 +1195,6 @@ fn idempotency_key(region: &str, operation: &str, token: &str) -> String {
     // it was built from whatever characters the parts hold, so two different triples
     // cannot collide on one key.
     fingerprint_parts([region, operation, token])
-}
-
-/// Refuse a value a modelled enum does not list, returning the reason each handler then
-/// words in its own modelled error. `allowed` is the generated `*_VALUES` slice, which
-/// is the enum's own member list.
-pub fn enum_violation(member: &str, value: &str, allowed: &[&str]) -> Option<String> {
-    (!allowed.contains(&value))
-        .then(|| format!("{member} must be one of {allowed:?}, got {value:?}"))
 }
 
 /// The modelled maximum number of targets a notification rule carries
