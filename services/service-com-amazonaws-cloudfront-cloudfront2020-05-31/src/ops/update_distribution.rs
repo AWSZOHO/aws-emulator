@@ -856,7 +856,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // public keys the trusted groups hold. The write above stored the record, so the
             // read back cannot miss; the modelled not-found is answered rather than
             // panicking if it ever does.
-            store.distribution_payload(&input.id)
+            store.distribution_payload(&input.id, now)
         };
         // The configuration is stored, so the side effect of enabling standard logging is
         // owed: the log-delivery account holds `FULL_CONTROL` on the target bucket.

@@ -655,13 +655,27 @@ impl StoredDistribution {
         self.edge_cache.insert(key, entry);
     }
 
-    /// "The number of invalidation batches currently in progress" — counted from the
-    /// stored invalidations, so it falls as their batches finish.
-    pub fn in_progress_invalidation_batches(&self) -> i32 {
+    /// "The number of invalidation batches currently in progress" — the distribution's own
+    /// batches that are RUNNING at `now`, counted from the stored invalidations, so it falls
+    /// as those batches finish.
+    ///
+    /// A batch is running from the instant it was accepted
+    /// ([`StoredInvalidation::create_time`]) until the instant it finishes
+    /// ([`StoredInvalidation::completed_due`]), and a batch created under another
+    /// distribution is none of this record's business. Read off those stored INSTANTS rather
+    /// than off the materialised `status`, so the count is the same whether or not the clock
+    /// has been settled first and a read never has to write to answer it.
+    ///
+    /// It decides NOTHING: what one distribution may have invalidating at one time is
+    /// weighed against the objects of the batches themselves
+    /// ([`in_progress_invalidation_objects`]), never against the number this member reports.
+    pub fn in_progress_invalidation_batches(&self, now: SystemTime) -> i32 {
         let in_progress = self
             .invalidations
             .values()
-            .filter(|invalidation| invalidation.status != STATUS_COMPLETED)
+            .filter(|invalidation| {
+                invalidation.create_time <= now && now < invalidation.completed_due
+            })
             .count();
         i32::try_from(in_progress).unwrap_or(i32::MAX)
     }
@@ -737,16 +751,21 @@ impl StoredDistribution {
     /// `key_groups` are the account's stored key groups, which the active key group set
     /// below reports the public keys of: a distribution's payload names the key groups its
     /// configuration trusts, and the keys in each one are the ones those RECORDS hold.
+    ///
+    /// `now` is the instant the answer is taken at: a `Distribution` reports the invalidation
+    /// batches running at that instant
+    /// ([`StoredDistribution::in_progress_invalidation_batches`]).
     pub fn to_distribution(
         &self,
         key_groups: &BTreeMap<String, StoredKeyGroup>,
+        now: SystemTime,
     ) -> Distribution {
         Distribution {
             id: self.id.clone(),
             arn: self.arn.clone(),
             status: self.status.clone(),
             last_modified_time: wire_timestamp(self.last_modified_time),
-            in_progress_invalidation_batches: self.in_progress_invalidation_batches(),
+            in_progress_invalidation_batches: self.in_progress_invalidation_batches(now),
             domain_name: self.reported_domain_name(),
             active_trusted_signers: Some(self.active_trusted_signers()),
             active_trusted_key_groups: Some(self.active_trusted_key_groups(key_groups)),

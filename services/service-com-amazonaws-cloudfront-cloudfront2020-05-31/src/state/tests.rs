@@ -710,3 +710,152 @@ fn same_config_separates_configurations_that_differ() {
         );
     }
 }
+
+/// The record one accepted invalidation batch leaves behind: accepted at `accepted` and
+/// owed its terminal status one batch span later, exactly as `CreateInvalidation` stores
+/// it.
+fn an_accepted_batch(id: &str, accepted: SystemTime) -> StoredInvalidation {
+    StoredInvalidation {
+        id: id.to_string(),
+        status: STATUS_IN_PROGRESS.to_string(),
+        create_time: accepted,
+        completed_due: accepted + PROPAGATION_DELAY,
+        batch: InvalidationBatch {
+            caller_reference: format!("ref-{id}"),
+            paths: Paths {
+                quantity: 1,
+                items: Some(vec!["/*".to_string()]),
+            },
+        },
+    }
+}
+
+/// A distribution record created at `created`, holding `invalidations`.
+fn a_distribution(id: &str, created: SystemTime, invalidations: Vec<StoredInvalidation>) -> StoredDistribution {
+    StoredDistribution {
+        id: id.to_string(),
+        arn: distribution_arn(id),
+        domain_name: format!("{id}.example.invalid"),
+        status: STATUS_IN_PROGRESS.to_string(),
+        deployed_due: created + PROPAGATION_DELAY,
+        last_modified_time: created,
+        etag: "E1VERSIONTOKEN".to_string(),
+        config: a_config(),
+        reconfigured: false,
+        tags: TagSet::new(),
+        invalidations: invalidations
+            .into_iter()
+            .map(|invalidation| (invalidation.id.clone(), invalidation))
+            .collect(),
+        monitoring_subscription: None,
+        edge_cache: BTreeMap::new(),
+    }
+}
+
+/// RULE: `Distribution$InProgressInvalidationBatches` is the number of the distribution's own
+/// invalidation batches that are RUNNING at the instant of the read — a batch is running from
+/// the instant it was accepted until the instant it finishes — so the count rises with the
+/// batches accepted and falls to zero again as they finish, read off the stored instants
+/// rather than off a tally a create bumped or a status a read had to materialise first.
+///
+/// The rows span the instant the count is read at, across the whole life of one batch: the
+/// acceptance, both sides of its deadline, and long after it has finished.
+#[test]
+fn the_in_progress_batch_count_is_the_batches_that_are_running() {
+    let accepted = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let distribution = a_distribution(
+        "E1BATCHCOUNT",
+        accepted,
+        vec![an_accepted_batch("I1ONEBATCH", accepted)],
+    );
+    let millisecond = Duration::from_millis(1);
+
+    // (case, the instant the read is taken at, the count running then)
+    let rows: Vec<(&str, SystemTime, i32)> = vec![
+        ("at the acceptance", accepted, 1),
+        (
+            "while the batch is running",
+            accepted + PROPAGATION_DELAY / 2,
+            1,
+        ),
+        (
+            "the last instant it is running",
+            accepted + PROPAGATION_DELAY - millisecond,
+            1,
+        ),
+        ("the instant it finishes", accepted + PROPAGATION_DELAY, 0),
+        (
+            "just after it finished",
+            accepted + PROPAGATION_DELAY + millisecond,
+            0,
+        ),
+        (
+            "long after it finished",
+            accepted + Duration::from_secs(600),
+            0,
+        ),
+    ];
+
+    for (case, instant, expected) in rows {
+        let reported = distribution.in_progress_invalidation_batches(instant);
+        assert_eq!(
+            reported, expected,
+            "case {case}: expected {expected} batches in progress, got {reported}"
+        );
+        // The ONE projection every `Distribution` answer is built by reports that count,
+        // and reading it changes nothing a later read sees.
+        let projected = distribution
+            .to_distribution(&BTreeMap::new(), instant)
+            .in_progress_invalidation_batches;
+        assert_eq!(
+            projected, expected,
+            "case {case}: expected the projection to report {expected}, got {projected}"
+        );
+        assert_eq!(
+            distribution.in_progress_invalidation_batches(instant),
+            reported,
+            "case {case}: expected a second read to report {reported} again"
+        );
+    }
+}
+
+/// RULE (the same one, over the batches themselves): the count is the number of the
+/// distribution's OWN batches running at the instant of the read — never a batch another
+/// distribution holds, and never more than the distribution has.
+///
+/// The rows span how many batches one distribution holds (none, one, several) and the
+/// instants either side of their deadline.
+#[test]
+fn the_in_progress_batch_count_counts_a_distributions_own_batches() {
+    let accepted = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+    for held in [0usize, 1, 3, 7] {
+        let batches: Vec<StoredInvalidation> = (0..held)
+            .map(|index| an_accepted_batch(&format!("I{index}HELDBATCH"), accepted))
+            .collect();
+        let distribution = a_distribution("E1OWNBATCHES", accepted, batches);
+        let case = format!("{held} batches accepted together");
+        let count = i32::try_from(held).expect("the row's batch count fits an i32");
+
+        let running = distribution.in_progress_invalidation_batches(accepted);
+        assert_eq!(
+            running, count,
+            "case {case}: expected {count} batches in progress at the acceptance, got {running}"
+        );
+        let drained = distribution.in_progress_invalidation_batches(accepted + PROPAGATION_DELAY);
+        assert_eq!(
+            drained, 0,
+            "case {case}: expected the count to drain to 0 once the batches finished, got \
+             {drained}"
+        );
+
+        // A batch belongs to the distribution it was created under: one holding none
+        // reports none at the very instant the other's are running.
+        let bystander = a_distribution("E1BYSTANDER", accepted, Vec::new());
+        let reported = bystander.in_progress_invalidation_batches(accepted);
+        assert_eq!(
+            reported, 0,
+            "case {case}: expected a distribution holding no batch to report 0, got {reported}"
+        );
+    }
+}

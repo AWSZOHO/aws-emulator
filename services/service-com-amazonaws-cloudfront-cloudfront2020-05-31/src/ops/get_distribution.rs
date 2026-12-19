@@ -142,13 +142,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // Materialise the propagation the clock already owes, so the status this read
         // reports is the one the distribution has at this instant.
-        store.settle(SystemTime::now());
+        let now = SystemTime::now();
+        store.settle(now);
 
         // The payload is built by the one projection every `Distribution` answer of this
         // service goes through: it reads the stored record AND the account's key groups,
         // whose public keys the active key group set reports. An id the store holds no
         // distribution for is the modelled not-found.
-        let Some((distribution, etag)) = store.distribution_payload(&input.id) else {
+        let Some((distribution, etag)) = store.distribution_payload(&input.id, now) else {
             return Err(GetDistributionErrorModeled::NoSuchDistribution(
                 // One error class covers both conditions, so the SENTENCE tells them apart:
                 // an `Id` written in the alphabet an entity identifier is written in that the

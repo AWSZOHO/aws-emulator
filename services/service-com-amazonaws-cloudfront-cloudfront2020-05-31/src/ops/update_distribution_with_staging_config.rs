@@ -602,7 +602,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // keys the trusted groups hold. The write above stored the record, so the read
             // back cannot miss; the modelled not-found is answered rather than panicking if
             // it ever does.
-            let Some((distribution, etag)) = store.distribution_payload(&input.id) else {
+            let Some((distribution, etag)) = store.distribution_payload(&input.id, now) else {
                 return Err(
                     UpdateDistributionWithStagingConfigErrorModeled::NoSuchDistribution(
                         crate::state::no_such_distribution(),

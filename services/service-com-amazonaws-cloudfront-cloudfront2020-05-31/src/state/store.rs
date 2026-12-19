@@ -1796,7 +1796,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
                     return Ok(CreatedDistribution {
                         id: existing.id.clone(),
                         etag: existing.etag.clone(),
-                        distribution: existing.to_distribution(&self.key_groups),
+                        distribution: existing.to_distribution(&self.key_groups, now),
                         replayed: true,
                     });
                 }
@@ -1867,7 +1867,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         let created = CreatedDistribution {
             id: id.clone(),
             etag,
-            distribution: stored.to_distribution(&self.key_groups),
+            distribution: stored.to_distribution(&self.key_groups, now),
             replayed: false,
         };
         self.caller_references.insert(caller_reference, id.clone());
@@ -2602,9 +2602,20 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// ([`StoredDistribution::active_trusted_key_groups`]). Every operation that answers
     /// with a `Distribution` goes through it, so they cannot report different things for
     /// the same state.
-    pub fn distribution_payload(&self, id: &str) -> Option<(Distribution, String)> {
+    ///
+    /// `now` is the instant the answer is taken at: the payload reports the invalidation
+    /// batches running at that instant
+    /// ([`StoredDistribution::in_progress_invalidation_batches`]).
+    pub fn distribution_payload(
+        &self,
+        id: &str,
+        now: SystemTime,
+    ) -> Option<(Distribution, String)> {
         let stored = self.distributions.get(id)?;
-        Some((stored.to_distribution(&self.key_groups), stored.etag.clone()))
+        Some((
+            stored.to_distribution(&self.key_groups, now),
+            stored.etag.clone(),
+        ))
     }
 
     /// Set or clear the WAF web ACL customization of the distribution tenant `id` names,
