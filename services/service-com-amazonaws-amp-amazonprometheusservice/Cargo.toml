@@ -68,10 +68,20 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # is what `BehaviorVersion::latest()` in that module is gated behind.
 aws-sdk-ec2 = { version = "1", default-features = false, features = ["behavior-version-latest"] }
 # `arn::region_label` (the ONE reading of a caller-supplied Region as a Region LABEL,
-# which the endpoint the EC2 call above is made at is built from) and
+# which the endpoint the EC2 call above is made at is built from),
 # `relayed_refusal` (the ONE rendering of the envelope a refusal another service
-# answered is reported inside).
+# answered is reported inside) and `iam_authorization` (the tree's ONE evaluation of
+# policy documents, which decides whether a caller may reach a workspace's Prometheus
+# data plane).
 service-common = { path = "../common" }
+# WHO a data-plane request speaks for: STS holds the sessions an access key id resolves to —
+# the record `sts:GetCallerIdentity` answers from — so the principal the authorization gate
+# blames is the one the caller reads back for the credentials it signed with.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# WHAT that principal may do: IAM holds the identity-based policy documents and the
+# permissions boundary in force on it, read through that service's own accessors so a
+# document `iam:PutRolePolicy` wrote takes effect on the next data-plane request.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

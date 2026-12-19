@@ -96,6 +96,7 @@
 //! so [`Service::override_operation`] resolves it to [`prometheus_plane::PrometheusDataPlane`].
 //! See that module for what is served and why this is the seam for it.
 
+mod data_plane_authorization;
 mod prometheus_plane;
 
 use std::collections::HashMap;

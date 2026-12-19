@@ -19,7 +19,10 @@
 //!   author-written operation rather than a modelled one;
 //! * that operation declares SigV4 ([`ErasedOperation::auth_schemes`]), so the router
 //!   verifies the request's signature before it runs — the data plane is signed traffic,
-//!   exactly as the control plane is.
+//!   exactly as the control plane is; and because it is signed traffic it is also
+//!   AUTHORIZED traffic, so [`ErasedOperation::run`] decides the endpoint's action for the
+//!   signing principal against the addressed workspace
+//!   ([`super::data_plane_authorization`]) before it dispatches anything.
 //!
 //! # What is served
 //!
@@ -42,13 +45,20 @@
 //!
 //! # The envelopes
 //!
-//! A refusal is answered in the envelope of the API the request addressed, never in this
-//! service's restJson1 error shapes, which belong to the modelled operations: the
-//! Prometheus HTTP API's JSON document (`status`, `errorType`, `error`) for `query`, which
-//! that API defines, and a plain-text reason for `remote_write`, whose specification gives
-//! the body of a non-2xx as a human-readable error. Every message is composed from the
-//! constants here and from the state's own bounds, so none of them carries the request
-//! back to the caller.
+//! A refusal THIS API decided is answered in the envelope of the API the request addressed,
+//! never in this service's restJson1 error shapes, which belong to the modelled operations:
+//! the Prometheus HTTP API's JSON document (`status`, `errorType`, `error`) for `query`,
+//! which that API defines, and a plain-text reason for `remote_write`, whose specification
+//! gives the body of a non-2xx as a human-readable error. Every message is composed from the
+//! constants here and from the state's own bounds, so none of them carries the request back
+//! to the caller.
+//!
+//! An AUTHORIZATION refusal is the exception, because it is not this API's verdict at all: it
+//! is taken in FRONT of the endpoint, by the same rules that decide a modelled call, so it is
+//! answered as this service answers every other refused call — the modelled
+//! `AccessDeniedException` (HTTP 403, the common error the model binds to every operation) in
+//! this service's own JSON envelope ([`access_denied`]). Its sentence names the principal, the
+//! action and the workspace, which the decision itself was taken from.
 //!
 //! # What bounds a request, and what never runs under the store's lock
 //!
@@ -84,6 +94,11 @@ use crate::state::{
 /// so the data plane is verified traffic rather than an unsigned side door.
 const DATA_PLANE_AUTH_SCHEMES: &[&str] = &["aws.auth#sigv4"];
 
+/// The namespace this service's IAM actions are published under: its `arnNamespace` and its
+/// SigV4 signing name (`smithy_query(query="service_info")`, both `aps`), which is also what a
+/// request to this plane is signed for. A statement spells one of its actions `aps:<Action>`.
+const ACTION_NAMESPACE: &str = "aps";
+
 /// The endpoint of the Prometheus HTTP API a request addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiEndpoint {
@@ -104,6 +119,24 @@ impl ApiEndpoint {
             "rules" => Some(Self::Rules),
             _ => None,
         }
+    }
+
+    /// The IAM action a request to this endpoint performs, fully qualified in this service's
+    /// own action namespace ([`ACTION_NAMESPACE`]) through the tree's one qualification of an
+    /// action ([`::service_common::iam_authorization::iam_action`]).
+    ///
+    /// SOURCE: the action each Prometheus-compatible API of this service is published under,
+    /// as its API reference pairs the path with the action a caller needs for it —
+    /// `api/v1/remote_write` with `RemoteWrite`, `api/v1/query` with `QueryMetrics` and the
+    /// ruler's `api/v1/rules` with `ListRules`. One action per endpoint, so a policy written
+    /// for one leg of the plane does not carry another.
+    fn action(self) -> String {
+        let operation = match self {
+            Self::RemoteWrite => "RemoteWrite",
+            Self::Query => "QueryMetrics",
+            Self::Rules => "ListRules",
+        };
+        ::service_common::iam_authorization::iam_action(ACTION_NAMESPACE, operation)
     }
 }
 
@@ -170,6 +203,21 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for PrometheusDataPlane<Eng> {
             let Some(api) = api_request_of(req.uri()) else {
                 return text(404, NOT_FOUND_MESSAGE);
             };
+            // The router authenticated the request; WHO it authenticated decides whether this
+            // endpoint's action on this workspace is theirs to perform. Taken before anything
+            // is dispatched, so a refused request stores no sample and evaluates no query —
+            // and so the verdict says nothing about the workspace it addressed.
+            if let Err(denial) = self.authorized(ctx, &api) {
+                return match denial {
+                    Refused::Denied(denial) => access_denied(&denial.message),
+                    Refused::StoreUnavailable => match api.endpoint {
+                        ApiEndpoint::RemoteWrite => text(500, STORE_UNAVAILABLE_MESSAGE),
+                        ApiEndpoint::Query | ApiEndpoint::Rules => {
+                            query_error(500, "internal", STORE_UNAVAILABLE_MESSAGE)
+                        }
+                    },
+                };
+            }
             match api.endpoint {
                 ApiEndpoint::RemoteWrite => self.remote_write(req, ctx, &api.workspace_id).await,
                 ApiEndpoint::Query => self.instant_query(req, ctx, &api.workspace_id).await,
@@ -242,7 +290,84 @@ const REPORT_BUDGET_SPENT_MESSAGE: &str =
 /// since no modelled operation names it.
 const REMOTE_WRITE_RECORD: &str = "PrometheusRemoteWrite";
 
+/// Why a request was not dispatched to the endpoint it addressed.
+#[derive(Debug)]
+enum Refused {
+    /// The documents in force do not let this principal perform the action.
+    Denied(super::data_plane_authorization::Denial),
+    /// This service's store is not reachable, so nothing could be read to decide it.
+    StoreUnavailable,
+}
+
+/// `AccessDeniedException`'s wire error code — the shape name, which restJson1 puts in
+/// `x-amzn-errortype` and in the body's `__type`.
+const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// `AccessDeniedException`'s modelled status (`httpError` 403 on
+/// `com.amazonaws.amp#AccessDeniedException`).
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The member an authorization refusal of this plane carries its sentence in.
+///
+/// RECORDED BEHAVIOUR: the decision is taken in front of the API by the layer that decides a
+/// signed call, and the document that layer answers names the member `Message` — not the
+/// `message` the modelled errors of this service's own operations carry. Every AWS SDK reads
+/// either spelling for an error's message, so a client deserializing the modelled
+/// `AccessDeniedException` still reads this sentence.
+const ACCESS_DENIED_MESSAGE_MEMBER: &str = "Message";
+
+/// The answer to a request this plane was not authorized to serve: the modelled
+/// `AccessDeniedException` — HTTP 403, named in `x-amzn-errortype` — carrying the sentence the
+/// decision stated.
+///
+/// Not the addressed API's envelope: the decision was taken in front of that API by the rules
+/// that decide a modelled call, so the caller is answered the way every other refused call of
+/// this service is (see the module docs).
+fn access_denied(message: &str) -> RtResponse {
+    let mut response = RtResponse::new(
+        StatusCode::try_from(ACCESS_DENIED_STATUS).expect("the status is a constant of this module"),
+        SdkBody::from(
+            ::serde_json::json!({ ACCESS_DENIED_MESSAGE_MEMBER: message }).to_string(),
+        ),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", crate::state::RESPONSE_CONTENT_TYPE);
+    response
+        .headers_mut()
+        .insert("x-amzn-errortype", ACCESS_DENIED_CODE);
+    response
+}
+
 impl<Eng: Send + Sync + 'static> PrometheusDataPlane<Eng> {
+    /// Whether the principal that signed this request may perform the addressed endpoint's
+    /// action on the addressed workspace ([`super::data_plane_authorization`]).
+    ///
+    /// This service's store is held only to read what is in force on the workspace, and is
+    /// released before the decision is taken: the caller's own policies live in the IAM and STS
+    /// stores, which are read under their own locks.
+    fn authorized(&self, ctx: &OperationContext<'_>, api: &ApiRequest) -> Result<(), Refused> {
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(Refused::StoreUnavailable);
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let in_force = {
+            let mut store = state.lock();
+            // The lifecycle transitions the clock has already made due are owed at that
+            // instant whether or not anybody called, so a policy whose settling is due is read
+            // as the settled policy it already is.
+            store.materialize_due(::std::time::SystemTime::now());
+            super::data_plane_authorization::InForce::of(&store, &region, &api.workspace_id)
+        };
+        super::data_plane_authorization::decided(
+            &*self.engine,
+            ctx,
+            &api.endpoint.action(),
+            &in_force,
+        )
+        .map_err(Refused::Denied)
+    }
+
     /// Serve `POST remote_write`: read the request, then write its samples to the
     /// workspace under one lock.
     ///
