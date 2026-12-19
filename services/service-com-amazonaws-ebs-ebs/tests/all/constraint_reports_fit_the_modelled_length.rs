@@ -22,8 +22,9 @@
 //! Rows differ along what the rule generalises over: which operation raises the report
 //! (`GetSnapshotBlock`, `PutSnapshotBlock`, `CompleteSnapshot`), which member the value
 //! arrived in (`blockToken`, `checksum`, `checksumAlgorithm`), which modelled constraint it
-//! breaks (a `@length` maximum, a `@pattern`), and how long the value is — inside what the
-//! clause leaves, at it, one past it, and far past it.
+//! breaks (a `@length` maximum, a `@pattern`), how many constraints one value breaks at once,
+//! and how long the value is — inside what the clause leaves, at it, one past it, and far
+//! past it.
 //!
 //! The sentences the SERVICE words for itself are held to the same maximum by the suite that
 //! owns them (`crate::refusal_messages_fit_the_modelled_length`); this one owns the reports
@@ -358,6 +359,90 @@ fn assert_message_fits(case: &str, reply: &Reply) {
          {} characters: {message:?}",
         message.chars().count()
     );
+}
+
+/// RULE, applied where ONE value breaks several of the constraints the operation judges it
+/// against: a clause is stated for each — none is dropped, since a clause the caller has to
+/// act on is worse lost than stated — and each is held to what IT leaves of the maximum, so
+/// the report is sized by the model's clauses and not by the value. Asserted on
+/// `GetSnapshotBlock`'s `blockToken`, whose modelled `@length` maximum is the whole budget
+/// the `Message` carrying the report has, at values far past that maximum and outside the
+/// expression the operation enforces, so both constraints are broken at once.
+///
+/// The hold is per clause because nothing else can be: these two clauses' own prose — the
+/// count, the member path twice and the two requirement sentences, every one of them the
+/// MODEL's — already takes more than the `Message` member admits with the values EMPTY, so
+/// the only way to hold the whole report would be to drop a clause. What a request controls
+/// is the quoted value, and that is what is held: the rows below send a value a hundred times
+/// longer and the report does not grow by it.
+#[tokio::test]
+async fn a_block_token_breaking_two_constraints_states_a_held_clause_for_each() {
+    let router = router();
+    let readable = write_snapshot(&router, "a readable snapshot", 1, &[(0, 41)]).await;
+
+    // The order is the walk's: a leaf's `@length` is judged before its `@pattern`
+    // (`aws_smithy_schema_server::constraints`, `run_leaf_traits`).
+    let length_requirement = max_length_requirement(BLOCK_TOKEN_MAX_LENGTH);
+    let expression_requirement = pattern_requirement(BLOCK_TOKEN_PATTERN);
+    let mut stated: Vec<(usize, String)> = Vec::new();
+    for length in [300_usize, 3_000, 30_000] {
+        let case = format!(
+            "GetSnapshotBlock with a blockToken of {length} characters outside the enforced \
+             expression"
+        );
+        // Outside the expression whatever its length, and past the modelled maximum: one
+        // value, two clauses.
+        let token = ".".repeat(length);
+        let reply = get_block(&router, &readable, 0, &token).await;
+        assert_validation(
+            &case,
+            &reply,
+            CONSTRAINT_REFUSAL_REASON,
+            &constraint_report(&[
+                clause(&token, "blockToken", &length_requirement),
+                clause(&token, "blockToken", &expression_requirement),
+            ]),
+        );
+        assert_clauses_are_held(&case, &reply);
+        // The size the request really sent, in each clause that quotes the value.
+        for (at, requirement) in [
+            (0, length_requirement.clone()),
+            (1, expression_requirement.clone()),
+        ] {
+            assert_quotes_the_submitted_size(&case, &reply, at, length, "blockToken", &requirement);
+        }
+        stated.push((length, member(&reply, "Message")));
+    }
+
+    // The report is the model's clauses, not the request's value: a value a hundred times
+    // longer adds only the digits of the size each clause names.
+    let (shortest, baseline) = stated.first().cloned().expect("a reported message");
+    for (length, message) in &stated {
+        let extra_digits = length.to_string().len() - shortest.to_string().len();
+        // Both clauses quote the value, so each states that size once.
+        let allowance = baseline.chars().count() + 2 * extra_digits;
+        assert!(
+            message.chars().count() <= allowance,
+            "case \"a blockToken of {length} characters\": the report must not be sized by the \
+             value, expected at most {allowance} characters, got {}: {message:?}",
+            message.chars().count()
+        );
+    }
+
+    // The control: a token inside the enforced expression and inside the member's own
+    // modelled maximum draws no constraint report at all — it reaches token resolution, whose
+    // sentence the suite that owns it pins — so each refusal above was about the value the row
+    // carried, and the fit takes nothing from a request that breaks no constraint.
+    let case = "GetSnapshotBlock with a well-formed token the service never minted";
+    let well_formed = "A".repeat(BLOCK_TOKEN_MAX_LENGTH);
+    let reply = get_block(&router, &readable, 0, &well_formed).await;
+    assert_eq!(
+        member(&reply, "Reason"),
+        "INVALID_BLOCK_TOKEN",
+        "case {case:?}: expected the token-resolution refusal, got {}",
+        reply.json()
+    );
+    assert_message_fits(case, &reply);
 }
 
 /// RULE, applied where a request breaks several constraints at once: every clause of the
