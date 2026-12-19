@@ -22,13 +22,14 @@
 //!    documented 1 MB dataset limit, so a page that carries a `LastEvaluatedKey` because
 //!    the budget stopped it always exceeds 1,048,576 bytes, and each item is measured as
 //!    the store holds it — attribute names as well as values;
-//! 4. a read served from a secondary index spends its units ON THAT INDEX, and the
-//!    table's own arm carries what the read spent on the TABLE: nothing for a read the
-//!    index answered on its own, and each fetched item's own 4 KB-rounded size — at the
-//!    rate the read asked for, halved when it is eventually consistent — where the
-//!    read had to go on to the table for attributes the index does not project ("If any
-//!    of the requested attributes are not projected into the local secondary index,
-//!    DynamoDB fetches each of these attributes from the parent table" — `Query$Select`).
+//! 4. a read served from a secondary index spends its units ON THAT INDEX — one rounding
+//!    over what that index held for the rows it read — and the table's own arm carries what
+//!    the read spent on the TABLE: nothing for a read the index answered on its own, and
+//!    each fetched item's own 4 KB-rounded size — at the rate the read asked for, halved
+//!    when it is eventually consistent — where the read had to go on to the table for
+//!    attributes the index does not project ("If any of the requested attributes are not
+//!    projected into the local secondary index, DynamoDB fetches each of these attributes
+//!    from the parent table" — `Query$Select`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -461,6 +462,9 @@ struct ArmCase {
     case: &'static str,
     index: &'static str,
     select: Value,
+    /// The units the index that served the read carries.
+    index_arm: f64,
+    /// The units the table's arm carries beside them.
     table_arm: f64,
 }
 
@@ -507,9 +511,11 @@ async fn an_index_read_bills_the_table_arm_for_what_it_fetched_from_the_table() 
     .await;
 
     // Two items of KNOWN size in one partition: one a byte past a read unit, one three
-    // units wide, so the table arm can only be the SUM of each item's own rounded size
-    // (2 + 3) and not one rounding over the pair.
+    // units wide. Their sizes come to five read units one by one and to four over their
+    // SUM (16,097 bytes, the fourth started unit), so the arm charged PER FETCHED ITEM and
+    // the arm charged once over the page cannot be confused for one another.
     let sizes = [READ_UNIT_BYTES + 1, 12_000];
+    let summed: usize = sizes.iter().sum();
     let mut per_item: f64 = 0.0;
     for (index, bytes) in sizes.iter().enumerate() {
         // "pk" + 2, "sk" + 2 (a one-digit number is two bytes), "l" + 1, "m" + 1, "v" +
@@ -531,18 +537,26 @@ async fn an_index_read_bills_the_table_arm_for_what_it_fetched_from_the_table() 
             }),
         )
         .await;
-        let units = bytes.div_ceil(READ_UNIT_BYTES);
-        per_item += units as f64;
+        per_item += bytes.div_ceil(READ_UNIT_BYTES) as f64;
     }
+    // One rounding over the pair, which is what reading an index that HOLDS them costs.
+    let page = summed.div_ceil(READ_UNIT_BYTES) as f64;
+    assert!(
+        page < per_item,
+        "the two items must round to fewer units together than apart for the two arms to be \
+         told apart, got {page} against {per_item}"
+    );
 
     let rows = vec![
         ArmCase {
             // Each fetch is a read of ONE item, rounded to the read unit on its own, and
             // this read asked for no consistency — so each of those reads is the half unit
-            // an eventually consistent read of that size costs.
+            // an eventually consistent read of that size costs. Reading the index itself
+            // cost the minimum: a keys-only index holds a few bytes per row.
             case: "a keys-only index asked for every attribute, which it must fetch",
             index: "Keys",
             select: json!({"Select": "ALL_ATTRIBUTES"}),
+            index_arm: 0.5,
             table_arm: per_item / 2.0,
         },
         ArmCase {
@@ -552,18 +566,23 @@ async fn an_index_read_bills_the_table_arm_for_what_it_fetched_from_the_table() 
             case: "the same fetch, read strongly consistently",
             index: "Keys",
             select: json!({"Select": "ALL_ATTRIBUTES", "ConsistentRead": true}),
+            index_arm: 1.0,
             table_arm: per_item,
         },
         ArmCase {
             case: "a keys-only index asked only for what it projects",
             index: "Keys",
             select: json!({"Select": "ALL_PROJECTED_ATTRIBUTES"}),
+            index_arm: 0.5,
             table_arm: 0.0,
         },
         ArmCase {
+            // An all-projected index holds the whole item for each row, so reading it costs
+            // one rounding over the pair — and nothing on the table, which it never read.
             case: "an all-projected index asked for every attribute, which it holds",
             index: "All",
             select: json!({"Select": "ALL_ATTRIBUTES"}),
+            index_arm: page / 2.0,
             table_arm: 0.0,
         },
     ];
@@ -595,9 +614,10 @@ async fn an_index_read_bills_the_table_arm_for_what_it_fetched_from_the_table() 
                 panic!("case {case:?}: the index the read was served from carries its own \
                         units, got {consumed}")
             });
-        assert!(
-            index_arm > 0.0,
-            "case {case:?}: reading the index costs units on the index, got {consumed}"
+        assert_eq!(
+            index_arm, row.index_arm,
+            "case {case:?}: expected {} unit(s) on the index arm, got {consumed}",
+            row.index_arm
         );
         assert_eq!(
             consumed["CapacityUnits"].as_f64(),

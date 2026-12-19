@@ -5,18 +5,19 @@
 //! The rule these tests pin:
 //!
 //! > a scan's `ConsumedCapacity.CapacityUnits` — "the total number of capacity units
-//! > consumed by the operation" — is the sum over the items the scan EXAMINED of each
-//! > item's size rounded up to a 4 KB read unit, halved for an eventually consistent read
-//! > ("one read capacity unit represents one strongly consistent read per second ... for an
-//! > item up to 4 KB" and "two eventually consistent reads per second", the Developer
-//! > Guide's "Read/write capacity mode"); a scan that examined nothing still spends the one
-//! > unit a read takes at least, and the figure is reported only when the request asks for
-//! > it.
+//! > consumed by the operation" — is ONE rounding over the items the scan EXAMINED: a read
+//! > unit per 4 KB of their SUMMED size, halved for an eventually consistent read ("one
+//! > read capacity unit represents one strongly consistent read per second ... for an item
+//! > up to 4 KB" and "two eventually consistent reads per second", the Developer Guide's
+//! > "Read/write capacity mode", over the aggregate size a `Scan` is calculated on); a scan
+//! > that examined nothing still spends the one unit a read takes at least, and the figure
+//! > is reported only when the request asks for it.
 //!
 //! The rows span what the rule generalises over: how many items the scan examines, how
-//! large each of them is (inside one read unit, and over it), and whether the read is
-//! strongly or eventually consistent. A `FilterExpression` is carried by one row as well,
-//! because a filter runs after the page is read and so cannot reduce what was charged.
+//! large each of them is (inside one read unit, and over it), whether the summed size
+//! crosses a 4 KB boundary the items' own sizes do not, and whether the read is strongly or
+//! eventually consistent. A `FilterExpression` is carried by one row as well, because a
+//! filter runs after the page is read and so cannot reduce what was charged.
 //!
 //! Every call is driven over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<OperationName>`) through the same `MultiServiceRouter`
@@ -30,6 +31,10 @@ use crate::emulator::{describe_when_active, emulator, ok};
 /// The bytes of `Fill` that put one item OVER a 4 KB read unit and inside the second: the
 /// unit is 4096 bytes, and this item's other attributes add fewer than the slack left here.
 const OVER_ONE_UNIT: usize = 5_000;
+
+/// The bytes of `Fill` that leave one item just INSIDE the first read unit, so that two
+/// such items cost two units one by one and one unit over their summed size.
+const INSIDE_ONE_UNIT: usize = 2_000;
 
 /// One table of `items` items, each carrying `fill` bytes beside its key.
 async fn table_of(router: &MultiServiceRouter, name: &str, items: usize, fill: usize) {
@@ -74,10 +79,10 @@ struct Charged {
 }
 
 #[tokio::test]
-async fn a_scan_is_charged_a_read_unit_for_every_item_it_examined() {
+async fn a_scan_is_charged_once_over_the_items_it_examined() {
     let router = emulator();
-    // Each row names the units its scan must report: one unit per item inside a 4 KB read
-    // unit, two per item over it, and half of that for an eventually consistent read.
+    // Each row names the units its scan must report: one unit per started 4 KB of the
+    // summed size of the items it examined, halved for an eventually consistent read.
     let rows = [
         Charged {
             case: "one small item, eventually consistent",
@@ -89,13 +94,15 @@ async fn a_scan_is_charged_a_read_unit_for_every_item_it_examined() {
             units: 0.5,
         },
         Charged {
+            // Three items of a few dozen bytes sum to far less than one read unit, so the
+            // whole page costs the one unit a read takes at least.
             case: "three small items, eventually consistent",
             table: "Charged.three",
             items: 3,
             fill: 0,
             consistent: false,
             filtered: false,
-            units: 1.5,
+            units: 0.5,
         },
         Charged {
             case: "three small items, strongly consistent",
@@ -104,7 +111,7 @@ async fn a_scan_is_charged_a_read_unit_for_every_item_it_examined() {
             fill: 0,
             consistent: true,
             filtered: false,
-            units: 3.0,
+            units: 1.0,
         },
         Charged {
             case: "three small items, a filter that keeps none",
@@ -113,7 +120,7 @@ async fn a_scan_is_charged_a_read_unit_for_every_item_it_examined() {
             fill: 0,
             consistent: true,
             filtered: true,
-            units: 3.0,
+            units: 1.0,
         },
         Charged {
             case: "one item over a read unit, strongly consistent",
@@ -125,11 +132,35 @@ async fn a_scan_is_charged_a_read_unit_for_every_item_it_examined() {
             units: 2.0,
         },
         Charged {
+            // Two items of 5,014 bytes: 10,028 bytes together, which is three started read
+            // units rather than the four their sizes come to one by one.
             case: "two items over a read unit, eventually consistent",
             table: "Charged.larger",
             items: 2,
             fill: OVER_ONE_UNIT,
             consistent: false,
+            filtered: false,
+            units: 1.5,
+        },
+        Charged {
+            // Two items of 2,014 bytes each are one read unit apiece on their own and one
+            // unit together, which is what tells a rounding over the page from a rounding
+            // per item.
+            case: "two items that fit inside one unit together, strongly consistent",
+            table: "Charged.inside",
+            items: 2,
+            fill: INSIDE_ONE_UNIT,
+            consistent: true,
+            filtered: false,
+            units: 1.0,
+        },
+        Charged {
+            // Three of them cross into a second unit.
+            case: "three items that cross into a second unit together",
+            table: "Charged.crossing",
+            items: 3,
+            fill: INSIDE_ONE_UNIT,
+            consistent: true,
             filtered: false,
             units: 2.0,
         },
@@ -194,8 +225,8 @@ async fn the_charge_is_reported_only_when_the_request_asks_for_it() {
     let rows: [(&str, Option<&str>, Option<f64>); 4] = [
         ("the member left out", None, None),
         ("NONE", Some("NONE"), None),
-        ("TOTAL", Some("TOTAL"), Some(1.0)),
-        ("INDEXES", Some("INDEXES"), Some(1.0)),
+        ("TOTAL", Some("TOTAL"), Some(0.5)),
+        ("INDEXES", Some("INDEXES"), Some(0.5)),
     ];
     for (case, requested, expected) in rows {
         let mut request = json!({"TableName": "Charged.asked"});
@@ -225,7 +256,7 @@ async fn the_charge_is_reported_only_when_the_request_asks_for_it() {
     .await;
     assert_eq!(
         broken_out["ConsumedCapacity"]["Table"]["CapacityUnits"],
-        json!(1.0),
+        json!(0.5),
         "case the INDEXES arm: the table's own line carries the units, got {broken_out}"
     );
 }

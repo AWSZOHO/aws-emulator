@@ -96,6 +96,30 @@ Replay of trace set simparity-wire-aws-v1 against the emulator built from this c
 
 Smithy (services/service-com-amazonaws-dynamodb-dynamodb-20120810): ConsumedCapacity{TableName, CapacityUnits: double, ReadCapacityUnits, WriteCapacityUnits, Table: Capacity, LocalSecondaryIndexes: SecondaryIndexesCapacityMap, GlobalSecondaryIndexes: SecondaryIndexesCapacityMap}; returned by Scan, Query, ExecuteStatement.
 
+## Resolution
+
+The accounting defect this issue names is fixed: every reader that answers a page of rows —
+`Scan`, `Query` and the PartiQL `SELECT` whose plan is one of the two — now takes ONE
+rounding over the summed size of what the source held for the rows it evaluated (a read
+capacity unit per started 4 KB, never fewer than one, halved for an eventually consistent
+read), billed on the arm of the source that served the read, with each item a local-index
+read fetched from the parent table charged per item on the table's arm. The per-row charge
+helpers the three readers used are gone, so the readers can no longer drift. The rule is
+pinned by `tests/all/read_capacity_aggregation.rs` in the DynamoDB service crate.
+
+Cause 7 is DECLINED as filed: the recording quoted in
+`20261216T234538Z-dynamodb-scan-and-partiql-select-return-items-in.md` shows AWS itself
+billing both arms of a fetching local-index read (index 1.0 plus table 3.0 over three rows),
+so charging the index walk and each fetched item is the rule rather than a double bill.
+
+STILL OPEN, filed as its own issue
+(`20261219T030000Z-dynamodb-read-capacity-page-bytes-differ-from-the-recorded-totals.md`):
+for several of the recorded pages the emulator's own byte total is up to one whole 4 KB unit
+higher than the total AWS billed, with `Count`, `ScannedCount` and `Items` matching — a
+difference in the SIZE a row is billed at (or in the rows the page evaluates), which no
+rounding rule can reach. The recorded figures of causes 1-6 and 8 are therefore not
+reproduced yet.
+
 ## Steps to Reproduce
 1. git_clone() this branch and boot the emulator built from it.
 2. replay_wire_corpus() and read the clusters whose detail names $.ConsumedCapacity.CapacityUnits.

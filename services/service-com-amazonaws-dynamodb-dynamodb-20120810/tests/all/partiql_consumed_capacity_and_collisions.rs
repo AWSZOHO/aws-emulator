@@ -18,10 +18,11 @@
 //!    many statements the transaction carries and which table the collision is in.
 //! 3. A `SELECT` is charged as the PLAN that serves it, on the arm of the source it read:
 //!    one that pins the partition key of its source — the index's own where the `FROM`
-//!    target names an index — is charged once over the bytes that partition held, at the
-//!    rate the statement asked for; one that pins none walks the whole source and is
-//!    charged per entry; and the TABLE's arm carries only what the read spent on the
-//!    table, which is nothing unless a local index had to fetch what it does not project.
+//!    target names an index — reads that partition, one that pins none walks the whole
+//!    source, and either is charged ONE rounding over what that source held for the rows it
+//!    read, at the rate the statement asked for. The TABLE's arm carries only what the read
+//!    spent on the table, which is nothing unless a local index had to fetch what it does
+//!    not project — and each such fetch is a read of that item in its own right.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's
 //! front doors use.
@@ -494,7 +495,13 @@ async fn indexed(router: &MultiServiceRouter) {
     )
     .await;
     describe_when_active(router, "the indexed table", SHELF).await;
-    for sk in ["a", "b", "c"] {
+    let keys = ["a", "b", "c"];
+    assert_eq!(
+        keys.len(),
+        SEEDED,
+        "case the seed: the arm rows are read against {SEEDED} items"
+    );
+    for sk in keys {
         ok(
             router,
             "PutItem",
@@ -515,8 +522,9 @@ async fn indexed(router: &MultiServiceRouter) {
 }
 
 /// How many items the indexed table holds, which is how many entries each of its indexes
-/// holds and how many rows a walk of either evaluates.
-const SEEDED: f64 = 3.0;
+/// holds and how many rows a walk of either evaluates. Every one of them is far inside one
+/// read unit, and so is their summed size.
+const SEEDED: usize = 3;
 
 /// One row of the arm table: the statement, the consistency it asks for, and what each
 /// arm of its `ConsumedCapacity` must carry.
@@ -553,19 +561,23 @@ fn arm_table() -> Vec<ArmRow> {
             index_arm: Some((GSI, READ_EVENTUAL)),
         },
         ArmRow {
-            // A clause that pins no partition key of the index walks every entry of it,
-            // and a walk is charged per entry.
+            // A clause that pins no partition key of the index walks every entry of it, and
+            // the walk is charged once over the rows it read — which all fit inside one read
+            // unit together, so it costs exactly what the keyed read above does.
             case: "a clause pinning nothing of the index",
             statement: format!("SELECT * FROM \"{SHELF}\".\"{GSI}\""),
             consistent_read: None,
             table_arm: 0.0,
-            index_arm: Some((GSI, SEEDED * READ_STRONG)),
+            index_arm: Some((GSI, READ_EVENTUAL)),
         },
         ArmRow {
+            // The read goes on to the table for the attribute the index does not project,
+            // and each fetched item is a read of that item on the table's arm beside what
+            // reading the index cost.
             case: "a local index asked for an attribute it does not project",
             statement: format!("SELECT hidden FROM \"{SHELF}\".\"{LSI}\" WHERE pk = 'p1'"),
             consistent_read: None,
-            table_arm: SEEDED * READ_EVENTUAL,
+            table_arm: SEEDED as f64 * READ_EVENTUAL,
             index_arm: Some((LSI, READ_EVENTUAL)),
         },
         ArmRow {
@@ -574,7 +586,7 @@ fn arm_table() -> Vec<ArmRow> {
             case: "the same fetch, read strongly consistently",
             statement: format!("SELECT hidden FROM \"{SHELF}\".\"{LSI}\" WHERE pk = 'p1'"),
             consistent_read: Some(true),
-            table_arm: SEEDED * READ_STRONG,
+            table_arm: SEEDED as f64 * READ_STRONG,
             index_arm: Some((LSI, READ_STRONG)),
         },
         ArmRow {
@@ -592,10 +604,12 @@ fn arm_table() -> Vec<ArmRow> {
             index_arm: None,
         },
         ArmRow {
+            // A statement that walks the whole table reads the same rows, and they fit
+            // inside one read unit together.
             case: "a clause pinning nothing of the table",
             statement: format!("SELECT * FROM \"{SHELF}\""),
             consistent_read: None,
-            table_arm: SEEDED * READ_EVENTUAL,
+            table_arm: READ_EVENTUAL,
             index_arm: None,
         },
     ]

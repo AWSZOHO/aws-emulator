@@ -14,12 +14,14 @@
 //!    segment order answer exactly the unsegmented scan, every item once, and paging inside
 //!    one segment carries on along that run. Where a partition falls follows its key alone,
 //!    so neither the order items were written in nor how many of them there are moves it;
-//! 2. a scan of a SECONDARY INDEX is charged over what the index HOLDS for each row it
-//!    evaluated, a whole read unit per 4 KB of each entry, billed on that index's own arm
-//!    of `ConsumedCapacity` — while a scan of the TABLE's own items takes the eventually
-//!    consistent half unit per 4 KB the request asked to read them with. The rule belongs
-//!    to the walk and not to the operation that drives it, so a PartiQL `SELECT` that
-//!    walks an index is charged the same way.
+//! 2. a scan is charged ONE rounding over the page it read — a read unit per started 4 KB of
+//!    the summed size of what the source held for the rows it evaluated, halved where the
+//!    read is eventually consistent — billed on the arm of the source that served it: the
+//!    index's own arm where the scan named one, and the table's otherwise. What a row costs
+//!    is what its source HELD for it, so a walk of an all-projected index costs what the
+//!    table's own walk over the same rows costs while a walk of a keys-only one fits inside
+//!    the minimum a read takes. The rule belongs to the walk and not to the operation that
+//!    drives it, so a PartiQL `SELECT` that walks an index is charged the same way.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use, from `crate::emulator`.
@@ -261,14 +263,30 @@ async fn where_a_partition_falls_follows_its_key_and_not_the_table_it_sits_in() 
 /// keys-only index a read of it has to go on to the table from.
 const CHARGED: &str = "WalkCharged";
 
-/// How wide the rows of that table are made: one well inside a read unit, one that spills
-/// into a second and one that spills into a third, so a per-row rounding is the only thing
-/// the figures can be the sum of.
-const WIDTHS: [usize; 3] = [0, READ_UNIT_BYTES, 2 * READ_UNIT_BYTES];
+/// How wide the rows of that table are made: one well inside a read unit, one just inside
+/// it and one that spills into a third. Their sizes rounded ONE BY ONE come to five read
+/// units while their SUM rounds to four, so the figures can only be one rounding over the
+/// rows the walk evaluated.
+const WIDTHS: [usize; 3] = [1_000, 4_000, 9_000];
 
-/// Create [`CHARGED`] and seed one row per [`WIDTHS`] entry, answering the whole units each
-/// row's own size rounds up to.
-async fn seed_charged(router: &MultiServiceRouter) -> f64 {
+/// The most the key attributes of one seeded row add on top of its padding: `pk`, `sk`,
+/// `gk` and `lk` with their names and values, and the name of the padding attribute.
+const KEY_BYTES_PER_ROW: usize = 64;
+
+/// The units a read of `bytes` is charged: one per started 4 KB, never fewer than one,
+/// halved where the read is eventually consistent.
+fn read_units(bytes: usize, consistent: bool) -> f64 {
+    let units = bytes.div_ceil(READ_UNIT_BYTES).max(1) as f64;
+    if consistent {
+        units
+    } else {
+        units / 2.0
+    }
+}
+
+/// Create [`CHARGED`] and seed one row per [`WIDTHS`] entry, answering the bytes a walk of
+/// every one of them is charged over.
+async fn seed_charged(router: &MultiServiceRouter) -> usize {
     ok(
         router,
         "CreateTable",
@@ -313,7 +331,7 @@ async fn seed_charged(router: &MultiServiceRouter) -> f64 {
     .await;
     describe_when_active(router, "a table with an index of each kind", CHARGED).await;
 
-    let mut whole_units = 0.0;
+    let padding: usize = WIDTHS.iter().sum();
     for (row, width) in WIDTHS.iter().enumerate() {
         ok(
             router,
@@ -330,11 +348,18 @@ async fn seed_charged(router: &MultiServiceRouter) -> f64 {
             }),
         )
         .await;
-        // The row is at least `width` bytes wide and far short of the next read unit above
-        // that, so what it rounds up to is one unit per started 4 KB.
-        whole_units += (width / READ_UNIT_BYTES + 1) as f64;
     }
-    whole_units
+    // The keys each row carries beside its padding are a few dozen bytes, far short of the
+    // next 4 KB boundary above the padding's own total — so the padding alone decides how
+    // many units the walk rounds up to.
+    let slack = WIDTHS.len() * KEY_BYTES_PER_ROW;
+    assert_eq!(
+        padding.div_ceil(READ_UNIT_BYTES),
+        (padding + slack).div_ceil(READ_UNIT_BYTES),
+        "case the seed: {padding} bytes of padding and the keys around it must round to the \
+         same number of read units"
+    );
+    padding
 }
 
 /// One charged scan: the index it names (`None` for the table itself), the `Select` beside
@@ -350,9 +375,9 @@ struct Charge {
 }
 
 #[tokio::test]
-async fn a_scan_is_charged_per_row_on_the_arm_that_served_it() {
+async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
     let router = emulator();
-    let whole_units = seed_charged(&router).await;
+    let charged = seed_charged(&router).await;
 
     let rows: [Charge; 6] = [
         Charge {
@@ -361,7 +386,7 @@ async fn a_scan_is_charged_per_row_on_the_arm_that_served_it() {
             select: None,
             consistent: false,
             member: "Table",
-            units: whole_units / 2.0,
+            units: read_units(charged, false),
         },
         Charge {
             case: "the table itself, strongly consistent",
@@ -369,15 +394,18 @@ async fn a_scan_is_charged_per_row_on_the_arm_that_served_it() {
             select: None,
             consistent: true,
             member: "Table",
-            units: whole_units,
+            units: read_units(charged, true),
         },
         Charge {
+            // A global secondary index does not serve a strongly consistent read, so a walk
+            // of one is charged the eventually consistent rate whatever the table's own
+            // walk asked for.
             case: "a global secondary index projecting every attribute",
             index: Some("ByGlobal"),
             select: None,
             consistent: false,
             member: "GlobalSecondaryIndexes",
-            units: whole_units,
+            units: read_units(charged, false),
         },
         Charge {
             case: "a local secondary index projecting every attribute",
@@ -385,7 +413,7 @@ async fn a_scan_is_charged_per_row_on_the_arm_that_served_it() {
             select: None,
             consistent: false,
             member: "LocalSecondaryIndexes",
-            units: whole_units,
+            units: read_units(charged, false),
         },
         Charge {
             case: "the same local index read strongly consistently",
@@ -393,17 +421,18 @@ async fn a_scan_is_charged_per_row_on_the_arm_that_served_it() {
             select: None,
             consistent: true,
             member: "LocalSecondaryIndexes",
-            units: whole_units,
+            units: read_units(charged, true),
         },
         Charge {
-            // A keys-only index holds only the keys, so each of its entries is inside one
-            // read unit however wide the row it projects is.
+            // A keys-only index holds only the keys, so the whole walk of it fits inside the
+            // one read unit a read takes at least — what the index HOLDS for a row is what
+            // reading that row costs.
             case: "a keys-only local secondary index asked only for what it projects",
             index: Some("ByLocalKeys"),
             select: Some("ALL_PROJECTED_ATTRIBUTES"),
             consistent: false,
             member: "LocalSecondaryIndexes",
-            units: WIDTHS.len() as f64,
+            units: read_units(0, false),
         },
     ];
 
@@ -523,11 +552,12 @@ async fn a_walk_that_evaluated_no_row_is_charged_the_minimum_a_read_takes() {
 #[tokio::test]
 async fn a_statement_that_walks_an_index_is_charged_the_way_the_scan_of_it_is() {
     let router = emulator();
-    let whole_units = seed_charged(&router).await;
+    let charged = seed_charged(&router).await;
+    let expected = read_units(charged, false);
 
     // The same walk through the PartiQL surface: a `SELECT` with no key predicate walks
-    // its source the way `Scan` does, so a source that is a secondary index is charged
-    // over what the index holds for each row, in whole units.
+    // its source the way `Scan` does, so it is charged once over the rows that walk read,
+    // on the arm of the source that served it.
     let selected = ok(
         &router,
         "ExecuteStatement",
@@ -540,13 +570,13 @@ async fn a_statement_that_walks_an_index_is_charged_the_way_the_scan_of_it_is() 
     let consumed = &selected["ConsumedCapacity"];
     assert_eq!(
         consumed["GlobalSecondaryIndexes"]["ByGlobal"]["CapacityUnits"].as_f64(),
-        Some(whole_units),
-        "case \"a statement walking a global secondary index\": expected {whole_units} \
+        Some(expected),
+        "case \"a statement walking a global secondary index\": expected {expected} \
          unit(s) on the index arm, got {consumed}"
     );
     assert_eq!(
         consumed["CapacityUnits"].as_f64(),
-        Some(whole_units),
+        Some(expected),
         "case \"a statement walking a global secondary index\": the aggregate is what the \
          index arm carries, got {consumed}"
     );

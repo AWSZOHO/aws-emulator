@@ -50,9 +50,10 @@
 //! `ConsistentRead` needs no handling beyond its effect on `ConsumedCapacity` — this
 //! store holds one copy of each item, so a scan of it always sees every completed write
 //! — except on a global secondary index, which does not support it and refuses the
-//! request. What the scan is CHARGED is a read unit per 4 KB of each row it evaluated,
-//! which `ConsistentRead` halves on the table's own items and never on the entries of a
-//! secondary index ([`crate::state::walk_row_capacity_units`]). A `ProjectionExpression`
+//! request. What the scan is CHARGED is a read unit per 4 KB of the items it evaluated,
+//! counted over their summed size and halved by `ConsistentRead`
+//! ([`crate::state::read_capacity_units`]), billed to the index it walked. A
+//! `ProjectionExpression`
 //! path that reaches
 //! INSIDE an attribute (`a.b`, `a[1]`) is served like any other: it reports the value at
 //! that path wrapped in the containers the path steps through
@@ -725,13 +726,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(0));
         let mut page: Vec<crate::state::Read<'_>> = Vec::new();
         let mut page_size: i64 = 0;
-        // What the page COSTS: one read unit per 4 KB of EACH item it evaluated, half a
-        // unit per 4 KB where the read is eventually consistent — the charge a read of one
-        // item carries ([`crate::state::read_capacity_units`]), summed over the items this
-        // scan examined, exactly as a batched read of the same items is charged. A scan of
-        // a SECONDARY INDEX is charged over what the index holds for each row, in whole
-        // units ([`crate::state::index_scan_capacity_units`]).
-        let mut page_units: f64 = 0.0;
+        // What the page COSTS: one read unit per 4 KB of what the SOURCE it walked held for
+        // the rows it evaluated, counted ONCE over their summed size and halved where the
+        // read is eventually consistent ([`crate::state::read_capacity_units`] over
+        // [`crate::state::Table::metered_item_size`]) — the same rule the `Query` of the same
+        // source is charged by. A scan of a SECONDARY INDEX is charged over what that index
+        // holds for each row it walked, billed on that index's own arm.
+        let mut read_bytes: i64 = 0;
         // What this scan spends on the TABLE rather than on the index it read: the
         // base-table fetches it made, charged per item.
         let mut fetched_units: f64 = 0.0;
@@ -760,16 +761,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::Table::metered_item_size`]) — a vector at the four bytes
             // per dimension it is held as — while the page's own budget above stays the
             // bytes the response carries.
-            page_units += crate::state::walk_row_capacity_units(
-                index.is_some(),
-                table.metered_item_size(read.projected()),
-                consistent_read,
-            );
+            read_bytes =
+                read_bytes.saturating_add(table.metered_item_size(read.projected()));
             // What the scan spends ON THE TABLE: an index read that had to fetch the
-            // attributes its index does not project read the table's own copy of this
-            // item, which is charged per item
-            // ([`crate::state::fetch_capacity_units`]); what it spends on the INDEX is
-            // what the index holds for the item, which is what `page_units` above sums.
+            // attributes its index does not project read the table's own copy of this item,
+            // which is charged per item ([`crate::state::fetch_capacity_units`]); what it
+            // spends on the INDEX is what the index held for the rows it walked, which is
+            // what `read_bytes` above sums.
             if fetches_from_table {
                 fetched_units += crate::state::fetch_capacity_units(
                     table.metered_item_size(read.seen()),
@@ -815,14 +813,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A scan that evaluated nothing still spends the one unit a read takes at least —
         // the charge the walk itself carries — which is what a read of a key no item
-        // answers to is charged too. That base charge is the WALK's and not a row's: the
-        // per-row rounding an index scan is charged in has no entry to apply to here, so an
-        // empty page costs what the request asked to read with, index or no index.
-        let units = if page.is_empty() {
-            crate::state::read_capacity_units(0, consistent_read)
-        } else {
-            page_units
-        };
+        // answers to is charged too: the rounding below is never under one unit
+        // ([`crate::state::read_capacity_units`]), index or no index.
+        let units = crate::state::read_capacity_units(read_bytes, consistent_read);
         let requested_capacity = input.return_consumed_capacity.as_deref();
         // Projected while the index this scan read is still borrowed from the table, so
         // what the response bills is decided before the table is reached for again.

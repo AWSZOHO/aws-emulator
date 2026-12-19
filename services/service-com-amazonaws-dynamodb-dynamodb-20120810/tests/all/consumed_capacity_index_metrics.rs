@@ -198,9 +198,10 @@ fn rows() -> Vec<Row> {
             body: json!({"TableName": "", "IndexName": GLOBAL_INDEX}),
             reads: true,
             base: 0.0,
-            // A scan of an index is charged a WHOLE read unit for each entry it
-            // evaluated, which is what the index's own series gains.
-            index: 1.0,
+            // A scan of an index is charged one rounding over the rows it read, at the
+            // eventually consistent rate an index scan takes by default, which is what the
+            // index's own series gains.
+            index: 0.5,
         },
         Row {
             case: "a Query served by the local secondary index",

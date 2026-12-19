@@ -671,23 +671,19 @@ fn select_items(
         .limit
         .map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(0));
     let mut page_size: i64 = 0;
-    // The same bytes as this table METERS them ([`crate::state::Table::metered_item_size`]),
-    // which is what the capacity figures are computed over: the page's own 1 MB budget is
-    // about the bytes the response carries, while what a read COSTS counts a vector at the
-    // four bytes per dimension it is held as.
+    // The same bytes as this table METERS them
+    // ([`crate::state::Table::metered_item_size`]), which is what
+    // the capacity figure is computed over: the page's own 1 MB budget is about the bytes
+    // the response carries, while what a read COSTS is one rounding over the summed size of
+    // what its SOURCE held for the rows the plan evaluated, counting a vector at the four
+    // bytes per dimension it is held as.
     let mut metered_size: i64 = 0;
-    // What the rows the plan evaluated COST, where the plan is a scan: one read unit per
-    // 4 KB of EACH row, half a unit where the read is eventually consistent, and a whole
-    // unit per 4 KB of each entry where the source is a secondary index — the charge a
-    // `Scan` of the same rows carries ([`crate::ops::scan`]).
-    let mut page_units: f64 = 0.0;
     // An index reports the attributes it PROJECTS — "only the attributes that are
-    // projected into the index are reported" — so an index is also what the statement
-    // READ: the bytes a row costs are the bytes its source holds for that row, which for
-    // a statement whose source is a secondary index are the attributes that index
-    // projects and not the whole stored item. A statement that names an attribute a LOCAL
-    // index does not project is served the whole stored item instead, FETCHED from the
-    // parent table ([`crate::state::statement_source_attributes`] answers `None` for it).
+    // projected into the index are reported" — so an index is what the statement READS: the
+    // attributes that index projects and not the whole stored item. A statement that names
+    // an attribute a LOCAL index does not project is served the whole stored item instead,
+    // FETCHED from the parent table ([`crate::state::statement_source_attributes`] answers
+    // `None` for it).
     let projected = crate::state::statement_source_attributes(
         table,
         select.index.as_deref(),
@@ -719,10 +715,9 @@ fn select_items(
             break;
         }
         // What the SOURCE holds for this row, which is what the predicate is judged
-        // against, what the response carries and what the read is charged for. A source
-        // that holds the whole stored item — the table itself, and an index read that
-        // fetched — IS that item, so it is read where it stands and copied only for the
-        // rows the page keeps.
+        // against and what the response carries. A source that holds the whole stored
+        // item — the table itself, and an index read that fetched — IS that item, so it is
+        // read where it stands and copied only for the rows the page keeps.
         let narrowed = projected
             .as_ref()
             .map(|allowed| held_item(item, Some(allowed)));
@@ -730,24 +725,14 @@ fn select_items(
         page_size = page_size.saturating_add(crate::state::item_size(held));
         // What the row is BILLED for ON ITS SOURCE is what the INDEX holds for it — the
         // stored item itself where the source is the table — weighed as this table meters
-        // an item ([`crate::state::Table::metered_item_size`]): a vector at the four bytes
-        // per dimension it is held as, while the page's own budget above stays the bytes
-        // the response carries.
+        // an item ([`crate::state::Table::metered_item_size`]): a vector at the four bytes per dimension
+        // it is held as, while the page's own budget above stays the bytes the response
+        // carries.
         let in_index = entry.as_ref().map(|allowed| held_item(item, Some(allowed)));
-        let metered = table.metered_item_size(in_index.as_ref().unwrap_or(held));
-        metered_size = metered_size.saturating_add(metered);
-        // A plan that walks a SECONDARY INDEX is charged over what that index holds for
-        // each row, in whole read units, exactly as the `Scan` of the same index is — one
-        // rule for every reader that charges per row over a walk
-        // ([`crate::state::walk_row_capacity_units`]); a plan that walks the table's own
-        // items takes the rate the statement asked to read them with.
-        page_units += crate::state::walk_row_capacity_units(
-            select.index.is_some(),
-            metered,
-            input.consistent_read.unwrap_or(false),
-        );
+        metered_size = metered_size
+            .saturating_add(table.metered_item_size(in_index.as_ref().unwrap_or(held)));
         // A row the read had to fetch from the table cost that item's own read beside the
-        // index's, charged per item in whole units.
+        // index's, charged per item.
         if fetches_from_table {
             fetched_units += crate::state::fetch_capacity_units(
                 table.metered_item_size(held),
@@ -800,15 +785,14 @@ fn select_items(
     // What this statement is charged is what the plan it ran READ, charged as the native
     // read that IS that plan: a plan that pins the partition key of the source it reads —
     // the index's own where its `FROM` target names one — is a query (or, with the range
-    // key pinned too, a single-entry read), charged once over the bytes it read at the
-    // rate the statement asked for, exactly as the `Query` of the same source is charged;
-    // a plan that walks the whole source is a scan, charged per row it evaluated. A plan
-    // that evaluated nothing spends the one unit a read takes at least.
-    let units = if keyed.is_some() || evaluated == 0 {
-        crate::state::read_capacity_units(metered_size, input.consistent_read.unwrap_or(false))
-    } else {
-        page_units
-    };
+    // key pinned too, a single-entry read), and a plan that pins none is a scan of the
+    // whole source. Either is charged ONE rounding over the summed size of what that source
+    // held for the rows it evaluated, at the rate the statement asked to read them with,
+    // exactly as the `Query` or `Scan` of the same source is charged
+    // ([`crate::state::read_capacity_units`]). A plan that evaluated nothing spends the one
+    // unit a read takes at least.
+    let units =
+        crate::state::read_capacity_units(metered_size, input.consistent_read.unwrap_or(false));
     // WHERE those units were spent: a statement whose source is a secondary index read
     // that INDEX, so they are billed to it exactly as the `Query` or `Scan` of the same
     // index bills them ([`crate::state::consumed_read_capacity`]) — and the table's own

@@ -46,12 +46,17 @@ fn metered_size(key: &str) -> i64 {
     key_bytes + vector_bytes
 }
 
+/// The units a strongly consistent read of `bytes` consumes: one per read unit of them,
+/// never fewer than one.
+fn units_of(bytes: i64) -> f64 {
+    let units = (bytes / READ_UNIT_BYTES + i64::from(bytes % READ_UNIT_BYTES != 0)).max(1);
+    units as f64
+}
+
 /// The units a strongly consistent read of that item consumes: one per read unit of its
 /// metered size, never fewer than one.
 fn consistent_units(key: &str) -> f64 {
-    let size = metered_size(key);
-    let units = (size / READ_UNIT_BYTES + i64::from(size % READ_UNIT_BYTES != 0)).max(1);
-    units as f64
+    units_of(metered_size(key))
 }
 
 /// One vector of [`DIMENSIONS`] coordinates, each spelled with `digits` significant digits,
@@ -214,11 +219,17 @@ async fn a_read_of_an_item_carrying_a_vector_is_sized_by_its_dimension_count() {
 #[tokio::test]
 async fn a_scan_of_items_carrying_vectors_is_sized_the_same_way() {
     let router = emulator();
-    // The same two rows, read in ONE page: a scan is charged per item it evaluated, so the
-    // page's figure is the sum of the per-item charges — and the two items are charged
-    // alike however their coordinates were spelled.
+    // The same two rows, read in ONE page: a scan is charged one rounding over the metered
+    // size of the items it evaluated — and the two items are sized alike however their
+    // coordinates were spelled.
     let keys = [("narrow", 1usize), ("wide", 18)];
     table(&router, &keys).await;
+    let page_units = units_of(metered_size("narrow") + metered_size("wide"));
+    assert!(
+        page_units < consistent_units("narrow") + consistent_units("wide"),
+        "the two vectors must round to fewer units together than apart for the rule to be \
+         read at all, got {page_units}"
+    );
 
     for (case, consistent, factor) in [
         ("a consistent Scan of both items", true, 1.0),
@@ -229,7 +240,7 @@ async fn a_scan_of_items_carrying_vectors_is_sized_the_same_way() {
             request["ConsistentRead"] = json!(true);
         }
         let answered = ok(&router, "Scan", request).await;
-        let expected = (consistent_units("narrow") + consistent_units("wide")) * factor;
+        let expected = page_units * factor;
         let reported = figure(&answered["ConsumedCapacity"], &["CapacityUnits"]);
         assert_eq!(
             reported,

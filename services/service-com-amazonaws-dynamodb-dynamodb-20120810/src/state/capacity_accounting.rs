@@ -15,6 +15,17 @@ pub fn write_capacity_units(size: i64) -> f64 {
 
 /// The capacity units a read of `size` bytes consumes: one unit per 4 KB when the
 /// read is strongly consistent, half that when it is eventually consistent.
+///
+/// `size` is the WHOLE size the read is charged over, so the 4 KB boundary is crossed once
+/// per operation and not once per row: a reader that evaluated several rows hands in the
+/// summed size of what its source held for them ([`Table::metered_item_size`]), because
+/// "one read capacity unit represents one strongly
+/// consistent read per second, or two eventually consistent reads per second, for an item
+/// up to 4 KB" ("Read/write capacity mode", Amazon DynamoDB Developer Guide) is a statement
+/// about the data an operation read, and a `Query` or `Scan` "calculates the number of read
+/// capacity units consumed on the aggregate size of the items read, rounded up to the next
+/// 4 KB boundary". A read that found nothing still spends the one unit a read takes at
+/// least ([`units_of`]).
 pub fn read_capacity_units(size: i64, consistent_read: bool) -> f64 {
     let units = units_of(size, READ_UNIT_BYTES);
     if consistent_read {
@@ -42,34 +53,6 @@ pub fn read_capacity_units(size: i64, consistent_read: bool) -> f64 {
 /// figure for the same statement read eventually consistently.
 pub fn fetch_capacity_units(size: i64, consistent_read: bool) -> f64 {
     read_capacity_units(size, consistent_read)
-}
-
-/// The capacity units SCANNING one entry of a secondary index costs: that entry's own size
-/// rounded up to the read unit, in whole units.
-///
-/// A scan of an index is charged over what the index HOLDS for each row it evaluated, and
-/// the recorded answer for such a scan charges a WHOLE unit for each entry inside one 4 KB
-/// read unit — the unhalved per-row rounding. The halving an eventually consistent read
-/// takes off ([`read_capacity_units`]) is what a read of the TABLE's own items is charged
-/// in.
-pub fn index_scan_capacity_units(size: i64) -> f64 {
-    read_capacity_units(size, true)
-}
-
-/// What ONE ROW of a walk is charged, which follows what the WALK reads rather than the
-/// operation that drives it: a row of a secondary index is charged over what that index
-/// holds for it, in whole units ([`index_scan_capacity_units`]); a row of the TABLE's own
-/// items is charged at the rate the request asked to read it with
-/// ([`read_capacity_units`]). `reads_index` says which walk this is.
-///
-/// Stated once, for the readers that charge PER ROW over a walk — `Scan` and the PartiQL
-/// `SELECT` whose plan is a scan — so the two cannot drift.
-pub fn walk_row_capacity_units(reads_index: bool, size: i64, consistent_read: bool) -> f64 {
-    if reads_index {
-        index_scan_capacity_units(size)
-    } else {
-        read_capacity_units(size, consistent_read)
-    }
 }
 
 /// How many whole units of `unit_bytes` cover `size` bytes, never fewer than one.

@@ -705,12 +705,12 @@ pub fn reports_stop_key(limit: Option<i32>, evaluated: usize, more: bool) -> boo
 /// named one ([`consumed_index_capacity`]) and to the table otherwise
 /// ([`consumed_capacity`]).
 ///
-/// `units` is what reading the SOURCE cost, rounded the way the reader charges its own
-/// rows — a `Scan` is charged "a read unit for every item it examined" and a `Query` once
-/// over the page it read — and `fetched` is what the read spent going on to the parent
-/// table for attributes the index it read does not project, which is the table's own arm
-/// of an index read ([`fetch_capacity_units`]); a base-table read spends everything on the
-/// table and so has none.
+/// `units` is what reading the SOURCE cost: one rounding over the summed size of what that
+/// source held for the rows the read evaluated ([`read_capacity_units`] over
+/// [`Table::metered_item_size`]). `fetched` is what the read spent going on to the parent
+/// table for attributes the index it read does not project, charged per fetched item
+/// ([`fetch_capacity_units`]), which is the table's own arm of an index read; a base-table
+/// read spends everything on the table and so has none.
 pub fn consumed_read_capacity(
     requested: Option<&str>,
     table_name: &str,

@@ -798,11 +798,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_or(available, |limit| usize::try_from(limit).unwrap_or(0));
         let mut page: Vec<crate::state::Read<'_>> = Vec::new();
         let mut page_size: i64 = 0;
-        // What the SOURCE this query read holds for the rows the page took: the items
-        // themselves on a base-table read, and the entries the index holds for them on an
-        // index read — which is what reading that index costs, whatever the read went on
-        // to fetch from the table.
-        let mut index_bytes: i64 = 0;
+        // What this read is CHARGED over: what the source it read held for the rows the page
+        // took, summed as this table meters an item
+        // ([`crate::state::Table::metered_item_size`]) — a vector at the four bytes per
+        // dimension it is held as — so the 4 KB boundary is crossed once over the page.
+        let mut read_bytes: i64 = 0;
         // What this read spends on the TABLE rather than on the index it read: the
         // base-table fetches it made, charged per item.
         let mut fetched_units: f64 = 0.0;
@@ -821,24 +821,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             let size = crate::state::item_size(read.seen());
             page_size = page_size.saturating_add(size);
+            // The page's own budget above stays the bytes the response carries, while what
+            // the read COSTS is weighed as this table METERS an item
+            // ([`crate::state::Table::metered_item_size`]).
+            read_bytes = read_bytes.saturating_add(table.metered_item_size(read.projected()));
             // What the read spends ON THE TABLE: an index read that had to fetch the
-            // attributes its index does not project read the table's own copy of this
-            // item, which is charged per item
-            // ([`crate::state::fetch_capacity_units`]); what it spends on the INDEX is
-            // what the index holds for the item, which is all the index itself was read
-            // for.
-            //
-            // Both are weighed as this table METERS an item
-            // ([`crate::state::Table::metered_item_size`]) — a vector at the four bytes
-            // per dimension it is held as — while the page's own budget above stays the
-            // bytes the response carries.
+            // attributes its index does not project read the table's own copy of this item,
+            // which is charged per item ([`crate::state::fetch_capacity_units`]).
             if fetches_from_table {
                 fetched_units += crate::state::fetch_capacity_units(
                     table.metered_item_size(read.seen()),
                     consistent_read,
                 );
             }
-            index_bytes = index_bytes.saturating_add(table.metered_item_size(read.projected()));
             page.push(read);
         }
         let truncated = available > page.len();
@@ -873,7 +868,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not carry still narrows the read.
         let items = crate::state::reported_items(&selection, &matched);
 
-        let units = crate::state::read_capacity_units(index_bytes, consistent_read);
+        let units = crate::state::read_capacity_units(read_bytes, consistent_read);
         // Billed to the index this query read when it named one, which is where the
         // units were spent, with the base-table fetches it made on the table's own arm.
         let consumed_capacity = crate::state::consumed_read_capacity(
