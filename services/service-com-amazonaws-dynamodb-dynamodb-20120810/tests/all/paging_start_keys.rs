@@ -178,12 +178,15 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
     // the invalid-token refusal — with the key schema's own mismatch behind it on the read
-    // that details one, for the rows that ARE a mismatch against that schema. Each is
+    // that details one, for the rows that ARE a mismatch against that schema (the token
+    // carries every declared element and types one against it). Each is
     // refused the same way whichever key schema the table declares.
     let invalid = start_key_invalid();
     let start_key_invalid = invalid.as_str();
-    // A token of this schema's own key attributes that is not that key — an element left out,
-    // or one of another type — is the mismatch the table walk states behind that sentence.
+    // A token that carries every key attribute of this schema and states one of them in
+    // another TYPE than the schema declares is the mismatch the table walk states behind that
+    // sentence; a token short of one of those attributes is no key of the schema to begin
+    // with, so it keeps the sentence alone.
     let detailed = format!("{start_key_invalid}: {KEY_SCHEMA_MISMATCH}");
     let start_key_mismatch = detailed.as_str();
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
@@ -223,12 +226,12 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
         (
             "only the partition key of a composite schema",
             json!({"Part": {"S": "one"}}),
-            start_key_mismatch,
+            start_key_invalid,
         ),
         (
             "only the sort key of a composite schema",
             json!({"Sort": {"N": "1"}}),
-            start_key_mismatch,
+            start_key_invalid,
         ),
     ];
 

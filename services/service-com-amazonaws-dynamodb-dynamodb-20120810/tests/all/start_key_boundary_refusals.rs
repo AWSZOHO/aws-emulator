@@ -44,8 +44,8 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// That sentence with the key schema's own mismatch behind it: what the read that DETAILS a
-/// mismatch states for a token that names only key attributes of the schema and is not that
-/// key — a declared element left out, or one stated in another type.
+/// mismatch states for a token that carries every key attribute of the schema and states one
+/// of them in another type than the schema declares.
 const START_KEY_MISMATCH_DETAILED: &str =
     "The provided starting key is invalid: The provided key element does not match the schema";
 
@@ -359,7 +359,7 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_schema_reason() 
             "only the partition key of a composite schema",
             json!({"pk": {"S": "one"}}),
             START_KEY_INVALID,
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the sort key with the type the schema does not declare",

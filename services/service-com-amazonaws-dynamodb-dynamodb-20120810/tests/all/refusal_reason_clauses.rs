@@ -155,7 +155,7 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
             "a declared key element left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a spare attribute beside the key",

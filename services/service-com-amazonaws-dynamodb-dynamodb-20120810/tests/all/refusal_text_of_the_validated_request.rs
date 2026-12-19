@@ -164,7 +164,7 @@ async fn a_malformed_resume_token_states_the_invalid_token_sentence_alone() {
             "the base table, the sort key left out",
             None,
             json!({"pk": {"S": "one"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "the base table, an attribute the schema declares no key for",

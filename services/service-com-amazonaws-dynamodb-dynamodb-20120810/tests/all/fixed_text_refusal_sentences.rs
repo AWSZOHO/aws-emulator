@@ -156,7 +156,7 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_sentence_a
             "a key attribute left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "an attribute the schema declares no key for",

@@ -207,7 +207,7 @@ async fn a_cursor_that_is_no_key_of_the_table_states_the_invalid_token_sentence_
         (
             "a declared key attribute left out",
             json!({"pk": {"S": "one"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a spare attribute beside the key",

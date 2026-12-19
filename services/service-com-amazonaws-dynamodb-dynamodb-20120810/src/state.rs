@@ -277,8 +277,9 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 ///
 /// A token that is NO KEY of the schema being paged AT ALL earns this sentence ALONE, with
 /// nothing appended: a map carrying an attribute the schema declares no key for, one carrying
-/// a spare attribute beside the key, and one carrying no attribute at all are none of them
-/// that key to begin with, so each earns the same whole message — which reports neither which
+/// a spare attribute beside the key, one that LEAVES OUT a key attribute the schema declares,
+/// and one carrying no attribute at all are none of them that key to begin with, so each earns
+/// the same whole message — which reports neither which
 /// element it was, nor what the schema declares for it, nor that the schema is what turned the
 /// token down.
 ///
@@ -286,9 +287,9 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// ([`start_key_invalid_message`] joins the two halves): a token whose value the request's
 /// reader cannot read AT ALL carries no datatype rather than no key, and states that fact
 /// (from `crate::service::attribute_value_members`); a parallel scan resuming ANOTHER
-/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that names only
-/// key attributes of the TABLE and is not that key — one that LEAVES OUT a key attribute the
-/// schema declares, or states one of them in another TYPE than it declares — is a MISMATCH
+/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that carries
+/// EVERY key attribute of the TABLE while stating one of them in another TYPE than the
+/// `AttributeDefinitions` declare is a MISMATCH
 /// against that key schema, which the read that details one states as
 /// [`KEY_SCHEMA_MISMATCH_MESSAGE`] behind the lead-in and the read that states the token
 /// invalid for every token it cannot place states not at all

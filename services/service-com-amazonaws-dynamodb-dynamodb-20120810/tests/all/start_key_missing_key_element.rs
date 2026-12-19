@@ -4,14 +4,14 @@
 //! schema it is being read through.
 //!
 //! RULE: a resume token that does not carry every key attribute of the schema being paged
-//! carries no key of that schema, so the read refuses it with `ValidationException` whose
-//! message is the invalid-token sentence —
+//! carries no key of that schema to begin with, so every read refuses it with
+//! `ValidationException` whose message is the invalid-token sentence —
 //! "The provided starting key is invalid"
-//! — with the key schema's own mismatch behind it where the read DETAILS a mismatch against
-//! that schema (`Scan`, for a token that names only key attributes of the TABLE) and nothing
-//! after it where it does not (`Query`, and every token of an INDEX cursor); a token that
-//! carries exactly those key attributes while stating one of the TABLE's in another TYPE than
-//! the schema declares is no key of it either and earns that same pair of refusals. The
+//! — and NOTHING after it: there is no element mismatch to detail in a token that does not
+//! carry the schema's elements at all. A token that carries exactly those key attributes while
+//! stating one of the TABLE's in another TYPE than the schema declares IS a mismatch against
+//! that schema, and carries the key schema's own mismatch behind the sentence where the read
+//! DETAILS one (`Scan`) and nothing after it where it does not (`Query`). The
 //! message is fixed text: it names neither the missing attribute nor the schema's own key, and
 //! echoes nothing the request sent. An INDEX key
 //! attribute of an index cursor stated in another type is the one element told further, by
@@ -43,7 +43,8 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// That sentence with the key schema's own mismatch behind it, which is what the read that
-/// DETAILS a mismatch states for a token of the TABLE's key that is not that key.
+/// DETAILS a mismatch states for a token carrying the TABLE's whole key with one element
+/// stated in another type than the schema declares for it.
 const START_KEY_MISMATCH_DETAILED: &str =
     "The provided starting key is invalid: The provided key element does not match the schema";
 
@@ -161,14 +162,14 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: table_partition.clone(),
             token: json!({"pk": {"S": "one"}}),
-            stated: START_KEY_MISMATCH_DETAILED.to_string(),
+            stated: START_KEY_INVALID.to_string(),
         },
         Row {
             case: "the base table, the partition key left out",
             index: None,
             partition: table_partition.clone(),
             token: json!({"sk": {"N": "1"}}),
-            stated: START_KEY_MISMATCH_DETAILED.to_string(),
+            stated: START_KEY_INVALID.to_string(),
         },
         Row {
             case: "the base table, no attribute at all",

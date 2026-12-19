@@ -146,7 +146,7 @@ async fn a_refused_resume_token_states_the_invalid_token_sentence_alone() {
             "a declared key attribute left out",
             None,
             json!({"pk": {"S": "one"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_INVALID,
         ),
         (
             "a key attribute carrying another type",

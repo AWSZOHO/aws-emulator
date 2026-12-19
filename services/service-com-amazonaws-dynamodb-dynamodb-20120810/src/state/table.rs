@@ -579,19 +579,20 @@ impl Table {
     /// ([`START_KEY_INVALID_MESSAGE`]).
     ///
     /// That last case — a declared key attribute stated in another TYPE than the schema
-    /// declares — and a declared key attribute the token LEAVES OUT are the two defects a read
-    /// may tell FURTHER, and which of them does is the read's
+    /// declares — is the one defect a read may tell FURTHER, and which read does is its own
     /// ([`StartKeyMismatchDetail`]): the read that details a mismatch states the key-element
     /// mismatch it found as the reason BEHIND that sentence ([`start_key_invalid_message`]
     /// joins the two halves), while the read that states the token invalid for every token it
     /// cannot place keeps the sentence alone. A cursor read through a secondary INDEX details
-    /// the mistyped case with the index it was pointed at and the two types beside the element
+    /// that case with the index it was pointed at and the two types beside the element
     /// ([`Self::index_key_of_start_key`]); the table's own order has no index for such a
     /// sentence to name, so a cursor of it states the mismatch without one.
     ///
-    /// A token that names an attribute the schema declares NO key for, and one that carries no
-    /// attribute at all, are no key of that schema to begin with rather than a mismatch
-    /// against it, so they keep the invalid-token sentence alone whichever read carries them
+    /// A token that does not carry the schema's key attributes AT ALL is no key of that schema
+    /// to begin with rather than a mismatch against it — one that LEAVES a declared key
+    /// attribute OUT, one naming an attribute the schema declares no key for, one carrying a
+    /// spare attribute beside the key, and one carrying no attribute at all — so each keeps
+    /// the invalid-token sentence alone whichever read carries it
     /// ([`Self::start_key_mismatches_the_schema`]).
     ///
     /// A clause about a VALUE the token carried is stated BARE, out of the
@@ -620,14 +621,19 @@ impl Table {
             .map_err(unenveloped)
     }
 
-    /// Whether `key` is a map of THIS TABLE'S KEY ATTRIBUTES that is not this table's key —
-    /// an element the schema declares and the token leaves out, or one carrying another type
-    /// than the `AttributeDefinitions` declare for it — which is the cursor defect a read may
-    /// state the mismatch of ([`Self::key_of_start_key`]).
+    /// Whether `key` carries EVERY key attribute this table's schema declares and states one
+    /// of them in another TYPE than the `AttributeDefinitions` declare for it — which is the
+    /// one cursor defect a read may state the mismatch of
+    /// ([`Self::key_of_start_key`]).
     ///
-    /// A token naming an attribute the schema declares NO key for is not a key of it to begin
-    /// with, and so is not a mismatch against it: such a token, and one carrying no attribute
-    /// at all, are the invalid token they are and nothing further. An element whose value
+    /// A token that does not carry that schema's elements at all is no key of it to BEGIN
+    /// with rather than a mismatch against it, so there is no element mismatch to detail: a
+    /// token that leaves a declared key attribute out, one naming an attribute the schema
+    /// declares no key for, one carrying a spare attribute beside the key and one carrying no
+    /// attribute at all are each the invalid token they are and nothing further. That is the
+    /// same line an INDEX cursor is read along ([`Self::index_cursor`]): the SHAPE of the
+    /// token earns the invalid-token sentence, and only a mistyped element it does carry is
+    /// told further. An element whose value
     /// breaks one of the documented rules for the SETS it holds is left to that rule, which is
     /// stated for a value this service accepts nowhere whatever schema it was stated against
     /// ([`check_collection_rules`], asked over the whole token here as the walk asks it).
@@ -643,15 +649,19 @@ impl Table {
         {
             return false;
         }
-        self.key_schema.iter().any(|element| {
+        let mut mistyped = false;
+        for element in &self.key_schema {
             let name = element.attribute_name.as_str();
-            match key.get(name) {
-                None => true,
-                Some(value) => self
-                    .declared_type(name)
-                    .is_some_and(|declared| declared != attribute_value_type(value)),
-            }
-        })
+            // A declared element the token does not carry leaves it no key of this schema at
+            // all, which is not a mismatch against it.
+            let Some(value) = key.get(name) else {
+                return false;
+            };
+            mistyped |= self
+                .declared_type(name)
+                .is_some_and(|declared| declared != attribute_value_type(value));
+        }
+        mistyped
     }
 
     /// The primary key of the ITEM a transactional `Put` carries, with WHICH side

@@ -534,7 +534,7 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_invalid_token_se
             "a declared key element left out",
             None,
             json!({"pk": {"S": "p"}}),
-            START_KEY_MISMATCH_DETAILED,
+            START_KEY_NOT_THE_SCHEMA,
         ),
         (
             "a spare element beside the key",

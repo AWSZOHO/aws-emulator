@@ -10,9 +10,11 @@
 //! KEY ATTRIBUTE OUT, carries no attribute at all, or carries exactly that schema's key
 //! attributes while stating one of the TABLE's in another TYPE than the schema declares.
 //! The read that DETAILS a mismatch against the TABLE's key schema (`Scan`) states that
-//! mismatch behind the sentence for the tokens that ARE such a mismatch — a declared element
-//! left out, or one of another type — and the sentence alone for a token that is no key of
-//! that schema at all; on an INDEX cursor the sentence stands alone either way, since an index
+//! mismatch behind the sentence for the token that IS such a mismatch — one carrying every
+//! declared element with one of them of another type — and the sentence alone for a token that
+//! is no key of
+//! that schema at all, a declared element left out included; on an INDEX cursor the sentence
+//! stands alone either way, since an index
 //! cursor carries both schemas' key attributes.
 //!
 //! The one element of an index cursor stated further is a key attribute the KEY SCHEMA of the
@@ -42,8 +44,8 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 const INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's refusal of a token that carries exactly the key attributes of the schema being
-/// paged while stating one of the TABLE's in another type than that schema declares, or that
-/// leaves one of them out: the invalid-token sentence with the key schema's own mismatch
+/// paged while stating one of the TABLE's in another type than that schema declares: the
+/// invalid-token sentence with the key schema's own mismatch
 /// behind it, with nothing about the element or the two types in it.
 const TYPE_MISMATCH: &str =
     "The provided starting key is invalid: The provided key element does not match the schema";
@@ -224,7 +226,7 @@ fn rows() -> Vec<Row> {
             index: None,
             partition: one.clone(),
             token: json!({"pk": {"S": "one"}}),
-            stated: TYPE_MISMATCH.to_string(),
+            stated: INVALID.to_string(),
         },
         Row {
             case: "a composite table, a third attribute beside both keys",

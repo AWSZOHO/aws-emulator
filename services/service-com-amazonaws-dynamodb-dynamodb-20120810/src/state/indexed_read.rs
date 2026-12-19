@@ -626,8 +626,14 @@ pub enum EmptyStartKeyElement<'i> {
 }
 
 /// Which sentence a paged read states for an `ExclusiveStartKey` that is a MISMATCH against
-/// the key schema being paged: one that leaves out a key attribute that schema declares, or
-/// carries one in another type than the table's `AttributeDefinitions` declare for it.
+/// the key schema being paged: one that carries every key attribute that schema declares and
+/// states one of them in another type than the table's `AttributeDefinitions` declare for it.
+///
+/// A token that does not carry those attributes at all — one short of a declared element, one
+/// naming an attribute the schema declares no key for — is no key of that schema to begin with
+/// rather than a mismatch against it, so it is outside this choice: every read states the one
+/// fixed invalid-token refusal for it
+/// ([`crate::state::Table::key_of_start_key`] states which token is which).
 ///
 /// Like the empty element above, this is one rule stated in two wordings, and which of them
 /// a token earns follows the READ it was handed to rather than the token: a table WALK
