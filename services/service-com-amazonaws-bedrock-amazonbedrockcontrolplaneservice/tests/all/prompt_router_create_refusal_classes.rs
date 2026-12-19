@@ -1,34 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which SENTENCE a refused `CreatePromptRouter` reports, and which fault settles it.
+//! Which CLASS and which SENTENCE a refused `CreatePromptRouter` reports, and which fault
+//! settles it.
 //!
-//! RULE under test, asserted over a SET of refused creates rather than over one request: every
-//! refused create of this operation is answered 400 `ValidationException` — the class the
-//! recorded answers report both a value the service cannot READ and a `promptRouterName`
-//! another LIVE router of the account and region already holds in — and the SENTENCE is the
-//! one the fault that was settled belongs to: a taken name reports the already-exists sentence
-//! naming the name the request asked for, and a value fault reports its own requirement. The
-//! value fault is settled FIRST — a request whose parameters the service cannot read never
-//! reaches the router the name would collide with — so a create carrying both faults reports
-//! the value requirement and never the already-exists sentence. Either way the refusal writes
-//! nothing: the router holding the name reports exactly what it was created with, and no
-//! refused create leaves a router behind.
+//! RULE under test, asserted over a SET of refused creates rather than over one request: a
+//! refused create is answered 400 in the modelled error class the fault it SETTLED belongs to,
+//! with that fault's own sentence — a value the service cannot READ and a `promptRouterName`
+//! another LIVE router of the account and region already holds are both values this service
+//! cannot take, so both are reported as `ValidationException` (the taken name in the
+//! already-exists sentence naming the name the request asked for, a value fault in its own
+//! requirement), while a `tags` list longer than one resource may hold is the tag quota rather
+//! than a value, so it is reported as `TooManyTagsException` in this service's one sentence
+//! for a request list past that bound. A fault the service settles in the REQUEST is settled
+//! first — a request whose parameters the service cannot read or whose tag list no resource
+//! can carry never reaches the router the name would collide with — so a create carrying such
+//! a fault beside a taken name reports that fault and never the already-exists sentence.
+//! Whichever class it is, the refusal writes nothing: the router holding the name reports
+//! exactly what it was created with, and no refused create leaves a router behind.
 //!
-//! Grounding: `smithy_query(query="operation",operation="CreatePromptRouter")` declares both
+//! Grounding: `smithy_query(query="operation",operation="CreatePromptRouter")` declares
 //! `ValidationException` ("Input validation failed. Check your request parameters and retry
-//! the request.") and `ConflictException` ("Error occurred because of a conflict while
-//! performing an operation") with `@httpError 400`, and the recorded answer for a taken name
-//! is the validation class rather than the conflict one; `promptRouterName` is documented "The
-//! name must be unique within your Amazon Web Services account in the current region"
+//! the request."), `ConflictException` ("Error occurred because of a conflict while
+//! performing an operation") and `TooManyTagsException` ("The request contains more tags than
+//! can be associated with a resource (50 tags per resource)") all with `@httpError 400`, and
+//! the recorded answer for a taken name is the validation class rather than the conflict one;
+//! `promptRouterName` is documented "The name must be unique within your Amazon Web Services
+//! account in the current region"
 //! (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-//! which is the uniqueness a second create breaks.
+//! which is the uniqueness a second create breaks. `tags` is modelled `TagList`
+//! `@length(0..200)`, so a list past the 50 one resource may hold is admitted at the boundary
+//! and refused here.
 //!
 //! The crate's collision suite ([`crate::prompt_router_name_collision_is_a_conflict`]) holds
 //! that refusal over the shape of the NAME, and [`crate::prompt_routers`] holds the value
-//! refusals over the routing criteria's whole modelled range; what is held HERE is that the
-//! two faults are not interchangeable — each keeps its own sentence, including when ONE create
-//! carries both, which is how a collision reported in the wrong sentence slips through. The
-//! rows are one per fault and one per combination, no more, because this crate's single
+//! refusals over the routing criteria's whole modelled range, and
+//! [`crate::tag_quota_refusal_wording`] holds the tag-quota sentence over the resource families
+//! that earn it; what is held HERE is that the faults are not interchangeable — each keeps its
+//! own class and its own sentence, including when ONE create carries two, which is how a
+//! collision reported in the wrong class or sentence slips through. The rows are one per fault,
+//! one per combination and one on the quota's bound, no more, because this crate's single
 //! integration-test target has to stay inside the link budget.
 //!
 //! The requests go through `crate::support` — the ONE harness every suite in this crate
@@ -40,6 +50,9 @@ use serde_json::{json, Value};
 // from the suite that owns that wording rather than restated here.
 use crate::prompt_router_name_collision_is_a_conflict::already_exists;
 use crate::support::{emulator, label, Emulator};
+// The tag quota and the sentence a request list past it earns are read from the suite that
+// owns them, so every suite asserting that refusal asserts the one bound and the one sentence.
+use crate::tagging::{numbered_tags, owned_tag_list, request_list_sentence, MAX_TAGS};
 
 /// Foundation-model ARNs `PromptRouterTargetModel$modelArn` admits
 /// (`smithy_query(query="shape",shape="PromptRouterTargetModel")`).
@@ -80,8 +93,23 @@ enum Fault {
     QualityStep,
     /// The create carries no target model at all.
     EmptyModels,
+    /// The create's own `tags` list is longer than one resource may hold.
+    TagQuota,
     /// Every value is readable and the name is one another live router holds.
     TakenName,
+}
+
+impl Fault {
+    /// The modelled error class this fault is settled in: the tag quota is the bound
+    /// `TooManyTagsException` itself documents, and a value this service cannot take — a
+    /// criteria it cannot read, a missing target model, a name another router holds — is the
+    /// validation class.
+    fn class(self) -> &'static str {
+        match self {
+            Fault::TagQuota => "TooManyTagsException",
+            Fault::QualityStep | Fault::EmptyModels | Fault::TakenName => "ValidationException",
+        }
+    }
 }
 
 /// One refused create: the fault (or faults) it carries, and the sentence that fault belongs
@@ -97,24 +125,37 @@ struct Row {
     /// declares no `@length`, and the member documents "At least one model must be
     /// specified".
     carries_a_model: bool,
+    /// How many tags the create's own `tags` list carries; `None` leaves the optional member
+    /// out altogether.
+    tags: Option<usize>,
     /// The fault the refusal must report, which for a create carrying two is the one
     /// settled first.
     reported: Fault,
 }
 
-/// A create body carrying only the required members.
-fn create_body(name: &str, quality_difference: f64, carries_a_model: bool) -> Value {
+/// A create body carrying only the required members, plus the optional `tags` list when the
+/// row asks for one.
+fn create_body(
+    name: &str,
+    quality_difference: f64,
+    carries_a_model: bool,
+    tags: Option<usize>,
+) -> Value {
     let models = if carries_a_model {
         json!([{ "modelArn": MODEL_ARNS[0] }])
     } else {
         json!([])
     };
-    json!({
+    let mut body = json!({
         "promptRouterName": name,
         "models": models,
         "fallbackModel": { "modelArn": MODEL_ARNS[1] },
         "routingCriteria": { "responseQualityDifference": quality_difference },
-    })
+    });
+    if let Some(count) = tags {
+        body["tags"] = owned_tag_list(&numbered_tags(0, count));
+    }
+    body
 }
 
 async fn create(emu: &Emulator, body: Value) -> crate::support::Reply {
@@ -156,16 +197,17 @@ async fn custom_arns(emu: &Emulator) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
-    // One row per fault the operation refuses a well-formed create for, then one per
-    // combination of a value fault with the collision — the rows that say which fault is
-    // reported when a request carries both.
+async fn each_refused_create_is_answered_in_the_class_and_sentence_its_fault_belongs_to() {
+    // One row per fault the operation refuses a well-formed create for — including the one
+    // settled in a class of its own — then one per combination of a request fault with the
+    // collision: the rows that say which fault is reported when a request carries both.
     let rows = [
         Row {
             case: "a value the step does not admit",
             held_name: false,
             quality_difference: UNREADABLE_QUALITY,
             carries_a_model: true,
+            tags: None,
             reported: Fault::QualityStep,
         },
         Row {
@@ -173,13 +215,23 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
             held_name: false,
             quality_difference: READABLE_QUALITY,
             carries_a_model: false,
+            tags: None,
             reported: Fault::EmptyModels,
+        },
+        Row {
+            case: "a tags list one past what a resource may carry",
+            held_name: false,
+            quality_difference: READABLE_QUALITY,
+            carries_a_model: true,
+            tags: Some(MAX_TAGS + 1),
+            reported: Fault::TagQuota,
         },
         Row {
             case: "a name another live router holds",
             held_name: true,
             quality_difference: READABLE_QUALITY,
             carries_a_model: true,
+            tags: None,
             reported: Fault::TakenName,
         },
         Row {
@@ -187,6 +239,7 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
             held_name: true,
             quality_difference: UNREADABLE_QUALITY,
             carries_a_model: true,
+            tags: None,
             reported: Fault::QualityStep,
         },
         Row {
@@ -194,12 +247,31 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
             held_name: true,
             quality_difference: READABLE_QUALITY,
             carries_a_model: false,
+            tags: None,
             reported: Fault::EmptyModels,
+        },
+        Row {
+            case: "a held name beside a tags list past the bound",
+            held_name: true,
+            quality_difference: READABLE_QUALITY,
+            carries_a_model: true,
+            tags: Some(MAX_TAGS * 2),
+            reported: Fault::TagQuota,
+        },
+        Row {
+            // The row that bounds the quota refusal: a list exactly AT the bound is one a
+            // resource may carry, so what is left is the name, and the collision is reported.
+            case: "a held name beside a tags list exactly at the bound",
+            held_name: true,
+            quality_difference: READABLE_QUALITY,
+            carries_a_model: true,
+            tags: Some(MAX_TAGS),
+            reported: Fault::TakenName,
         },
     ];
 
     let emu = emulator();
-    let holder = create(&emu, create_body(HELD, READABLE_QUALITY, true)).await;
+    let holder = create(&emu, create_body(HELD, READABLE_QUALITY, true, None)).await;
     assert_eq!(
         holder.status, 200,
         "the create holding {HELD:?} must be admitted, got {} {:?}",
@@ -223,7 +295,12 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
 
         let reply = create(
             &emu,
-            create_body(&name, row.quality_difference, row.carries_a_model),
+            create_body(
+                &name,
+                row.quality_difference,
+                row.carries_a_model,
+                row.tags,
+            ),
         )
         .await;
         assert_eq!(
@@ -231,21 +308,25 @@ async fn each_refused_create_states_the_sentence_its_fault_belongs_to() {
             "case {case:?}: the create must be refused, got {} {:?}",
             reply.status, reply.body
         );
-        // Both faults are reported in the validation class the recorded answers carry.
+        // The class is the one the fault that was settled belongs to: the tag quota is the
+        // bound `TooManyTagsException` documents, and every value this service cannot take is
+        // the validation class the recorded answers carry.
+        let expected_class = row.reported.class();
         assert_eq!(
             reply.error.as_deref(),
-            Some("ValidationException"),
-            "case {case:?}: the refusal belongs to ValidationException, got {:?} in {:?}",
+            Some(expected_class),
+            "case {case:?}: the refusal belongs to {expected_class}, got {:?} in {:?}",
             reply.error,
             reply.body
         );
 
-        // What tells the two faults apart is the SENTENCE: only a create whose values are all
-        // readable reports the taken name, so a create carrying a value fault as well states
-        // that value's own requirement instead.
+        // What tells the faults apart inside one class is the SENTENCE: only a create the
+        // service can read end to end reports the taken name, so a create carrying a request
+        // fault as well states that fault's own requirement instead.
         let expected_message = match row.reported {
             Fault::QualityStep => quality_step_message(),
             Fault::EmptyModels => EMPTY_MODELS_MESSAGE.to_string(),
+            Fault::TagQuota => request_list_sentence(),
             Fault::TakenName => already_exists(&name),
         };
         let stated = reply
