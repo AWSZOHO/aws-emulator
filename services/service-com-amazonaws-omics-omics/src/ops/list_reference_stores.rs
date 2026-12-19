@@ -277,6 +277,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListReferenceStoresOutput {
             next_token,
+            // The stores of the page this call produced. A page that produced none states this
+            // member with null rather than with an empty array — what this API's wire carries
+            // for a collection it reports nothing in (`crate::service::collection_members`).
             reference_stores,
         })
     }

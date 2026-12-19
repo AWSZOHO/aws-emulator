@@ -98,8 +98,8 @@ async fn list_reference_stores(
 }
 
 /// The `referenceStores` of a listing page, with the page asserted to have been served at
-/// all. The member is modelled `@required`, so a page that holds nothing still carries the
-/// empty list.
+/// all. A page that produced no item states the member with nothing, so the page of none is
+/// read off that too.
 fn listed(case: &str, status: u16, body: &Value) -> Vec<Value> {
     assert_eq!(
         status, 200,

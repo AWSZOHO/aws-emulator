@@ -262,6 +262,174 @@ async fn a_listing_states_the_items_of_a_page_that_holds_some() {
     );
 }
 
+/// One account-scoped listing of the reference stores, narrowed by the `filter` the request
+/// carries in its body.
+///
+/// Source: `smithy_query(query="operation", operation="ListReferenceStores")` — `POST
+/// /referencestores`, whose page is reported in the `@required` `referenceStores` member and
+/// whose `filter` (`ReferenceStoreFilter`: name, createdAfter, createdBefore) rides in the
+/// request body.
+fn filtered_reference_stores(case: &'static str, filter: Value) -> Listing {
+    Listing {
+        case,
+        method: "POST",
+        uri: "/referencestores".to_string(),
+        body: Some(json!({ "filter": filter })),
+        item_member: "referenceStores",
+    }
+}
+
+/// What one page carried in its item member: the `id` of every item it produced, in order,
+/// and nothing at all for a page that produced none.
+fn assert_page_items(case: &str, member: &str, expected: &[&str], body: &Value) {
+    if expected.is_empty() {
+        assert_eq!(
+            body.get(member),
+            Some(&Value::Null),
+            "case {case:?}: a page that produced no item states {member} with nothing, got \
+             {body:?}"
+        );
+        return;
+    }
+    let items = body
+        .get(member)
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a page that produced items states {member}, got {body:?}")
+        });
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|item| item.get("id").and_then(Value::as_str).unwrap_or("<no id>"))
+        .collect();
+    assert_eq!(
+        ids, expected,
+        "case {case:?}: expected the items {expected:?}, got {body:?}"
+    );
+}
+
+/// RULE: what a listing's item member carries follows the PAGE and not the registry — a page
+/// a filter produced no item for states the member with nothing even while the registry holds
+/// stores, and a page that produced items states them.
+///
+/// The rows differ along what the rule generalises over: which filter member narrows the page
+/// (a name, an instant bound, no filter at all), whether the filter matches, and what the
+/// registry holds at the time (nothing, two stores, one left after a delete).
+#[tokio::test]
+async fn a_filtered_listing_states_its_item_member_by_what_the_page_produced() {
+    let router = emulator();
+    // A name no store is ever created under, so the filter naming it matches nothing whatever
+    // the registry holds.
+    let unheld_name = "no reference store carries this name";
+    // An instant no stored store's creation time can fall after, so the bound filters the
+    // whole registry out without naming any store.
+    let after_everything = "2100-01-01T00:00:00Z";
+
+    // An account holding nothing: the filtered page produces no item.
+    let body = listed(
+        &router,
+        &filtered_reference_stores(
+            "a filtered listing of an account holding nothing",
+            json!({ "name": unheld_name }),
+        ),
+    )
+    .await;
+    assert_page_items(
+        "a filtered listing of an account holding nothing",
+        "referenceStores",
+        &[],
+        &body,
+    );
+
+    // Two stores, each under its own name.
+    let first_name = "the filtered cohort";
+    let second_name = "another cohort";
+    let (status, body) = create_reference_store(
+        &router,
+        &json!({ "name": first_name, "clientToken": "presence-first" }),
+    )
+    .await;
+    let first = created_reference_store_id("the store the filter selects", status, &body);
+    let (status, body) = create_reference_store(
+        &router,
+        &json!({ "name": second_name, "clientToken": "presence-second" }),
+    )
+    .await;
+    let second = created_reference_store_id("the store the filter leaves out", status, &body);
+
+    // (the row, the filter, the ids the page produces)
+    let rows: Vec<(&'static str, Value, Vec<&str>)> = vec![
+        (
+            "a name the registry holds",
+            json!({ "name": first_name }),
+            vec![first.as_str()],
+        ),
+        (
+            "the other name the registry holds",
+            json!({ "name": second_name }),
+            vec![second.as_str()],
+        ),
+        (
+            "a name no store carries, with stores held",
+            json!({ "name": unheld_name }),
+            vec![],
+        ),
+        (
+            "an instant bound no store falls inside",
+            json!({ "createdAfter": after_everything }),
+            vec![],
+        ),
+        (
+            "a filter naming no member",
+            json!({}),
+            vec![first.as_str(), second.as_str()],
+        ),
+    ];
+    for (case, filter, expected) in rows {
+        let body = listed(&router, &filtered_reference_stores(case, filter)).await;
+        assert_page_items(case, "referenceStores", &expected, &body);
+    }
+
+    // The store the name filter selected is deleted: the SAME filter now produces no item,
+    // while the listing the other store still answers carries it.
+    let (status, body) = call(
+        &router,
+        "DELETE",
+        &format!("/referencestore/{first}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"delete the selected store\": expected HTTP 200 from DeleteReferenceStore, got \
+         {status} with {body:?}"
+    );
+    let body = listed(
+        &router,
+        &filtered_reference_stores(
+            "the name of a deleted store",
+            json!({ "name": first_name }),
+        ),
+    )
+    .await;
+    assert_page_items(
+        "the name of a deleted store",
+        "referenceStores",
+        &[],
+        &body,
+    );
+    let body = listed(
+        &router,
+        &filtered_reference_stores("the store that is left", json!({})),
+    )
+    .await;
+    assert_page_items(
+        "the store that is left",
+        "referenceStores",
+        &[second.as_str()],
+        &body,
+    );
+}
+
 #[tokio::test]
 async fn a_batch_delete_states_its_error_report_with_nothing_when_every_id_was_deleted() {
     let router = emulator();
