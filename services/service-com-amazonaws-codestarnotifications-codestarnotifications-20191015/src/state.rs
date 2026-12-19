@@ -1039,6 +1039,15 @@ pub const DEFAULT_PAGE_SIZE: usize = 100;
 /// below a figure that would let one request occupy the store lock.
 pub const MAX_FILTERS: usize = 32;
 
+/// How this service states that a listing request carried more `Filters` entries than
+/// [`MAX_FILTERS`]: ONE text for the class, beside the bound it states, so every listing
+/// refusing that bound words it the same way. It interpolates the bound itself and
+/// nothing of the request — in particular not the number of entries the request carried,
+/// which would make one bound answer as many sentences as there are ways past it.
+pub fn over_filter_limit() -> String {
+    format!("Filters carries at most {MAX_FILTERS} entries")
+}
+
 /// How many items one page of a listing holds, for the `MaxResults` a request carried and
 /// the default the operation publishes for a request that carries none.
 ///
@@ -1064,16 +1073,14 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// lists is refused by the framework's constraint walk before a handler runs, and worded
 /// by [`crate::service::validation`] — the one wording this service states a modelled
 /// constraint with. `Err` carries the reason a request is refused for the one condition
-/// the model does not express, the entry count, which each handler words in its own
-/// modelled `ValidationException`.
+/// the model does not express, the entry count: [`over_filter_limit`]'s text, declared
+/// beside the bound like every other bound of this service, which each handler words in
+/// its own modelled `ValidationException`.
 pub fn grouped_filters<'a>(
     filters: &[(&'a str, &'a str)],
 ) -> Result<Vec<(&'a str, Vec<&'a str>)>, String> {
     if filters.len() > MAX_FILTERS {
-        return Err(format!(
-            "Filters carries at most {MAX_FILTERS} entries, got {}",
-            filters.len()
-        ));
+        return Err(over_filter_limit());
     }
     let mut grouped: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
     for (name, value) in filters {

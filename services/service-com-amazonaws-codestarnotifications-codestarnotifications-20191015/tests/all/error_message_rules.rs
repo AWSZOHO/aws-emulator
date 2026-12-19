@@ -956,6 +956,184 @@ async fn a_bound_refusal_states_the_one_text_declared_beside_the_bound() {
     );
 }
 
+/// One row of the filters-bound table: a listing request carrying more `Filters` entries
+/// than one request may carry.
+struct FilterBoundRow {
+    case: String,
+    path: &'static str,
+    /// The region the request is signed for, which is what the handler works in.
+    region: &'static str,
+    /// Filter names this listing's own enum lists, cycled over the entries.
+    names: &'static [&'static str],
+    /// What every entry's `Value` begins with, so a row can assert no value entered the
+    /// refusal.
+    value_prefix: &'static str,
+    /// How many entries the request carries.
+    count: usize,
+}
+
+/// The text this service states for a request carrying more `Filters` entries than one
+/// request may carry, stated here independently of the declaration under test: the bound is
+/// read off the constant rather than written as a literal, exactly as this target's
+/// statement of the targets and tags bounds is.
+pub(crate) fn over_filter_limit_message() -> String {
+    format!(
+        "Filters carries at most {} entries",
+        codestar::state::MAX_FILTERS
+    )
+}
+
+/// The `Filters` entries one request carries: `count` entries whose names cycle over
+/// `names`, so a row can repeat ONE name or mix several of them.
+fn filters_entries(names: &[&str], value_prefix: &str, count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| {
+                json!({
+                    "Name": names[index % names.len()],
+                    "Value": format!("{value_prefix}{index}"),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// RULE (the same one, on the bound every paginated listing of this service shares): the
+/// bound on how many `Filters` entries one request may carry has its own single sentence
+/// declared beside the bound, which interpolates the bound and nothing of the request — so
+/// every listing that refuses it states it identically, however far past the bound the
+/// request went.
+///
+/// The rows differ along what the rule generalises over: which listing refused (all three
+/// paginated operations), how far past the bound the request went (one past it, two past
+/// it, a multiple of it), whether the entries repeat ONE filter name or mix several, the
+/// form of the values they carry (an ARN, a short token), and the region the request was
+/// signed for. The accepted rows sit exactly AT the bound, so a row cannot pass on a
+/// refusal of every filtered request. The filter names are each listing's own enum values
+/// (`smithy_query(query="shape",shape="ListEventTypesFilterName,ListNotificationRulesFilterName,ListTargetsFilterName")`),
+/// and the bound is read off its constant.
+#[tokio::test]
+async fn the_filters_bound_states_the_one_text_declared_beside_the_bound() {
+    let bound = codestar::state::MAX_FILTERS;
+    // The sentence this suite states for the bound, and the one DECLARED beside the bound:
+    // the rows below are asserted against the declaration, and the declaration against this
+    // target's own statement of it, so a wording that drifts in `src/state.rs` fails here
+    // rather than passing every row.
+    let declared = codestar::state::over_filter_limit();
+    let expected = over_filter_limit_message();
+    assert_eq!(
+        declared, expected,
+        "the filters bound's declared sentence must state the bound, got {declared:?}"
+    );
+    assert!(
+        declared.contains(&bound.to_string()),
+        "the declared sentence states the bound {bound}, got {declared:?}"
+    );
+    assert!(
+        declared != codestar::state::over_target_limit()
+            && declared != codestar::state::over_tag_limit()
+            && declared != codestar::state::over_total_rule_limit(),
+        "each bound states its own sentence, got {declared:?}"
+    );
+
+    let rows: Vec<FilterBoundRow> = vec![
+        FilterBoundRow {
+            case: "one filter past the bound on ListNotificationRules".to_string(),
+            path: "/listNotificationRules",
+            region: "us-east-1",
+            names: &["RESOURCE"],
+            value_prefix: "arn:aws:codecommit:us-east-1:123456789012:filter-repo-",
+            count: bound + 1,
+        },
+        FilterBoundRow {
+            case: "a multiple of the bound, mixed names, on ListNotificationRules".to_string(),
+            path: "/listNotificationRules",
+            region: "eu-west-1",
+            names: &["EVENT_TYPE_ID", "CREATED_BY", "RESOURCE", "TARGET_ADDRESS"],
+            value_prefix: "mixed-rule-filter-",
+            count: bound * 3,
+        },
+        FilterBoundRow {
+            case: "two filters past the bound on ListTargets".to_string(),
+            path: "/listTargets",
+            region: "ap-south-1",
+            names: &["TARGET_ADDRESS"],
+            value_prefix: "arn:aws:sns:us-east-1:123456789012:filter-topic-",
+            count: bound + 2,
+        },
+        FilterBoundRow {
+            case: "twice the bound, mixed names, on ListTargets".to_string(),
+            path: "/listTargets",
+            region: "us-west-2",
+            names: &["TARGET_TYPE", "TARGET_STATUS"],
+            value_prefix: "mixed-target-filter-",
+            count: bound * 2,
+        },
+        FilterBoundRow {
+            case: "one filter past the bound on ListEventTypes".to_string(),
+            path: "/listEventTypes",
+            region: "us-east-1",
+            names: &["RESOURCE_TYPE"],
+            value_prefix: "filter-resource-type-",
+            count: bound + 1,
+        },
+        FilterBoundRow {
+            case: "twice the bound, mixed names, on ListEventTypes".to_string(),
+            path: "/listEventTypes",
+            region: "eu-central-1",
+            names: &["SERVICE_NAME", "RESOURCE_TYPE"],
+            value_prefix: "mixed-event-type-filter-",
+            count: bound * 2,
+        },
+    ];
+
+    let emulator = Emulator::new();
+
+    for FilterBoundRow {
+        case,
+        path,
+        region,
+        names,
+        value_prefix,
+        count,
+    } in rows
+    {
+        let request = json!({ "Filters": filters_entries(names, value_prefix, count) });
+        let (status, body) = emulator.post_in(region, path, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a request past the bound is a 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: got {body}"
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, declared,
+            "case {case:?}: expected {declared:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(&count.to_string())
+                && !stated.contains(value_prefix)
+                && !names.iter().any(|name| stated.contains(name))
+                && !stated.contains(region),
+            "case {case:?}: nothing of the request may enter the sentence, got {stated:?}"
+        );
+
+        // AT the bound the same listing answers, so the rows above are refused for the
+        // count and not for carrying filters at all.
+        let at_bound = json!({ "Filters": filters_entries(names, value_prefix, bound) });
+        let (status, body) = emulator.post_in(region, path, &at_bound).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: exactly {bound} filters are within the bound, got {status} with \
+             {body}"
+        );
+    }
+}
+
 /// One row of the enum-value table: a request that states one unlisted value, and what
 /// the clause it earns names.
 struct EnumRefusal {
