@@ -121,6 +121,13 @@ function entryKind(path) {
     if (readOnlySource(path) !== null) {
         return 'file';
     }
+    if (readOnlySource(packageManifestIn(path)) !== null) {
+        // A package of the RUNTIME's own modules is a directory holding its manifest and the
+        // entry that manifest names, and those files are not in the listing below: the runtime
+        // materialises the package a specifier names rather than publishing a catalogue of
+        // every one it has. A path holding a manifest is that package's own directory.
+        return 'directory';
+    }
     var prefix = path + '/';
     var paths = readOnlyPaths();
     for (var index = 0; index < paths.length; index += 1) {
@@ -135,6 +142,34 @@ function entryKind(path) {
         }
     }
     return null;
+}
+
+// The manifest a package directory holds, which is what says the path IS one.
+var PACKAGE_MANIFEST = 'package.json';
+
+function packageManifestIn(path) {
+    return (path === '/' ? '/' : path + '/') + PACKAGE_MANIFEST;
+}
+
+// The files the read-only trees hold under the directory `prefix` that [`readOnlyPaths`] does
+// not list: the manifest of a package the runtime supplies, and the entry module that manifest
+// names.
+function manifestedEntries(prefix) {
+    var manifest = readOnlySource(prefix + PACKAGE_MANIFEST);
+    if (manifest === null) {
+        return [];
+    }
+    var named = null;
+    try {
+        named = JSON.parse(manifest).main;
+    } catch (error) {
+        named = null;
+    }
+    var held = [prefix + PACKAGE_MANIFEST];
+    if (typeof named === 'string' && named !== '' && named.indexOf('/') < 0) {
+        held.push(prefix + named);
+    }
+    return held;
 }
 
 function fileBytes(path, syscall) {
@@ -368,6 +403,10 @@ function readdirSync(path, options) {
     var paths = readOnlyPaths();
     for (var index = 0; index < paths.length; index += 1) {
         add(paths[index]);
+    }
+    var manifested = manifestedEntries(prefix);
+    for (var held = 0; held < manifested.length; held += 1) {
+        add(manifested[held]);
     }
     var keys = Object.keys(written);
     for (var at = 0; at < keys.length; at += 1) {

@@ -108,6 +108,13 @@ pub fn runtime_modules() -> Vec<PackageModule> {
 /// `id` is the id of an entry of the runtime's own `node_modules`, so the name asked for is
 /// the package name a bare specifier resolved to — or, for a package of this runtime, one of
 /// its own subpaths.
+///
+/// A package of this runtime is a DIRECTORY holding two files, which is what a package
+/// installed in a runtime's `node_modules` is: its manifest, and the entry module that
+/// manifest names. The package's own path therefore holds no source — a resolution answers the
+/// entry FILE inside it, the way a node resolution always answers a file — so the paths a
+/// handler reads of a bundled package (`require.resolve` of it, and the manifest beside the
+/// file that names) are paths of this execution environment's filesystem.
 #[must_use]
 pub fn runtime_module_source(id: &str) -> Option<String> {
     let entry = id
@@ -119,11 +126,17 @@ pub fn runtime_module_source(id: &str) -> Option<String> {
     if let Some(package) = entry.strip_suffix(MANIFEST_SUBPATH) {
         return supplies_package(package).then(|| manifest_source(package));
     }
-    package_source(entry)
+    // And the module itself, at the path the manifest's `main` names.
+    package_source(entry.strip_suffix(ENTRY_SUBPATH)?)
 }
 
 /// The subpath a package's own manifest is imported by.
 const MANIFEST_SUBPATH: &str = "/package.json";
+
+/// The subpath of the ENTRY module of a package of this runtime, which is the file its
+/// manifest's `main` names ([`manifest_source`]) and the file a bare specifier for the
+/// package resolves to.
+const ENTRY_SUBPATH: &str = "/index.js";
 
 /// Whether this runtime supplies the package `package` names — the question the manifest arm
 /// above asks, which needs no module built for it.
@@ -168,13 +181,17 @@ const MAX_SERVICE_TOKEN: usize = 64;
 
 /// The manifest of one package this runtime supplies.
 ///
-/// A manifest states what the package IS: its name, and the generation of the SDK whose
-/// client, command and error classes it holds — the names the package exports. No release of
-/// the published package is claimed beyond that generation, because nothing else of one is
-/// here.
+/// A manifest states what the package IS: its name, the generation of the SDK whose client,
+/// command and error classes it holds — the names the package exports — and the entry module
+/// a require of the package resolves to ([`ENTRY_SUBPATH`]). No release of the published
+/// package is claimed beyond that generation, because nothing else of one is here.
 fn manifest_source(package: &str) -> String {
-    ::serde_json::json!({ "name": package, "version": SDK_GENERATION })
-        .to_string()
+    ::serde_json::json!({
+        "name": package,
+        "version": SDK_GENERATION,
+        "main": ENTRY_SUBPATH.trim_start_matches('/'),
+    })
+    .to_string()
 }
 
 /// The version the manifest of a package of this runtime states: the SDK GENERATION it
@@ -1356,9 +1373,17 @@ var OPERATIONS = {
 var ITEM_MEMBERS = ['Item', 'Key', 'ExpressionAttributeValues', 'ExclusiveStartKey'];
 var ITEM_LIST_MEMBERS = ['Keys', 'Parameters'];
 
-// The same, on the way back out.
+// The same, on the way back out. `Keys` is among them because a batch answer hands back the
+// keys it did not get to under that name, which is the same list of items the request carried.
 var OUTPUT_ITEM_MEMBERS = ['Item', 'Attributes', 'LastEvaluatedKey'];
-var OUTPUT_ITEM_LIST_MEMBERS = ['Items'];
+var OUTPUT_ITEM_LIST_MEMBERS = ['Items', 'Keys'];
+
+// The member of an answer whose value is a MAP from a TABLE's name to that table's own items:
+// what a batch get answers with. The nesting is the member's own and not something the walk can
+// read off a name — the keys under it are table names rather than member names — so it is
+// stated here. The member is a LIST under a transact get instead, which the walk below reads as
+// the list of results it is.
+var OUTPUT_ITEM_TABLE_MEMBERS = ['Responses'];
 
 function marshalledTree(value, options) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -1404,9 +1429,26 @@ function unmarshalledTree(value, options) {
             out[name] = held.map(function (member) {
                 return conversions.unmarshall(member, options);
             });
+        } else if (OUTPUT_ITEM_TABLE_MEMBERS.indexOf(name) >= 0 && !Array.isArray(held)
+            && held !== null && typeof held === 'object') {
+            out[name] = itemsByTable(held, options);
         } else {
             out[name] = unmarshalledTree(held, options);
         }
+    }
+    return out;
+}
+
+// One table-keyed member of an answer: every key of it names a TABLE and holds that table's
+// own items, so each list under it is a list of items whatever the key is called.
+function itemsByTable(value, options) {
+    var out = {};
+    var tables = Object.keys(value);
+    for (var index = 0; index < tables.length; index += 1) {
+        var held = value[tables[index]];
+        out[tables[index]] = Array.isArray(held)
+            ? held.map(function (member) { return conversions.unmarshall(member, options); })
+            : unmarshalledTree(held, options);
     }
     return out;
 }
@@ -1496,7 +1538,9 @@ module.exports = new Proxy(members, {
 mod tests {    use super::*;
 
     /// A client package of the SDK's own namespace is supplied for any service token, and
-    /// nothing else is — one row per form a bare specifier can take.
+    /// nothing else is — one row per form a bare specifier can take. The source sits at the
+    /// package's ENTRY, because a package is a directory of files and its own path is that
+    /// directory.
     #[test]
     fn the_runtime_supplies_a_client_package_for_any_service_token() {
         let supplied: &[&str] = &[
@@ -1505,11 +1549,15 @@ mod tests {    use super::*;
             "runtime:node_modules/@aws-sdk/client-lambda",
             "runtime:node_modules/@aws-sdk/client-sqs",
         ];
-        for id in supplied {
-            let source = runtime_module_source(id);
+        for package in supplied {
+            let source = runtime_module_source(&format!("{package}{ENTRY_SUBPATH}"));
             assert!(
                 source.is_some_and(|text| text.contains("Client.prototype.send")),
-                "case {id:?}: expected the client package's source, got none"
+                "case {package:?}: expected the client package's source at its entry, got none"
+            );
+            assert!(
+                runtime_module_source(package).is_none(),
+                "case {package:?}: a package is a DIRECTORY, so its own path holds no source"
             );
         }
         let absent: &[&str] = &[
@@ -1520,20 +1568,22 @@ mod tests {    use super::*;
             "node_modules/@aws-sdk/client-s3",
             "layer:node_modules/@aws-sdk/client-s3",
         ];
-        for id in absent {
-            assert!(
-                runtime_module_source(id).is_none(),
-                "case {id:?}: this runtime supplies no such module, so none must resolve"
-            );
+        for package in absent {
+            for id in [(*package).to_string(), format!("{package}{ENTRY_SUBPATH}")] {
+                assert!(
+                    runtime_module_source(&id).is_none(),
+                    "case {id:?}: this runtime supplies no such module, so none must resolve"
+                );
+            }
         }
         // A token longer than any service's SDK id names no package of this runtime, so the
         // length a specifier may carry is this runtime's and not the guest's.
         let longest = format!(
-            "runtime:node_modules/@aws-sdk/client-{}",
+            "runtime:node_modules/@aws-sdk/client-{}{ENTRY_SUBPATH}",
             "s".repeat(MAX_SERVICE_TOKEN)
         );
         let past = format!(
-            "runtime:node_modules/@aws-sdk/client-{}",
+            "runtime:node_modules/@aws-sdk/client-{}{ENTRY_SUBPATH}",
             "s".repeat(MAX_SERVICE_TOKEN + 1)
         );
         assert!(
@@ -1546,13 +1596,48 @@ mod tests {    use super::*;
         );
         // The two packages that are not a service client: the document client and the
         // value conversions it is built on.
-        for id in [
+        for package in [
             "runtime:node_modules/@aws-sdk/lib-dynamodb",
             "runtime:node_modules/@aws-sdk/util-dynamodb",
         ] {
             assert!(
-                runtime_module_source(id).is_some(),
-                "case {id:?}: expected the package's source, got none"
+                runtime_module_source(&format!("{package}{ENTRY_SUBPATH}")).is_some(),
+                "case {package:?}: expected the package's source at its entry, got none"
+            );
+        }
+    }
+
+    /// Every package this runtime supplies states its own ENTRY, and that is the file the
+    /// entry subpath holds: a bare specifier for the package resolves through the manifest's
+    /// `main` to a file inside the package's own directory, which is what a node resolution
+    /// always answers.
+    #[test]
+    fn a_supplied_packages_manifest_names_the_entry_the_package_holds() {
+        for package in [
+            "@aws-sdk/client-sqs",
+            "@aws-sdk/client-dynamodb",
+            "@aws-sdk/lib-dynamodb",
+            "@aws-sdk/util-dynamodb",
+        ] {
+            let root = format!("runtime:node_modules/{package}");
+            let manifest = runtime_module_source(&format!("{root}{MANIFEST_SUBPATH}"))
+                .unwrap_or_else(|| panic!("case {package:?}: expected the manifest, got none"));
+            let read: ::serde_json::Value = ::serde_json::from_str(&manifest)
+                .unwrap_or_else(|_| panic!("case {package:?}: the manifest is not JSON"));
+            let named = read
+                .get("main")
+                .and_then(::serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            assert_eq!(
+                named,
+                ENTRY_SUBPATH.trim_start_matches('/'),
+                "case {package:?}: expected the manifest to name the entry the package holds, \
+                 got {manifest}"
+            );
+            assert!(
+                runtime_module_source(&format!("{root}/{named}")).is_some(),
+                "case {package:?}: expected the file the manifest names to be held, got none"
             );
         }
     }
@@ -1573,7 +1658,7 @@ mod tests {    use super::*;
             ("scheduler", "SchedulerClient"),
         ];
         for (token, exported) in cases {
-            let id = format!("runtime:node_modules/@aws-sdk/client-{token}");
+            let id = format!("runtime:node_modules/@aws-sdk/client-{token}{ENTRY_SUBPATH}");
             let source = runtime_module_source(&id).expect("the client package's source");
             assert!(
                 source.contains(&format!("var SERVICE = '{token}';")),
@@ -1651,7 +1736,7 @@ mod tests {    use super::*;
             ("secretsmanager", "GetSecretValueCommand", "ResourceNotFoundException"),
         ];
         for (token, command, error) in cases {
-            let id = format!("runtime:node_modules/@aws-sdk/client-{token}");
+            let id = format!("runtime:node_modules/@aws-sdk/client-{token}{ENTRY_SUBPATH}");
             let source = runtime_module_source(&id).expect("the client package's source");
             let operation = command.trim_end_matches("Command");
             assert!(

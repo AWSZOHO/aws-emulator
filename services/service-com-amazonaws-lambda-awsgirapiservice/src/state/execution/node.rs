@@ -4253,6 +4253,69 @@ mod tests {
         }
     }
 
+    /// A package the runtime BUNDLES is a directory of files of the execution environment:
+    /// resolving it answers the entry FILE inside its own directory, that directory is a
+    /// directory, and the package's own manifest sits in it where a program that locates a
+    /// dependency's metadata reads one — one row per package this runtime supplies.
+    #[test]
+    fn a_bundled_package_is_a_directory_of_files_at_the_path_it_resolves_to() {
+        // The packages the runtime supplies, spanning the forms one takes: a service client,
+        // a second service's client, and the two packages that are not a client at all.
+        let packages: &[&str] = &[
+            "@aws-sdk/client-dynamodb",
+            "@aws-sdk/client-s3",
+            "@aws-sdk/lib-dynamodb",
+            "@aws-sdk/util-dynamodb",
+        ];
+        let source = "const fs = require('fs');\n\
+             const path = require('path');\n\
+             exports.handler = async (event) => {\n\
+                 const resolved = require.resolve(event.package);\n\
+                 const directory = path.dirname(resolved);\n\
+                 // Where a program that reads a dependency's own metadata looks for it: up\n\
+                 // from the file the package resolved to, until a manifest is found.\n\
+                 let walked = null;\n\
+                 for (let at = directory; walked === null; at = path.dirname(at)) {\n\
+                     const candidate = path.join(at, 'package.json');\n\
+                     if (fs.existsSync(candidate)) { walked = candidate; break; }\n\
+                     if (at === '/') { break; }\n\
+                 }\n\
+                 return {\n\
+                     resolved,\n\
+                     directory,\n\
+                     walked,\n\
+                     manifest: JSON.parse(fs.readFileSync(walked, 'utf8')),\n\
+                     isDirectory: fs.statSync(directory).isDirectory(),\n\
+                     isFile: fs.statSync(resolved).isFile(),\n\
+                     listed: fs.readdirSync(directory).sort(),\n\
+                 };\n\
+             };";
+        for package in packages {
+            let event = ::serde_json::json!({ "package": package }).to_string();
+            let finished = ran(source, "index.handler", Some(&event));
+            let actual = returned(&finished, package);
+            let directory = format!("/var/runtime/node_modules/{package}");
+            let expected = ::serde_json::json!({
+                "resolved": format!("{directory}/index.js"),
+                "directory": directory,
+                "walked": format!("{directory}/package.json"),
+                "manifest": {
+                    "name": package,
+                    "version": "3.0.0",
+                    "main": "index.js",
+                },
+                "isDirectory": true,
+                "isFile": true,
+                "listed": ["index.js", "package.json"],
+            });
+            assert_eq!(
+                actual, expected,
+                "case {package:?}: expected the bundled package to be a directory holding its \
+                 manifest and the entry that manifest names, got {actual}"
+            );
+        }
+    }
+
     /// The MAJOR version and the release a `Runtime` identifier names — one row per form
     /// the identifier takes in the model's own value set (`smithy_query(query="shape",
     /// shape="Runtime")`).
