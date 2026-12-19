@@ -56,6 +56,11 @@ pub const ENDPOINT_DIRECTION_INBOUND_DELEGATION: &str = "INBOUND_DELEGATION";
 /// (`UPDATING`) and the settled step state fixed text alone, as the recorded
 /// responses for those steps do. Every sentence fits `StatusMessage`
 /// (length 0..255).
+///
+/// Each step's sentence is the one Resolver words for THAT step
+/// ([`ENDPOINT_STATUS_MESSAGE_DELETING`] and the constants beside it), not one
+/// pattern with the step's verb put into it: the wording is per step, so a step
+/// cannot be described by a sentence built to look like its neighbours'.
 pub fn endpoint_status_message(status: &str, trace_root: &str) -> Option<String> {
     match status {
         ENDPOINT_STATUS_CREATING => Some(rule_status_message(
@@ -78,11 +83,14 @@ pub fn endpoint_status_message(status: &str, trace_root: &str) -> Option<String>
 /// The settled step states that the endpoint is in service, and each step with
 /// work in flight states the work: Resolver is configuring the endpoint's
 /// network interfaces (`CREATING`), associating or disassociating them
-/// (`UPDATING`), or taking them down with the endpoint (`DELETING`).
+/// (`UPDATING`), or taking them down with the endpoint (`DELETING`). The model
+/// words none of them, so each is the sentence Resolver itself states for its
+/// step — including the delete step's, which names the resource the way the API
+/// does rather than the way the steps around it are worded.
 pub const ENDPOINT_STATUS_MESSAGE_OPERATIONAL: &str = "This Resolver Endpoint is operational.";
 pub const ENDPOINT_STATUS_MESSAGE_CREATING: &str = "Creating the Resolver Endpoint";
 pub const ENDPOINT_STATUS_MESSAGE_UPDATING: &str = "Updating the Resolver Endpoint";
-pub const ENDPOINT_STATUS_MESSAGE_DELETING: &str = "Deleting the Resolver Endpoint";
+pub const ENDPOINT_STATUS_MESSAGE_DELETING: &str = "Deleting ResolverEndpoint.";
 
 /// The Route 53 Resolver service error code reported when a request asks for a
 /// `ResolverEndpointType` migration the service does not make.
@@ -275,3 +283,113 @@ pub fn endpoint_protocol_pair_refusal(requested: &[String]) -> Option<InvalidPar
 /// [`DEFAULT_PROTOCOL`], DNS over port 53.
 pub const PROTOCOL_DOH: &str = "DoH";
 pub const PROTOCOL_DOH_FIPS: &str = "DoH-FIPS";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ResolverEndpoint$StatusMessage`'s modelled maximum length, from the
+    /// member's `length` trait (0..255)
+    /// (`smithy_query(query="shape",shape="ResolverEndpoint")`).
+    const STATUS_MESSAGE_MAX: usize = 255;
+
+    /// A trace id of X-Ray's own form, standing in for the one a create's
+    /// request carried.
+    const TRACE: &str = "1-67000000-0123456789abcdef01234567";
+
+    /// What Route 53 Resolver states for each step of an endpoint's lifecycle:
+    /// the step, the WHOLE sentence it states, and whether that sentence is
+    /// opened by the trace clause of the request that reached the step.
+    ///
+    /// Written out here rather than read off the crate's own constants, because
+    /// the wording per step is what this table pins: the model words none of it
+    /// (`smithy_query(query="doc",shape="ResolverEndpoint",member="StatusMessage")`
+    /// is only "a detailed description of the status of the Resolver endpoint"),
+    /// and Resolver's sentence for a step is not the neighbouring steps' sentence
+    /// with another verb in it — the delete step names the resource as the API
+    /// names it and closes with a period, while the create and update steps name
+    /// it in words and close with none.
+    const STATED_PER_STEP: &[(&str, &str, bool)] = &[
+        (ENDPOINT_STATUS_CREATING, "Creating the Resolver Endpoint", true),
+        (ENDPOINT_STATUS_DELETING, "Deleting ResolverEndpoint.", true),
+        (ENDPOINT_STATUS_UPDATING, "Updating the Resolver Endpoint", false),
+        (
+            ENDPOINT_STATUS_OPERATIONAL,
+            "This Resolver Endpoint is operational.",
+            false,
+        ),
+    ];
+
+    /// What the step `status` states, out of [`STATED_PER_STEP`].
+    fn stated_for(status: &str) -> Option<(&'static str, bool)> {
+        STATED_PER_STEP
+            .iter()
+            .find(|(step, _, _)| *step == status)
+            .map(|(_, sentence, traced)| (*sentence, *traced))
+    }
+
+    /// Across the model's WHOLE `ResolverEndpointStatus` enum
+    /// (`smithy_query(query="shape",shape="ResolverEndpointStatus")`, re-exported
+    /// as `crate::ops::types::RESOLVER_ENDPOINT_STATUS_VALUES`), every step
+    /// states the sentence Resolver words for THAT step, and only the steps
+    /// whose provisioning a call put in flight state it under the trace clause
+    /// of that request.
+    #[test]
+    fn every_step_states_the_sentence_resolver_words_for_it() {
+        for status in crate::ops::types::RESOLVER_ENDPOINT_STATUS_VALUES {
+            let stated = endpoint_status_message(status, TRACE);
+            let Some((sentence, traced)) = stated_for(status) else {
+                assert!(
+                    stated.is_none(),
+                    "case {status:?}: a step this emulator never reaches states nothing, \
+                     got {stated:?}"
+                );
+                continue;
+            };
+            let message = stated.unwrap_or_else(|| {
+                panic!("case {status:?}: expected the sentence {sentence:?}, got nothing")
+            });
+            let expected = if traced {
+                format!("[Trace id: {TRACE}] {sentence}")
+            } else {
+                sentence.to_string()
+            };
+            assert_eq!(
+                message, expected,
+                "case {status:?}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                message.len() <= STATUS_MESSAGE_MAX,
+                "case {status:?}: StatusMessage must satisfy its modelled length \
+                 0..{STATUS_MESSAGE_MAX}, got {message:?}"
+            );
+        }
+    }
+
+    /// The sentence a step states does not change with the trace a request
+    /// carries, bar the clause a provisioning step opens with: the steps that
+    /// merely change or have settled are the same text whatever trace is passed
+    /// in.
+    #[test]
+    fn a_settled_or_changing_step_is_the_same_sentence_under_any_trace() {
+        for status in crate::ops::types::RESOLVER_ENDPOINT_STATUS_VALUES {
+            if stated_for(status).is_some_and(|(_, traced)| traced) {
+                continue;
+            }
+            let under_a_trace = endpoint_status_message(status, TRACE);
+            let under_another =
+                endpoint_status_message(status, "1-67ffffff-fedcba9876543210fedcba98");
+            let under_none = endpoint_status_message(status, "");
+            assert_eq!(
+                under_a_trace, under_another,
+                "case {status:?}: the sentence must not vary with the request's trace, \
+                 got {under_a_trace:?} and {under_another:?}"
+            );
+            assert_eq!(
+                under_a_trace, under_none,
+                "case {status:?}: the sentence must not vary with the request's trace, \
+                 got {under_a_trace:?} and {under_none:?}"
+            );
+        }
+    }
+}

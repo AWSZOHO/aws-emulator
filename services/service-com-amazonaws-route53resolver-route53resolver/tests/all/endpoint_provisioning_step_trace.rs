@@ -191,6 +191,63 @@ async fn every_provisioning_step_states_its_sentence_under_the_requests_trace() 
     }
 }
 
+/// What Route 53 Resolver STATES for each step an endpoint of this fixture
+/// reaches: the sentence itself, as the service words it for that one step.
+///
+/// The model words none of them, so this is the wording the service's own
+/// responses carry, and it is written out here rather than taken from the
+/// crate's constants: the wording per step is what these rows pin, and Resolver
+/// does not word a step by rewriting the verb of the step beside it — the delete
+/// step names the resource as the API names it and closes with a period, while
+/// the create step names it in words and closes with none.
+const CREATING_SENTENCE: &str = "Creating the Resolver Endpoint";
+const OPERATIONAL_SENTENCE: &str = "This Resolver Endpoint is operational.";
+const DELETING_SENTENCE: &str = "Deleting ResolverEndpoint.";
+
+/// Each step of one endpoint's lifecycle states, over the wire, the whole
+/// sentence Resolver words for THAT step: the provisioning steps under the
+/// request's trace clause, the settled step alone.
+///
+/// The rows span the steps an endpoint goes through — the step a create leaves
+/// it in, the step the clock settles it into, and the step the delete reports —
+/// and each is asserted against the sentence written above rather than against
+/// the constant the implementation projects, so a step reworded to look like
+/// its neighbours fails here.
+#[tokio::test]
+async fn each_step_states_the_whole_sentence_resolver_words_for_it() {
+    let router = emulator();
+    let (header, root) = tracing_chain(0x5103);
+
+    let created = create(&router, "step-sentence", Some(&header)).await;
+    let id = string_member(&created, "Id");
+    assert_eq!(
+        string_member(&created, "StatusMessage"),
+        format!("[Trace id: {root}] {CREATING_SENTENCE}"),
+        "case \"the create's step\": got {created}"
+    );
+
+    let read = settled(&router, &id, "the settled step").await;
+    assert_eq!(
+        string_member(&read, "StatusMessage"),
+        OPERATIONAL_SENTENCE,
+        "case \"the settled step\": got {read}"
+    );
+
+    let (status, body) = call_tracing(
+        &router,
+        "DeleteResolverEndpoint",
+        json!({ "ResolverEndpointId": id }),
+        Some(&header),
+    )
+    .await;
+    assert_eq!(status, 200, "case \"the delete's step\": the delete must succeed, got {body}");
+    assert_eq!(
+        string_member(endpoint(&body), "StatusMessage"),
+        format!("[Trace id: {root}] {DELETING_SENTENCE}"),
+        "case \"the delete's step\": got {body}"
+    );
+}
+
 /// Assert the clause of `from`'s sentence carries the trace the request named,
 /// or a trace id of X-Ray's own form when the request named none.
 fn assert_trace_is(case: &str, from: &str, trace: &str, chain: Option<&(String, String)>) {
