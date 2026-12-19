@@ -776,7 +776,7 @@ impl ComAmazonawsEc2Amazonec2State {
         address: &str,
     ) -> Option<(String, Route)> {
         let (route_table_id, route) = self.route_to_address(subnet_id, vpc_id, address)?;
-        self.route_target_delivers_to(&route, address)
+        self.route_target_delivers_to(&route, vpc_id, address)
             .then_some((route_table_id, route))
     }
 
@@ -801,7 +801,22 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// An address the internet DOES carry is the other way round: it is exactly what an
     /// internet-facing target reaches, so no target is excluded for one.
-    fn route_target_delivers_to(&self, route: &Route, address: &str) -> bool {
+    ///
+    /// A TRANSIT GATEWAY is the one target that is itself a router with routes of its own: it
+    /// delivers only what the route table the sending VPC's attachment is associated with
+    /// forwards ([`ComAmazonawsEc2Amazonec2State::transit_gateway_forwards_to_address`]), so a
+    /// packet the gateway's own table drops — matched by a blackhole route, or by no route at
+    /// all — is carried no further than the gateway, whatever the VPC's own route table says.
+    fn route_target_delivers_to(&self, route: &Route, vpc_id: &str, address: &str) -> bool {
+        if let Some(transit_gateway_id) = route
+            .transit_gateway_id
+            .as_deref()
+            .filter(|target| !target.is_empty())
+        {
+            if !self.transit_gateway_forwards_to_address(transit_gateway_id, vpc_id, address) {
+                return false;
+            }
+        }
         if !address_is_not_internet_routable(address) {
             return true;
         }

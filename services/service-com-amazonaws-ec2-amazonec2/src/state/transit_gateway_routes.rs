@@ -28,9 +28,10 @@ use std::collections::BTreeMap;
 use super::{
     ComAmazonawsEc2Amazonec2State, INVALID_ROUTE_NOT_FOUND, MAX_STORED_BYTES,
     MAX_STORED_RECORDS_PER_STORE, PROPAGATION_STATE_ENABLED, ROUTE_LIMIT_EXCEEDED,
-    STORED_RECORD_OVERHEAD_BYTES, TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
-    TransitGatewayAttachmentView, canonical_cidr_block, held_ipv4_cidr_blocks,
-    held_ipv6_cidr_blocks,
+    STORED_RECORD_OVERHEAD_BYTES, TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATED,
+    TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TransitGatewayAttachmentView,
+    canonical_cidr_block, cidr_block_contains_address, cidr_block_prefix_length,
+    held_ipv4_cidr_blocks, held_ipv6_cidr_blocks,
 };
 use crate::ops::types::{TransitGatewayRoute, TransitGatewayRouteAttachment};
 use crate::scaffolded::Scaffolded;
@@ -639,5 +640,103 @@ impl ComAmazonawsEc2Amazonec2State {
             routes.insert(destination.to_string(), route.clone());
         }
         routes.into_iter().collect()
+    }
+
+    /// The route the transit gateway route table `route_table_id` forwards `address` by: the
+    /// matching route with the LONGEST prefix, whatever state it is in.
+    ///
+    /// "When determining how to route traffic, we use the route with the most specific match"
+    /// (`CreateRoute`) — the same rule a VPC route table is read by
+    /// ([`Self::route_to_address`]) — asked over the ONE answer to what a transit gateway route
+    /// table holds ([`Self::transit_gateway_route_set`]), so the route a packet is matched
+    /// against and the route `SearchTransitGatewayRoutes` reports cannot disagree, and a prefix
+    /// an attachment PROPAGATED is matched exactly as a static route for it would be.
+    ///
+    /// A read: nothing of the table, its routes or its propagations moves.
+    #[must_use]
+    pub fn transit_gateway_route_for_address(
+        &self,
+        route_table_id: &str,
+        address: &str,
+    ) -> Option<TransitGatewayRoute> {
+        self.transit_gateway_route_set(route_table_id)
+            .into_iter()
+            .filter(|(destination, _)| cidr_block_contains_address(destination, address))
+            .max_by_key(|(destination, _)| {
+                cidr_block_prefix_length(destination).unwrap_or_default()
+            })
+            .map(|(_, route)| route)
+    }
+
+    /// Whether the transit gateway `transit_gateway_id` FORWARDS a packet the VPC `vpc_id` sent
+    /// it, addressed to `address`.
+    ///
+    /// A transit gateway is a router, and "each attachment is associated with exactly one route
+    /// table […] used to route packets from the attachment" (Amazon VPC Transit Gateways guide,
+    /// "Transit gateway route tables"): so the packet is forwarded only where
+    ///
+    /// * the sending VPC has an attachment on this gateway that is IN SERVICE
+    ///   ([`TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE`]) — "you must create a transit gateway
+    ///   attachment to a VPC before traffic from that VPC can reach the transit gateway";
+    /// * that attachment is ASSOCIATED with a route table, the association in force rather than
+    ///   still being made ([`TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATED`]) — an attachment
+    ///   associated with no table has no routes to be routed by at all;
+    /// * that table holds a route matching the address
+    ///   ([`Self::transit_gateway_route_for_address`]) which is carrying traffic
+    ///   ([`TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE`]) rather than dropping it
+    ///   ([`TRANSIT_GATEWAY_ROUTE_STATE_BLACKHOLE`] — "indicates whether to drop traffic that
+    ///   matches this route", `CreateTransitGatewayRouteRequest$Blackhole`);
+    /// * and the attachment that route forwards to is itself in service, there being nowhere
+    ///   else for the packet to go.
+    ///
+    /// Each DIRECTION is a lookup of its own, because each is made in the route table of the
+    /// attachment the packet comes in on: a gateway that forwards one way and drops the other
+    /// carries no flow, which is what the caller of this asks it twice for.
+    ///
+    /// A read, so nothing of the gateway, its attachments or its tables moves.
+    #[must_use]
+    pub fn transit_gateway_forwards_to_address(
+        &self,
+        transit_gateway_id: &str,
+        vpc_id: &str,
+        address: &str,
+    ) -> bool {
+        let Some((attachment_id, state)) =
+            self.transit_gateway_vpc_attachment_of(transit_gateway_id, vpc_id)
+        else {
+            return false;
+        };
+        if state != Some(TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE) {
+            return false;
+        }
+        let Some(association) = self.transit_gateway_route_table_association_of_attachment(attachment_id)
+        else {
+            return false;
+        };
+        if association.state != TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATED {
+            return false;
+        }
+        let Some(route) = self.transit_gateway_route_for_address(
+            &association.transit_gateway_route_table_id,
+            address,
+        ) else {
+            return false;
+        };
+        if route.state.as_deref() != Some(TRANSIT_GATEWAY_ROUTE_STATE_ACTIVE) {
+            return false;
+        }
+        // "The attachments" the route forwards to: a route carrying traffic to an attachment the
+        // gateway has finished with forwards it nowhere, and a blackhole route names none at all.
+        route
+            .transit_gateway_attachments
+            .iter()
+            .flatten()
+            .filter_map(|hop| hop.transit_gateway_attachment_id.as_deref())
+            .any(|hop| {
+                self.transit_gateway_attachments
+                    .get(hop)
+                    .and_then(|record| record.view.state())
+                    == Some(TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE)
+            })
     }
 }

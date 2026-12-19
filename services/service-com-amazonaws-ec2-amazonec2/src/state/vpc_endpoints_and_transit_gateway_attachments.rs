@@ -3878,12 +3878,31 @@ impl ComAmazonawsEc2Amazonec2State {
         transit_gateway_id: &str,
         vpc_id: &str,
     ) -> bool {
-        self.transit_gateway_attachments.values().any(|record| {
-            record.view.transit_gateway_id() == Some(transit_gateway_id)
-                && record.view.resource_type() == TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPC
-                && record.view.resource_id() == Some(vpc_id)
-                && !transit_gateway_attachment_is_finished(record.view.state())
-        })
+        self.transit_gateway_vpc_attachment_of(transit_gateway_id, vpc_id)
+            .is_some()
+    }
+
+    /// WHICH attachment that is: the id of the VPC attachment joining `transit_gateway_id` and
+    /// `vpc_id` that still carries traffic, and the state it is in.
+    ///
+    /// The same record [`Self::transit_gateway_is_attached_to_vpc`] answers `true` for, named
+    /// rather than counted — what a reader that has to go ON from the attachment needs: which
+    /// route table the gateway routes this VPC's traffic by is a fact of the attachment's own
+    /// association, so the packet path asks for the attachment itself.
+    pub fn transit_gateway_vpc_attachment_of(
+        &self,
+        transit_gateway_id: &str,
+        vpc_id: &str,
+    ) -> Option<(&str, Option<&str>)> {
+        self.transit_gateway_attachments
+            .iter()
+            .find(|(_, record)| {
+                record.view.transit_gateway_id() == Some(transit_gateway_id)
+                    && record.view.resource_type() == TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPC
+                    && record.view.resource_id() == Some(vpc_id)
+                    && !transit_gateway_attachment_is_finished(record.view.state())
+            })
+            .map(|(attachment_id, record)| (attachment_id.as_str(), record.view.state()))
     }
 
     /// Whether another transit gateway attachment fits inside the store's ceiling
