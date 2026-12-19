@@ -491,6 +491,34 @@ enum PreHandler {
     Invalid(Vec<Violation>, validation::StatedRefusal),
 }
 
+/// `ResourcePolicyBody`'s `@length` maximum, the largest value a recorded clause of this
+/// service quotes: the policy document `PutResourcePolicy` carries
+/// (`smithy_query(query="shape", shape="ResourcePolicyBody")` gives `@length` 1..20480).
+const LARGEST_QUOTED_LENGTH: usize = 20_480;
+
+/// The largest single value one constraint clause of this service quotes.
+///
+/// A clause states the value that broke the constraint as the request carried it, and a value
+/// that BREAKS a declared maximum is longer than that maximum — so a ceiling able to quote the
+/// refusal of this model's largest quoted member has to sit above [`LARGEST_QUOTED_LENGTH`].
+/// Twice it: a value some way past that member's bound is still quoted whole, while one clause
+/// can never carry request-sized content, which makes this a MODEL constant rather than a
+/// request-sized one. Past it the framework's own bounded rendering stands, which is the
+/// fail-safe direction.
+const MAX_QUOTED_VALUE: usize = 2 * LARGEST_QUOTED_LENGTH;
+
+/// How many member POSITIONS the collection walk may visit and record for one refused
+/// request.
+///
+/// A COLLECTION renders into a clause only when every one of its elements was walked, and the
+/// shared walk visits a bounded count of them — sized for the members most models declare,
+/// which this model's batch members are past. Stated from [`MAX_QUOTED_VALUE`]: every position
+/// a collection renders from contributes at least one byte to that rendering, so no collection
+/// a clause of this service can quote needs more positions than the bytes that clause may
+/// carry. That keeps this a MODEL constant too, and past it the framework's own count summary
+/// stands.
+const MAX_WALKED_POSITIONS: usize = MAX_QUOTED_VALUE;
+
 /// This service's pre-handler answer to `req` for the operation `O`: the authorization
 /// refusal first, then the account's entitlement to the feature addressed, then the wording
 /// of every modelled constraint it breaks. `None` when none of them refuses it — and for a
@@ -505,14 +533,17 @@ enum PreHandler {
 /// decision that precedes it ([`authorization`], [`entitlement`]).
 ///
 /// The collecting half of the validation answer is the tree's shared one,
-/// `service_common::validation::refusing_violations_with_lists_and_echoes`: one read of the
-/// request yields the framework's own violations (the protocol's deserializer for an absent
-/// `@required` member, `constraints::validate` over the built input) with each value echo
-/// restored to the bytes the caller sent, the request's own lists — the value a clause
-/// states at a LIST member, which no violation carries — and how a clause can state each
-/// violation's value, which is what a clause stating the LENGTH a `@length` check counted
-/// measures (rule 6). Nothing is re-checked here, and no second copy of that walk lives in
-/// this crate: every part is bounded where those bounds are stated.
+/// `service_common::validation::refusing_violations_with_rendered_collections_and_echoes_up_to`:
+/// one read of the request yields the framework's own violations (the protocol's deserializer
+/// for an absent `@required` member, `constraints::validate` over the built input) with each
+/// value echo restored to the bytes the caller sent — up to the ceiling this file states
+/// ([`MAX_QUOTED_VALUE`]) and with the value of a `@sensitive` member left WITHHELD as that
+/// walk recorded it (rule 5) — the request's own collections, rendered from the member
+/// positions the walk reached, which is the value a clause states at a COLLECTION member and
+/// which no violation carries, and how a clause can state each violation's value, which is
+/// what a clause stating the LENGTH a `@length` check counted measures (rule 6). Nothing is
+/// re-checked here, and no second copy of that walk lives in this crate: every part is bounded
+/// where those bounds are stated.
 fn pre_handler<O: Operation, Eng: Send + Sync + 'static>(
     engine: &Eng,
     protocol: &dyn ServerHttpProtocol,
@@ -527,7 +558,21 @@ fn pre_handler<O: Operation, Eng: Send + Sync + 'static>(
     // caller sees is unchanged: the access decisions are still taken, and still answered,
     // ahead of every statement about the request's members.
     let (violations, lists, echoes) =
-        service_common::validation::refusing_violations_with_lists_and_echoes::<O>(protocol, req);
+        service_common::validation::refusing_violations_with_rendered_collections_and_echoes_up_to::<O>(
+            protocol,
+            req,
+            MAX_WALKED_POSITIONS,
+            MAX_QUOTED_VALUE,
+            // A clause of this service quoting a structure states every member the shape
+            // declares, with one the request left unset as `null`, and writes a
+            // floating-point member the way the service prints one (rule 8) — the same
+            // rendering [`validation::float_values`] states for a value quoted on its own,
+            // so one request cannot be echoed two ways. An instant keeps the modelled wire
+            // form the framework's own walk states.
+            service_common::validation::PrintedStructures::MembersDeclared,
+            service_common::validation::modelled_instant,
+            service_common::validation_message::float_value_text,
+        );
     if let Some(denial) = authorization::refusal(engine, ctx, O::NAME, O::INPUT_SCHEMA, &violations)
     {
         return Some(PreHandler::Denied(denial));

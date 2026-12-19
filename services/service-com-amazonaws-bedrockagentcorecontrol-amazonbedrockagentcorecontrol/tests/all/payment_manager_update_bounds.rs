@@ -450,11 +450,15 @@ async fn an_update_outside_a_published_bound_is_refused_and_changes_nothing() {
             pattern_requirement("^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$"),
         ),
         (
+            // A KMS key ARN is the one kind of value this endpoint publishes an expression
+            // of its own for, rather than the one this snapshot of the model spells
+            // (`src/service/validation/published_patterns.rs`): the partition as a suffix of
+            // `aws`, the way every other ARN member of this model spells one.
             "a kmsKeyArn outside its published pattern",
             "kmsKeyArn",
             "arn:aws:kms:us-east-1:123456789012:alias/payments".to_string(),
             pattern_requirement(
-                "^arn:aws(|-cn|-us-gov):kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$",
+                "^arn:aws(-[^:]+)?:kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$",
             ),
         ),
     ];

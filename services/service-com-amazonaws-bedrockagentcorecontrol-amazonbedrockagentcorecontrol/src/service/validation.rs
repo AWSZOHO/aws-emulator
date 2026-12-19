@@ -29,7 +29,10 @@
 //!    the model's pattern as written: only the RENDERING drops them. The backend of
 //!    [`policy_form::FAMILIES`] is the one exception — its recorded refusals publish the
 //!    expression exactly as the model spells it, anchors and all
-//!    ([`policy_form::requirement`]);
+//!    ([`policy_form::requirement`]). The EXPRESSION itself is the one this endpoint
+//!    publishes for the kind of value the member holds, which for a kind the shipped model's
+//!    snapshot spells another way is an expression of its own ([`published_patterns`]) — the
+//!    same reconciliation rule 7 makes for an enumerated set, and for the same reason;
 //! 4. a violation on the ELEMENTS of a collection is reported against the COLLECTION MEMBER
 //!    — no element position and no `member` step — with the ELEMENT SHAPE'S WHOLE
 //!    CONSTRAINT SET nested inside `Member must satisfy constraint: [ … ]`
@@ -38,10 +41,14 @@
 //!    that member has to satisfy. That is why two bad elements of one list are ONE clause,
 //!    while a member that broke two different rules still states both. A violation on the
 //!    collection ITSELF (its own `@length`, its `@uniqueItems`) is not nested;
-//! 5. the VALUE: a clause quotes the value the member held — except for an operation served
-//!    by one of the backends listed in [`VALUE_LESS_FAMILIES`], whose clause states the
-//!    member and the requirement alone. See that constant for the evidence and for why the
-//!    family, not the member, decides.
+//! 5. the VALUE: a clause quotes the value the member held — except for a member the model
+//!    marks `@sensitive`, whose value the validating walk withholds as it records the
+//!    violation and which nothing here puts back, and except for an operation served
+//!    by one of the backends listed in [`VALUE_LESS_FAMILIES`]; either way the clause states
+//!    the member and the requirement alone ([`subject`]). The `@sensitive` half holds for
+//!    every family, because it is the MODEL that says such a value is not to be returned;
+//!    see that constant for the evidence that the FAMILY, not the member, decides the other
+//!    half.
 //! 6. the FORM: rules 1, 2 and 5 are the form most of this endpoint's backends state a
 //!    refusal in. Two of them state a POINTER form instead — the member addressed as the
 //!    JSON pointer that names it in the request, no value of the caller's at all, and a
@@ -94,6 +101,16 @@
 //!     the rest of the path resolve, and a path the model reads no way or more than one way
 //!     is stated exactly as reported. Nothing else about the violation changes.
 //!
+//! 11. the COLLECTION a clause quotes is the one the request carried, element for element,
+//!     wherever rule 5 quotes a value at all: a collection's own `@length` is checked AT the
+//!     member, where the framework has no leaf to echo and stores the SIZE it counted
+//!     (`51 items`), which is text no caller sent. The seam renders every collection of the
+//!     request from the member positions the walk reached — a list of STRUCTURES included,
+//!     each over the members its shape declares with an unset one as `null`, a map as its
+//!     entries, a floating-point member as rule 8 writes one — and the clause states that
+//!     rendering in place of the summary ([`quoting_the_collection`]). A collection the walk
+//!     could not render in full keeps the summary, which is the fail-safe direction.
+//!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
 //! already answers a constraint failure with on this `restJson1` service, and what every
 //! operation of this service models for one; they are restated, not changed, because a
@@ -115,6 +132,7 @@ use smithy_server_runtime::Refused;
 mod float_values;
 pub(super) mod pointer_form;
 pub(super) mod policy_form;
+mod published_patterns;
 mod published_value_sets;
 mod windows;
 
@@ -144,16 +162,19 @@ pub(super) const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// `/memories` (`CreateMemory`), `/configuration-bundles`
 /// (`CreateConfigurationBundle`), `/identities` (`CreateConsentPortal`,
 /// `CreateWorkloadIdentity`, `UpdateWorkloadIdentity`), `/evaluators` (`ListEvaluators`),
-/// `/online-evaluation-configs` (`ListOnlineEvaluationConfigs`) and `/datasets`
-/// (`UpdateDataset`, `UpdateDatasetExamples`, `DeleteDatasetExamples`). Every other family
-/// echoes the value, which is equally attested: `/runtimes` (`CreateAgentRuntime`),
-/// `/browser-profiles` (`ListBrowserProfiles`), `/payments` (`CreatePaymentManager`), and
-/// `/harnesses` + `/gateways` through this crate's own suite.
+/// `/online-evaluation-configs` (`ListOnlineEvaluationConfigs`), `/datasets`
+/// (`UpdateDataset`, `UpdateDatasetExamples`, `DeleteDatasetExamples`) and
+/// `/agent-insight-stores` (`ListAgentInsightStores`, `UpdateAgentInsightStore`). Every other
+/// family echoes the value, which is equally attested: `/runtimes` (`CreateAgentRuntime`),
+/// `/browser-profiles` (`ListBrowserProfiles`), `/payments` (`CreatePaymentManager`),
+/// `/resourcepolicy` (`PutResourcePolicy`), and `/harnesses` + `/gateways` through this
+/// crate's own suite.
 ///
 /// A listed family suppresses the value for EVERY violation class, which those recordings
-/// show too: the three families added last state a `@range` bound (a page size past its
-/// ceiling and one below its floor) and a `@length` bound (an over-long description, an
-/// empty `@length`-bounded list) with the member and the requirement alone — so neither the
+/// show too: the families added last state a `@range` bound (a page size past its
+/// ceiling and one below its floor), a `@length` bound (an over-long description, an
+/// empty `@length`-bounded list) and an `@enum` value set (a status outside the modelled
+/// one) with the member and the requirement alone — so neither the
 /// constraint class nor the kind of value the member holds decides, only which backend
 /// answered.
 pub(super) const VALUE_LESS_FAMILIES: &[&str] = &[
@@ -163,6 +184,7 @@ pub(super) const VALUE_LESS_FAMILIES: &[&str] = &[
     "evaluators",
     "online-evaluation-configs",
     "datasets",
+    "agent-insight-stores",
 ];
 
 /// This service's Smithy model: the one source for the shape graph a refusal's member path
@@ -400,15 +422,18 @@ fn stated(
     if violations.is_empty() {
         return None;
     }
-    // Rules 7 and 8: the values an enum clause enumerates are the ones this endpoint
-    // publishes for the type, and a floating-point member's submitted value is written the
-    // way this service writes one — both before anything is read off the violations, so the
+    // Rules 3, 7 and 8: the expression a `@pattern` clause names and the values an enum
+    // clause enumerates are the ones this endpoint publishes for the type, and a
+    // floating-point member's submitted value is written the way this service writes one —
+    // all before anything is read off the violations, so the
     // clauses and the element sets below are built from one statement of each rather than
     // from two.
     let violations: Vec<Violation> = violations
         .iter()
         .map(published_value_sets::restated)
+        .map(|violation| published_patterns::restated(&violation))
         .map(|violation| float_values::restated(&violation))
+        .map(|violation| quoting_the_collection(violation, lists))
         .collect();
     let violations = violations.as_slice();
     // Rule 6: the form is the serving backend's, read off the operation's own input schema.
@@ -490,6 +515,27 @@ fn stated_key(form: Form, path: &str, requirement: &str) -> (String, String) {
         Form::Policy => (path.to_string(), String::new()),
         Form::Counted | Form::Pointer => (path.to_string(), requirement.to_string()),
     }
+}
+
+/// `violation` with the value half of its clause stated as the COLLECTION the caller
+/// submitted, where the framework's walk stored its own summary of one (rule 11).
+///
+/// A collection's own `@length` is checked AT the member, where the walk has no leaf of its
+/// own to echo and stores the SIZE it counted (`51 items`) — text no caller sent. `lists`
+/// carries how each collection of the request renders, keyed by the member path the walk
+/// reports it at, so the clause states the value that member held. Only that one clause is
+/// touched, and only when both halves agree it is about a collection: the reading of the
+/// summary and the restoring rule are the tree's shared ones
+/// ([`service_common::validation_message::quoting_the_submitted_collection`]), so a clause
+/// this service states at a collection and one another service states cannot drift apart.
+fn quoting_the_collection(violation: Violation, lists: &HashMap<String, String>) -> Violation {
+    let Some(rendered) = lists.get(&violation.path) else {
+        return violation;
+    };
+    service_common::validation_message::quoting_the_submitted_collection(
+        violation,
+        SubmittedEcho::Rendered(rendered.clone()),
+    )
 }
 
 /// AWS's envelope over the clauses of one refusal: `1 validation error detected: <clause>`
@@ -696,15 +742,23 @@ fn render_bound(bound: f64) -> String {
 
 /// The value half of a clause (rule 5).
 ///
+/// * a value the model marks `@sensitive` is never quoted: the validating walk withholds it
+///   as it records the violation and nothing puts it back, so the subject is the bare
+///   `Value` whatever family the operation belongs to — the member and the requirement are
+///   the whole of what a clause about such a member states;
 /// * an ABSENT member has no value at all — there is nothing of the caller's to echo or to
 ///   suppress — and is reported as the null it was, in either policy;
 /// * under [`Echo::Suppressed`] the subject is the bare `Value`: the member and the
 ///   requirement are the whole of what the backends of [`VALUE_LESS_FAMILIES`] state;
-/// * a clause stated at a COLLECTION member because one of its ELEMENTS failed echoes the
-///   collection the caller sent, when the seam could render it in full;
+/// * a clause stated at a COLLECTION member — because one of its ELEMENTS failed, or because
+///   the collection's own `@length` did — echoes the collection the caller sent, when the
+///   seam could render it in full;
 /// * everything else echoes the value carried on the violation, which the seam has already
 ///   restored to the bytes the caller submitted.
 fn subject(echo: Echo, violation: &Violation, rendered_list: Option<&String>) -> String {
+    if violation.sensitive {
+        return "Value".to_string();
+    }
     if violation.value.is_none() {
         return "Value null".to_string();
     }

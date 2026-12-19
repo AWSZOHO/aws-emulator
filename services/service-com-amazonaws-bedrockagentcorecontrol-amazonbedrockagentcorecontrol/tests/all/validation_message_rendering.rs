@@ -14,8 +14,10 @@
 //!    outside its constraints.
 //! 2. THE VALUE. The families listed in `src/service/validation.rs`'s `VALUE_LESS_FAMILIES`
 //!    — `/memories`, `/configuration-bundles`, `/identities`, `/evaluators`,
-//!    `/online-evaluation-configs` and `/datasets` — state the member and the requirement
-//!    ALONE; every other family quotes the value the request carried. The rows span all six
+//!    `/online-evaluation-configs`, `/datasets` and `/agent-insight-stores` — state the
+//!    member and the requirement ALONE; every other family quotes the value the request
+//!    carried, except for a member the model marks `@sensitive`, whose value no family
+//!    quotes (`tests/all/validation_value_half.rs` is that half's suite). The rows span the
 //!    value-less families and four of the others, with the same violation classes on both
 //!    sides — so what differs is the family, not the member, the constraint, the kind of
 //!    value or where it travelled.
