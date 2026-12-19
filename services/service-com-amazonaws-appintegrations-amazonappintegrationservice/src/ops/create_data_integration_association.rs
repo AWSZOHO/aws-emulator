@@ -223,26 +223,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(created_response(minted));
         }
 
-        // "You cannot create a DataIntegration association for a DataIntegration that has
-        // been previously associated. Use a different DataIntegration, or recreate the
-        // DataIntegration using the CreateDataIntegration API." (the documentation of
-        // this service's DataIntegration operations). This API has no delete for an
-        // association, so an integration that has one has been associated.
-        if state.has_data_integration_associations(&integration_id) {
-            return Err(
-                CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(format!(
-                            "The data integration {integration_id} has been previously \
-                             associated. Use a different DataIntegration, or recreate the \
-                             DataIntegration using the CreateDataIntegration API."
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-
         // How the association executes is checked before anything is written, so a
         // configuration this service could not act on leaves no association behind. What
         // the caller is told is the failure of the create as a whole — the association
@@ -250,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::data_integration_association_not_created`]) — and the
         // member-level detail the shared check computed is the operator's record of WHY
         // this service declined it rather than part of the answer.
+        //
+        // The same rule the update applies, and it judges the REQUEST, so it runs before
+        // the refusal grounded in the integration's OTHER stored associations below: a
+        // request that is invalid in itself is invalid whatever else is stored.
         if let Some(problem) = input
             .execution_configuration
             .as_ref()
@@ -267,6 +251,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     InvalidRequestException {
                         message: Some(crate::state::data_integration_association_not_created(
                             &integration_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "You cannot create a DataIntegration association for a DataIntegration that has
+        // been previously associated. Use a different DataIntegration, or recreate the
+        // DataIntegration using the CreateDataIntegration API." (the documentation of
+        // this service's DataIntegration operations). This API has no delete for an
+        // association, so an integration that has one has been associated.
+        if state.has_data_integration_associations(&integration_id) {
+            return Err(
+                CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(format!(
+                            "The data integration {integration_id} has been previously \
+                             associated. Use a different DataIntegration, or recreate the \
+                             DataIntegration using the CreateDataIntegration API."
                         )),
                     },
                 )

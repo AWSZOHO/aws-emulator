@@ -21,7 +21,10 @@
 //!
 //! An `AuthConfig` whose members do not travel together as the model documents is
 //! refused the same way, by the rule `UpdateApplication` applies too
-//! ([`crate::state::auth_config_problem`]), before anything is written.
+//! ([`crate::state::auth_config_problem`]), before anything is written — and before the
+//! stored state this request would collide with is read, which is the order
+//! `UpdateApplication` keeps as well: a request that is invalid in itself is invalid
+//! whatever else is stored, so its refusal names the member the caller has to fix.
 //!
 //! ## Shape of an operation
 //!
@@ -211,6 +214,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the AppIntegrations store is unavailable".to_string()),
             })
         })?;
+
+        // Which members an authentication setting may carry is checked before anything is
+        // written, so a configuration the model forbids leaves no application behind and
+        // no later read reports one. The same shared rule the update applies
+        // ([`crate::state::auth_config_problem`]), reported as the modelled
+        // `InvalidRequestException` naming the member and the constraint it broke.
+        //
+        // It judges the REQUEST rather than the stored resources, so — exactly as the
+        // update orders the two — it runs before any refusal grounded in the state this
+        // request would collide with: a request that is invalid in itself is invalid
+        // whatever else is stored, and the caller is told the member it has to fix.
+        if let Some(problem) = input
+            .auth_config
+            .as_ref()
+            .and_then(crate::state::auth_config_problem)
+        {
+            return Err(CreateApplicationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(problem),
+                },
+            )
+            .into());
+        }
+
         let mut state = state.lock();
 
         // A retry carrying the `ClientToken` of an application this service already
@@ -240,24 +267,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateApplicationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(NAME_ALREADY_IN_USE.to_string()),
-                },
-            )
-            .into());
-        }
-
-        // Which members an authentication setting may carry is checked before anything is
-        // written, so a configuration the model forbids leaves no application behind and
-        // no later read reports one. The same shared rule the update applies
-        // ([`crate::state::auth_config_problem`]), reported as the modelled
-        // `InvalidRequestException` naming the member and the constraint it broke.
-        if let Some(problem) = input
-            .auth_config
-            .as_ref()
-            .and_then(crate::state::auth_config_problem)
-        {
-            return Err(CreateApplicationErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(problem),
                 },
             )
             .into());

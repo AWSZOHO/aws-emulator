@@ -247,6 +247,55 @@ async fn a_create_whose_auth_config_breaks_the_model_is_refused_and_persists_not
     }
 }
 
+/// RULE: the request is judged before the state it would collide with, so a CREATE that
+/// is invalid in itself is refused as an invalid request whatever else is stored — here a
+/// POST that both reuses a (`Namespace`, `Name`) pair another application holds and
+/// carries a forbidden `AuthConfig`. One row per forbidden combination, since the rule is
+/// about the ORDER of the two checks rather than about one of them.
+#[tokio::test]
+async fn a_create_invalid_in_itself_is_refused_before_the_state_it_collides_with() {
+    let emulator = Emulator::new();
+    let legal = json!({ "AuthType": "CONNECT_JWT" });
+    for (index, (case, auth_config, expected_message)) in
+        illegal_auth_configs().into_iter().enumerate()
+    {
+        // The pair the second create reuses is taken by an application that is already
+        // stored, so the create breaks the request rule AND collides with stored state.
+        let name = format!("taken-{index}");
+        let taken = create(&emulator, application_body(&name, Some(legal.clone()))).await;
+        assert_eq!(
+            taken.status, 200,
+            "case {case:?}: the application holding the name must exist, got {} with {}",
+            taken.status, taken.body
+        );
+        let before = stored_count(&emulator).await;
+
+        let refused = create(&emulator, application_body(&name, Some(auth_config))).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?}: expected HTTP 400 InvalidRequestException, got {} / {:?} with \
+             body {}",
+            refused.status,
+            refused.error_type,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            Some(expected_message.clone()),
+            "case {case:?}: expected the invalid AuthConfig to be reported ({expected_message:?}) \
+             rather than the name clash, got {:?}",
+            refused.message()
+        );
+        assert_eq!(
+            stored_count(&emulator).await,
+            before,
+            "case {case:?}: expected the refused create to persist nothing, so the store still \
+             holds the {before} applications it held before it"
+        );
+    }
+}
+
 /// RULE: the request is judged before the state it would collide with, so an update
 /// that is invalid in itself is refused as an invalid request whatever else is stored —
 /// here a PATCH that both renames onto a name another application already holds and

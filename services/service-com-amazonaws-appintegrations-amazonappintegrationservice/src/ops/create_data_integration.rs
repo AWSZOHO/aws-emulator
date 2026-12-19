@@ -9,7 +9,10 @@
 //! The DATA SOURCE the request names is accepted before anything is written: a
 //! `SourceURI` under the Amazon S3 scheme names the BUCKET and nothing beneath it
 //! ([`crate::state::data_integration_source_problem`]), so a source this service declines
-//! leaves no integration behind.
+//! leaves no integration behind. That rule judges the REQUEST, so it is applied before any
+//! refusal grounded in the state this request would collide with (the duplicate name, the
+//! stored-integration quota): a request that is invalid in itself is invalid whatever else
+//! is stored, so its refusal names what the caller has to fix.
 //!
 //! It also persists the one value the SERVICE decides rather than the caller: the kind
 //! of integration this is ([`crate::state::INTEGRATION_TYPE_IMPORT`]), which the read
@@ -319,21 +322,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The checks that only read state run under the lock and then release it: the
-        // KMS lookup below is awaited, and a store guard is not held across an await.
-        // Every one is made again after it, under a second lock, because the store can
-        // have moved while this request was asking KMS about the key.
-        if let Some(answer) = {
-            let state = state.lock();
-            refusal_from_state(&state, &input)
-        } {
-            return answer;
-        }
-
         // The DATA SOURCE this integration is to pull from is the service's to accept
         // before anything is written: a source it declines means no DataIntegration, so
         // the name this call asked for is still free and `ListDataIntegrations` never
-        // reports it. It depends on neither the store nor KMS, so it is answered here.
+        // reports it. It depends on neither the store nor KMS, so it is answered FIRST:
+        // judging the request before the state it would collide with is what lets the
+        // refusal name the member the caller has to fix, whatever else is stored.
         if let Some(problem) = input.source_uri.as_deref().and_then(|source_uri| {
             crate::state::data_integration_source_problem(&input.name, source_uri)
         }) {
@@ -343,6 +337,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // The checks that only read state run under the lock and then release it: the
+        // KMS lookup below is awaited, and a store guard is not held across an await.
+        // Every one is made again after it, under a second lock, because the store can
+        // have moved while this request was asking KMS about the key.
+        if let Some(answer) = {
+            let state = state.lock();
+            refusal_from_state(&state, &input)
+        } {
+            return answer;
         }
 
         let region = crate::state::request_region(ctx.parts());
