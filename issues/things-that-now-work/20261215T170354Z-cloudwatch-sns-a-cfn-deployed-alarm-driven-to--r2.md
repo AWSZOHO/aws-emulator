@@ -38,3 +38,44 @@ Actual (emulator): SetAlarmState returns 200 for both alarms, and neither queue 
 3. cloudwatch.set_alarm_state(AlarmName=<restricted stack's alarm>, StateValue='ALARM', StateReason='negative: no publish permission').
 4. cloudwatch.set_alarm_state(AlarmName=<control stack's alarm>, StateValue='ALARM', StateReason='positive control').
 5. sqs.receive_message(QueueUrl=<control stack queue>, MaxNumberOfMessages=10, WaitTimeSeconds=5) repeatedly: expect one SNS envelope whose Message has NewStateValue='ALARM' and AlarmName = <control stack's alarm>. Observed: no message on either queue until the check's deadline.
+
+## Resolution
+
+* Cause 1 — "a CFN-deployed alarm driven to ALARM by `SetAlarmState` publishes nothing to its
+  `AlarmActions` topic" — is DECLINED: the emulator performs that publish, and the step the report
+  says never happens does happen, on the emulator a client STARTS (the built binary, its own port,
+  request authentication on, every call signed) and over BOTH wires this service's model binds —
+  including the `awsQuery` form wire the published CloudWatch clients send. The control estate's
+  subscribed queue answers one SNS envelope whose `Message` parses to a document with `AlarmName` =
+  that stack's alarm and `NewStateValue` = `ALARM`, and the twin whose `AWS::SNS::TopicPolicy`
+  action list omits `SNS:Publish` answers none and records the refused publish in the alarm's own
+  history. Nothing is refused where the recording is served.
+* What cuts the check off is wall-clock time the harness itself spends: the absence window it holds
+  on the restricted queue, on top of deploying its two stacks, outlasts the per-check 60 s cap. The
+  same reason is recorded for this trace id in
+  `issues/things-that-now-work/20261210T141905Z-cloudwatch-sns-a-cfn-deployed-alarm-driven-to.md`,
+  `issues/things-that-now-work/20261206T224702Z-cloudwatch-sns-the-cfn-deployed-alarm-sns-sqs-6c5939.md`,
+  `issues/things-that-now-work/20261124T033148Z-cloudwatch-sns-the-cfn-alarm-restricted-topic-policy.md`,
+  `issues/things-that-now-work/20261114T170523Z-cloudwatch-sns-a-cfn-deployed-alarm-s-sns.md`,
+  `issues/things-that-now-work/20261114T083920Z-cloudwatch-sns-a-cfn-deployed-aws-sns-topicpolicy.md`
+  and `issues/things-that-now-work/20261029T182452Z-cloudwatch-sns-alarm-actions-cfn-alarms-are-never.md`.
+* What this change adds is the axis of the chain no suite pinned: the WIRE the force arrives on.
+  Every sibling suite forces the alarm over the `awsJson1_0` RPC wire, while a stock client sends
+  CloudWatch an `awsQuery` form body, so a transition a form body moved whose actions were not
+  executed would have been invisible to the tests.
+  `core/router/tests/all/cloudwatch_cfn_alarm_forced_on_either_wire_notifies_its_queue.rs` drives
+  both wires over the whole deployed estate, each with the publish granted and with a declared topic
+  policy that withholds it.
+* No handler changed, because each already implements the rule: the dispatch and the topic-policy
+  reading
+  (`services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/src/state/alarm_actions.rs`
+  and `.../state/alarm_actions/sns_topic_authorization.rs`), the force itself
+  (`.../src/ops/set_alarm_state.rs`), the notification envelope
+  (`services/service-com-amazonaws-sns-amazonsimplenotificationservice/src/ops/publish.rs`), the
+  long poll that answers a message the instant it arrives
+  (`services/service-com-amazonaws-sqs-amazonsqs/src/ops/receive_message.rs`) and the
+  `AWS::CloudWatch::Alarm` / `AWS::SNS::*` / `AWS::SQS::*` providers
+  (`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioner/cloudwatch_alarms.rs`).
+* The open report `issues/things-that-do-not-work/20261126T150900Z-cloudwatch-sns-the-cfn-deployed-alarm-sns-sqs.md`
+  carries the same trace id and the same cause; it is left where it is, because moving another
+  issue's report is not this change's to make.
