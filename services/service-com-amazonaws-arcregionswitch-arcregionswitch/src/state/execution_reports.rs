@@ -24,12 +24,12 @@
 //! answered (an assembly with no object store in it) establishes nothing, so no report is
 //! recorded for it at all.
 //!
-//! The document carries what this service holds about the run: the plan's configuration as
-//! stored, the execution and its step states, and the execution's own event timeline. The
-//! alarms a plan associates are recorded as the plan associates them — their identifier and
-//! type — and no alarm STATE is written for them, because nothing in this emulator observes
-//! a CloudWatch alarm; an alarm's `externalId` is a secret key the configuration carries, so
-//! it is never written into an object.
+//! The document carries what this service holds about the run — the plan's configuration as
+//! stored, the execution and its step states, and the execution's own event timeline — and,
+//! for each alarm the plan associates, the STATE Amazon CloudWatch holds for that alarm,
+//! read when the report is generated ([`super::alarm_states`]), which is the third item the
+//! sentence above names. An alarm's `externalId` is a secret key the configuration carries,
+//! so it is never written into an object.
 
 use ::aws_smithy_types::date_time::Format;
 use ::aws_smithy_types::error::display::DisplayErrorContext;
@@ -37,6 +37,7 @@ use ::serde_json::{json, Value};
 use ::service_common::s3_object_read::ObjectRead;
 use ::smithy_server_runtime::EmbeddedEmulator;
 
+use super::alarm_states::{AlarmState, AlarmStates};
 use super::*;
 use crate::ops::types::{
     FailedReportOutput, GeneratedReport, ReportConfiguration, ReportOutput,
@@ -82,8 +83,31 @@ pub struct PendingReport {
     region: String,
     /// Where the plan's configuration says the report goes.
     destination: Destination,
-    /// The report document, as the bytes the object is stored as.
-    document: Vec<u8>,
+    /// The report document as the FINISHED record determines it, with every associated
+    /// alarm's `state` still the absence of an answer: that one member is not in this
+    /// service's store, and is filled in from CloudWatch's own answer when the report is
+    /// generated ([`Self::document`]).
+    document: Value,
+    /// The alarms the plan associates, in the order the document lists them: what the state
+    /// of each is read by.
+    alarms: Vec<ReportedAlarm>,
+}
+
+/// One alarm a plan associates, as the report document carries it.
+///
+/// `externalId` is "The external ID (secret key) for the configuration", so it is not among
+/// these members: a secret a caller configured is never written into an object.
+#[derive(Debug, Clone)]
+struct ReportedAlarm {
+    /// The name the plan associates the alarm under — the key of `associatedAlarms`.
+    name: String,
+    /// "The resource identifier for alarms that you associate with a plan"
+    /// (`AssociatedAlarm$resourceIdentifier`), which is what the alarm's state is read by.
+    resource_identifier: String,
+    /// The `AlarmType` the plan associates it as: `applicationHealth` or `trigger`.
+    alarm_type: String,
+    /// The role the alarm is read as when it belongs to another account.
+    cross_account_role: Option<String>,
 }
 
 /// Where one report is to be delivered, resolved from the plan's `reportConfiguration`.
@@ -119,12 +143,39 @@ impl PendingReport {
     #[must_use]
     pub fn of(plan: &StoredPlan, execution: &StoredExecution) -> Option<Self> {
         let configuration = plan.plan.report_configuration.as_ref()?;
+        let alarms = associated_alarms(plan);
         Some(Self {
             key: (execution.plan_arn.clone(), execution.execution_id.clone()),
             region: execution.execution_region.clone(),
             destination: destination_of(configuration, plan, execution),
-            document: report_document(plan, execution),
+            document: report_document(plan, execution, &alarms),
+            alarms,
         })
+    }
+
+    /// The bytes the report object is stored as: the document the finished record determined,
+    /// with the state CloudWatch holds for each alarm the plan associates read into it.
+    ///
+    /// The states are read when the report is GENERATED, which is the instant the report is
+    /// of; every other member is the record's, so nothing else can move between the
+    /// execution's end and the write.
+    async fn document(&self, callback: &EmbeddedEmulator) -> Vec<u8> {
+        let identifiers: Vec<String> = self
+            .alarms
+            .iter()
+            .map(|alarm| alarm.resource_identifier.clone())
+            .collect();
+        let states = alarm_states::alarm_states(callback, &self.region, &identifiers).await;
+        let mut document = self.document.clone();
+        // The slot the document reserves for them, filled in place: the states are the one
+        // part of it this service does not answer for itself.
+        if let Some(slot) = document
+            .get_mut(PLAN_CONFIGURATION)
+            .and_then(|configuration| configuration.get_mut(ASSOCIATED_ALARMS))
+        {
+            *slot = alarm_documents(&self.alarms, &states);
+        }
+        ::serde_json::to_vec(&document).unwrap_or_default()
     }
 
     /// Write the report and report what `generatedReportDetails` carries for it, or `None`
@@ -143,7 +194,9 @@ impl PendingReport {
             // the configuration itself is what the report failed on.
             Destination::Unusable(_) => self.destination.refusal(),
             Destination::Object { bucket, key, owner } => {
-                self.deliver(callback, bucket, key, owner.as_deref()).await
+                let document = self.document(callback).await;
+                self.deliver(callback, bucket, key, owner.as_deref(), &document)
+                    .await
             }
         }?;
         Some(GeneratedReport {
@@ -160,6 +213,7 @@ impl PendingReport {
         bucket: &str,
         key: &str,
         owner: Option<&str>,
+        document: &[u8],
     ) -> Option<ReportOutput> {
         // The Region ends up in the AUTHORITY of the endpoint this hop is made on, so it is
         // read under the Region grammar every model states for the field rather than as
@@ -183,7 +237,7 @@ impl PendingReport {
             .key(key)
             .content_type(REPORT_MEDIA_TYPE)
             .body(::aws_sdk_s3::primitives::ByteStream::from(
-                self.document.clone(),
+                document.to_vec(),
             ));
         if let Some(owner) = owner {
             write = write.expected_bucket_owner(owner);
@@ -301,8 +355,16 @@ fn bucket_and_prefix(bucket_path: &str) -> Option<(String, String)> {
 
 /// The report document for one finished execution: the plan's configuration as stored, the
 /// execution and its steps, and the execution's own event timeline.
-fn report_document(plan: &StoredPlan, execution: &StoredExecution) -> Vec<u8> {
-    let document = json!({
+///
+/// The alarms are rendered through the one renderer [`PendingReport::document`] re-renders
+/// them with CloudWatch's answer, so the member set of an `associatedAlarms` entry cannot
+/// differ between the two.
+fn report_document(
+    plan: &StoredPlan,
+    execution: &StoredExecution,
+    alarms: &[ReportedAlarm],
+) -> Value {
+    json!({
         "planArn": execution.plan_arn,
         "planName": plan.plan.name,
         "planVersion": execution.plan_version,
@@ -334,7 +396,7 @@ fn report_document(plan: &StoredPlan, execution: &StoredExecution) -> Vec<u8> {
             "primaryRegion": plan.plan.primary_region,
             "executionRole": plan.plan.execution_role,
             "recoveryTimeObjectiveMinutes": plan.plan.recovery_time_objective_minutes,
-            "associatedAlarms": associated_alarms(plan),
+            "associatedAlarms": alarm_documents(alarms, &AlarmStates::new()),
             "workflows": plan
                 .plan
                 .workflows
@@ -368,30 +430,61 @@ fn report_document(plan: &StoredPlan, execution: &StoredExecution) -> Vec<u8> {
                 "error": event.error,
             }))
             .collect::<Vec<Value>>(),
-    });
-    document.to_string().into_bytes()
+    })
 }
+
+/// The member of the document the plan's configuration is written under, and the member of
+/// THAT the alarms the plan associates are written under: the one slot whose content is not
+/// this service's own to answer for.
+const PLAN_CONFIGURATION: &str = "planConfiguration";
+const ASSOCIATED_ALARMS: &str = "associatedAlarms";
 
 /// The alarms the plan associates, by alarm name in ascending order so one execution's
 /// report is one document however the map is iterated.
-///
-/// `externalId` is "The external ID (secret key) for the configuration", so it is not among
-/// them: a secret a caller configured is never written into an object.
-fn associated_alarms(plan: &StoredPlan) -> Vec<Value> {
+fn associated_alarms(plan: &StoredPlan) -> Vec<ReportedAlarm> {
     let alarms = plan.plan.associated_alarms.iter().flatten();
     let mut named: Vec<(&String, &crate::ops::types::AssociatedAlarm)> = alarms.collect();
     named.sort_by_key(|(name, _)| *name);
     named
         .into_iter()
-        .map(|(name, alarm)| {
-            json!({
-                "name": name,
-                "resourceIdentifier": alarm.resource_identifier,
-                "alarmType": alarm.alarm_type,
-                "crossAccountRole": alarm.cross_account_role,
-            })
+        .map(|(name, alarm)| ReportedAlarm {
+            name: name.clone(),
+            resource_identifier: alarm.resource_identifier.clone(),
+            alarm_type: alarm.alarm_type.clone(),
+            cross_account_role: alarm.cross_account_role.clone(),
         })
         .collect()
+}
+
+/// The `associatedAlarms` of the document: each alarm as the plan associates it, together
+/// with the state CloudWatch answered for it — `null` for an alarm nothing answered about,
+/// which is the absence of an answer rather than a state.
+fn alarm_documents(alarms: &[ReportedAlarm], states: &AlarmStates) -> Value {
+    Value::Array(
+        alarms
+            .iter()
+            .map(|alarm| {
+                json!({
+                    "name": alarm.name,
+                    "resourceIdentifier": alarm.resource_identifier,
+                    "alarmType": alarm.alarm_type,
+                    "crossAccountRole": alarm.cross_account_role,
+                    "state": alarm_state_document(states.get(&alarm.resource_identifier)),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// One alarm's state as the document carries it, from the members CloudWatch reports it with.
+fn alarm_state_document(state: Option<&AlarmState>) -> Value {
+    state.map_or(Value::Null, |state| {
+        json!({
+            "stateValue": state.state_value,
+            "stateReason": state.state_reason,
+            "stateUpdatedTimestamp": instant(state.state_updated_timestamp),
+        })
+    })
 }
 
 /// One recorded instant as the document carries it: the RFC 3339 rendering of the timestamp
@@ -588,14 +681,21 @@ mod tests {
             },
         )]));
         let execution = execution_of("us-west-2/0123456789abcdef");
-        let document: Value = ::serde_json::from_slice(&report_document(&plan, &execution))
-            .expect("the report document is JSON");
+        let alarms = associated_alarms(&plan);
+        let document = report_document(&plan, &execution, &alarms);
         for (pointer, expected) in [
             ("/planName", json!("Switch")),
             ("/executionId", json!("us-west-2/0123456789abcdef")),
             ("/execution/executionState", json!(COMPLETED)),
             ("/execution/actualRecoveryTime", json!("PT2S")),
             ("/planConfiguration/associatedAlarms/0/alarmType", json!("applicationHealth")),
+            (
+                "/planConfiguration/associatedAlarms/0/resourceIdentifier",
+                json!("arn:aws:cloudwatch:us-west-2:000000000000:alarm:health"),
+            ),
+            // Nothing has been asked of CloudWatch yet, so the state is the absence of an
+            // answer rather than a state.
+            ("/planConfiguration/associatedAlarms/0/state", Value::Null),
         ] {
             let found = document.pointer(pointer).cloned().unwrap_or(Value::Null);
             assert_eq!(
@@ -608,6 +708,72 @@ mod tests {
             !rendered.contains("a-secret-external-id"),
             "expected no alarm secret in the report document, got {rendered}"
         );
+    }
+
+    /// RULE: each associated alarm carries the state CloudWatch holds for the alarm its
+    /// `resourceIdentifier` names, and an alarm nothing answered about carries none.
+    #[test]
+    fn each_associated_alarm_carries_the_state_read_for_it() {
+        let identifier = "arn:aws:cloudwatch:us-west-2:000000000000:alarm:health";
+        let alarms = vec![
+            ReportedAlarm {
+                name: "health".to_string(),
+                resource_identifier: identifier.to_string(),
+                alarm_type: "applicationHealth".to_string(),
+                cross_account_role: None,
+            },
+            ReportedAlarm {
+                name: "unheld".to_string(),
+                resource_identifier: "no-such-alarm".to_string(),
+                alarm_type: "trigger".to_string(),
+                cross_account_role: None,
+            },
+        ];
+        // The states CloudWatch answered for the alarms the plan associates: one it holds,
+        // and nothing at all for the other.
+        let mut states = AlarmStates::new();
+        states.insert(
+            identifier.to_string(),
+            AlarmState {
+                state_value: Some("ALARM".to_string()),
+                state_reason: Some("Threshold Crossed".to_string()),
+                state_updated_timestamp: Some(DateTime::from_secs(1_700_000_001)),
+            },
+        );
+        let rendered = alarm_documents(&alarms, &states);
+        for (case, pointer, expected) in [
+            (
+                "the alarm CloudWatch answered for",
+                "/0/state/stateValue",
+                json!("ALARM"),
+            ),
+            (
+                "its reason",
+                "/0/state/stateReason",
+                json!("Threshold Crossed"),
+            ),
+            (
+                "when its state was last updated",
+                "/0/state/stateUpdatedTimestamp",
+                json!("2023-11-14T22:13:21Z"),
+            ),
+            (
+                "the alarm nothing answered about",
+                "/1/state",
+                Value::Null,
+            ),
+            (
+                "which is still reported as the plan associates it",
+                "/1/alarmType",
+                json!("trigger"),
+            ),
+        ] {
+            let found = rendered.pointer(pointer).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected {pointer} to be {expected}, got {found} in {rendered}"
+            );
+        }
     }
 
     /// A plan carrying `configuration`, with everything else a stored plan holds.

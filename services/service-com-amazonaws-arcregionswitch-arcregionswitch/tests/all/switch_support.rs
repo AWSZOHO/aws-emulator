@@ -70,34 +70,41 @@ pub(crate) struct Emulator {
 impl Emulator {
     /// This one service.
     pub(crate) fn new() -> Self {
-        Self::with(false, false, false, false)
+        Self::with(false, false, false, false, false)
     }
 
     /// This service beside the IAM and STS services, so the policies and the session a
     /// case seeds are the ones those services hold.
     pub(crate) fn with_identity() -> Self {
-        Self::with(true, false, false, false)
+        Self::with(true, false, false, false, false)
     }
 
     /// This service beside EventBridge and Amazon SQS, so a rule's target really receives
     /// what this service publishes.
     pub(crate) fn with_events() -> Self {
-        Self::with(false, true, false, false)
+        Self::with(false, true, false, false, false)
     }
 
     /// This service beside AWS Lambda, so the functions a workflow step's custom action
     /// names are real functions this emulator runs.
     pub(crate) fn with_lambda() -> Self {
-        Self::with(false, false, true, false)
+        Self::with(false, false, true, false, false)
     }
 
     /// This service beside Amazon S3, so the bucket a plan's `reportConfiguration` names is
     /// a bucket the account really holds and the report object really lands in it.
     pub(crate) fn with_objects() -> Self {
-        Self::with(false, false, false, true)
+        Self::with(false, false, false, true, false)
     }
 
-    fn with(identity: bool, events: bool, lambda: bool, objects: bool) -> Self {
+    /// This service beside Amazon S3 and Amazon CloudWatch, so the alarms a plan associates
+    /// are alarms CloudWatch really holds and the state the report carries for one is the
+    /// state that store answers with.
+    pub(crate) fn with_objects_and_alarms() -> Self {
+        Self::with(false, false, false, true, true)
+    }
+
+    fn with(identity: bool, events: bool, lambda: bool, objects: bool, alarms: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These suites exercise operation behaviour, not request signing.
@@ -140,6 +147,13 @@ impl Emulator {
             router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
                 Arc::clone(&engine),
             ));
+        }
+        if alarms {
+            router.register_service(
+                service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
         }
         Self { router, engine }
     }
@@ -277,6 +291,30 @@ impl Emulator {
             "events",
             "AWSEvents",
             "1.1",
+            operation,
+            body,
+        )
+        .await
+    }
+
+    /// One Amazon CloudWatch call in `region`, answering its HTTP status and parsed body.
+    ///
+    /// CloudWatch's model declares `awsJson1_0` beside its form wire, so the request is
+    /// addressed by target header, and the SigV4 credential scope is what routes it to the
+    /// `monitoring` signing name. Only meaningful on an
+    /// [`Emulator::with_objects_and_alarms`].
+    pub(crate) async fn cloudwatch(
+        &self,
+        region: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        self.rpc_in_region(
+            region,
+            ACCOUNT_KEY_ID,
+            "monitoring",
+            "GraniteServiceVersion20100801",
+            "1.0",
             operation,
             body,
         )

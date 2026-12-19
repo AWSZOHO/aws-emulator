@@ -30,6 +30,9 @@
 //!
 //! [`settle`]: ComAmazonawsArcregionswitchArcregionswitchState::settle
 
+/// The CloudWatch state of the alarms a plan associates, which the report of a finished
+/// execution carries.
+pub mod alarm_states;
 /// The `CustomActionLambda` execution block of a workflow step, performed.
 pub mod custom_action_lambda;
 /// The EventBridge event a plan execution publishes when it starts.
