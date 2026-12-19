@@ -105,7 +105,7 @@ pub const HYPER_PARAMETER_SCALING_TYPE_AUTO: &str = "Auto";
 
 /// What separates the channel a built-in algorithm's metric was measured over from the metric
 /// itself, in the metric names such an algorithm emits (`validation:rmse`).
-const METRIC_CHANNEL_SEPARATOR: char = ':';
+pub(crate) const METRIC_CHANNEL_SEPARATOR: char = ':';
 
 /// What a tuning job's run produced: one summary per training job it launched, and which of
 /// them the objective picked.
@@ -550,29 +550,29 @@ pub fn child_training_job_name(tuning_name: &str, index: usize) -> String {
 /// definition's `HyperParameterTuningResourceConfig` — the instance-flexible spelling of the
 /// same compute — is read as the `ResourceConfig` the child runs on when the definition
 /// declares no `ResourceConfig` of its own.
+///
+/// What the SERVICE supplies for a member the definition left unsaid is then filled in by the
+/// one resolution a caller's own `CreateTrainingJob` goes through
+/// ([`super::materialise_training_job`]) — the metric set of the algorithm the child runs, its
+/// channels' `CompressionType` and `RecordWrapperType`, its output's `CompressionType` and
+/// `KmsKeyId`, and the three `Enable*` switches — because the child IS a training job this
+/// service accepted, and `DescribeTrainingJob` reports it exactly like one a caller created.
 fn child_request(
     name: &str,
     definition: &HyperParameterTrainingJobDefinition,
     hyper_parameters: HashMap<String, String>,
 ) -> CreateTrainingJobInput {
     let specification = &definition.algorithm_specification;
-    CreateTrainingJobInput {
+    let mut request = CreateTrainingJobInput {
         training_job_name: name.to_string(),
         hyper_parameters: Some(hyper_parameters),
         algorithm_specification: Some(AlgorithmSpecification {
             training_image: specification.training_image.clone(),
             algorithm_name: specification.algorithm_name.clone(),
             training_input_mode: specification.training_input_mode.clone(),
-            // The definition's own metric set when it declares one, and otherwise the set the
-            // built-in algorithm its image names publishes — the same resolution a caller's
-            // own `CreateTrainingJob` gets, because the child IS a training job of that
-            // algorithm (`crate::state::builtin_algorithm_metrics`).
-            metric_definitions: specification.metric_definitions.clone().or_else(|| {
-                specification
-                    .training_image
-                    .as_deref()
-                    .and_then(super::builtin_image_metric_definitions)
-            }),
+            // The definition's own metric set when it declares one; a definition that declares
+            // none is resolved like a caller's own job's specification is, below.
+            metric_definitions: specification.metric_definitions.clone(),
             ..AlgorithmSpecification::default()
         }),
         role_arn: definition.role_arn.clone(),
@@ -592,7 +592,12 @@ fn child_request(
         environment: definition.environment.clone(),
         retry_strategy: definition.retry_strategy.clone(),
         ..CreateTrainingJobInput::default()
-    }
+    };
+    // A definition naming a REGISTERED algorithm is resolved against that algorithm's own
+    // declared set where the store can be read (`crate::ops::create_hyper_parameter_tuning_job`),
+    // which is why none is passed here.
+    super::materialise_training_job(&mut request, None);
+    request
 }
 
 /// The compute a definition's `HyperParameterTuningResourceConfig` asks for, as the

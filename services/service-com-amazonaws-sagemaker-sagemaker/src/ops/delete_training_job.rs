@@ -185,14 +185,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else if job
             .warm_pool_status
             .as_ref()
-            .is_some_and(|warm_pool| warm_pool.status == WARM_POOL_AVAILABLE)
+            .is_some_and(|warm_pool| warm_pool.status == crate::state::WARM_POOL_STATUS_AVAILABLE)
         {
             Some(format!(
-                "Unable to delete training job {} because it retains an {WARM_POOL_AVAILABLE} \
+                "Unable to delete training job {} because it retains an {available} \
                  managed warm pool. You can delete only training jobs that are in a terminal \
                  state (Stopped, Failed, or Completed) and don't retain an \
-                 {WARM_POOL_AVAILABLE} managed warm pool.",
-                job.name
+                 {available} managed warm pool.",
+                job.name,
+                available = crate::state::WARM_POOL_STATUS_AVAILABLE
             ))
         } else {
             None
@@ -221,7 +222,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `WarmPoolResourceStatus` member a RETAINED warm pool carries, which is the one the
-/// documented precondition above names (`smithy_query(query="shape",
-/// shape="WarmPoolResourceStatus")`: Available | InUse | Reused | Terminated).
-const WARM_POOL_AVAILABLE: &str = "Available";
+

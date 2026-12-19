@@ -237,33 +237,89 @@ pub fn reads_in_fast_file_mode(channel_mode: Option<&str>, specification_mode: O
 /// `SecondaryStatus` a training job has been in.
 ///
 /// The service words each status with ONE fixed sentence, which a history of the same status
-/// carries whenever a job passes through it. The sentences for the statuses a stop takes a job
-/// through are the recorded service's own; the rest are the model's words for that status — the
-/// one `SecondaryStatusTransition$StatusMessage` lists as its example for `Training`, and
-/// otherwise the sentence `DescribeTrainingJob$SecondaryStatus` describes the status with — so
-/// the history describes the progress the status itself names. `Failed` has none of its own:
-/// "the reason for the failure is returned in the `FailureReason` field", which is what the
-/// history carries beside it.
+/// carries whenever a job passes through it, and those sentences are the recorded service's
+/// own: the history reports the progress a status reached before the job left it, which for
+/// `Starting` is the last of the steps `SecondaryStatusTransition$StatusMessage` lists under
+/// it ("Starting the training job", "Launching requested ML instances", …, "Preparing the
+/// instances for training") rather than the first. `Training` carries the one sentence that
+/// member's own doc gives as its example. `Failed` has none of its own: "the reason for the
+/// failure is returned in the `FailureReason` field", which is what the history carries
+/// beside it.
 #[must_use]
 pub fn training_status_message(status: &str) -> Option<&'static str> {
     match status {
-        TRAINING_SECONDARY_STATUS_STARTING => Some("Starting the training job"),
-        TRAINING_SECONDARY_STATUS_DOWNLOADING => {
-            Some("Data is being downloaded to the ML storage volumes.")
-        }
+        TRAINING_SECONDARY_STATUS_STARTING => Some("Preparing the instances for training"),
+        TRAINING_SECONDARY_STATUS_DOWNLOADING => Some("Downloading the training image"),
         TRAINING_SECONDARY_STATUS_TRAINING => {
             Some("Training image download completed. Training in progress.")
         }
-        TRAINING_SECONDARY_STATUS_UPLOADING => {
-            Some("Training is complete and the model artifacts are being uploaded to the S3 location.")
-        }
-        TRAINING_SECONDARY_STATUS_COMPLETED => Some("The training job has completed."),
+        TRAINING_SECONDARY_STATUS_UPLOADING => Some("Uploading generated training model"),
+        TRAINING_SECONDARY_STATUS_COMPLETED => Some("Training job completed"),
         TRAINING_SECONDARY_STATUS_STOPPING => Some("Stopping the training job"),
         TRAINING_SECONDARY_STATUS_STOPPED => Some("Training job stopped"),
         TRAINING_SECONDARY_STATUS_MAX_RUNTIME_EXCEEDED => {
             Some("The job stopped because it exceeded the maximum allowed runtime.")
         }
         _ => None,
+    }
+}
+
+/// `WarmPoolResourceStatus`'s member for a pool that "is in use for the training job"
+/// (`WarmPoolStatus$Status`), which is the pool of a job whose work is not over.
+pub const WARM_POOL_STATUS_IN_USE: &str = "InUse";
+
+/// Its member for a pool that "is available to reuse for a matching training job", which is a
+/// pool still inside the retention its job asked for
+/// (`ResourceConfig$KeepAlivePeriodInSeconds`).
+pub const WARM_POOL_STATUS_AVAILABLE: &str = "Available";
+
+/// Its member for a pool that "is no longer available", among them one "terminated for
+/// exceeding the specified `KeepAlivePeriodInSeconds`" — which is a pool whose retention is
+/// over, and a pool nothing retained past the work it ran.
+pub const WARM_POOL_STATUS_TERMINATED: &str = "Terminated";
+
+/// The pool of a job whose cluster the job itself is still using.
+///
+/// Nothing is billed for RETENTION while the job is using the cluster, so
+/// `ResourceRetainedBillableTimeInSeconds` is left out, and no other job has taken the pool
+/// over, so `ReusedByJob` is too.
+#[must_use]
+fn warm_pool_in_use() -> crate::ops::types::WarmPoolStatus {
+    crate::ops::types::WarmPoolStatus {
+        status: WARM_POOL_STATUS_IN_USE.to_string(),
+        resource_retained_billable_time_in_seconds: None,
+        reused_by_job: None,
+    }
+}
+
+/// How long the cluster of the job `request` asks for is RETAINED in a warm pool after the
+/// job's work is over, and `None` for a job with no warm pool at all.
+///
+/// Two ways a training job has one:
+///
+/// * its own request asks for it — "the duration of time in seconds to retain configured
+///   resources in a warm pool for subsequent training jobs"
+///   (`ResourceConfig$KeepAlivePeriodInSeconds`, `range 0..21600`) — and the pool is then
+///   retained for exactly that;
+/// * a HYPERPARAMETER TUNING JOB launched it, which is `launched_by_tuning_job`:
+///   `HyperParameterTuningResourceConfig` "supports the capabilities of `ResourceConfig` with
+///   the exception of `KeepAlivePeriodInSeconds`. Hyperparameter tuning jobs use warm pools by
+///   default, which reuse clusters between training jobs", so such a job has a pool whatever
+///   its configuration says and no period of its own to keep it past the trial it ran.
+#[must_use]
+pub fn warm_pool_retention(
+    request: &crate::ops::types::CreateTrainingJobInput,
+    launched_by_tuning_job: bool,
+) -> Option<Duration> {
+    let asked = request
+        .resource_config
+        .as_ref()
+        .and_then(|config| config.keep_alive_period_in_seconds)
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .map(Duration::from_secs);
+    match asked {
+        Some(period) => Some(period),
+        None => launched_by_tuning_job.then_some(Duration::ZERO),
     }
 }
 
@@ -359,8 +415,13 @@ pub struct TrainingJob {
     /// `TrainingEndTime` doc ("set only if the training job has one of the terminal
     /// statuses").
     pub training_end_time: Option<SystemTime>,
-    /// The warm pool associated with the job, when it has one.
+    /// The warm pool associated with the job, when it has one — materialised by the same
+    /// clock pass that settles the job's status ([`TrainingJob::settle_warm_pool`]).
     pub warm_pool_status: Option<crate::ops::types::WarmPoolStatus>,
+    /// How long this job's cluster is RETAINED in a warm pool after its work is over, for a
+    /// job that has a pool at all ([`warm_pool_retention`]): `None` is a job with no warm
+    /// pool, and `Some(Duration::ZERO)` a pool nothing keeps past the job's own work.
+    pub warm_pool_retention: Option<Duration>,
     /// The training plan the job reserves capacity from, when it has one.
     pub training_plan_arn: Option<String>,
     /// Why the job is in a terminal failure status, once it reached one.
@@ -477,10 +538,14 @@ impl TrainingJob {
             creation_time: now,
             last_modified_time: now,
             training_end_time: None,
-            // A warm pool is the cluster KEPT ALIVE after a run finishes
-            // (`ResourceConfig$KeepAlivePeriodInSeconds`); no cluster is provisioned for this
-            // job, so there is none to retain and no retained billable time to report.
-            warm_pool_status: None,
+            // A warm pool is the cluster KEPT ALIVE after a run finishes: the job's own
+            // `ResourceConfig$KeepAlivePeriodInSeconds` asks for one, and a job a
+            // hyperparameter tuning job launched has one whatever its configuration says
+            // ([`warm_pool_retention`]). While the job runs, that cluster is the one the job
+            // itself is using.
+            warm_pool_retention: warm_pool_retention(request, tuning_job_arn.is_some()),
+            warm_pool_status: warm_pool_retention(request, tuning_job_arn.is_some())
+                .map(|_| warm_pool_in_use()),
             // The plan the job's compute is RESERVED under: the configuration's own
             // ([`crate::state::reserved_training_plan_arn`]), which for compute stated as
             // candidate instance types is the plan of the candidate the job was launched on.
@@ -542,7 +607,7 @@ impl TrainingJob {
     ///
     /// Answers whether the transition happened on this call, so the caller can record it.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
-        match self.status.as_str() {
+        let moved = match self.status.as_str() {
             TRAINING_STATUS_IN_PROGRESS => self.settle_running(now),
             TRAINING_STATUS_STOPPING if now >= self.ends_at => {
                 self.status = TRAINING_STATUS_STOPPED.to_string();
@@ -553,7 +618,60 @@ impl TrainingJob {
             // Already terminal, or a transient status whose move is not due: nothing is owed
             // and nothing moves.
             _ => false,
-        }
+        };
+        // The pool holding the job's cluster follows the job's own work, and its moves are
+        // owed by the same clock ([`Self::settle_warm_pool`]): a pool is reported `InUse`
+        // while the job is using the cluster and released once the work it was retained for
+        // is over, whether or not anybody read the job in between.
+        self.settle_warm_pool(now);
+        moved
+    }
+
+    /// Materialise the status of the warm pool holding this job's cluster, as of `now`.
+    ///
+    /// `WarmPoolStatus$Status` states what each member means: `InUse` is "the warm pool is in
+    /// use for the training job", `Available` "the warm pool is available to reuse for a
+    /// matching training job", and `Terminated` "the warm pool is no longer available …
+    /// terminated for exceeding the specified `KeepAlivePeriodInSeconds`". So the pool is in
+    /// use for as long as the job's own work is not over, then retained for the period the
+    /// request asked to retain it for ([`warm_pool_retention`]) and terminated once that
+    /// period has gone by — which for a pool nothing keeps past the work is the instant the
+    /// work ended.
+    ///
+    /// `ResourceRetainedBillableTimeInSeconds` is "the billable time in seconds used by the
+    /// warm pool", so it is reported for a pool that really was retained past the job's work
+    /// and left out of one that was not. `ReusedByJob` names "the matching training job that
+    /// reused the warm pool", and nothing here moves one job's cluster to another job, so no
+    /// pool reports one.
+    ///
+    /// A job with no warm pool at all reports none, on this call as on every other.
+    fn settle_warm_pool(&mut self, now: SystemTime) {
+        let Some(retention) = self.warm_pool_retention else {
+            return;
+        };
+        // When the job's own work was over, as the clock materialised it: while it is not,
+        // the cluster is the one the job itself is running on.
+        let Some(ended_at) = self.settled_at else {
+            self.warm_pool_status = Some(warm_pool_in_use());
+            return;
+        };
+        let retained_until = ended_at.checked_add(retention).unwrap_or(ended_at);
+        let retained_for = now
+            .min(retained_until)
+            .duration_since(ended_at)
+            .unwrap_or(Duration::ZERO);
+        let status = if now < retained_until {
+            WARM_POOL_STATUS_AVAILABLE
+        } else {
+            WARM_POOL_STATUS_TERMINATED
+        };
+        self.warm_pool_status = Some(crate::ops::types::WarmPoolStatus {
+            status: status.to_string(),
+            resource_retained_billable_time_in_seconds: i32::try_from(retained_for.as_secs())
+                .ok()
+                .filter(|seconds| *seconds > 0),
+            reused_by_job: None,
+        });
     }
 
     /// [`Self::settle_status`] for a job that is still running: the stages of its work the
@@ -1631,7 +1749,10 @@ mod tests {
             creation_time: created,
             last_modified_time: created,
             training_end_time: None,
+            // This fixture's job asks for no cluster to be kept alive and no tuning job
+            // launched it, so it has no warm pool at all.
             warm_pool_status: None,
+            warm_pool_retention: None,
             training_plan_arn: None,
             failure_reason: None,
             run: None,

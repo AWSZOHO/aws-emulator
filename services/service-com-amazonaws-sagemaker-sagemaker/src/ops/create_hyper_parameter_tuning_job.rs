@@ -749,15 +749,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored here as `InProgress` the way a caller's own `CreateTrainingJob` stores one,
         // carrying this tuning job's ARN as their `TuningJobArn`, and RUN once the store is
         // released.
-        let definitions: Vec<&HyperParameterTrainingJobDefinition> = input
-            .training_job_definition
+        //
+        // The CONFIGURATION the job searches with and the definitions it LAUNCHES FROM are
+        // resolved first (`crate::state::materialise_tuning_job_config`,
+        // `crate::state::materialise_tuning_job_definition`): what SageMaker itself fills in on
+        // them — the scale of every range it searches, each definition's `Enable*` switches and
+        // the `_tuning_objective_metric` hyperparameter it injects from the objective the
+        // definition is tuned by — belongs to the definition the children RUN, so the launch
+        // plan is built from the materialised definitions and every child carries what the
+        // stored job says its children carry.
+        let mut config = input.hyper_parameter_tuning_job_config.clone();
+        crate::state::materialise_tuning_job_config(&mut config);
+        let training_job_definition = input.training_job_definition.clone().map(|mut definition| {
+            crate::state::materialise_tuning_job_definition(&mut definition, &config);
+            definition
+        });
+        let training_job_definitions = input.training_job_definitions.clone().map(|list| {
+            list.into_iter()
+                .map(|mut definition| {
+                    crate::state::materialise_tuning_job_definition(&mut definition, &config);
+                    definition
+                })
+                .collect::<Vec<_>>()
+        });
+        let definitions: Vec<&HyperParameterTrainingJobDefinition> = training_job_definition
             .iter()
-            .chain(input.training_job_definitions.iter().flatten())
+            .chain(training_job_definitions.iter().flatten())
             .collect();
         let mut children: Vec<(crate::state::LaunchedTrainingJob, String)> =
             crate::state::launched_training_jobs(
                 &input.hyper_parameter_tuning_job_name,
-                &input.hyper_parameter_tuning_job_config,
+                &config,
                 &definitions,
             )
             .into_iter()
@@ -770,6 +792,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 (child, child_arn)
             })
             .collect();
+        // The launch plan is laid out; the definitions it was read off are now stored on the
+        // job, so the borrow of them ends here.
+        drop(definitions);
 
         // Each child is a training-job RECORD of this account, so the records this create
         // would insert are weighed against the same store bound a caller's own
@@ -842,38 +867,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // The CONFIGURATION the job searches with: the request's, with what SageMaker itself
-        // resolves on it filled in (`crate::state::materialise_tuning_job_config`) — the scale
-        // of every range it searches — so the stored job is what the search runs over and
-        // every reader replays one resolution rather than defaulting again.
-        let mut config = input.hyper_parameter_tuning_job_config.clone();
-        crate::state::materialise_tuning_job_config(&mut config);
         store.tuning_jobs.insert(
             key.clone(),
             crate::state::HyperParameterTuningJob {
                 name: input.hyper_parameter_tuning_job_name.clone(),
                 arn: arn.clone(),
-                // The definitions the job LAUNCHES FROM: the request's, with what SageMaker
-                // itself resolves on them filled in
-                // (`crate::state::materialise_tuning_job_definition`), so the stored job is
-                // what its children run and every reader replays one resolution.
-                training_job_definition: input.training_job_definition.clone().map(
-                    |mut definition| {
-                        crate::state::materialise_tuning_job_definition(&mut definition, &config);
-                        definition
-                    },
-                ),
-                training_job_definitions: input.training_job_definitions.clone().map(|list| {
-                    list.into_iter()
-                        .map(|mut definition| {
-                            crate::state::materialise_tuning_job_definition(
-                                &mut definition,
-                                &config,
-                            );
-                            definition
-                        })
-                        .collect()
-                }),
+                // The definitions the job LAUNCHES FROM, with what SageMaker itself resolves on
+                // them already filled in above — the same values its children were built from,
+                // so the stored job is what its children run and every reader replays one
+                // resolution.
+                training_job_definition,
+                training_job_definitions,
                 config,
                 warm_start_config: input.warm_start_config.clone(),
                 autotune: input.autotune.clone(),

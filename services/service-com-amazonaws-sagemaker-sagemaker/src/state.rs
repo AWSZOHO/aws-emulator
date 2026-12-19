@@ -1447,6 +1447,12 @@ pub use training_session::*;
 pub mod recommendation_run;
 pub use recommendation_run::*;
 
+/// What SageMaker itself supplies on an accepted training job's request, whichever create
+/// accepted it — the defaults every reader of the job replays: see
+/// `state/training_job_request.rs`.
+pub mod training_job_request;
+pub use training_job_request::*;
+
 /// The server-side RUN of an accepted hyperparameter tuning job — the training jobs it
 /// launches, the hyperparameter values each is given and which of them is best: see
 /// `state/tuning_run.rs`.

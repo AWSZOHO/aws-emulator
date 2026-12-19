@@ -859,15 +859,24 @@ pub async fn run_training_job<Eng: ::std::marker::Send + ::std::marker::Sync + '
         .filter(|read| !read.records.is_empty())
         .map(|read| (read.name.clone(), read.records.clone()))
         .collect();
+    // The metrics a job a HYPERPARAMETER TUNING JOB launched emits beside the ones its algorithm
+    // emits per channel: the value the search ranked the trial by, under [`OBJECTIVE_METRIC`]
+    // ([`tuned_trial_metrics`]).
+    let tuned_on = tuned_trial_metrics(request, algorithm, &measured);
     let fit_and_measure = ::tokio::task::spawn_blocking(move || {
         let model = fit_under(
             &fitted_on,
             fit_epochs(fitted_on.len(), columns),
             algorithm.link,
         );
-        let metrics: Vec<MetricData> = measured
-            .iter()
-            .filter_map(|(name, records)| {
+        let metrics: Vec<MetricData> = tuned_on
+            .into_iter()
+            .map(|tuned| MetricData {
+                metric_name: Some(OBJECTIVE_METRIC.to_string()),
+                value: Some(tuned.metric.measure(&model, &tuned.objective_records) as f32),
+                timestamp: Some(measured_at),
+            })
+            .chain(measured.iter().filter_map(|(name, records)| {
                 // The metric the ALGORITHM emits for this channel: the channel's own name,
                 // then the metric its learning task is evaluated by, with the value MEASURED
                 // over that channel's own records (see [`super::training_algorithm`]). A job
@@ -879,7 +888,7 @@ pub async fn run_training_job<Eng: ::std::marker::Send + ::std::marker::Sync + '
                     value: Some(metric.measure(&model, records) as f32),
                     timestamp: Some(measured_at),
                 })
-            })
+            }))
             .collect();
         (model, metrics)
     })
@@ -1432,6 +1441,64 @@ pub fn read_records(bytes: &[u8], read: &mut ChannelData) {
             features: features.to_vec(),
         });
     }
+}
+
+/// The name automatic model tuning publishes a trial's OBJECTIVE VALUE under, beside the
+/// objective's own metric name.
+///
+/// Recorded behaviour, which is where this name is stated at all: a `DescribeTrainingJob` of a
+/// job a tuning job launched reports the value the search ranked it by under this name as well
+/// as under the name `HyperParameterTuningJobObjective$MetricName` gives it, so a reader of the
+/// trial finds the objective value under one name whatever the objective was called.
+pub const OBJECTIVE_METRIC: &str = "ObjectiveMetric";
+
+/// What a job TUNED by a hyperparameter tuning job measures BESIDE the metrics its algorithm
+/// emits per channel: the value the search ranked it by.
+///
+/// A tuning job injects `_tuning_objective_metric` into the hyperparameters of every trial it
+/// launches ([`super::TUNING_OBJECTIVE_METRIC_HYPER_PARAMETER`]) to name the metric the trial's
+/// container has to emit, because "hyperparameter tuning uses the value of this metric to
+/// evaluate the training jobs it launches" (`HyperParameterTuningJobObjective$MetricName`). A
+/// metric name is `<channel>:<metric>` ([`super::TrainingAlgorithm::channel_metric_name`]), so
+/// that name states which channel the trial is RANKED on; the measurement over that channel is
+/// the value the search read, and it is reported under [`OBJECTIVE_METRIC`] as well as under the
+/// channel's own metric name.
+#[derive(Debug, Clone)]
+struct TunedTrialMetrics {
+    /// The measurement the value is taken with: the one the job's ALGORITHM emits for its
+    /// learning task ([`super::TrainingAlgorithm::metric`]), because the line the value is read
+    /// off is the one the container running that algorithm writes.
+    metric: super::ChannelMetric,
+    /// The records of the channel the OBJECTIVE names, which that value is measured over.
+    objective_records: Vec<Record>,
+}
+
+/// What the trial `request` measures beside its per-channel metrics ([`TunedTrialMetrics`]), and
+/// `None` for a job nobody tunes.
+///
+/// `None` as well for a trial whose objective names a channel the run read no record from, and
+/// for one whose algorithm emits no metric this run measures: a name with no measurement behind
+/// it is not a metric the run emitted.
+#[must_use]
+fn tuned_trial_metrics(
+    request: &CreateTrainingJobInput,
+    algorithm: super::TrainingAlgorithm,
+    measured: &[(String, Vec<Record>)],
+) -> Option<TunedTrialMetrics> {
+    let objective = request
+        .hyper_parameters
+        .as_ref()?
+        .get(super::TUNING_OBJECTIVE_METRIC_HYPER_PARAMETER)?;
+    let (ranked_on, _) = objective.split_once(METRIC_CHANNEL_SEPARATOR)?;
+    let metric = algorithm.metric?;
+    let objective_records = measured
+        .iter()
+        .find(|(name, _)| name == ranked_on)
+        .map(|(_, records)| records.clone())?;
+    Some(TunedTrialMetrics {
+        metric,
+        objective_records,
+    })
 }
 
 /// Fit a least-squares linear model on `records` by batch gradient descent over `epochs`

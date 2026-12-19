@@ -107,6 +107,12 @@ pub enum ChannelMetric {
     /// The share of the records whose class the model predicts right — the metric a supervised
     /// text classification run is evaluated by.
     Accuracy,
+    /// The negative log likelihood of the records under the model's predicted probabilities —
+    /// XGBoost's `logloss`.
+    LogLoss,
+    /// The area under the receiver operating characteristic curve — XGBoost's `auc`, which is
+    /// the share of the (positive, negative) record pairs the model RANKS the right way round.
+    AreaUnderCurve,
 }
 
 impl ChannelMetric {
@@ -119,6 +125,8 @@ impl ChannelMetric {
             Self::MultiClassError => "merror",
             Self::MeanAbsoluteError => "mae",
             Self::Accuracy => "accuracy",
+            Self::LogLoss => "logloss",
+            Self::AreaUnderCurve => "auc",
         }
     }
 
@@ -131,6 +139,8 @@ impl ChannelMetric {
             Self::MultiClassError,
             Self::MeanAbsoluteError,
             Self::Accuracy,
+            Self::LogLoss,
+            Self::AreaUnderCurve,
         ]
         .into_iter()
         .find(|metric| metric.label() == label)
@@ -191,9 +201,78 @@ impl ChannelMetric {
                     .count();
                 right as f64 / count
             }
+            // "-(y log(p) + (1-y) log(1-p))" averaged over the records, which is the negative
+            // log likelihood XGBoost's `logloss` reports: the prediction is read as the
+            // probability of the positive class and held off the ends of the interval, because
+            // a probability of exactly zero or one would make one record's term unbounded.
+            Self::LogLoss => {
+                records
+                    .iter()
+                    .map(|record| {
+                        let probability = model
+                            .predict(&record.features)
+                            .clamp(LOG_LOSS_FLOOR, 1.0 - LOG_LOSS_FLOOR);
+                        let positive = record.target >= 0.5;
+                        if positive {
+                            -probability.ln()
+                        } else {
+                            -(1.0 - probability).ln()
+                        }
+                    })
+                    .sum::<f64>()
+                    / count
+            }
+            // The share of the (positive, negative) pairs the model RANKS the right way round,
+            // counting a tie as half — the rank reading of the area under the ROC curve. Records
+            // of one class only form no such pair, so nothing is ranked and the measurement is
+            // zero. The pairs are bounded by the records the run read, which the run itself
+            // bounds (`training_run::MAX_RECORDS`), so the ranking is bounded with it.
+            Self::AreaUnderCurve => {
+                let (positives, negatives): (Vec<f64>, Vec<f64>) = records
+                    .iter()
+                    .map(|record| (record.target >= 0.5, model.predict(&record.features)))
+                    .fold(
+                        (Vec::new(), Vec::new()),
+                        |(mut positives, mut negatives), (positive, score)| {
+                            if positive {
+                                positives.push(score);
+                            } else {
+                                negatives.push(score);
+                            }
+                            (positives, negatives)
+                        },
+                    );
+                let pairs = positives.len() * negatives.len();
+                if pairs == 0 {
+                    return 0.0;
+                }
+                let ranked: f64 = positives
+                    .iter()
+                    .map(|positive| {
+                        negatives
+                            .iter()
+                            .map(|negative| {
+                                if positive > negative {
+                                    1.0
+                                } else if (positive - negative).abs() < f64::EPSILON {
+                                    0.5
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .sum::<f64>()
+                    })
+                    .sum();
+                ranked / pairs as f64
+            }
         }
     }
 }
+
+/// How far off the ends of the probability interval a prediction is held when the LOG LOSS is
+/// measured: a probability of exactly zero or one would make one record's term unbounded, so
+/// the measurement would be a number no data produced.
+const LOG_LOSS_FLOOR: f64 = 1e-15;
 
 /// The default evaluation metric the learning task `objective` implies, as XGBoost documents
 /// it ("`eval_metric` [default according to objective]"): the squared error for the regression
@@ -490,8 +569,18 @@ mod tests {
                 case: "a metric this run can measure nothing for",
                 image: Some("000000000000.dkr.ecr.us-east-1.amazonaws.com/sagemaker-xgboost:1.5-1"),
                 algorithm: None,
-                parameters: &[("objective", "binary:logistic"), ("eval_metric", "auc")],
+                // A ranking metric is measured over the ORDER of a query's documents, which no
+                // model this run fits answers, so nothing here measures one.
+                parameters: &[("objective", "rank:pairwise"), ("eval_metric", "ndcg")],
                 metric: None,
+                model_file: BOOSTED_TREES_MODEL_FILE,
+            },
+            Row {
+                case: "the area under the curve, measured over the model's own ranking",
+                image: Some("000000000000.dkr.ecr.us-east-1.amazonaws.com/sagemaker-xgboost:1.5-1"),
+                algorithm: None,
+                parameters: &[("objective", "binary:logistic"), ("eval_metric", "auc")],
+                metric: Some("train:auc"),
                 model_file: BOOSTED_TREES_MODEL_FILE,
             },
             Row {

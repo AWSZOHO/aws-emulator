@@ -129,7 +129,10 @@ fn job(name: &str, status: &str, created: u64, modified: u64) -> TrainingJob {
         training_end_time: TERMINAL_STATUSES
             .contains(&status)
             .then(|| at(modified)),
+        // A seeded row carries the warm pool its own case gives it, and no retention of its
+        // own: the pool each row is seeded with is the one its projection case is about.
         warm_pool_status: None,
+        warm_pool_retention: None,
         training_plan_arn: None,
         failure_reason: None,
         // A row seeded in a terminal status is already where the clock would leave it, so
