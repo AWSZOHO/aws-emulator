@@ -51,15 +51,19 @@ use crate::ops::types::OpsItemNotification;
 /// a refusal of a value it carries reports in `ParameterNames`.
 pub const NOTIFICATIONS_MEMBER: &str = "Notifications";
 
-/// How the SENTENCE of that refusal reads: what the MODEL documents for this error shape —
-/// "a specified parameter argument isn't valid. Verify the available arguments and try again"
-/// (`smithy_query(query="shape", shape="OpsItemInvalidParameterException")`) — so the service's
-/// own documented text for the class answers it, with the member the request is to correct
-/// reported in `ParameterNames` ([`NOTIFICATIONS_MEMBER`]) rather than restated in the sentence.
+/// What a value entered for that member has to be WRITTEN AS, as the refusal of one that is
+/// not names it: the ARN of an Amazon Simple Notification Service topic
+/// (`smithy_query(query="shape", shape="OpsItemNotification")`).
 ///
-/// Nothing of the request is interpolated: the value a caller submitted is not echoed back.
-const NOTIFICATIONS_NOT_VALID_SENTENCE: &str =
-    "A specified parameter argument isn't valid. Verify the available arguments and try again.";
+/// The sentence it is stated in is the per-member wording of this error class
+/// ([`super::ops_items::value_not_valid_for_member_message`]) — "The SNS ARN entered for
+/// Notifications is not valid." — and NOT the error shape's own documentation text, which says
+/// only that some argument was wrong and so would read the same for every member of a write.
+///
+/// Nothing of the request is interpolated: the value a caller submitted is not echoed back, and
+/// the member the request is to correct is reported in `ParameterNames`
+/// ([`NOTIFICATIONS_MEMBER`]) beside the sentence that names it.
+const NOTIFICATIONS_VALUE_KIND: &str = "SNS ARN";
 
 /// The notification event OpsCenter publishes to those topics when the OpsItem is OPENED.
 pub const CREATE_OPS_ITEM_NOTIFICATION: &str = "CREATE_OPSITEM";
@@ -101,11 +105,10 @@ pub const MAX_NOTIFICATIONS: usize = 20;
 /// The one rule both writes of an OpsItem hold their notification topics against, so a create
 /// and an edit admit exactly the same entries.
 ///
-/// The sentence is the text the MODEL documents for this error shape
-/// ([`NOTIFICATIONS_NOT_VALID_SENTENCE`]), followed by the frame this service trails a refusal
-/// it worded itself with, whose only variable part is the serving response's own request id.
-/// The member the caller is to correct is reported in `ParameterNames`, as the issue's own
-/// account of this refusal says it is.
+/// The sentence names the kind of value the member takes and the member it was entered under
+/// ([`NOTIFICATIONS_VALUE_KIND`]), followed by the frame this service trails a refusal it
+/// worded itself with, whose only variable part is the serving response's own request id. The
+/// member the caller is to correct is reported in `ParameterNames` as well.
 #[must_use]
 pub fn notifications_rejection(
     notifications: &[OpsItemNotification],
@@ -126,8 +129,9 @@ pub fn notifications_rejection(
         .then(|| {
             ParameterRejection::new(
                 NOTIFICATIONS_MEMBER,
-                super::ops_items::ops_item_invalid_parameter_message(
-                    NOTIFICATIONS_NOT_VALID_SENTENCE,
+                super::ops_items::value_not_valid_for_member_message(
+                    NOTIFICATIONS_VALUE_KIND,
+                    NOTIFICATIONS_MEMBER,
                 ),
             )
         })
@@ -235,6 +239,18 @@ pub async fn publish(
 mod tests {
     use super::*;
 
+    /// The sentence a refusal of this member reads, written out here from the recorded answer
+    /// rather than imported from the implementation, so a different wording in the code cannot
+    /// make this test pass.
+    const EXPECTED_SENTENCE: &str = "The SNS ARN entered for Notifications is not valid.";
+
+    /// The error shape's own documentation text
+    /// (`smithy_query(query="shape", shape="OpsItemInvalidParameterException")`), which says
+    /// only that SOME argument was wrong and so is not the wording of any one member's refusal.
+    const SHAPE_DOCUMENTATION: &str =
+        "A specified parameter argument isn't valid. Verify the available arguments and try \
+         again.";
+
     /// A notification entry naming `arn`, and one naming nothing at all for `None`.
     fn notification(arn: Option<&str>) -> OpsItemNotification {
         OpsItemNotification {
@@ -301,6 +317,19 @@ mod tests {
                     "case {case:?}: expected the refusal to name {NOTIFICATIONS_MEMBER}, got \
                      {:?}",
                     rejection.parameter
+                );
+                // And it reads as THIS member's sentence, whatever form the refused value
+                // took, rather than as the error shape's documentation text.
+                assert!(
+                    rejection.message.starts_with(EXPECTED_SENTENCE),
+                    "case {case:?}: expected the refusal to open {EXPECTED_SENTENCE:?}, got {:?}",
+                    rejection.message
+                );
+                assert!(
+                    !rejection.message.contains(SHAPE_DOCUMENTATION),
+                    "case {case:?}: expected no fallback to the shape's documentation text, got \
+                     {:?}",
+                    rejection.message
                 );
             }
         }

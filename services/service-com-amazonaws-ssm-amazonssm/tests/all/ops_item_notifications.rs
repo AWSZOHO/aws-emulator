@@ -21,7 +21,9 @@
 //! 3. an entry of `Notifications` that is not written as the ARN of an Amazon SNS topic names
 //!    no topic at all, so BOTH writes of an OpsItem are refused for that member
 //!    (`OpsItemInvalidParameterException`, HTTP 400, `ParameterNames` naming it, and the
-//!    sentence the model documents for that error shape) and the write persists nothing.
+//!    sentence OpsCenter words for THAT member rather than the error shape's documentation
+//!    text, which would read the same for every member of a write) and the write persists
+//!    nothing.
 //!
 //! Every call goes through a front door: `AmazonSSM.<Operation>` over `awsJson1_1`, the topic
 //! and its subscription over Amazon SNS's awsQuery wire, and the queue over
@@ -62,12 +64,17 @@ const ENVELOPE_HEAD: &str = " (Service: AmazonSSM; Status Code: 400; Error Code:
 /// See [`ENVELOPE_HEAD`].
 const ENVELOPE_TAIL: &str = "; Proxy: null)";
 
-/// The sentence that frame trails for this refusal: what the model documents for the error
-/// shape (`smithy_query(query="shape", shape="OpsItemInvalidParameterException")`: "A specified
-/// parameter argument isn't valid. Verify the available arguments and try again."), stated here
-/// from the model rather than imported from the service crate, so a different sentence in the
-/// implementation cannot make this suite pass.
-const NOT_VALID_SENTENCE: &str =
+/// The sentence that frame trails for this refusal: the per-member wording OpsCenter answers
+/// for a `Notifications` entry that is not written as the ARN of an Amazon SNS topic, stated
+/// here from the recorded answer rather than imported from the service crate, so a different
+/// sentence in the implementation cannot make this suite pass.
+const NOT_VALID_SENTENCE: &str = "The SNS ARN entered for Notifications is not valid.";
+
+/// The error shape's own documentation text
+/// (`smithy_query(query="shape", shape="OpsItemInvalidParameterException")`), which says only
+/// that SOME argument was wrong: a refusal of this member states which member instead, so this
+/// text is what the answer must NOT fall back to.
+const SHAPE_DOCUMENTATION: &str =
     "A specified parameter argument isn't valid. Verify the available arguments and try again.";
 
 /// How long a poll loop looks for a notification before failing the case.
@@ -681,10 +688,16 @@ async fn a_notification_that_names_no_topic_is_refused_by_both_writes() {
                 "case {}: expected {what} to name Notifications, got {response}",
                 row.case
             );
-            // And the refusal reads as the sentence the model documents for this error shape,
-            // followed by the frame Systems Manager trails a refusal it worded itself with,
-            // whose only variable part is the serving response's own request id.
+            // And the refusal reads as the sentence OpsCenter words for THIS member, followed
+            // by the frame Systems Manager trails a refusal it worded itself with, whose only
+            // variable part is the serving response's own request id.
             let message = error_message(response);
+            assert!(
+                !message.contains(SHAPE_DOCUMENTATION),
+                "case {}: expected {what} not to fall back to the error shape's documentation \
+                 text, got {message:?}",
+                row.case
+            );
             let request_id = message
                 .strip_prefix(NOT_VALID_SENTENCE)
                 .and_then(|rest| rest.strip_prefix(ENVELOPE_HEAD))

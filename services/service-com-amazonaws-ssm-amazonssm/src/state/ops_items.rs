@@ -531,7 +531,32 @@ pub fn planned_time_rejection(
 /// RECORDED BEHAVIOUR: this is the sentence OpsCenter answers for the related-item members
 /// whose value sets it enforces ([`super::ops_item_related_items::not_valid_message`]).
 pub fn attribute_not_valid_message(attribute: &str) -> String {
-    ops_item_invalid_parameter_message(&format!("The {attribute} entered is not valid."))
+    not_valid_message(attribute, None)
+}
+
+/// The same refusal for a value whose KIND one member requires — a value that must be
+/// written as a particular sort of thing, such as the ARN of a topic — where the sentence
+/// names the kind of value entered AND the member it was entered under, since the kind alone
+/// would not say which member the caller is to correct.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `sns__sqs__ssm.opsitem-with-a-malformed-notification-arn-rejected`): this is the sentence
+/// OpsCenter answers for an OpsItem's notification topics
+/// ([`super::ops_item_notifications::notifications_rejection`]).
+pub fn value_not_valid_for_member_message(value_kind: &str, member: &str) -> String {
+    not_valid_message(value_kind, Some(member))
+}
+
+/// The one wording behind both: `The <entered> entered[ for <member>] is not valid.`,
+/// followed by the envelope this service appends to a refusal it words itself
+/// ([`ops_item_invalid_parameter_message`]).
+///
+/// Nothing of the submitted value is interpolated — the sentence states WHAT was expected,
+/// never what was sent — so every value refused for one member reads the same, and the member
+/// at fault is reported in `ParameterNames` beside it.
+fn not_valid_message(entered: &str, member: Option<&str>) -> String {
+    let under = member.map_or_else(String::new, |member| format!(" for {member}"));
+    ops_item_invalid_parameter_message(&format!("The {entered} entered{under} is not valid."))
 }
 
 /// Why `severity` is not an OpsItem severity, or `None` when it is one of
