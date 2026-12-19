@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the model-customization jobs `CreateJob` stored under the
+//! `JobCategory` the request names, filtered, sorted and paginated as this operation's own
+//! members say — one `JobSummary` per job. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A pure report: a job this emulator accepted stays in the status it was accepted in for
+//! as long as it is held (`crate::state::JOB_STATUS_IN_PROGRESS`, the same fact
+//! `DescribeJob` states), because the job's WORK is the rollouts the caller's own harness
+//! drives through the job runtime data plane — so there is no transition the clock owes and
+//! this call writes nothing at all.
 //!
 //! ## Shape of an operation
 //!
@@ -120,6 +121,58 @@ impl From<ListJobsErrorModeled> for ListJobsError {
     }
 }
 
+/// The field `SortBy` names, resolved once per request from the member the caller sent.
+///
+/// This operation's own member docs state no default for `SortBy` or `SortOrder` ("The
+/// field to sort results by.", "The sort order for results."), so the service-wide defaults
+/// its other listings document apply — `CreationTime` and `Descending`
+/// ([`crate::state::DEFAULT_SORT_BY`], [`crate::state::DEFAULT_SORT_ORDER`]).
+#[derive(Clone, Copy)]
+enum SortField {
+    Name,
+    CreationTime,
+    Status,
+}
+
+/// One job's sort key, computed once per job. The variants never mix within a request:
+/// every key of one result set comes from the same [`SortField`].
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Text(String),
+    Instant((i64, u32)),
+}
+
+impl SortField {
+    /// `job`'s key under this field. `Status` compares the stored `JobStatus` string
+    /// lexicographically, because AWS documents no order for that sort field.
+    fn key_of(self, job: &crate::state::Job) -> SortKey {
+        match self {
+            Self::Name => SortKey::Text(job.name.clone()),
+            Self::Status => SortKey::Text(job.status.clone()),
+            Self::CreationTime => SortKey::Instant(crate::state::timestamp_key(
+                crate::state::timestamp(job.creation_time),
+            )),
+        }
+    }
+}
+
+/// One stored job as this listing summarises it.
+///
+/// `EndTime` is "the date and time that the job ended": a job this emulator holds has not
+/// ended, so it reports none — the same absence `DescribeJob` reports for it.
+fn summary(job: &crate::state::Job) -> JobSummary {
+    JobSummary {
+        job_arn: job.arn.clone(),
+        job_name: job.name.clone(),
+        job_category: job.category.clone(),
+        job_status: job.status.clone(),
+        job_secondary_status: job.secondary_status.clone(),
+        creation_time: crate::state::timestamp(job.creation_time),
+        last_modified_time: crate::state::timestamp(job.last_modified_time),
+        end_time: None,
+    }
+}
+
 /// The `ListJobs` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,20 +207,158 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListJobs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` and `SortOrder` are resolved to the field and direction this handler
+        // orders by, and a value that is neither — including a member the model may add to
+        // either enum — is REFUSED here rather than silently ordered by another key. The
+        // messages list the members the model generates, so they cannot drift from the
+        // enums either.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        let sort_field = match sort_by {
+            "Name" => SortField::Name,
+            "CreationTime" => SortField::CreationTime,
+            "Status" => SortField::Status,
+            other => {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortBy must be one of {}; got \"{other}\".",
+                    SORT_BY_VALUES.join(", ")
+                )))
+            }
+        };
+        let descending = match input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER)
+        {
+            crate::state::ORDER_DESCENDING => true,
+            crate::state::ORDER_ASCENDING => false,
+            other => {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortOrder must be one of {}; got \"{other}\".",
+                    SORT_ORDER_VALUES.join(", ")
+                )))
+            }
+        };
+        // `StatusEquals` selects on exactly one member of its modelled enum, so a value
+        // that is not a member is REFUSED rather than quietly matching nothing and
+        // reporting an empty page as "no such jobs".
+        if let Some(status) = input.status_equals.as_deref() {
+            if !JOB_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StatusEquals must be one of {}; got \"{status}\".",
+                    JOB_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input
+            .last_modified_time_after
+            .map(crate::state::timestamp_key);
+        let modified_before = input
+            .last_modified_time_before
+            .map(crate::state::timestamp_key);
+
+        let store = state.lock();
+        // "Lists jobs in a specified category": `JobCategory` is required, and it is part
+        // of a job's identity (the segment its ARN carries before the name), so the result
+        // set is the account's jobs of THAT category and nothing else. Every other filter
+        // selects on the job's STORED value, and an omitted filter selects every job.
+        let matching: Vec<&crate::state::Job> = store
+            .jobs_in_category(&input.job_category)
+            .filter(|job| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| job.name.contains(needle))
+            })
+            .filter(|job| {
+                // Both bounds are inclusive, so a timestamp copied straight out of a prior
+                // response's `CreationTime` still selects that job.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(job.creation_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+            })
+            .filter(|job| {
+                let modified =
+                    crate::state::timestamp_key(crate::state::timestamp(job.last_modified_time));
+                modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .filter(|job| {
+                // "A filter that returns only jobs with the specified status" — this
+                // operation documents no retrieve-then-filter order for `StatusEquals`, so
+                // it selects the RESULT SET like every other filter here.
+                input
+                    .status_equals
+                    .as_deref()
+                    .is_none_or(|wanted| job.status == wanted)
+            })
+            .collect();
+
+        // The sort key is computed ONCE per job rather than on every comparison, and
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `JobName` ascending
+        // in both directions, so two jobs sharing a key keep one order whichever way the
+        // page is sorted — and a `NextToken` resolved against a freshly computed result set
+        // lands on the same boundary.
+        let mut keyed: Vec<(SortKey, &crate::state::Job)> = matching
+            .into_iter()
+            .map(|job| (sort_field.key_of(job), job))
+            .collect();
+        keyed.sort_by(|(left_key, left), (right_key, right)| {
+            let by_key = left_key.cmp(right_key);
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+        let matching: Vec<&crate::state::Job> = keyed.into_iter().map(|(_, job)| job).collect();
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|job| job.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults`' own doc states this operation's default ("The maximum number of
+        // jobs to return in the response. The default value is 50."), which is the
+        // service's page ceiling too ([`crate::state::MAX_PAGE_SIZE`]): an absent or larger
+        // `MaxResults` still cannot make one call serialise the whole store. The token
+        // below is emitted whenever anything is left, so a paginating client walks the full
+        // result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let retrieved = &matching[start..end];
+
+        let next_token = match retrieved.last() {
+            // A token only where a further page exists, so a paginating client stops. It
+            // names the last reported job, so the next page resumes after it.
+            Some(last) if end < matching.len() => Some(crate::state::encode_page_token(&last.name)),
+            _ => None,
+        };
+
+        Ok(ListJobsOutput {
+            job_summaries: retrieved.iter().copied().map(summary).collect(),
+            next_token,
+        })
     }
 }

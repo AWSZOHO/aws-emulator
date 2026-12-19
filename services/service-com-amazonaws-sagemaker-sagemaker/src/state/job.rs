@@ -116,4 +116,16 @@ impl super::ComAmazonawsSagemakerSagemakerState {
             .get(name)
             .filter(|held| held.category == category)
     }
+
+    /// Every job the account holds under `category`, in the store's one stable order (by
+    /// `JobName`), so `ListJobs` has a single result set to filter, sort and paginate over.
+    ///
+    /// The category is part of a job's identity here for the same reason it is in
+    /// [`Self::job`]: `ListJobs` "lists jobs in a specified category", and a job of another
+    /// category is not in that listing's result set at all.
+    pub fn jobs_in_category<'a>(&'a self, category: &'a str) -> impl Iterator<Item = &'a Job> + 'a {
+        self.jobs
+            .values()
+            .filter(move |held| held.category == category)
+    }
 }
