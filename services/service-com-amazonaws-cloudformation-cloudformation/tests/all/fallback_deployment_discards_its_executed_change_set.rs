@@ -5,18 +5,16 @@
 //! afterwards — driven the whole way over the awsQuery wire, with the resource read back through
 //! the service that owns it.
 //!
-//! The rule every row here holds the service to: **a change-set record whose execution was
-//! CARRIED OUT onto a stack that already existed is a plan no longer: `DeleteChangeSet` for it is
-//! refused HTTP 400 with the modelled `InvalidChangeSetStatus` naming the `ExecutionStatus` it is
-//! in, and that refusal takes away nothing at all — the record stays exactly where it was, the
-//! stack stays in the status its execution left it in, keeps the `LastUpdatedTime` that execution
-//! set, and the property values that execution applied are still the ones the owning service
-//! holds.**
+//! The rule every row here holds the service to: **a change-set record whose execution has
+//! SETTLED is CloudFormation's to discard: `DeleteChangeSet` for it is answered HTTP 200 with the
+//! operation's own empty result and the record reads back as the modelled `ChangeSetNotFound`,
+//! and that delete takes away nothing but the record — the stack stays in the status its execution
+//! left it in, keeps the `LastUpdatedTime` that execution set, and the property values that
+//! execution applied are still the ones the owning service holds.**
 //!
 //! A deployment tool issues that delete unconditionally after every deployment that updates a
-//! stack, so what the refusal must not do is undo any part of the deployment it follows: the
-//! configuration change the fallback reconciled stays in force, and the record of the deployment
-//! stays describable.
+//! stack, so what the delete must not do is undo any part of the deployment it follows: the
+//! configuration change the fallback reconciled stays in force.
 //!
 //! The rows differ along what the rule generalises over: which non-hotswappable property the
 //! fallback change set changes and to what — `Timeout` at the bottom of its modelled range, at
@@ -39,10 +37,10 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    assert_refused_delete, awaiting_execution_status, create_change_set, delete_change_set,
+    assert_empty_delete_result, awaiting_execution_status, create_change_set, delete_change_set,
     describe_change_set, execute_change_set, settle_the_store, stack_once_settled,
 };
-use crate::harness::{create_stack, member, router_with_engine, xml_text};
+use crate::harness::{create_stack, member, refusal, router_with_engine, xml_text};
 use crate::hotswapped_function_code::lambda;
 use crate::stack_declared_function_identity::{inline_source, trust_policy, MANAGED_POLICY_ARN};
 use crate::stack_lifecycle::acknowledging_iam;
@@ -301,27 +299,25 @@ async fn the_fallback_deployments_executed_change_set_is_discarded_and_its_chang
             AddressedBy::NameAndStack => (DEPLOY_SET, Some(row.stack)),
         };
         let (code, body) = delete_change_set(&router, addressed, stack).await;
-        assert_refused_delete(case, code, &body, execution_status::EXECUTE_COMPLETE);
+        assert_empty_delete_result(case, code, &body);
 
-        // The refusal wrote nothing: the record of the execution is exactly where it was,
-        // addressed either way, still reporting the execution it carried out.
+        // The delete took the record and nothing else: a read of it, addressed by the ARN that
+        // names it on its own, is the modelled not-found.
         let (code, body) = describe_change_set(&router, &arn, None).await;
         assert_eq!(
+            (code, refusal(&body)),
             (
-                code,
-                xml_text(&body, "ChangeSetId").unwrap_or_default(),
-                xml_text(&body, "ExecutionStatus").unwrap_or_default(),
+                404,
+                (
+                    "ChangeSetNotFound".to_string(),
+                    format!("ChangeSet [{arn}] does not exist"),
+                ),
             ),
-            (
-                200,
-                arn.clone(),
-                execution_status::EXECUTE_COMPLETE.to_string(),
-            ),
-            "case {case:?}: a refused delete leaves the record exactly where it was, got {code} \
+            "case {case:?}: expected the discarded record to read back as not found, got {code} \
              {body}"
         );
 
-        // ...and the refused delete took nothing else either: the stack is where its execution
+        // ...and the delete took nothing else either: the stack is where its execution
         // left it, and the change that execution applied is the one AWS Lambda holds.
         let after = stack_once_settled(case, &router, &engine, row.stack, DEADLINE).await;
         assert_eq!(

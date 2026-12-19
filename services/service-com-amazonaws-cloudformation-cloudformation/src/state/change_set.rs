@@ -72,16 +72,6 @@ pub struct StoredChangeSet {
     /// `ChangeSetType`: `CREATE` for a change set that creates its stack, `UPDATE` for one
     /// that updates an existing stack.
     pub change_set_type: String,
-    /// Whether this change set BROUGHT ITS STACK INTO BEING, rather than planning a change to
-    /// a revision the stack already carried.
-    ///
-    /// A `CREATE` change set is one ("CloudFormation creates a stack with a unique stack ID
-    /// ... the stack will be in the REVIEW_IN_PROGRESS state until you execute the change
-    /// set"), and so is an `IMPORT` whose stack was not there yet; every change set created
-    /// against a stack that already existed is not. It is what tells the record of a stack's
-    /// creation from the record of a change to the revision it was carrying, which is the
-    /// distinction `DeleteChangeSet` reads ([`Self::record_is_discardable`]).
-    pub created_its_stack: bool,
     pub description: Option<String>,
     /// The template the change set would put on the stack, as the request submitted it:
     /// the `Original` stage `GetTemplate` serves for this change set.
@@ -335,35 +325,26 @@ impl StoredChangeSet {
 
     /// Whether `DeleteChangeSet` may discard this record.
     ///
-    /// "Deleting change sets ensures that no one executes the wrong change set": the delete
-    /// takes away the RECORD of a PLAN, whatever became of that plan — one nothing acted on, one
-    /// another execution superseded, one whose creation failed and one whose execution did not
-    /// carry its change through, which is what lets a stack's next deployment re-use the name the
-    /// last one planned under.
+    /// "Deleting change sets ensures that no one executes the wrong change set. If the call
+    /// successfully completes, CloudFormation successfully deleted the change set": the delete
+    /// takes the RECORD away whatever became of the plan it carried — one nothing acted on, one
+    /// another execution superseded, one whose creation failed, one whose execution did not carry
+    /// its change through and one whose execution WAS carried out, whether that execution created
+    /// the stack or changed a revision it already carried. That is what lets every deployment tool
+    /// tidy the change set its last deployment executed away before planning the next one.
     ///
-    /// What CloudFormation will not discard is a record that is no longer a plan of its own, each
-    /// refused on the `ExecutionStatus` it is in ([`cannot_delete_change_set`]) with the record
+    /// What CloudFormation will not discard is a record it has an operation of its own IN FLIGHT
+    /// on, refused on the `ExecutionStatus` it is in ([`cannot_delete_change_set`]) with the record
     /// left exactly where it was — which is the state the model's
     /// `InvalidChangeSetStatusException` names ("the change set status might be
     /// CREATE_IN_PROGRESS, or the stack status might be UPDATE_IN_PROGRESS"):
     ///
     /// * one whose CREATION has not concluded, whose plan it is still computing;
-    /// * one it is APPLYING to the stack right now, a stack operation under way;
-    /// * and one whose execution was CARRIED OUT onto a stack that already existed
-    ///   ([`Self::created_its_stack`]) — the record of the revision a stack took rather than a
-    ///   plan for one, which CloudFormation keeps so the deployment stays describable.
+    /// * one it is APPLYING to the stack right now, a stack operation under way.
     ///
-    /// A change set that brought its stack INTO BEING is discardable once its execution has
-    /// concluded: what it planned is the stack's own creation, so the stack is the record of it
-    /// and the plan may be tidied away.
+    /// Every execution status a record SETTLES in leaves the record discardable.
     pub fn record_is_discardable(&self) -> bool {
-        if !self.creation_settled() {
-            return false;
-        }
-        if self.execution_status == execution_status::EXECUTE_IN_PROGRESS {
-            return false;
-        }
-        self.created_its_stack || !self.execution_carried_out()
+        self.creation_settled() && self.execution_status != execution_status::EXECUTE_IN_PROGRESS
     }
 
     /// Mark this change set SUPERSEDED by the execution of another change set of its stack.

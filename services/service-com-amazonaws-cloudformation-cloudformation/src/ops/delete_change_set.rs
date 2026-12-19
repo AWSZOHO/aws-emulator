@@ -6,18 +6,16 @@
 //! there succeeds and changes nothing — the model declares no not-found error for this
 //! operation, and the request asks for a state the store is already in. What a delete takes
 //! away is the PLAN: a change set that still is one is taken out of the store outright, and one
-//! that brought its stack INTO BEING has no plan left to take away once its execution has
-//! concluded — the delete is accepted, the record stops being reported by every read of the
-//! stack's change sets, and only an attempt to EXECUTE it is still answered on the execution it
-//! carried out ([`crate::state::StoredChangeSet::discarded`]). What CloudFormation will not
-//! discard is a record that is no longer a plan of its own: a creation whose plan it is still
-//! computing, an execution it is applying to the stack right now, and an execution that was
-//! carried out onto a stack that already existed — the revision that stack took rather than a
-//! plan for one ([`crate::state::StoredChangeSet::record_is_discardable`]) — each refused with
-//! the modelled `InvalidChangeSetStatusException` naming the `ExecutionStatus` it is in. A
-//! refusal writes nothing — the change set is still resolved by every read afterwards. The
-//! stack the change set described is never touched: deleting a change set discards a plan, not
-//! a stack.
+//! whose execution has already been carried out has no plan left to take away — the delete is
+//! accepted, the record stops being reported by every read of the stack's change sets, and only
+//! an attempt to EXECUTE it is still answered on the execution it carried out
+//! ([`crate::state::StoredChangeSet::discarded`]). What CloudFormation will not discard is a
+//! record it has an operation of its own IN FLIGHT on: a creation whose plan it is still
+//! computing, and an execution it is applying to the stack right now
+//! ([`crate::state::StoredChangeSet::record_is_discardable`]) — each refused with the modelled
+//! `InvalidChangeSetStatusException` naming the `ExecutionStatus` it is in. A refusal writes
+//! nothing — the change set is still resolved by every read afterwards. The stack the change set
+//! described is never touched: deleting a change set discards a plan, not a stack.
 //!
 //! ## Shape of an operation
 //!
@@ -178,21 +176,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Ok(DeleteChangeSetOutput {});
         };
-        // What CloudFormation will not discard is a record that is no longer a plan of its
-        // own: a change set whose CREATION has not concluded is one it is still computing the
-        // plan for, one whose execution is being applied is a stack operation under way, and
-        // one whose execution was CARRIED OUT onto a stack that already existed is the
-        // revision that stack took rather than a plan for one
+        // What CloudFormation will not discard is a record it has an operation of its OWN in
+        // flight on: a change set whose CREATION has not concluded is one it is still computing
+        // the plan for, and one whose execution is being applied is a stack operation under way
         // ([`crate::state::StoredChangeSet::record_is_discardable`]) — which is the state the
         // model's own `InvalidChangeSetStatusException` names ("the change set status might be
-        // CREATE_IN_PROGRESS, or the stack status might be UPDATE_IN_PROGRESS"). A plan that is
-        // still only a plan is discardable whatever became of it — one nothing acted on, one
-        // another execution superseded, one whose execution did not carry its change through,
-        // and the plan of a stack's own creation once that creation has concluded — which is
-        // what lets a stack's next deployment re-use the change-set name the last one planned
-        // under. The refusal names the execution status the change set is in, which is its only
-        // variable part, and leaves the record exactly where it was: a read of the change set
-        // still resolves it afterwards.
+        // CREATE_IN_PROGRESS, or the stack status might be UPDATE_IN_PROGRESS"). Every record
+        // whose execution has SETTLED is discardable, whatever that execution came to — one
+        // nothing acted on, one another execution superseded, one whose execution did not carry
+        // its change through, and one whose execution was carried out, whether it created the
+        // stack or changed a revision that stack already carried: "deleting change sets ensures
+        // that no one executes the wrong change set", which is what lets a deployment tidy the
+        // plan its last deployment executed away before planning the next one. The refusal names
+        // the execution status the change set is in, which is its only variable part, and leaves
+        // the record exactly where it was: a read of the change set still resolves it afterwards.
         if !change_set.record_is_discardable() {
             return Err(
                 DeleteChangeSetErrorModeled::InvalidChangeSetStatusException(

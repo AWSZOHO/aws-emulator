@@ -3,24 +3,20 @@
 //! What `DeleteChangeSet` does with the record of an execution that was CARRIED OUT, driven the
 //! whole way over the awsQuery wire for each way a change set comes about.
 //!
-//! RULE: **`DeleteChangeSet` takes away a PLAN. Once an execution has been carried out the record
-//! it leaves is a plan no longer, and whether CloudFormation discards it follows what that plan
-//! WAS: the plan that brought the stack INTO BEING is discarded — the stack is the record of what
-//! it did, so the call is answered HTTP 200 with the empty `DeleteChangeSetResult` and a read of
-//! the record afterwards is the modelled `ChangeSetNotFound` — while the record of an execution
-//! applied to a stack that ALREADY EXISTED is kept, and the call refused HTTP 400 with the
-//! modelled `InvalidChangeSetStatus` and `Cannot delete ChangeSet in execution status
-//! <ExecutionStatus>`, fixed text followed by the status read off this service's own state. That
-//! refusal writes nothing: `DescribeChangeSet` still answers 200 for the same `ChangeSetId`.**
+//! RULE: **once a change set's execution has SETTLED, the record it leaves is CloudFormation's to
+//! discard whatever the plan was and whatever that execution came to: `DeleteChangeSet` is
+//! answered HTTP 200 with the empty `DeleteChangeSetResult`, a read of the record afterwards is
+//! the modelled `ChangeSetNotFound`, and asking again is the same empty success. The delete takes
+//! the record and nothing else.**
 //!
-//! The rows differ along what the rule generalises over — WHETHER the change set brought its
-//! stack into being, which is not the `ChangeSetType` string: a `CREATE` change set planned on a
-//! stack another `CREATE` left in `REVIEW_IN_PROGRESS` still brings that stack into being, an
-//! `IMPORT` of resources into a stack that is not there yet brings one into being too, and the
-//! same `IMPORT` against a stack that already exists does not. The request form each row is
-//! addressed by alternates between the two `ChangeSetName` admits (the record's own ARN, and the
-//! name it was created under beside its stack), and one row states no `ChangeSetType` at all —
-//! "by default, CloudFormation specifies UPDATE".
+//! The rows differ along what the rule generalises over — how the change set came about, which is
+//! not the `ChangeSetType` string: a `CREATE` change set planned on a stack another `CREATE` left
+//! in `REVIEW_IN_PROGRESS` still brings that stack into being, an `IMPORT` of resources into a
+//! stack that is not there yet brings one into being too, and the same `IMPORT` against a stack
+//! that already exists does not. The request form each row is addressed by alternates between the
+//! two `ChangeSetName` admits (the record's own ARN, and the name it was created under beside its
+//! stack), and one row states no `ChangeSetType` at all — "by default, CloudFormation specifies
+//! UPDATE".
 //!
 //! `executed_change_set_delete_refusal.rs` drives the CREATE and UPDATE rows of this rule with
 //! the execution still in flight as the refusing control, and `change_set_status_refusals.rs`
@@ -34,9 +30,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_import_and_drift::parameter_template;
 use crate::change_set_lifecycle::{
-    assert_empty_delete_result, assert_refused_delete, awaiting_execution_status,
-    create_change_set, delete_change_set, describe_change_set, execute_change_set,
-    settle_the_store,
+    assert_empty_delete_result, awaiting_execution_status, create_change_set, delete_change_set,
+    describe_change_set, execute_change_set, settle_the_store,
 };
 use crate::dynamic_references::put_parameter;
 use crate::harness::{create_stack, member, refusal, router_with_engine, xml_text};
@@ -80,14 +75,12 @@ enum PlannedAs {
     ImportIntoAnExistingStack,
 }
 
-/// One row: how the change set was planned, whether that plan brought its stack into being, and
-/// the form the delete addresses the executed record by.
+/// One row: how the change set was planned, and the form the delete addresses the executed
+/// record by.
 struct Row {
     case: &'static str,
     stack: &'static str,
     planned_as: PlannedAs,
-    /// Whether the executed record is the plan of the stack's own creation, and so discardable.
-    created_its_stack: bool,
     addressed_by: AddressedBy,
 }
 
@@ -96,42 +89,36 @@ const ROWS: &[Row] = &[
         case: "a CREATE change set for a stack nothing had created",
         stack: "discard-create-new",
         planned_as: PlannedAs::CreateOfANewStack,
-        created_its_stack: true,
         addressed_by: AddressedBy::Arn,
     },
     Row {
         case: "a CREATE change set for a stack another plan left in review",
         stack: "discard-create-in-review",
         planned_as: PlannedAs::CreateOfAStackInReview,
-        created_its_stack: true,
         addressed_by: AddressedBy::NameAndStack,
     },
     Row {
         case: "an UPDATE change set for a stack that already carried a revision",
         stack: "discard-update-existing",
         planned_as: PlannedAs::UpdateOfAnExistingStack,
-        created_its_stack: false,
         addressed_by: AddressedBy::Arn,
     },
     Row {
         case: "a change set stating no ChangeSetType, which defaults to UPDATE",
         stack: "discard-defaulted-type",
         planned_as: PlannedAs::DefaultedTypeOfAnExistingStack,
-        created_its_stack: false,
         addressed_by: AddressedBy::NameAndStack,
     },
     Row {
         case: "an IMPORT change set that brought the stack into existence",
         stack: "discard-import-new",
         planned_as: PlannedAs::ImportIntoANewStack,
-        created_its_stack: true,
         addressed_by: AddressedBy::Arn,
     },
     Row {
         case: "an IMPORT change set into a stack that already existed",
         stack: "discard-import-existing",
         planned_as: PlannedAs::ImportIntoAnExistingStack,
-        created_its_stack: false,
         addressed_by: AddressedBy::NameAndStack,
     },
 ];
@@ -234,11 +221,11 @@ async fn planned_with(
     }
 }
 
-/// The rule over every way a change set comes about: the record of an execution carried out onto
-/// a stack the change set itself brought into being is discarded, and every other such record is
-/// kept and the delete refused on the execution status it is in.
+/// The rule over every way a change set comes about: the record of an execution that has settled
+/// is discarded, whether that execution brought the stack into being or changed a revision the
+/// stack already carried.
 #[tokio::test]
-async fn whether_an_executed_record_is_discarded_follows_the_stack_its_plan_created() {
+async fn an_executed_record_is_discarded_however_its_plan_came_about() {
     for row in ROWS {
         let case = row.case;
         let (router, engine) = router_with_engine();
@@ -276,43 +263,22 @@ async fn whether_an_executed_record_is_discarded_follows_the_stack_its_plan_crea
             AddressedBy::NameAndStack => (change_set_name.as_str(), Some(row.stack)),
         };
         let (code, body) = delete_change_set(&router, addressed, stack).await;
-        if row.created_its_stack {
-            assert_empty_delete_result(case, code, &body);
-            let (code, body) = describe_change_set(&router, &arn, None).await;
-            assert_eq!(
-                (code, refusal(&body)),
+        assert_empty_delete_result(case, code, &body);
+        let (code, body) = describe_change_set(&router, &arn, None).await;
+        assert_eq!(
+            (code, refusal(&body)),
+            (
+                404,
                 (
-                    404,
-                    (
-                        "ChangeSetNotFound".to_string(),
-                        format!("ChangeSet [{arn}] does not exist"),
-                    ),
+                    "ChangeSetNotFound".to_string(),
+                    format!("ChangeSet [{arn}] does not exist"),
                 ),
-                "case {case:?}: expected the discarded record to read back as not found, got \
-                 {code} {body}"
-            );
-        } else {
-            assert_refused_delete(case, code, &body, execution_status::EXECUTE_COMPLETE);
-            // The refusal wrote nothing: the record answers for the same ARN, in the very status
-            // that refused the call.
-            let (code, body) = describe_change_set(&router, &arn, None).await;
-            assert_eq!(
-                (
-                    code,
-                    xml_text(&body, "ChangeSetId").unwrap_or_default(),
-                    xml_text(&body, "ExecutionStatus").unwrap_or_default(),
-                ),
-                (
-                    200,
-                    arn.clone(),
-                    execution_status::EXECUTE_COMPLETE.to_string(),
-                ),
-                "case {case:?}: a refused delete leaves the record exactly where it was, got \
-                 {code} {body}"
-            );
-            // ...and asking again is the same refusal, having written nothing that time either.
-            let (code, body) = delete_change_set(&router, addressed, stack).await;
-            assert_refused_delete(case, code, &body, execution_status::EXECUTE_COMPLETE);
-        }
+            ),
+            "case {case:?}: expected the discarded record to read back as not found, got \
+             {code} {body}"
+        );
+        // ...and asking again is the same empty success, now addressing no record at all.
+        let (code, body) = delete_change_set(&router, addressed, stack).await;
+        assert_empty_delete_result(case, code, &body);
     }
 }

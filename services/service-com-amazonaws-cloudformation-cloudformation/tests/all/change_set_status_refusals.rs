@@ -10,15 +10,16 @@
 //!    long the stack is held — and reaches the terminal status that operation's outcome
 //!    decides: `EXECUTE_COMPLETE` where it carried the change through, `EXECUTE_FAILED`
 //!    where it did not.
-//! 2. **`DeleteChangeSet` takes away the PLAN, and CloudFormation refuses a record that is a
-//!    plan no longer.** A change set nothing has executed is taken away outright, and so is the
-//!    plan of a stack's own creation once that creation has concluded — the stack is the record
-//!    of it. A creation whose plan is still being computed, an execution being applied to the
-//!    stack, and an execution CARRIED OUT onto a stack that already existed are refused with the
-//!    modelled `InvalidChangeSetStatus` naming the execution status that refuses it, and such a
-//!    refusal writes nothing, so every read still resolves the change set afterwards. A plan the
-//!    stack no longer HOLDS — one whose execution was carried out — is addressed by its own ARN
-//!    rather than by the name it deployed under, which is free for the next plan.
+//! 2. **`DeleteChangeSet` takes away the RECORD, and CloudFormation refuses only a record it has
+//!    an operation of its own IN FLIGHT on.** A change set nothing has executed is taken away
+//!    outright, and so is the record of an execution that has SETTLED, whatever that execution
+//!    came to and whether its plan brought the stack into being or changed a revision the stack
+//!    already carried. A creation whose plan is still being computed and an execution being
+//!    applied to the stack are refused with the modelled `InvalidChangeSetStatus` naming the
+//!    execution status that refuses it, and such a refusal writes nothing, so every read still
+//!    resolves the change set afterwards. A plan the stack no longer HOLDS — one whose execution
+//!    was carried out — is addressed by its own ARN rather than by the name it deployed under,
+//!    which is free for the next plan.
 //! 3. **A refusal names the member whose value refuses the call.** A change set whose
 //!    creation left nothing to execute is refused on its `ChangeSetStatus`; one whose
 //!    creation completed is refused on its `ExecutionStatus`, the only member that says the
@@ -51,31 +52,32 @@ const TWO_TOPICS: &str =
 /// Every value of the model's `ExecutionStatus` enum
 /// (`smithy_query(query="shape",shape="ExecutionStatus")` =
 /// `[UNAVAILABLE, AVAILABLE, EXECUTE_IN_PROGRESS, EXECUTE_COMPLETE, EXECUTE_FAILED,
-/// OBSOLETE]`), with what a `DeleteChangeSet` for a change set in it must
-/// answer once the change set's own creation has concluded — for each of the two things a
-/// change set can be: the plan of its stack's own CREATION, and a plan of a change to a
-/// revision the stack already carried.
-const EVERY_EXECUTION_STATUS: [(&str, bool, bool); 6] = [
-    // (the ExecutionStatus, whether the record of a stack's own creation may be discarded in
-    //  it, whether the record of a change to an existing stack's revision may be)
-    (execution_status::UNAVAILABLE, true, true),
-    (execution_status::AVAILABLE, true, true),
+/// OBSOLETE]`), with what a `DeleteChangeSet` for a change set in it must answer once the
+/// change set's own creation has concluded. ONE column, because the answer does not turn on
+/// what the change set was: the table is read for each of the two things a change set can be
+/// (the plan of its stack's own CREATION, and a plan of a change to a revision the stack
+/// already carried), and a row that answered them differently would fail the pass that
+/// covers the other one.
+const EVERY_EXECUTION_STATUS: [(&str, bool); 6] = [
+    // (the ExecutionStatus, whether the record may be discarded in it)
+    (execution_status::UNAVAILABLE, true),
+    (execution_status::AVAILABLE, true),
     // What became of a PLAN does not keep its record: one another execution superseded, and
     // one whose execution did not carry its change through, are discarded just as a plan
     // nothing acted on is — each left the stack's revision where it was.
-    (execution_status::OBSOLETE, true, true),
-    (execution_status::EXECUTE_FAILED, true, true),
-    // The execution that WAS carried out is a plan no longer: it is the record of the revision
-    // the stack took, which CloudFormation keeps — bar the one whose plan was the stack's own
-    // creation, which the stack itself is the record of.
-    (execution_status::EXECUTE_COMPLETE, true, false),
+    (execution_status::OBSOLETE, true),
+    (execution_status::EXECUTE_FAILED, true),
+    // The execution that WAS carried out has settled too: "deleting change sets ensures that no
+    // one executes the wrong change set", so its record is discarded like any other — which is
+    // what lets a deployment tidy the plan it executed away before planning the next one.
+    (execution_status::EXECUTE_COMPLETE, true),
     // ...and nothing discards a plan CloudFormation is applying to the stack right now.
-    (execution_status::EXECUTE_IN_PROGRESS, false, false),
+    (execution_status::EXECUTE_IN_PROGRESS, false),
 ];
 
-/// What a change set IS, which is what decides whether the record of its concluded execution
-/// is discardable: the plan that brings its stack into being, or a plan of a change to a
-/// revision that stack already carried.
+/// What a change set IS, which the answer must NOT turn on: the plan that brings its stack
+/// into being, or a plan of a change to a revision that stack already carried. Both are read
+/// over the whole table above, so a guard that told them apart would show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlanOf {
     TheStacksOwnCreation,
@@ -123,20 +125,15 @@ fn put_in_status(
 }
 
 /// Rule 2, over every `ExecutionStatus` the model declares and both things a change set can be:
-/// the record is discardable in every one of them bar the execution being applied right now and
-/// the execution that was CARRIED OUT onto a stack that already existed, and a refusal leaves
-/// the change set exactly where it was.
+/// the record is discardable in every one of them bar the execution being applied right now, and a
+/// refusal leaves the change set exactly where it was.
 #[tokio::test]
-async fn delete_change_set_is_refused_for_a_record_that_is_a_plan_no_longer() {
+async fn delete_change_set_is_refused_only_for_a_record_an_operation_is_in_flight_on() {
     let (router, engine) = router_with_engine();
 
     for plan_of in [PlanOf::TheStacksOwnCreation, PlanOf::AChangeToItsRevision] {
-        for (execution, when_creating, when_updating) in EVERY_EXECUTION_STATUS {
+        for (execution, deletable) in EVERY_EXECUTION_STATUS {
             let case = format!("{plan_of:?}/{execution}");
-            let deletable = match plan_of {
-                PlanOf::TheStacksOwnCreation => when_creating,
-                PlanOf::AChangeToItsRevision => when_updating,
-            };
             let stack_name = format!(
                 "del-{}-{}",
                 match plan_of {
@@ -208,7 +205,7 @@ async fn delete_change_set_is_refused_for_a_record_that_is_a_plan_no_longer() {
             }
             assert_eq!(
                 code, 400,
-                "case {case:?}: a record that is a plan no longer cannot be discarded, got \
+                "case {case:?}: a record an operation is in flight on cannot be discarded, got \
                  {code} {body}"
             );
             assert_eq!(
@@ -584,57 +581,21 @@ async fn an_executed_change_set_keeps_the_record_of_its_execution() {
             "case {case:?}: executing it again is answered on the execution that happened, \
              got {body}"
         );
-        // ...and whether that record is discardable is what its plan WAS: the plan of the
-        // stack's own creation is tidied away, while the record of a change the stack's
-        // revision took is kept and the delete refused on the execution status it carried out
-        // in — and either refusal writes nothing.
+        // ...and that record is CloudFormation's to discard once the execution has settled,
+        // whichever change-set type carried it out: the call is answered and a read of the
+        // record afterwards is the modelled not-found.
         let (code, body) = delete_change_set(&router, &change_set_id, &stack_name).await;
-        if change_set_type == "CREATE" {
-            assert_eq!(
-                code, 200,
-                "case {case:?}: the record of the stack's own creation is discardable, got \
-                 {code} {body}"
-            );
-            let (code, body) = describe_change_set(&router, &change_set_id, None).await;
-            assert_eq!(
-                (code, xml_text(&body, "Code").unwrap_or_default()),
-                (404, "ChangeSetNotFound".to_string()),
-                "case {case:?}: the discarded record reads back as not found, got {code} {body}"
-            );
-        } else {
-            assert_eq!(
-                (
-                    code,
-                    xml_text(&body, "Code").unwrap_or_default(),
-                    xml_text(&body, "Message").unwrap_or_default(),
-                ),
-                (
-                    400,
-                    "InvalidChangeSetStatus".to_string(),
-                    format!(
-                        "Cannot delete ChangeSet in execution status {}",
-                        execution_status::EXECUTE_COMPLETE
-                    ),
-                ),
-                "case {case:?}: expected the record of the change the stack took to be kept, \
-                 got {code} {body}"
-            );
-            let (code, body) = describe_change_set(&router, &change_set_id, None).await;
-            assert_eq!(
-                (
-                    code,
-                    xml_text(&body, "ChangeSetId").unwrap_or_default(),
-                    xml_text(&body, "ExecutionStatus").unwrap_or_default(),
-                ),
-                (
-                    200,
-                    change_set_id.clone(),
-                    execution_status::EXECUTE_COMPLETE.to_string(),
-                ),
-                "case {case:?}: a refused delete leaves the record exactly where it was, got \
-                 {code} {body}"
-            );
-        }
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the record of the settled execution is discardable, got \
+             {code} {body}"
+        );
+        let (code, body) = describe_change_set(&router, &change_set_id, None).await;
+        assert_eq!(
+            (code, xml_text(&body, "Code").unwrap_or_default()),
+            (404, "ChangeSetNotFound".to_string()),
+            "case {case:?}: the discarded record reads back as not found, got {code} {body}"
+        );
         // ...and the one thing the delete made sure of: the plan that was applied cannot be
         // executed again, so the request is answered on the execution that happened rather
         // than as a change set that never existed.

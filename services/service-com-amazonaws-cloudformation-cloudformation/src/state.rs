@@ -4386,8 +4386,8 @@ pub fn change_set_does_not_exist(name_or_id: &str) -> String {
 }
 
 /// The `InvalidChangeSetStatusException` message CloudFormation answers a `DeleteChangeSet`
-/// for a change set whose plan it will not discard — one it is still computing, or one it is
-/// applying to the stack right now.
+/// for a change set it has an operation of its own in flight on — one it is still computing,
+/// or one it is applying to the stack right now.
 ///
 /// The execution status the change set is in is the message's ONLY variable part: the change
 /// set this refusal is about is the one the request named, so the sentence does not name it

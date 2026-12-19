@@ -5,14 +5,13 @@
 //! tidy-up delete of the change set the deploy just executed, and plan the next deployment under
 //! the very same name.
 //!
-//! RULE: `DeleteChangeSet` discards a change-set RECORD that is still a PLAN, and refuses one
-//! that is a plan no longer — the record of an execution CARRIED OUT onto a stack that already
-//! existed among them — with the modelled `InvalidChangeSetStatus` naming the `ExecutionStatus`
-//! it is in. That refusal writes nothing: the root's record and every nested change set of the
-//! hierarchy below it stay addressable and the stacks that execution changed are not touched,
-//! while the root stack holds that plan no longer — its execution carried it out — so the name it
-//! deployed under is free for the next plan and the next round updates the same stacks and the
-//! same resources again.
+//! RULE: `DeleteChangeSet` discards a change-set RECORD whose execution has SETTLED — the record
+//! of an execution CARRIED OUT onto a stack that already existed among them — answering the
+//! operation's own empty result, and what it takes away is the record and the nested change sets
+//! of the hierarchy below it, so each reads back as the modelled `ChangeSetNotFound` afterwards.
+//! It takes nothing else: the stacks that execution changed are not touched, and the root stack
+//! holds that plan no longer — its execution carried it out — so the name it deployed under is
+//! free for the next plan and the next round updates the same stacks and the same resources again.
 //!
 //! The rows differ along what the rule generalises over: the DEPTH of the hierarchy below the
 //! record the delete addresses (a child of the root, and a grandchild one level below it) and the
@@ -38,12 +37,12 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::change_set_lifecycle::{
-    assert_refused_delete, awaiting_execution_status, create_change_set, delete_change_set,
+    assert_empty_delete_result, awaiting_execution_status, create_change_set, delete_change_set,
     describe_change_set, execute_change_set, settle_the_store,
 };
 use crate::harness::{
-    call, create_stack, member, physical_resource_id, router_with_engine, xml_blocks, xml_text,
-    xml_texts,
+    call, create_stack, member, physical_resource_id, refusal, router_with_engine, xml_blocks,
+    xml_text, xml_texts,
 };
 use crate::nested_change_set_execution::{
     leaf_topic_arn, settled_hierarchy, topic_attribute, LEAF_LOGICAL_ID,
@@ -283,10 +282,10 @@ async fn listed_change_sets(case: &str, router: &MultiServiceRouter, stack: &str
     xml_texts(&body, "ChangeSetId")
 }
 
-/// RULE (above): the record of a hierarchy's executed change set is kept with the nested change
-/// sets below it, and the name it deployed under carries the next round of the cycle.
+/// RULE (above): the record of a hierarchy's executed change set is discarded with the nested
+/// change sets below it, and the name it deployed under carries the next round of the cycle.
 #[tokio::test]
-async fn a_hierarchys_executed_change_set_is_kept_and_its_name_redeployed() {
+async fn a_hierarchys_executed_change_set_is_discarded_and_its_name_redeployed() {
     let (router, engine) = router_with_engine();
     create_staging_bucket(&router).await;
 
@@ -421,24 +420,24 @@ async fn a_hierarchys_executed_change_set_is_kept_and_its_name_redeployed() {
             );
 
             // The round is done with the plan it executed, and the tidy-up delete it issues is
-            // refused: the record of an execution CARRIED OUT onto a stack that already existed
-            // is a plan no longer, whichever form the request addressed it by.
+            // answered: the execution has settled, so the record is CloudFormation's to discard
+            // whichever form the request addressed it by.
             let (addressed, stack) = match row.addressed_by {
                 AddressedBy::Arn => (root_id.as_str(), None),
                 AddressedBy::NameAndStack => (DEPLOY_SET, Some(row.stack)),
             };
             let (code, body) = delete_change_set(&router, addressed, stack).await;
-            assert_refused_delete(case, code, &body, execution_status::EXECUTE_COMPLETE);
+            assert_empty_delete_result(case, code, &body);
 
-            // The refusal wrote nothing: the root's record, and every nested change set of the
-            // hierarchy below it, are exactly where they were.
-            for kept in std::iter::once(&root_id).chain(nested_ids.iter()) {
-                let (code, body) = describe_change_set(&router, kept, None).await;
+            // What the delete took away is the root's record and every nested change set of the
+            // hierarchy below it: each reads back as the modelled not-found.
+            for discarded in std::iter::once(&root_id).chain(nested_ids.iter()) {
+                let (code, body) = describe_change_set(&router, discarded, None).await;
                 assert_eq!(
-                    (code, xml_text(&body, "ChangeSetId").unwrap_or_default()),
-                    (200, kept.clone()),
-                    "case {case:?}: a refused delete leaves the record addressable, got {code} \
-                     {body}"
+                    (code, refusal(&body).0),
+                    (404, "ChangeSetNotFound".to_string()),
+                    "case {case:?}: expected the discarded record {discarded} to read back as \
+                     not found, got {code} {body}"
                 );
             }
             // ...and the ROOT stack holds that plan no longer — its execution carried it out —
@@ -451,7 +450,7 @@ async fn a_hierarchys_executed_change_set_is_kept_and_its_name_redeployed() {
                 row.stack
             );
 
-            // ...and the refused delete took nothing at all: the stacks the execution
+            // ...and the delete took nothing but the records: the stacks the execution
             // changed keep the identities and the state that execution left them with.
             let child_after =
                 physical_resource_id(&router, case, row.stack, CHILD_LOGICAL_ID).await;
