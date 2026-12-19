@@ -98,11 +98,13 @@ pub struct VulnRecord {
 pub struct ScanRecord {
     pub scan_id: String,
     pub received_at: SystemTime,
-    pub output_format: OutputFormat,
+    /// Everything the request said about the REPORT, beside the document: the
+    /// format it was asked in and the two flags that decide what it says.
+    pub options: ScanOptions,
     pub component_count: usize,
     pub sbom_serial_number: Option<String>,
     /// The vulnerability ids reported, in the order the response lists them:
-    /// one entry per vulnerability NODE the report for `output_format` carries,
+    /// one entry per vulnerability NODE the report for `options` carries,
     /// naming the advisory that node reports. A format whose report lists one
     /// node per match therefore records one id per match, and one that collapses
     /// the matches of one advisory into a single node records that advisory
@@ -147,9 +149,28 @@ impl OutputFormat {
     }
 }
 
+/// What one request asked its REPORT to say, beside the document it scanned:
+/// every member of the request the report's content depends on.
+///
+/// Held as one value because that is exactly what a repeat of an `@idempotent`
+/// scan is recognised by, beside the document itself: two requests carrying one
+/// document but different options are answered DIFFERENT reports, so neither is
+/// a repeat of the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScanOptions {
+    /// The format the report was asked in.
+    pub output_format: OutputFormat,
+    /// Whether each reported vulnerability carries only its id and the
+    /// components it affects (`truncated`).
+    pub truncated: bool,
+    /// Whether components the submitted document identifies as duplicates of an
+    /// earlier one were scanned (`scanDuplicates`).
+    pub scan_duplicates: bool,
+}
+
 /// The key the scan audit store is addressed by: the submitted document's
-/// digest and the format it was reported in.
-pub type ScanKey = (String, OutputFormat);
+/// digest and the options the report for it was asked with.
+pub type ScanKey = (String, ScanOptions);
 
 /// How many hex digits one component build id of [`ScannerBuild`] is written
 /// with.
@@ -330,12 +351,14 @@ impl ComAmazonawsInspectorscanInspectorscanState {
         ScannerBuild::of(&self.vulnerability_db)
     }
 
-    /// The scan already recorded for this document and output format, if any.
-    /// `ScanSbom` is `@idempotent`, so a repeat of a scan answers from the
-    /// record the first one wrote instead of minting a second identity.
+    /// The scan already recorded for this document under these report options,
+    /// if any. `ScanSbom` is `@idempotent`, so a repeat of a scan answers from
+    /// the record the first one wrote instead of minting a second identity — and
+    /// a repeat is a request that would be answered the IDENTICAL report, so the
+    /// options are part of the key beside the document ([`ScanOptions`]).
     ///
     /// HORIZON: the store holds the most recent [`MAX_SCANS`] distinct
-    /// (document, format) pairs, so a repeat resolves only while the first
+    /// (document, options) pairs, so a repeat resolves only while the first
     /// scan's record is still held — past that, an evicted document is
     /// indistinguishable from one never scanned and the caller mints a fresh
     /// identity. [`Self::record_scan`] keeps the order last-touch, so the
@@ -343,14 +366,13 @@ impl ComAmazonawsInspectorscanInspectorscanState {
     ///
     /// O(1): the store is a map, so the per-request cost under the state lock
     /// does not grow with how many scans have been served.
-    pub fn scan_for(&self, sbom_digest: &str, output_format: OutputFormat) -> Option<&ScanRecord> {
-        self.scans
-            .get(&(sbom_digest.to_string(), output_format))
+    pub fn scan_for(&self, sbom_digest: &str, options: ScanOptions) -> Option<&ScanRecord> {
+        self.scans.get(&(sbom_digest.to_string(), options))
     }
 
     /// Record a completed scan, replacing the record for the same document and
-    /// format when there is one, and evicting the oldest records once the store
-    /// is at [`MAX_SCANS`].
+    /// report options when there is one, and evicting the oldest records once
+    /// the store is at [`MAX_SCANS`].
     ///
     /// Replacing on a repeat is what keeps the store and the wire response in
     /// agreement: the repeat's report is recomputed against the advisory data
@@ -368,7 +390,7 @@ impl ComAmazonawsInspectorscanInspectorscanState {
             .map(|serial| serial.chars().take(MAX_RECORDED_SERIAL_NUMBER_LEN).collect());
         record.finding_ids.truncate(MAX_RECORDED_FINDING_IDS);
 
-        let key = (record.sbom_digest.clone(), record.output_format);
+        let key = (record.sbom_digest.clone(), record.options);
         if self.scans.insert(key.clone(), record).is_some() {
             // A repeat: move the key to the back so the eviction order is
             // LAST-TOUCH rather than first-insert. A document a caller keeps
@@ -435,7 +457,12 @@ fn name_is_case_insensitive(package_type: &str) -> bool {
 /// distribution keys on the empty distribution, so a coordinate carrying none is
 /// a DIFFERENT key from one that names a distribution rather than the same key
 /// with the value ignored.
-fn lookup_key(
+///
+/// Public because a coordinate is compared outside the index too — two
+/// `components[]` entries are the same package exactly when they fold to the
+/// same key here — and one folding rule is what keeps "the same package" meaning
+/// the same thing at both sites.
+pub fn lookup_key(
     package_type: &str,
     distribution: Option<&str>,
     package_name: &str,

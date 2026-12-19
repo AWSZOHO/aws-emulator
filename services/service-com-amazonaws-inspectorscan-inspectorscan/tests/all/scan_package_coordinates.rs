@@ -305,6 +305,12 @@ async fn one_report_never_both_rules_on_a_component_and_declares_it_skipped() {
     // taken beside the others, and in BOTH report forms: the decision is per
     // component, so a component reported as skipped carries no finding and a
     // component carrying a finding is reported as skipped in neither form.
+    //
+    // The table states one coordinate TWICE on purpose (the row spelling the
+    // publishing distribution in another case names the same package as the row
+    // above it), so both scans below ask for `scanDuplicates`: a scan that does
+    // not is documented to skip the repeat, which `scan_sbom_report_options.rs`
+    // is what pins.
     let cases = cases();
     let components: Vec<Value> = cases
         .iter()
@@ -324,6 +330,7 @@ async fn one_report_never_both_rules_on_a_component_and_declares_it_skipped() {
     let request = json!({
         "sbom": bom(components.clone()),
         "outputFormat": "INSPECTOR",
+        "scanDuplicates": true,
     });
     let (status, response) = post_scan(&router, &request).await;
     assert_eq!(status, 200, "expected HTTP 200, got {status}: {response}");
@@ -362,6 +369,7 @@ async fn one_report_never_both_rules_on_a_component_and_declares_it_skipped() {
     let request = json!({
         "sbom": bom(components),
         "outputFormat": "CYCLONE_DX_1_5",
+        "scanDuplicates": true,
     });
     let (status, response) = post_scan(&router, &request).await;
     assert_eq!(status, 200, "expected HTTP 200, got {status}: {response}");

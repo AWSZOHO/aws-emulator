@@ -18,6 +18,18 @@
 //! and every `affects[].ref` is a `bom-ref` this scan assigned to a component
 //! of the report.
 //!
+//! The request's other members are read as the statements about the REPORT they
+//! are, each in both of its states: `truncated` answers every vulnerability as
+//! its own id and the components it affects ALONE
+//! ([`VulnerabilityDetail`]), and `scanDuplicates` decides whether an entry the
+//! submitted document identifies as a duplicate of an earlier one — one that
+//! resolves to the same package coordinate — is scanned at all
+//! ([`duplicate_component_refs`]). Each defaults to the value its own
+//! documentation states, and both are part of the identity a repeat of this
+//! `@idempotent` scan resolves against ([`crate::state::ScanOptions`]), because
+//! a request that would be answered a different report is not a repeat of this
+//! one.
+//!
 //! Those assigned refs hold the uniqueness rule CycloneDX states for the
 //! member, on the ANSWER as well as on the input: a document is refused for
 //! naming two components by one ref ([`collect_component_refs`]) and for naming
@@ -122,7 +134,7 @@ use crate::service::types_local::validation_exception_wire::{
     ValidationException, SCHEMA_VALIDATION_EXCEPTION,
 };
 
-use crate::state::{OutputFormat, ScanRecord, VulnRecord};
+use crate::state::{OutputFormat, ScanOptions, ScanRecord, VulnRecord};
 use aws_smithy_types::{Document, Number};
 use serde_json::{json, Map, Value};
 use sha2::Digest;
@@ -384,6 +396,80 @@ fn resolves_to_a_scanned_package(component: &ScannedComponent) -> bool {
         None => false,
         Some((_, Namespace::Required)) => component.purl_namespace.is_some(),
         Some((_, Namespace::Optional)) => true,
+    }
+}
+
+/// Which components of the submitted document are DUPLICATES of an earlier one
+/// — the entries a scan looks at only when the request asks it to
+/// (`scanDuplicates`).
+///
+/// What a CycloneDX document identifies two of its entries as the same package
+/// BY is the package coordinate they resolve to: `bom-ref` is required to be
+/// unique within a document, so it identifies nothing across entries, while the
+/// coordinate — the purl ecosystem, the distribution that ecosystem scopes its
+/// packages by, the ecosystem-canonical name and the resolved release — is what
+/// a component is looked up and ruled on by. Every entry past the FIRST that
+/// resolves to a coordinate an earlier entry already resolved to is therefore a
+/// duplicate of that entry, and a first occurrence never is one, so skipping
+/// the duplicates still rules on every distinct package the document carries.
+///
+/// The coordinate is folded exactly as the advisory lookup folds it
+/// ([`crate::state::lookup_key`]) with the resolved release beside it, so two
+/// entries are one package here exactly when the lookup would read them as one.
+/// The returned refs are the ones this scan ASSIGNED
+/// ([`ScannedComponent::bom_ref`]), which is how every other per-component
+/// decision of the report names a component.
+fn duplicate_component_refs(components: &[ScannedComponent]) -> BTreeSet<String> {
+    let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
+    let mut duplicates: BTreeSet<String> = BTreeSet::new();
+    for component in components {
+        let (package_type, distribution, package_name) = crate::state::lookup_key(
+            &component.package_type,
+            component.distribution(),
+            &component.package_name,
+        );
+        let coordinate = (
+            package_type,
+            distribution,
+            package_name,
+            component.version.clone(),
+        );
+        if !seen.insert(coordinate) {
+            duplicates.insert(component.bom_ref.clone());
+        }
+    }
+    duplicates
+}
+
+/// How much a report says about each vulnerability it reports — the request's
+/// `truncated` member.
+///
+/// The choice is per REQUEST and applies to every vulnerability node of every
+/// report form, because it is a statement about what the caller wants back
+/// rather than about any one match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VulnerabilityDetail {
+    /// The whole projection of the matched advisory onto the component it was
+    /// matched against — what a request that asks for no truncation is
+    /// answered, and so the default.
+    Full,
+    /// Only the vulnerability's own id and the components of the report it
+    /// affects; everything the node otherwise says ABOUT the vulnerability (its
+    /// title, description, publisher, CWEs, ratings, scores, vendor data and
+    /// remediation) is left out.
+    IdAndAffectedComponents,
+}
+
+impl VulnerabilityDetail {
+    /// The detail a request carrying `truncated` asks for. The member is
+    /// optional and documented to default to false, so a request that states
+    /// nothing is answered the untruncated report.
+    fn of(truncated: bool) -> Self {
+        if truncated {
+            Self::IdAndAffectedComponents
+        } else {
+            Self::Full
+        }
     }
 }
 
@@ -2156,6 +2242,13 @@ fn vulnerability_ref(finding: &Finding) -> String {
 
 /// The CycloneDX `vulnerability` object for one finding, named by `bom_ref`.
 ///
+/// `detail` decides how much the node says about the vulnerability: a truncated
+/// report carries the vulnerability's own `id` and the components it `affects`
+/// and nothing else, so everything below the early return is what an
+/// untruncated one adds. The node's `bom-ref` is kept either way — it names the
+/// NODE rather than saying anything about the vulnerability, and it is what
+/// keeps one ref of the answered document naming exactly one element of it.
+///
 /// The node names the advisory's publisher once, with the page that publisher
 /// published the advisory at beside it (`VulnRecord::source_url`) — the one link
 /// a report carries. Everything else that could carry an address does not: a
@@ -2163,8 +2256,22 @@ fn vulnerability_ref(finding: &Finding) -> String {
 /// not a publication to dereference, and the node carries no `advisories`
 /// member, because CycloneDX types each entry of that member as a reference URL
 /// and this service publishes no reference pages.
-fn cyclonedx_vulnerability(finding: &Finding, bom_ref: &str) -> Value {
+fn cyclonedx_vulnerability(
+    finding: &Finding,
+    bom_ref: &str,
+    detail: VulnerabilityDetail,
+) -> Value {
     let advisory = &finding.advisory;
+    // The components of the report this node affects: in this form one node is
+    // one match, so it affects the component that was matched.
+    let affects = json!([ { "ref": finding.component.bom_ref } ]);
+    if detail == VulnerabilityDetail::IdAndAffectedComponents {
+        return json!({
+            "bom-ref": bom_ref,
+            "id": advisory.cve_id,
+            "affects": affects,
+        });
+    }
     // Every rating is scored BY a vendor, so its source names that vendor and
     // nothing more.
     let rating_source = json!({ "name": advisory.source });
@@ -2240,7 +2347,7 @@ fn cyclonedx_vulnerability(finding: &Finding, bom_ref: &str) -> Value {
         "description": advisory.description,
         "published": advisory.published,
         "updated": advisory.modified,
-        "affects": [ { "ref": finding.component.bom_ref } ],
+        "affects": affects,
         "properties": properties,
     })
 }
@@ -2432,6 +2539,10 @@ struct ReportStamp<'s> {
 
 /// The input BOM augmented with the scan's results — the `CYCLONE_DX_1_5` form.
 ///
+/// `detail` is carried through to every appended vulnerability node, so this
+/// form truncates with the Inspector-native ones rather than answering a
+/// truncated request the full report in one format and not the other.
+///
 /// Every submitted member the report reads is read through the accessor that
 /// states the type CycloneDX allows it, so a member this form would otherwise
 /// have to replace is REFUSED (the document was already validated against the
@@ -2443,6 +2554,7 @@ fn cyclonedx_report(
     skipped: &HashMap<String, SkipReason>,
     summary: &ScanSummary,
     stamp: ReportStamp<'_>,
+    detail: VulnerabilityDetail,
 ) -> Result<Value, ScanSbomError> {
     let mut report = submitted.clone();
 
@@ -2556,7 +2668,7 @@ fn cyclonedx_report(
     let mut refs = parsed.refs.clone();
     for finding in findings {
         let bom_ref = refs.vulnerability(vulnerability_ref(finding));
-        vulnerabilities.push(cyclonedx_vulnerability(finding, &bom_ref));
+        vulnerabilities.push(cyclonedx_vulnerability(finding, &bom_ref, detail));
     }
     report.insert("vulnerabilities".to_string(), Value::Array(vulnerabilities));
 
@@ -2754,9 +2866,18 @@ fn vendor_advisories(advisory: &VulnRecord) -> Vec<Value> {
 /// so the two forms can never disagree about a match; it differs only in listing
 /// one `vulnerablePackages[]` entry per affected component and in carrying
 /// `vendorAdvisories`. `None` for an empty group, which names no advisory.
-fn inspector_alt_vulnerability(matches: &[&Finding]) -> Option<Value> {
+///
+/// `detail` decides how much the node says about the vulnerability, exactly as
+/// it does for the per-match form: the affected components are what a truncated
+/// node lists beside the advisory id, while `vendorAdvisories` says what the
+/// advisory's publisher published about the vulnerability and so is one of the
+/// members truncation leaves out.
+fn inspector_alt_vulnerability(
+    matches: &[&Finding],
+    detail: VulnerabilityDetail,
+) -> Option<Value> {
     let primary = matches.first()?;
-    let mut node = inspector_finding(primary);
+    let mut node = inspector_finding(primary, detail);
     if let Value::Object(members) = &mut node {
         members.insert(
             "vulnerablePackages".to_string(),
@@ -2767,15 +2888,22 @@ fn inspector_alt_vulnerability(matches: &[&Finding]) -> Option<Value> {
                     .collect(),
             ),
         );
-        members.insert(
-            "vendorAdvisories".to_string(),
-            Value::Array(vendor_advisories(&primary.advisory)),
-        );
+        if detail == VulnerabilityDetail::Full {
+            members.insert(
+                "vendorAdvisories".to_string(),
+                Value::Array(vendor_advisories(&primary.advisory)),
+            );
+        }
     }
     Some(node)
 }
 
 /// The Inspector-native finding for one match.
+///
+/// `detail` decides how much the node says about the vulnerability: a truncated
+/// report carries only the advisory `id` and the `vulnerablePackages` the
+/// vulnerability affects, so everything below the early return is what an
+/// untruncated one adds.
 ///
 /// The advisory is named by its `source` and `id` alone: this form carries
 /// neither `sourceUrl` nor `referenceUrls`, so the only address any report form
@@ -2785,9 +2913,15 @@ fn inspector_alt_vulnerability(matches: &[&Finding]) -> Option<Value> {
 /// Every member the matched record holds no value at is reported the way the
 /// CycloneDX node reports one — by not being there at all
 /// ([`insert_reported`]) — so the two forms say "no such value" the same way.
-fn inspector_finding(finding: &Finding) -> Value {
+fn inspector_finding(finding: &Finding, detail: VulnerabilityDetail) -> Value {
     let advisory = &finding.advisory;
     let component = &finding.component;
+    if detail == VulnerabilityDetail::IdAndAffectedComponents {
+        return json!({
+            "id": advisory.cve_id,
+            "vulnerablePackages": [ inspector_vulnerable_package(finding) ],
+        });
+    }
     let remediation = advisory
         .fixed_in_version
         .as_ref()
@@ -2873,6 +3007,19 @@ fn inspector_finding(finding: &Finding) -> Value {
     Value::Object(node)
 }
 
+/// How an Inspector-native report presents the vulnerabilities it reports: the
+/// node grouping the requested `outputFormat` lists them in, and how much each
+/// node says about the vulnerability it reports.
+///
+/// The two travel together because every node of one report is built by both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReportShape {
+    /// The node grouping the format lists its vulnerabilities in.
+    form: InspectorForm,
+    /// How much each node says about its vulnerability (`truncated`).
+    detail: VulnerabilityDetail,
+}
+
 /// The Inspector-native report — the `INSPECTOR` and `INSPECTOR_ALT` forms.
 ///
 /// Both carry the same envelope and the same matches, computed from the same
@@ -2904,7 +3051,9 @@ fn inspector_finding(finding: &Finding) -> Value {
 /// in `INSPECTOR_ALT`, where the matches of one advisory share a node. What is
 /// NOT chosen is the content of a match: every field of it is a projection of a
 /// matched [`crate::state::VulnRecord`] onto the component it was matched
-/// against, the same records the CycloneDX form reports.
+/// against, the same records the CycloneDX form reports — and how much of that
+/// projection a node carries is the request's own `detail`
+/// ([`VulnerabilityDetail`]), which every form honours.
 fn inspector_report(
     scan_id: &str,
     timestamp: &str,
@@ -2912,8 +3061,9 @@ fn inspector_report(
     findings: &[Finding],
     messages: Vec<Value>,
     summary: &ScanSummary,
-    form: InspectorForm,
+    shape: ReportShape,
 ) -> Value {
+    let ReportShape { form, detail } = shape;
     // The node list is decided once, by the form, in [`report_nodes`] — the
     // same grouping the recorded scan reads the ids it reports off — and this
     // renders a node from each group.
@@ -2921,11 +3071,15 @@ fn inspector_report(
     let vulnerabilities: Vec<Value> = match form {
         InspectorForm::PerMatch => nodes
             .iter()
-            .filter_map(|matches| matches.first().map(|finding| inspector_finding(finding)))
+            .filter_map(|matches| {
+                matches
+                    .first()
+                    .map(|finding| inspector_finding(finding, detail))
+            })
             .collect(),
         InspectorForm::PerAdvisory => nodes
             .iter()
-            .filter_map(|matches| inspector_alt_vulnerability(matches))
+            .filter_map(|matches| inspector_alt_vulnerability(matches, detail))
             .collect(),
     };
 
@@ -3022,6 +3176,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?,
         };
 
+        // The two flags the request states about the REPORT itself, each
+        // documented with the value a request that states nothing is answered
+        // under: `truncated` defaults to false (each vulnerability reported as
+        // the whole projection of the advisory), and `scanDuplicates` to false
+        // (the entries the document identifies as duplicates of an earlier one
+        // are skipped). Held beside the format as the options this report was
+        // asked with, because together they are what decides whether a second
+        // request for one document is a repeat of this one.
+        let options = ScanOptions {
+            output_format,
+            truncated: input.truncated.unwrap_or(false),
+            scan_duplicates: input.scan_duplicates.unwrap_or(false),
+        };
+        let detail = VulnerabilityDetail::of(options.truncated);
+
         // A document this operation cannot take in at all (too deeply nested,
         // or carrying a number JSON cannot express) is refused for the same
         // class as one that is not a JSON object: it does not parse.
@@ -3045,6 +3214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scan drew no conclusion about the ones it could not rule on, read the
         // scanner's build identity, then settle this scan's identity, all under
         // one lock.
+        //
+        // The entries the document identifies as duplicates of an earlier one
+        // are resolved first, from the document alone
+        // ([`duplicate_component_refs`]): a request that did not ask for them
+        // SKIPS them, so one package carried twice is ruled on once, and a
+        // request that did asks every entry to be scanned.
+        let duplicates = duplicate_component_refs(&parsed.components);
         let (scan_id, received_at, findings, skipped, scanner_version) = {
             let mut store = state.lock();
 
@@ -3056,6 +3232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cleared this version".
             let mut skipped: HashMap<String, SkipReason> = HashMap::new();
             for component in &parsed.components {
+                // A duplicate of an entry already scanned: skipped unless the
+                // request asked for duplicates, so neither a finding nor a skip
+                // report is drawn for it — the entry it duplicates is what the
+                // report rules on.
+                if !options.scan_duplicates && duplicates.contains(&component.bom_ref) {
+                    continue;
+                }
                 if let Some(reason) = skip_reason(&store, component) {
                     skipped.insert(component.bom_ref.clone(), reason);
                     // A component the scan drew no conclusion about reports no
@@ -3103,7 +3286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports the current advisories for a changed one, rather than
             // replaying a stale finding set under a fresh identity.
             let already_scanned = store
-                .scan_for(&digest, output_format)
+                .scan_for(&digest, options)
                 .map(|record| (record.scan_id.clone(), record.received_at));
             let (scan_id, received_at) = match already_scanned {
                 Some(identity) => identity,
@@ -3115,7 +3298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.record_scan(ScanRecord {
                 scan_id: scan_id.clone(),
                 received_at,
-                output_format,
+                options,
                 component_count: parsed.components.len(),
                 sbom_serial_number: serial_number,
                 // What the RESPONSE lists, which is what this member states:
@@ -3180,6 +3363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     timestamp: &timestamp,
                     scanner_version: &scanner_version,
                 },
+                detail,
             )?,
             OutputFormat::Inspector | OutputFormat::InspectorAlt => inspector_report(
                 &scan_id,
@@ -3188,7 +3372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &findings,
                 messages,
                 &summary,
-                InspectorForm::of(output_format),
+                ReportShape {
+                    form: InspectorForm::of(output_format),
+                    detail,
+                },
             ),
         };
 
@@ -3210,6 +3397,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             caller_akid = %::engine::extract_akid(&ctx.parts().headers),
             scan_id = %scan_id,
             output_format = output_format.as_wire(),
+            truncated = options.truncated,
+            scan_duplicates = options.scan_duplicates,
             component_count,
             finding_count = findings.len(),
             "sbom scanned"

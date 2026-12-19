@@ -157,10 +157,10 @@ async fn the_report_and_the_recorded_scan_state_one_reading_of_the_submitted_ser
             );
             let record = scans[0];
             assert_eq!(
-                record.output_format, recorded_format,
+                record.options.output_format, recorded_format,
                 "case {:?} ({wire_format}): the recorded scan names the format it answered, \
                  got {:?}",
-                case.what, record.output_format
+                case.what, record.options.output_format
             );
             assert_eq!(
                 record.sbom_serial_number.as_deref(),
