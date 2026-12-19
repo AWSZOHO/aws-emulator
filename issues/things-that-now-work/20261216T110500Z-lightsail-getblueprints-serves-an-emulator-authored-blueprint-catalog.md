@@ -57,3 +57,39 @@ Model citations, from services/service-com-amazonaws-lightsail-lightsail-2016112
 3. Cause 1 by hand: call GetBlueprints with no arguments and compare the returned blueprints list element by element against AWS's published catalog - 34 of the asserted entries differ, carrying emulator-authored description prose (e.g. 'windows_server_2022_sql_2022_express' at index 4) and appearing in a different order, so the same positional index names a different image than it does against AWS.
 4. Cause 2 by hand: in that same GetBlueprints response find the entry with blueprintId 'openclaw_ls_1_0' - its name is 'Openclaw' instead of 'OpenClaw', its version is '1.0' instead of the published version, it carries no licenseUrl member at all, and its description is the emulator's own text.
 5. Both reproduce on every call: GetBlueprints takes no per-resource input and the catalog is static, so no setup is required and no value in the response is per-run.
+
+## Resolution
+
+Every member of a published catalog entry is content the service publishes for THAT image: the
+product's own name, the copy published for the image (one copy per product tier where one is
+published for the tier, each row naming the image it is reported for), the release of the software
+the image installs, and the end-user licence agreement published for it — a document on whichever
+AWS licence host serves it, or the image's own listing — never a value rendered from the row's id,
+name or `type`, and never an absent optional member where the service publishes one.
+
+Cause 2 is closed. The application row `openclaw_ls_1_0` in `src/state/blueprints.rs` rendered its
+name and its version from the id's words and the generation the id is written at, carried locally
+authored prose, and reported NO licence link: the licence form the catalog modelled could only name
+a document on the licence host the vendor-licensed images carry, so an image whose agreement AWS
+serves on the host of its OWN terms had no form to be reported in. The row now carries the name the
+product spells itself, the copy published for the image, the release it installs, and that agreement
+document through the new `BlueprintLicense::ServiceAgreement` form.
+
+Cause 1 is closed for the row the report quotes recorded values for: the SQL Server image copy
+(`windows_server_2022_sql_2022_express`) replaces the locally authored paragraph, and its sibling
+edition on the same operating system carries the same published copy — the copy names neither the
+edition nor the release, so it is the tier's, and each row names its own edition in the sentence
+that closes it, the form every recorded copy of a Marketplace-listed image ends on.
+
+STILL OPEN, with nothing invented for it (the `$.blueprints[*]` key): AWS's catalog paragraph for the
+rows this report does not quote one for, the Marketplace product codes and agreement documents of the
+application stacks, and the rows a recorded answer serves after `plesk_ubuntu_18_0_35`. A marketing
+paragraph, a Marketplace product code and an agreement-document id are values no AWS rule produces;
+they are named nowhere in this report, nowhere in the replay detail (which withholds recorded values)
+and nowhere in this repository, and the emulator has no egress to read AWS's catalogs. Writing them
+from guesswork would publish exactly the locally authored catalog data this issue is about, so they
+wait for a recording that reports their contents. The replay's positional comparison of that step
+also reports `$.blueprints[0]` and `$.blueprints[1]` — rows this change does not touch and that this
+report lists as matching — and its verdict line is byte-identical with and without this change, so
+that comparison is dominated by the catalog's membership and order against a recording this checkout
+does not hold.

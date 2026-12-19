@@ -28,16 +28,16 @@ use std::collections::BTreeMap;
 
 use crate::instance_lifecycle::Emulator;
 use crate::published_catalog_text_and_links::{
-    blueprint_catalog, image_of, text, AWS_PRODUCT_PAGE_PREFIX, LICENSE_AGREEMENT_PREFIX,
+    agreement_document_path, blueprint_catalog, image_of, text, AWS_PRODUCT_PAGE_PREFIX,
     LISTING_USAGE_TERMS_FRAGMENT, MARKETPLACE_LISTING_PATH,
 };
 
 /// Which form the agreement a row reports takes, and the document it names where a recorded
 /// `GetBlueprints` answer names one.
 enum Agreement {
-    /// A `<product>/<agreement>.txt` document on AWS's licence host: the recorded path where the
-    /// recording names it, and otherwise any document of that form, so a row the recording does
-    /// not reach is still held to the published shape.
+    /// A `<product>/<agreement>.txt` document on one of AWS's licence hosts: the recorded path
+    /// where the recording names it, and otherwise any document of that form, so a row the
+    /// recording does not reach is still held to the published shape.
     Document(Option<&'static str>),
     /// The usage terms published on the image's OWN listing, which the row's `licenseUrl` names as
     /// that listing with [`LISTING_USAGE_TERMS_FRAGMENT`].
@@ -81,6 +81,10 @@ const WINDOWS_SERVER_AGREEMENT: &str =
 /// THIS document for that release, so the form is per image and not the family's.
 const WINDOWS_SERVER_2019_AGREEMENT: &str =
     "ef297a90-3ad0-4674-83b4-7f0ec07c39bb/8dcaef51-8e20-41b3-a622-57864d247f86.txt";
+
+/// The agreement document published for the application image AWS offers under its own terms: the
+/// service's own agreement, which a recorded answer names for that image.
+const SERVICE_AGREEMENT: &str = "lightsail/lightsail-eula.txt";
 
 /// SOURCE: the `productUrl` and `licenseUrl` values a recorded `GetBlueprints` answer reports for
 /// the rows it names them for. The rows held to a FORM rather than to a value ([`Page::OwnListing`])
@@ -168,6 +172,15 @@ const PAIRS: &[Pair] = &[
         blueprint_id: "freebsd_14",
         page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy"),
         agreement: Agreement::ListingUsageTerms,
+    },
+    // The application image offered under a page of the AWS product site rather than a Marketplace
+    // listing: its agreement is a document of its own, served on the licence host AWS publishes
+    // the agreement of an image it offers under its own terms at — so the document form is not
+    // the vendor licence host's alone.
+    Pair {
+        blueprint_id: "openclaw_ls_1_0",
+        page: Page::Published("https://aws.amazon.com/lightsail/features/#topic-0"),
+        agreement: Agreement::Document(Some(SERVICE_AGREEMENT)),
     },
     // The application stacks: AWS publishes each on a Marketplace listing named by a product code
     // this catalog does not hold, so neither link is reported for them.
@@ -273,14 +286,12 @@ async fn the_page_and_the_agreement_a_published_image_reports_are_that_image_s_p
                 "case {case}: expected THIS image's own listing page, got {license_url:?}"
             ),
             Agreement::Document(document) => {
-                let path = license_url
-                    .strip_prefix(LICENSE_AGREEMENT_PREFIX)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "case {case}: expected the agreement document published for this \
-                             image under {LICENSE_AGREEMENT_PREFIX}, got {license_url:?}"
-                        )
-                    });
+                let path = agreement_document_path(&license_url).unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: expected the agreement document published for this image on \
+                         one of AWS's licence hosts, got {license_url:?}"
+                    )
+                });
                 match document {
                     Some(document) => assert_eq!(
                         path, document,
@@ -354,15 +365,13 @@ async fn no_published_image_carries_another_image_s_listing_or_agreement() {
                  {license_url:?}"
             ),
             None => {
-                let path = license_url
-                    .strip_prefix(LICENSE_AGREEMENT_PREFIX)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "case {case}: expected either its own listing, whole or at its usage \
-                             section, or an agreement document on AWS's licence host, got \
-                             {license_url:?}"
-                        )
-                    });
+                let path = agreement_document_path(&license_url).unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: expected either its own listing, whole or at its usage \
+                         section, or an agreement document on one of AWS's licence hosts, got \
+                         {license_url:?}"
+                    )
+                });
                 assert!(
                     is_document_path(path),
                     "case {case}: expected a <product>/<agreement>.txt document, got {path:?}"

@@ -49,6 +49,12 @@ const MARKETPLACE_PRODUCT_VIEW: &str = "prodview-";
 /// `<host>/eula/product/<product>/<agreement>.txt`.
 const LICENSE_AGREEMENT_PREFIX: &str = "https://d7umqicpi7263.cloudfront.net/eula/product/";
 
+/// The other licence host AWS serves an agreement document from, at the same
+/// path: the one the agreement of an image AWS offers under its own terms is
+/// served at.
+const SERVICE_LICENSE_AGREEMENT_PREFIX: &str =
+    "https://d25b4yjpexuuj4.cloudfront.net/eula/product/";
+
 /// The section of a Marketplace listing that carries an image's usage terms.
 const LISTING_USAGE_TERMS_FRAGMENT: &str = "#pdp-usage";
 
@@ -68,7 +74,7 @@ enum PageForm {
 /// Which form the agreement published for an image takes.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum LicenceForm {
-    /// The image's own agreement document on the licence host.
+    /// The image's own agreement document on one of the licence hosts.
     Document,
     /// The usage terms on the image's own listing.
     ListingUsageTerms,
@@ -146,6 +152,14 @@ const ROWS: &[Row] = &[
         page_form: PageForm::AwsProductSite,
         licence_form: LicenceForm::Document,
     },
+    // The application image offered under a page of the AWS product site, whose
+    // agreement AWS serves as a document on the licence host of its own terms.
+    Row {
+        blueprint_id: "openclaw_ls_1_0",
+        page: "https://aws.amazon.com/lightsail/features/#topic-0",
+        page_form: PageForm::AwsProductSite,
+        licence_form: LicenceForm::Document,
+    },
 ];
 
 /// The form `page` takes, or `None` where it is not a page of the AWS site at all.
@@ -178,7 +192,10 @@ fn licence_form(license_url: Option<&str>, page: &str) -> Option<LicenceForm> {
     let Some(license_url) = license_url else {
         return Some(LicenceForm::None);
     };
-    if let Some(path) = license_url.strip_prefix(LICENSE_AGREEMENT_PREFIX) {
+    if let Some(path) = [LICENSE_AGREEMENT_PREFIX, SERVICE_LICENSE_AGREEMENT_PREFIX]
+        .into_iter()
+        .find_map(|host| license_url.strip_prefix(host))
+    {
         return is_document_path(path).then_some(LicenceForm::Document);
     }
     if license_url == page {

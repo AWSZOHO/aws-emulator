@@ -265,6 +265,16 @@ pub enum BlueprintLicense {
     /// [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`], named by the path it is served
     /// at.
     Agreement(&'static str),
+    /// The `<product>/<agreement>.txt` document AWS serves under
+    /// [`SERVICE_LICENSE_AGREEMENT_URL_PREFIX`], the host its own agreement for an
+    /// image this service publishes itself is served at, named by the path it is
+    /// served at.
+    ///
+    /// The same document form as [`BlueprintLicense::Agreement`] on the other
+    /// licence host: which host serves an image's agreement is published with the
+    /// agreement, so the entry carries it rather than one host standing for the
+    /// whole catalog.
+    ServiceAgreement(&'static str),
     /// The usage terms published on the image's own Marketplace listing: the
     /// entry's [`BlueprintSpec::product_page`] with
     /// [`MARKETPLACE_USAGE_TERMS_FRAGMENT`].
@@ -393,6 +403,30 @@ pub const WINDOWS_SERVER_2019_LICENSE_AGREEMENT: &str =
 pub const WINDOWS_SQL_2019_EXPRESS_LICENSE_AGREEMENT: &str =
     "5c071384-f68c-4519-9040-342072d7e3de/1402cd01-4590-4cf4-bd59-092f727456ca.txt";
 
+/// The OTHER licence host AWS serves agreement documents from: the one its own
+/// agreement for an image it publishes itself is served at, which
+/// [`BlueprintLicense::ServiceAgreement`] appends an agreement path to.
+///
+/// SOURCE: the `licenseUrl` a recorded `GetBlueprints` answer reports for the
+/// application image this service publishes under a page of its own. The host is
+/// part of the published link, so an image whose agreement AWS serves here is
+/// reported here rather than under [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`],
+/// which is the host the images offered through a vendor's product licence carry:
+/// which host serves a document is published with the document, and the path under
+/// both is the same `/eula/product/<product>/<agreement>.txt`.
+pub const SERVICE_LICENSE_AGREEMENT_URL_PREFIX: &str =
+    "https://d25b4yjpexuuj4.cloudfront.net/eula/product/";
+
+/// The end-user licence agreement AWS publishes for an image offered under this
+/// service's own terms, as the `<product>/<agreement>.txt` path it is served at
+/// under [`SERVICE_LICENSE_AGREEMENT_URL_PREFIX`]: the service's own agreement
+/// document, published for the service rather than for one vendor's product.
+///
+/// SOURCE: the `licenseUrl` a recorded `GetBlueprints` answer reports for the
+/// application image published under a page of the AWS product site — the
+/// agreement a caller accepts by launching an image this service offers itself.
+pub const SERVICE_LICENSE_AGREEMENT: &str = "lightsail/lightsail-eula.txt";
+
 /// `Blueprint$versionCode` — "The version code" — of every entry of
 /// [`BLUEPRINTS`]: Lightsail's own revision counter for the image it publishes
 /// at that version, which starts at the first revision and is the value the
@@ -500,6 +534,32 @@ macro_rules! windows_family_copy {
              Enterprise Windows-based application hosting, website and web-service hosting, data \
              processing, distributed testing, ASP.NET application hosting, and running any other \
              application requiring Windows software."
+        )
+    };
+}
+
+/// The catalog copy AWS publishes for an image that preinstalls an edition of the
+/// SQL Server database engine on a Windows Server image, as a template naming the
+/// `$edition` the image installs.
+///
+/// SOURCE: a recorded `GetBlueprints` answer, which reports this copy for the SQL
+/// Server image: what the image is and who maintains it, what the blueprint lets a
+/// caller run without installing the engine, and what running the engine here is
+/// worth. The copy opens on the SQL Server image as a class, naming neither the
+/// edition nor the release, which is why the sentences it is written from are the
+/// tier's and the edition is named only where the copy names the image — its
+/// closing sentence, which every recorded copy of a Marketplace-listed image ends
+/// on ([`windows_listing_copy`]).
+macro_rules! windows_sql_server_copy {
+    ($edition:literal) => {
+        concat!(
+            "The SQL Server image is a supported and maintained Windows image provided by Amazon \
+             Web Services (AWS) for use on Amazon Lightsail. With this blueprint you can run the \
+             instance as a database server without needing to install SQL Server software. SQL \
+             Server on AWS has lower TCO, higher performance, and the broadest and deepest \
+             capabilities. Learn more about Microsoft SQL Server ",
+            $edition,
+            " on the AWS Marketplace."
         )
     };
 }
@@ -639,12 +699,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         group: "windows_2022_sql_exp_2022",
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
-        description: "Microsoft SQL Server 2022 Express Edition, preinstalled on Windows \
-                      Server 2022. SQL Server Express is the free, entry-level edition of the \
-                      database engine, for small databases and for developing and testing \
-                      data-driven applications, and this image runs a Windows application and \
-                      its database on a single Lightsail instance. Learn more about Microsoft \
-                      SQL Server 2022 Express on the AWS Marketplace.",
+        description: windows_sql_server_copy!("2022 Express"),
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-c2jz4lr4h2yc6",
         // AWS publishes this image's terms on the listing itself, so the licence
@@ -658,12 +713,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         group: "windows_2022_sql_exp_2019",
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
-        description: "Microsoft SQL Server 2019 Express Edition, preinstalled on Windows \
-                      Server 2022. SQL Server Express is the free, entry-level edition of the \
-                      database engine, and this image carries the 2019 release for an \
-                      application qualified against it, with the application and its database \
-                      on a single Lightsail instance. Learn more about Microsoft SQL Server \
-                      2019 Express on the AWS Marketplace.",
+        description: windows_sql_server_copy!("2019 Express"),
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-xbikutlmywslu",
         // AWS publishes this edition's agreement as a document of its own, where
@@ -904,10 +954,11 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // The id names the product, this service and the generation it is
         // published at (`<product>_ls_<major>_<minor>`), so its words are a
         // catalog token rather than a name to show a user ([`blueprint_name`]
-        // would render it `Openclaw Ls 1 0`): the published name is the product
-        // the id names, the same way the Research image `lfr_ubuntu_1_0`
-        // publishes `Ubuntu`.
-        published_name: Some("Openclaw"),
+        // would render it `Openclaw Ls 1 0`): the published name is the product's
+        // own, down to how the product spells it — a recorded answer reports the
+        // inner capital this product's name carries, which the id's words cannot
+        // produce.
+        published_name: Some("OpenClaw"),
         // No floor of its own above its class's: a recorded answer reports this
         // row with the application-stack floor
         // ([`APPLICATION_STACK_BLUEPRINT_MIN_POWER`]).
@@ -915,26 +966,29 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         group: "openclaw_ls",
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
-        description: "Openclaw packaged for Amazon Lightsail is an application image that \
-                      installs the application together with the runtime, web server and database \
-                      it serves from, configured to answer as soon as the instance starts, so the \
-                      stack does not have to be assembled on the instance first.",
-        // The generation the id publishes. An application stack rebuilt with the
-        // Windows family carries that build's date
-        // ([`BLUEPRINT_IMAGE_BUILD_VERSION`]); this row is published at a
-        // generation of its own instead, which its id is the only release label
-        // this catalog holds for.
-        version: "1.0",
+        // The copy a recorded answer reports for this image: what the application
+        // is, how it runs and what it integrates with.
+        description: "OpenClaw is an open-source autonomous AI agent (formerly Clawdbot/Moltbot). \
+                      It runs continuously in the background on your own server, connecting to \
+                      messaging platforms like Slack, Telegram, WhatsApp, and Discord as its \
+                      primary interface. OpenClaw features proactive task execution, \
+                      multi-channel integration, and the ability to run code, manage files, and \
+                      browse the web.",
+        // The release of the application this image installs, which a recorded
+        // answer reports for this row: the published release, not the generation
+        // its id is written at. An application stack rebuilt with the Windows
+        // family carries that build's date ([`BLUEPRINT_IMAGE_BUILD_VERSION`])
+        // instead.
+        version: "2026.9.6",
         // The page a recorded answer reports for this row: the AWS product site's
         // Lightsail page, not a Marketplace listing — which is why the row's
         // licence cannot be read off a listing.
         product_page: "lightsail/features/#topic-0",
         // A recorded answer reports this image's agreement in the DOCUMENT form,
-        // but names no path the document is served at, so the optional member is
-        // reported absent until a recording names it — exactly as
-        // [`BlueprintSpec::license`] records for such a row. A path written here
-        // would name another product's agreement.
-        license: BlueprintLicense::NotPublished,
+        // served on the licence host this service's own agreement is published at:
+        // the image is offered under the service's terms rather than a vendor's,
+        // so the document is the service's own.
+        license: BlueprintLicense::ServiceAgreement(SERVICE_LICENSE_AGREEMENT),
     },
     // Application stacks. A recorded answer reports every one of these images on
     // a Marketplace listing published at a product CODE, which this catalog does
@@ -1337,6 +1391,11 @@ impl BlueprintSpec {
             BlueprintLicense::NotPublished => None,
             BlueprintLicense::Agreement(agreement) => Some(format!(
                 "{BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX}{agreement}"
+            )),
+            // The same document form, served on the licence host AWS publishes
+            // this image's agreement at.
+            BlueprintLicense::ServiceAgreement(agreement) => Some(format!(
+                "{SERVICE_LICENSE_AGREEMENT_URL_PREFIX}{agreement}"
             )),
             // The terms are a section of THIS entry's listing, so the link is
             // built from the entry's own page: an entry the catalog publishes no

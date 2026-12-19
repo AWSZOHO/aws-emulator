@@ -77,6 +77,25 @@ pub(crate) const MARKETPLACE_LISTING_PATH: &str = "marketplace/pp/prodview-";
 /// SOURCE: the `licenseUrl` values the recorded answer reports.
 pub(crate) const LICENSE_AGREEMENT_PREFIX: &str = "https://d7umqicpi7263.cloudfront.net/eula/product/";
 
+/// The OTHER licence host AWS serves agreement documents from, at the same
+/// `/eula/product/<product>/<agreement>.txt` path: the one the agreement of an
+/// image AWS publishes under its own terms is served at.
+///
+/// SOURCE: the `licenseUrl` the recorded answer reports for the application image
+/// published under a page of the AWS product site. Written out here rather than
+/// read off the crate, so this suite pins the host.
+pub(crate) const SERVICE_LICENSE_AGREEMENT_PREFIX: &str =
+    "https://d25b4yjpexuuj4.cloudfront.net/eula/product/";
+
+/// The `<product>/<agreement>.txt` path of `license_url` where it is an agreement
+/// document served on one of AWS's licence hosts, and `None` where it is no
+/// document link at all.
+pub(crate) fn agreement_document_path(license_url: &str) -> Option<&str> {
+    [LICENSE_AGREEMENT_PREFIX, SERVICE_LICENSE_AGREEMENT_PREFIX]
+        .into_iter()
+        .find_map(|host| license_url.strip_prefix(host))
+}
+
 /// The section of a Marketplace listing that carries an image's usage terms,
 /// which `licenseUrl` names where AWS publishes the terms ON the listing rather
 /// than as an agreement document of its own.
@@ -90,7 +109,7 @@ pub(crate) const LISTING_USAGE_TERMS_FRAGMENT: &str = "#pdp-usage";
 /// entry's own Marketplace listing — whole, or at its usage section — never
 /// another entry's page.
 fn is_agreement_published_for(reported: &Value, license_url: &str) -> bool {
-    if let Some(agreement) = license_url.strip_prefix(LICENSE_AGREEMENT_PREFIX) {
+    if let Some(agreement) = agreement_document_path(license_url) {
         // The agreement path names the product and the revision of the agreement
         // published for it, as a text document.
         let parts: Vec<&str> = agreement.split('/').collect();

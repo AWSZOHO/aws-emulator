@@ -81,6 +81,12 @@ const AWS_PRODUCT_PAGE_PREFIX: &str = "https://aws.amazon.com/";
 /// section ([`LISTING_USAGE_TERMS_FRAGMENT`]).
 const LICENSE_AGREEMENT_PREFIX: &str = "https://d7umqicpi7263.cloudfront.net/eula/product/";
 
+/// The other licence host AWS serves an agreement document from, at the same
+/// `/eula/product/<product>/<agreement>.txt` path: the host the agreement of an
+/// image AWS offers under its own terms is served at.
+const SERVICE_LICENSE_AGREEMENT_PREFIX: &str =
+    "https://d25b4yjpexuuj4.cloudfront.net/eula/product/";
+
 /// The section of a Marketplace listing that carries an image's usage terms,
 /// which `licenseUrl` names where AWS publishes the terms on the listing.
 const LISTING_USAGE_TERMS_FRAGMENT: &str = "#pdp-usage";
@@ -227,18 +233,18 @@ const EXPECTED: &[Expected] = &[
     // The application image the published order opens its application block with:
     // offered under a page of the AWS product site rather than through a
     // Marketplace listing of its own, so it publishes a page where the stacks
-    // below publish none, and no agreement document, whose path no recording
-    // names.
+    // below publish none, and the agreement document AWS serves for an image it
+    // offers under its own terms.
     Expected {
         blueprint_id: "openclaw_ls_1_0",
         blueprint_type: "app",
-        name: "Openclaw",
+        name: "OpenClaw",
         group: "openclaw_ls",
         platform: "LINUX_UNIX",
         is_active: true,
         min_power: APPLICATION_STACK_MIN_POWER,
         publishes_product_url: true,
-        publishes_license_url: false,
+        publishes_license_url: true,
     },
     // The application stacks: AWS publishes each on a Marketplace listing named
     // by a product CODE, which this catalog does not hold, so these rows publish
@@ -583,8 +589,9 @@ async fn every_reported_blueprint_derives_its_members_from_its_catalog_entry() {
         // the AWS licence host, or THIS image's own Marketplace listing — whole,
         // or at its usage section.
         if let Some(url) = blueprint["licenseUrl"].as_str() {
-            let on_license_host = url.starts_with(LICENSE_AGREEMENT_PREFIX)
-                && url.len() > LICENSE_AGREEMENT_PREFIX.len();
+            let on_license_host = [LICENSE_AGREEMENT_PREFIX, SERVICE_LICENSE_AGREEMENT_PREFIX]
+                .into_iter()
+                .any(|host| url.starts_with(host) && url.len() > host.len());
             let own_listing = blueprint["productUrl"].as_str().is_some_and(|page| {
                 url == page || url == format!("{page}{LISTING_USAGE_TERMS_FRAGMENT}")
             });

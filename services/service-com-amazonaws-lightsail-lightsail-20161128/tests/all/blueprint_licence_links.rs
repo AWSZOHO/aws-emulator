@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::instance_lifecycle::Emulator;
 use crate::published_catalog_text_and_links::{
-    blueprint_catalog, image_of, text, LICENSE_AGREEMENT_PREFIX, LISTING_USAGE_TERMS_FRAGMENT,
+    agreement_document_path, blueprint_catalog, image_of, text, LISTING_USAGE_TERMS_FRAGMENT,
 };
 
 use serde_json::Value;
@@ -30,7 +30,7 @@ use serde_json::Value;
 /// The form the agreement AWS publishes for an image takes.
 #[derive(Debug, PartialEq, Eq)]
 enum Licence {
-    /// A `<product>/<agreement>.txt` document on AWS's licence host.
+    /// A `<product>/<agreement>.txt` document on one of AWS's licence hosts.
     Document,
     /// The usage terms published on the image's OWN Marketplace listing.
     ListingUsageTerms,
@@ -76,7 +76,7 @@ const UNPUBLISHED_PAGE_IMAGES: &[&str] = &["wordpress", "plesk_ubuntu_18_0_35"];
 /// — a document on AWS's licence host, or the entry's OWN listing, whole or at its usage section.
 fn licence_of(entry: &Value) -> Option<Licence> {
     let license_url = entry["licenseUrl"].as_str()?;
-    if license_url.starts_with(LICENSE_AGREEMENT_PREFIX) {
+    if agreement_document_path(license_url).is_some() {
         return Some(Licence::Document);
     }
     // Both listing forms are read off the entry's OWN page, so an entry whose published page this

@@ -78,18 +78,21 @@ const RETIRED_ROWS: &[&str] = &["ubuntu_18_04", "debian_10"];
 /// catalog publishes for it.
 ///
 /// SOURCE: the members a replay of a recorded `GetBlueprints` answer reports for
-/// this row — `group`, `type`, `platform` and `minPower` — together with the page
-/// that answer reports for the position it occupies. `name` and `version` are
-/// this catalog's own rendering of the published id, which carries the product,
-/// the service and the generation.
+/// this row — `group`, `type`, `platform`, `minPower`, the product's own name, the
+/// release of the application it installs and the agreement document published for
+/// it — together with the page that answer reports for the position it occupies.
 const PUBLISHED_MEMBERS: &[(&str, &str)] = &[
     ("blueprintId", "openclaw_ls_1_0"),
     ("group", "openclaw_ls"),
     ("type", "app"),
     ("platform", "LINUX_UNIX"),
-    ("name", "Openclaw"),
-    ("version", "1.0"),
+    ("name", "OpenClaw"),
+    ("version", "2026.9.6"),
     ("productUrl", "https://aws.amazon.com/lightsail/features/#topic-0"),
+    (
+        "licenseUrl",
+        "https://d25b4yjpexuuj4.cloudfront.net/eula/product/lightsail/lightsail-eula.txt",
+    ),
 ];
 
 /// `Blueprint$minPower` of an application image: the power of the 2 GB plan, the
@@ -168,7 +171,8 @@ async fn every_published_application_image_is_reported_at_its_published_position
 
 /// RULE: the row that opens the application block is the image the service
 /// publishes there — each of its members the value published for THAT image, and
-/// the optional licence link absent rather than a document that is not its own.
+/// the licence link the agreement document published for it rather than one read
+/// off a page that is not a listing.
 #[tokio::test]
 async fn the_image_opening_the_application_block_reports_its_published_members() {
     let emulator = Emulator::new();
@@ -193,11 +197,6 @@ async fn the_image_opening_the_application_block_reports_its_published_members()
         reported["isActive"].as_bool(),
         Some(true),
         "case isActive: expected an image a new instance can be launched from, got {reported:?}"
-    );
-    assert!(
-        reported["licenseUrl"].is_null(),
-        "case licenseUrl: expected the optional member ABSENT where no agreement document is \
-         published for this image, got {reported:?}"
     );
     // The page it reports is its own: no other row of the catalog links it.
     let sharing: Vec<String> = catalog
