@@ -1,0 +1,52 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: elasticbeanstalk.deploy-application-with-source-bundle-version-is-active elasticbeanstalk.deploy-environment-via-cloudformation-serves-traffic elasticbeanstalk.describe-instances-health-malformed-request-rejected elasticbeanstalk.describe-instances-health-unknown-environment-must-fail
+Issue-Shape-Id: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Finder-Service: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Trace-Services: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Commit: d9015e5ed28d54d74ffee430ba4f9065c5b3eb85
+
+# elasticbeanstalk: a CloudFormation deploy of an S3 source-bundle application version never settles — the enhanced-health environment never reports Status=Ready and the check reaches no verdict
+
+> _Note: this issue was identified against the code base at commit `d9015e5ed28d54d74ffee430ba4f9065c5b3eb85`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeEnvironmentHealth
+
+## Description
+1 net-new cause (Cause 1 of 1), in the elasticbeanstalk service.
+
+Cause 1 of 1 — operation DescribeEnvironmentHealth (with AWS::ElasticBeanstalk::ApplicationVersion / AWS::ElasticBeanstalk::Environment as the resources that must settle): a CloudFormation stack that creates an application, an application version whose SourceBundle is a real object in the Elastic Beanstalk storage-location bucket, a service role, an instance role and instance profile, and a SingleInstance environment with aws:elasticbeanstalk:healthreporting:system/SystemType=enhanced that references that version, never reaches a state a client can act on. Failing check id: elasticbeanstalk.deploy-application-with-source-bundle-version-is-active.
+
+AWS: Smithy (com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService): DescribeEnvironmentHealth takes EnvironmentName (@length min 4, max 40) / EnvironmentId and AttributeNames (EnvironmentHealthAttributes), and its output member Status is documented "The environment's operational status. Ready, Launching, Updating, Terminating, or Terminated."; HealthStatus carries the EnvironmentHealthStatus vocabulary (NoData, Unknown, Pending, Ok, Info, Warning, Degraded, Severe, Suspended). On AWS the uploaded source bundle is processed into a deployable application version, the stack reaches the terminal status CREATE_COMPLETE, DescribeApplicationVersions lists exactly the one version the stack created (its VersionLabel is the created label, not the default "Sample Application"), DescribeEnvironments reports that same VersionLabel on the environment, and DescribeEnvironmentHealth(AttributeNames=["All"]) settles on Status="Ready" with HealthStatus "Ok" (or "Info" while a deployment is still in flight). Beyond the settling itself the timing is recorded behavior only; no error is modelled for this path, so every call in it answers 200.
+
+Emulator: no assertion in the check body is ever reached — "the check timed out: its process outlived its 60s budget and was killed". The check only ever blocks in one of its two polls: _wait_stack_terminal (describe_stacks every 2 s, waiting for CREATE_COMPLETE/CREATE_FAILED/ROLLBACK_COMPLETE/ROLLBACK_FAILED) or _wait_until on describe_environment_health (every 20 s, waiting for Status="Ready" and HealthStatus in ("Ok","Info")). So either the stack carrying the ApplicationVersion plus the enhanced-health environment never reaches ANY terminal status, or the environment it creates never leaves a non-Ready/non-Ok reading. Same-run control: elasticbeanstalk.deploy-environment-via-cloudformation-then-active-and-reachable builds the same Application + IAM role + instance profile + Environment stack WITHOUT an ApplicationVersion and without enhanced health and does settle inside the same budget — it fails later, on the CNAME it publishes (OWNED by 20261124T063442Z-elasticbeanstalk-elastic-beanstalk-environment-cname-is-published-as-host.md). Hypothesis: the stall is specific to the S3-source-bundle ApplicationVersion resource and/or the enhanced-health (SystemType=enhanced) health report, not to CloudFormation-created Beanstalk estates in general.
+
+Why: a client running the standard Beanstalk deploy loop — upload a bundle to the storage-location bucket, create the version and environment through CloudFormation, then wait for the environment to report healthy — gets neither success nor failure. Its waiter never terminates: describe_stacks keeps returning a non-terminal status and/or describe_environment_health keeps returning a Status other than "Ready", so the deploy hangs until the client's own timeout instead of completing or reporting a failure it could roll back. Because nothing is refused, there is no error code to branch on.
+
+Fix: the Elastic Beanstalk application-version state machine that must drive an S3 source bundle to a deployable version, the environment launch that consumes a VersionLabel, and the DescribeEnvironmentHealth handler/state that derives Status (the Ready/Launching/Updating/Terminating/Terminated vocabulary) and HealthStatus; plus the CloudFormation resource handlers for AWS::ElasticBeanstalk::ApplicationVersion and AWS::ElasticBeanstalk::Environment, which must drive their resources to a terminal state so the stack settles.
+
+NOTE on overlap: two open issues already name this same check id in their Issue-Trace-Ids and describe the same stall — 20261217T135508Z-elasticbeanstalk-a-cloudformation-deployed-application-version-from-a.md (Cause 1 of 1) and 20261218T194258Z-elasticbeanstalk-2-net-new-causes-the-listplatformbranches-lifecyclestate.md (Cause 2 of 2). The suite report did NOT mark this failing check as OWNED by either of them (neither carries its replay key), so it is re-filed here as the surviving failure of this run; if either of those issues is still open, close this cause there rather than fixing it three times.
+
+Traces: elasticbeanstalk.deploy-application-with-source-bundle-version-is-active (killed at the 60 s budget, no assertion reached).
+
+## Evidence
+Suite report (Total: 186/245 passed; ### elasticbeanstalk 171/191 (90%), 20 failed):
+
+#### [mismatch] elasticbeanstalk.deploy-application-with-source-bundle-version-is-active
+Error: the check timed out: its process outlived its 60s budget and was killed
+
+Expected (AWS): create_stack(Capabilities=["CAPABILITY_IAM"]) with AWS::ElasticBeanstalk::Application + AWS::ElasticBeanstalk::ApplicationVersion{SourceBundle: the real s3://<eb storage-location bucket>/<app>/bundle.zip object} + an elasticbeanstalk.amazonaws.com service role + an ec2.amazonaws.com instance role + AWS::IAM::InstanceProfile + AWS::ElasticBeanstalk::Environment{VersionLabel: Ref AppVersion, EnvironmentType=SingleInstance, ServiceRole, IamInstanceProfile, aws:elasticbeanstalk:healthreporting:system/SystemType=enhanced} reaches the terminal status CREATE_COMPLETE; describe_application_versions(ApplicationName=<app>) returns exactly one version whose VersionLabel is not "Sample Application"; describe_environments(ApplicationName=<app>) reports that same VersionLabel; describe_environment_health(EnvironmentName=<env>, AttributeNames=["All"]) reports Status="Ready" with HealthStatus in ("Ok","Info"). Smithy: DescribeEnvironmentHealthResult.Status doc "The environment's operational status. Ready, Launching, Updating, Terminating, or Terminated."; HealthStatus from the EnvironmentHealthStatus vocabulary (NoData, Unknown, Pending, Ok, Info, Warning, Degraded, Severe, Suspended).
+
+Actual (emulator): the check process is killed at its budget with NO assertion reached — it is blocked in _wait_stack_terminal (2 s poll over describe_stacks) and/or _wait_until on describe_environment_health (20 s poll for Status="Ready" and HealthStatus in ("Ok","Info")). No status, error code or message is produced at all: the divergence is that the call sequence never terminates, not that it answers wrongly.
+
+Control in the same run: elasticbeanstalk.deploy-environment-via-cloudformation-then-active-and-reachable — the same stack shape without an ApplicationVersion and without enhanced health — settles well inside the budget and fails on an assertion instead (the CNAME it publishes), proving stacks and environments DO settle on the plain path and isolating the stall to the S3-source-bundle ApplicationVersion and/or the enhanced-health environment.
+
+## Steps to Reproduce
+1. eb = client("elasticbeanstalk"); bucket = eb.create_storage_location()["S3Bucket"]; s3.put_object(Bucket=bucket, Key="<app>/bundle.zip", Body=<zip containing package.json + app.js>).
+2. Pick a non-Docker Node.js stack from eb.list_available_solution_stacks()["SolutionStacks"].
+3. cfn.create_stack(StackName=<stack>, Capabilities=["CAPABILITY_IAM"], TemplateBody=<template with: AWS::ElasticBeanstalk::Application{ApplicationName}; AWS::ElasticBeanstalk::ApplicationVersion{ApplicationName: Ref App, SourceBundle:{S3Bucket: <bucket>, S3Key: "<app>/bundle.zip"}}; AWS::IAM::Role for elasticbeanstalk.amazonaws.com with AWSElasticBeanstalkEnhancedHealth + AWSElasticBeanstalkManagedUpdatesCustomerRolePolicy; AWS::IAM::Role for ec2.amazonaws.com with AWSElasticBeanstalkWebTier; AWS::IAM::InstanceProfile; AWS::ElasticBeanstalk::Environment{ApplicationName: Ref App, VersionLabel: Ref AppVersion, SolutionStackName: <the Node.js stack>, OptionSettings: EnvironmentType=SingleInstance, ServiceRole, IamInstanceProfile, aws:elasticbeanstalk:healthreporting:system/SystemType=enhanced}>).
+4. Poll cfn.describe_stacks(StackName=<stack>) every 2 s and observe whether StackStatus ever becomes terminal (CREATE_COMPLETE / CREATE_FAILED / ROLLBACK_COMPLETE / ROLLBACK_FAILED) — on AWS it reaches CREATE_COMPLETE.
+5. Poll eb.describe_environment_health(EnvironmentName=<the stack's environment>, AttributeNames=["All"]) and observe that Status never becomes "Ready" with HealthStatus in ("Ok","Info"); the waiter never terminates and the check is killed at its 60 s budget before any assertion runs.
+6. Compare with the plain path (same stack without the ApplicationVersion resource and without SystemType=enhanced): that one settles to CREATE_COMPLETE and DescribeEnvironments reports Status=Ready inside the same budget.
