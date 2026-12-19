@@ -57,7 +57,11 @@ const IS_NOT_YET_VALID: &str = "Certificate is not yet valid";
 
 /// One certificate authority of a staged bundle: the common name it carries and the validity
 /// period it was issued for.
-struct Ca {
+/// `pub(crate)` with [`expired`] and [`ca_pem`] below, so the sibling suite that stages a
+/// truststore holding an authority whose window has closed
+/// (`patched_mutual_tls_truststore_front_door`) mints it through these very spellings rather
+/// than a second copy of them.
+pub(crate) struct Ca {
     common_name: &'static str,
     not_before: (i32, u8, u8),
     not_after: (i32, u8, u8),
@@ -73,7 +77,7 @@ fn valid(common_name: &'static str) -> Ca {
 }
 
 /// An authority whose validity period has already passed.
-fn expired(common_name: &'static str) -> Ca {
+pub(crate) fn expired(common_name: &'static str) -> Ca {
     Ca {
         common_name,
         not_before: BEFORE_THE_PAST,
@@ -91,7 +95,7 @@ fn not_yet_valid(common_name: &'static str) -> Ca {
 }
 
 /// A real CA certificate for `ca`, PEM-encoded as a truststore bundle holds it.
-fn ca_pem(ca: &Ca) -> String {
+pub(crate) fn ca_pem(ca: &Ca) -> String {
     let key = rcgen::KeyPair::generate().expect("a key pair");
     let mut params =
         rcgen::CertificateParams::new(Vec::<String>::new()).expect("certificate parameters");

@@ -119,6 +119,115 @@ fn a_client_certificate_is_trusted_only_where_it_chains_to_the_truststore() {
     }
 }
 
+/// RULE: the trust decision is the CHAIN's — a leaf that chains to a certificate authority of
+/// the truststore is trusted whether or not it declares the client-authentication usage,
+/// because what `mutualTlsAuthentication` states is the authority a client's certificate must
+/// come from ("clients must present a trusted certificate to access your API", and the
+/// truststore is "the truststore for mutual TLS authentication").
+///
+/// The rows span the two forms a real client certificate's extended key usage takes: the
+/// client authentication such a certificate is usually minted with, and NO extension at all,
+/// which RFC 5280 leaves unrestricted.
+#[test]
+fn a_leaf_that_chains_to_the_truststore_is_trusted_whatever_usage_it_declares() {
+    let authority = certificate_authority("trusted-ca.example.com");
+    let anchors = certificates_in(authority.pem.as_bytes());
+    let cases: &[(&str, &[::rcgen::ExtendedKeyUsagePurpose])] = &[
+        (
+            "a leaf minted for client authentication",
+            &[::rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+        ),
+        ("a leaf declaring no extended key usage at all", &[]),
+    ];
+    for (case, usages) in cases {
+        let presented = certificates_in(
+            leaf_with_usages(&authority, "client.example.com", usages).as_bytes(),
+        );
+        let verdict = trust_verdict(&anchors, &presented);
+        assert_eq!(
+            verdict,
+            ClientVerdict::Trusted,
+            "case {case}: expected {:?}, got {verdict:?}",
+            ClientVerdict::Trusted
+        );
+    }
+}
+
+/// RULE: the work that stands between an accepted connection and the handshake that settles it
+/// is BOUNDED, so the connection always reaches one of the two outcomes a mutual-TLS address
+/// has: a truststore that did not answer inside the bound yields no trust anchor, and a client
+/// is then refused rather than left waiting.
+///
+/// The rows span what the bound generalises over: a read that never answers at all, and one
+/// that answers inside it — the only deadline this case makes tight is the one it tests, and
+/// the read that must be served is given the address's own, generous bound.
+#[tokio::test]
+async fn a_truststore_that_does_not_answer_is_a_verdict_rather_than_a_wait() {
+    /// How long the case that tests the BOUND waits for a read that never answers: tight,
+    /// because the bound is what is under test here.
+    const TIGHT: Duration = Duration::from_millis(1);
+
+    /// How long this case waits before calling the bound ABSENT. Generous — far above the
+    /// bound under test — so a loaded host spends none of it, and a `read` left unbounded
+    /// reports a failure here instead of blocking the run.
+    const UNBOUNDED_WOULD_HANG: Duration = Duration::from_secs(60);
+
+    let authority = certificate_authority("trusted-ca.example.com");
+    let served = certificates_in(authority.pem.as_bytes());
+    let presented = certificates_in(leaf_signed_by(&authority, "client.example.com").as_bytes());
+
+    // A read that never answers: the anchors are none, and the verdict that follows is a
+    // refusal — the connection reached an outcome. Driven under a budget far above the bound
+    // under test, so a bound that was removed reports a FAILURE here rather than a stuck run.
+    let unanswered = ::tokio::time::timeout(
+        UNBOUNDED_WOULD_HANG,
+        anchors_within(
+            ::tokio::time::Instant::now() + TIGHT,
+            ::std::future::pending(),
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "case a truststore that never answers: the read was not bounded at all — it was \
+             still waiting after {UNBOUNDED_WOULD_HANG:?}"
+        )
+    });
+    assert!(
+        unanswered.is_empty(),
+        "case a truststore that never answers: expected no trust anchor, got {}",
+        unanswered.len()
+    );
+    let verdict = trust_verdict(&unanswered, &presented);
+    assert_eq!(
+        verdict,
+        ClientVerdict::Untrusted,
+        "case a truststore that never answers: expected {:?}, got {verdict:?}",
+        ClientVerdict::Untrusted
+    );
+
+    // A read that ANSWERS inside the address's own deadline yields the anchors it read, and
+    // the client that chains to them is trusted.
+    let answered = anchors_within(::tokio::time::Instant::now() + HANDSHAKE_DEADLINE, async {
+        served.clone()
+    })
+    .await;
+    assert_eq!(
+        answered,
+        served,
+        "case a truststore the store served: expected the bundle's own certificates, got {} of \
+         them",
+        answered.len()
+    );
+    let verdict = trust_verdict(&answered, &presented);
+    assert_eq!(
+        verdict,
+        ClientVerdict::Trusted,
+        "case a truststore the store served: expected {:?}, got {verdict:?}",
+        ClientVerdict::Trusted
+    );
+}
+
 /// A certificate authority a case signs client certificates with: its PEM and the key pair
 /// that signs.
 struct Authority {
@@ -149,11 +258,25 @@ fn certificate_authority(name: &str) -> Authority {
 /// A real client certificate for `name`, signed by `authority`, as the PEM a client
 /// presents.
 fn leaf_signed_by(authority: &Authority, name: &str) -> String {
+    leaf_with_usages(
+        authority,
+        name,
+        &[::rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+    )
+}
+
+/// The same leaf declaring `usages` as its extended key usages — none at all for an empty
+/// list, which is a certificate RFC 5280 leaves unrestricted.
+fn leaf_with_usages(
+    authority: &Authority,
+    name: &str,
+    usages: &[::rcgen::ExtendedKeyUsagePurpose],
+) -> String {
     let key = ::rcgen::KeyPair::generate().expect("a key pair");
     let mut params =
         ::rcgen::CertificateParams::new(vec![name.to_string()]).expect("certificate parameters");
     params.is_ca = ::rcgen::IsCa::ExplicitNoCa;
-    params.extended_key_usages = vec![::rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    params.extended_key_usages = usages.to_vec();
     params
         .signed_by(&key, &authority.certificate, &authority.key)
         .expect("a signed client certificate")

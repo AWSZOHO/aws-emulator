@@ -82,6 +82,17 @@
 //! validated against, by the TLS library's own path validation — so trust is a property of
 //! the certificate the client presented, never of anything this emulator stored.
 //!
+//! One of those outcomes ALWAYS happens: a connection this address accepted is admitted or
+//! ended at the TLS layer, and never left waiting. ONE deadline is taken when the connection is
+//! accepted ([`HANDSHAKE_DEADLINE`]) and everything between it and the end of the handshake —
+//! reading the byte that says what the client opened with, reading the truststore the record
+//! names, and the handshake itself — reads the time left of that one deadline, so the bound the
+//! address states is the bound a client gets. A truststore that did not arrive inside it is a
+//! truststore nothing could be read from: no client certificate is trusted, which is a verdict.
+//! A step awaited without a bound would leave an accepted connection with no handshake, no
+//! answer and no close — the one thing a client can neither use nor diagnose, because nothing
+//! in it distinguishes "not ready yet" from "refused".
+//!
 //! # What answers the request
 //!
 //! Nothing about the ANSWER is decided here: the api and the stage are the ones the base
@@ -180,6 +191,14 @@ fn request_deadline() -> Duration {
 /// How long a TLS handshake on this address may take, matching the deadline the core puts on
 /// a handshake its own TLS server runs: a client that completes TCP and then stalls the
 /// handshake cannot hold the connection permit the core issued for it.
+///
+/// It bounds the WHOLE of what stands between an accepted connection and the end of that
+/// handshake: one deadline is taken when the connection is accepted and every step reads the
+/// time left of it — the first byte, the read of the record's truststore, and the handshake
+/// itself — because a mutual-TLS address has exactly two outcomes and one of them always
+/// happens. A step awaited without a bound, or one given a fresh bound of its own, would leave
+/// an accepted connection waiting past the deadline the address states (see this module's own
+/// documentation).
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// How many bytes of one request this address reads: the core's per-connection ceiling.
@@ -393,13 +412,14 @@ impl CustomDomainSocket {
         mut conn: ListenerConn,
         plan: &ConnectionPlan,
     ) -> Option<Accepted> {
-        // WHAT the client opened with, under the same deadline the handshake itself is given:
+        // WHAT the client opened with, under the one deadline the whole acceptance is given:
         // a client that completes TCP and then sends nothing at all would otherwise hold the
         // connection permit the core issued for it for as long as it keeps the socket open,
         // and no later bound of this address — the handshake deadline, the header-read
         // timeout, the request deadline — is reached before the first byte arrives.
+        let deadline = ::tokio::time::Instant::now() + HANDSHAKE_DEADLINE;
         let mut first = [0u8; 1];
-        match ::tokio::time::timeout(HANDSHAKE_DEADLINE, conn.read(&mut first)).await {
+        match ::tokio::time::timeout_at(deadline, conn.read(&mut first)).await {
             Ok(Ok(1)) => {}
             _ => return None,
         }
@@ -424,8 +444,12 @@ impl CustomDomainSocket {
         // The trust anchors of the record's truststore, read before the handshake: a client
         // certificate is asked for exactly when the record enforces mutual TLS, and what it
         // is validated against is this.
+        //
+        // Read within the time LEFT of this connection's one deadline, because this read
+        // stands between an accepted connection and the handshake that settles it
+        // ([`anchors_within`]).
         let anchors = match plan.truststore.as_ref() {
-            Some(location) => Some(self.trust_anchors(location).await),
+            Some(location) => Some(anchors_within(deadline, self.trust_anchors(location)).await),
             None => None,
         };
         let certificates = self.material_of(plan, anchors.is_some());
@@ -462,9 +486,7 @@ impl CustomDomainSocket {
             };
         };
         let acceptor = ::tokio_rustls::TlsAcceptor::from(config);
-        let stream = match ::tokio::time::timeout(HANDSHAKE_DEADLINE, acceptor.accept(prefixed))
-            .await
-        {
+        let stream = match ::tokio::time::timeout_at(deadline, acceptor.accept(prefixed)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 // A client that presented no certificate where one is required ends here,
@@ -572,6 +594,37 @@ impl CustomDomainSocket {
             .clone()
             .into_iter()
             .collect()
+    }
+}
+
+/// What the truststore `read` yields, within the time LEFT of this connection's acceptance
+/// `deadline` — and NO trust anchor at all when it did not answer inside it.
+///
+/// The bound on the work that stands between an accepted connection and the handshake that
+/// settles it. A truststore that did not arrive is a truststore nothing could be read from,
+/// which is a VERDICT — no client certificate chains to a trusted CA, so the client is refused
+/// ([`CustomDomainSocket::trust_anchors`] states the same reading for an object the store does
+/// not serve) — where waiting on it would leave the connection with no handshake, no answer
+/// and no close, the one outcome this address must never produce (see this module's own
+/// documentation).
+///
+/// The bound is attached in [`CustomDomainSocket::accepted`], which is where the read stands:
+/// nothing in this process can make the emulator's own object store stop answering, so that
+/// attachment is covered by the shape of the call rather than by a case of its own, and the
+/// rule itself is driven here.
+async fn anchors_within(
+    deadline: ::tokio::time::Instant,
+    read: impl ::std::future::Future<Output = Vec<::rustls::pki_types::CertificateDer<'static>>>,
+) -> Vec<::rustls::pki_types::CertificateDer<'static>> {
+    match ::tokio::time::timeout_at(deadline, read).await {
+        Ok(anchors) => anchors,
+        Err(_elapsed) => {
+            ::tracing::debug!(
+                "a custom domain name's mutual-TLS truststore was not read within the handshake \
+                 deadline, so no client certificate is trusted"
+            );
+            Vec::new()
+        }
     }
 }
 
