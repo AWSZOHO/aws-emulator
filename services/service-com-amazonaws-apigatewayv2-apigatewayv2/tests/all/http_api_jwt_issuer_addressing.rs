@@ -14,20 +14,20 @@
 //! > nothing here publishes, is still `401` `{"message":"Unauthorized"}` with the route's
 //! > integration never invoked.
 //!
-//! Why the rows exist: a user pool mints its tokens under the base its own OIDC documents are
-//! SERVED at — the endpoint of this emulator it was created through, which is the address a
-//! holder of its tokens can fetch `/.well-known/openid-configuration` and the key set from —
-//! while a relying party configured from AWS's own documentation records the documented form
-//! instead (`JWTConfiguration$Issuer`: "an Amazon Cognito user pool has the following format:
-//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`"), so the two names of one pool
-//! differ by an authority and nothing else. An
+//! Why the rows exist: a user pool mints its tokens under its PROVIDER NAME
+//! (`JWTConfiguration$Issuer`: "an Amazon Cognito user pool has the following format:
+//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`"), while a relying party on this
+//! machine may instead record the address it dialled the pool at — the endpoint of this
+//! emulator the pool was created through, which is where its OIDC documents are SERVED and the
+//! only address such a client resolves — so the two names of one pool differ by an authority
+//! and nothing else. An
 //! authorizer configured from either name has to accept that pool's tokens, or an api fronted
 //! by a pool of this emulator can never be invoked at all.
 //!
 //! The rows span what the rule generalises over: how the authorizer's `Issuer` addresses the
-//! provider (the documented AWS form, that form with the
+//! provider (the documented AWS form, which is the one the pool mints under, that form with the
 //! trailing separator an issuer URL carries or omits, and the emulator address the pool was
-//! created through, which is the one the pool mints under), which pool the presented token was
+//! created through), which pool the presented token was
 //! minted for (the authorizer's own pool,
 //! a SECOND pool of this same emulator), and an `Issuer` naming a provider this emulator does
 //! not serve at all.
@@ -65,9 +65,9 @@ fn cognito_host() -> String {
 
 /// The EMULATOR's own address the pools below are created through: what a client configured
 /// with one local endpoint URL sends as the `Host` for every service, since nothing on this
-/// machine resolves an AWS hostname. A pool created through it publishes its issuer on an
-/// address its tokens' holders can reach, which is the whole reason the two names of one pool
-/// can differ.
+/// machine resolves an AWS hostname. A pool created through it serves its OIDC documents on
+/// that address, and answers for it as a name of its issuer, which is the whole reason the two
+/// names of one pool can differ.
 const EMULATOR_ADDRESS: &str = "127.0.0.1:9297";
 
 /// The `X-Amz-Target` prefix a user pools call carries.
@@ -167,7 +167,7 @@ impl Pool {
 
     /// The issuer a relying party composes from the ADDRESS it dialled the pool at, which is
     /// the only address a client on this machine has — and the base the pool's own documents
-    /// are served at, so it is what the pool mints its tokens under.
+    /// are served at, so the pool answers for it as a name of its issuer.
     fn addressed_issuer(&self) -> String {
         format!("https://{EMULATOR_ADDRESS}/{}", self.id)
     }
@@ -238,8 +238,8 @@ async fn pool_with_signed_in_user(
     let id_token = as_str(&signed_in["AuthenticationResult"], "IdToken");
 
     // The claims the rows are stated about are the POOL's, not values written here: an identity
-    // token names its app client in `aud`, and the issuer it names is the one the pool publishes
-    // for the address it was created through.
+    // token names its app client in `aud`, and the issuer it names is the pool's own provider
+    // name.
     let claims = claims_of(&id_token);
     assert_eq!(
         claims.get("aud").and_then(Value::as_str),
@@ -298,15 +298,15 @@ async fn a_jwt_route_admits_the_pool_token_however_its_authorizer_addresses_the_
     let home = pool_with_signed_in_user(&emulator, "issuer-addressing-home", "home-user").await;
     let second = pool_with_signed_in_user(&emulator, "issuer-addressing-second", "second-user").await;
 
-    // The condition every row below is about: the pool mints its tokens under the base its own
-    // documents are served at — the address it was created through, which is where a holder
-    // fetches the key set that verifies them — while the issuer AWS documents for it is
-    // ANOTHER name of the same provider, the one a relying party registers — so an authorizer
-    // configured from either name has to accept them.
+    // The condition every row below is about: the pool mints its tokens under its own provider
+    // name — the documented form a relying party registers — while the address it was created
+    // through, where its documents are served, is ANOTHER name of the same provider, the one a
+    // client on this machine can dial — so an authorizer configured from either name has to
+    // accept them.
     assert_eq!(
         home.minted_issuer,
-        home.addressed_issuer(),
-        "a pool mints its tokens under the base its own documents are served at"
+        home.documented_issuer(),
+        "a pool mints its tokens under its own provider name"
     );
     assert_ne!(
         home.documented_issuer(),

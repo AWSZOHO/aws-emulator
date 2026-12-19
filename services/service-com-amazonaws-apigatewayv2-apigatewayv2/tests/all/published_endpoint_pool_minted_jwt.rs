@@ -116,10 +116,10 @@ impl Pool {
         format!("https://{}/{}", cognito_host(), self.id)
     }
 
-    /// The issuer the pool MINTS its tokens under: the base its own OIDC documents are served
-    /// at, which on this served emulator is the address it answers on
-    /// ([`SERVED_AUTHORITY`]) with the pool's id as the path — the address a holder fetches
-    /// the key set that verifies those tokens from.
+    /// The address this emulator SERVES the pool's own OIDC documents at, which on this
+    /// served emulator is the authority it answers on ([`SERVED_AUTHORITY`]) with the pool's
+    /// id as the path — the address a holder fetches the key set that verifies its tokens
+    /// from, and another name of the same provider.
     fn served_issuer(&self) -> String {
         format!("https://{SERVED_AUTHORITY}/{}", self.id)
     }
@@ -396,15 +396,20 @@ async fn the_published_route_serves_a_pool_minted_token_and_tells_its_refusals_a
     let unlisted_audience_token = granted_token(&emulator, &unlisted_client, &one_scope).await;
     let foreign_issuer_token = granted_token(&emulator, &foreign.client_id, &one_scope).await;
 
-    // The condition every row is about: the pool mints under the base its own documents are
-    // served at, while the api's authorizer is configured from the name AWS documents for the
-    // same pool — both name the one provider — and each pool mints under an issuer of its
-    // own, so the gate tells the two providers apart.
+    // The condition every row is about: the pool mints under its own provider name, which is
+    // the name the api's authorizer is configured from, and each pool mints under an issuer of
+    // its own, so the gate tells the two providers apart.
     let issued_by_home = minted_issuer(&read_token);
     assert_eq!(
         issued_by_home,
+        home.documented_issuer(),
+        "a pool mints under its own provider name, got {issued_by_home:?}"
+    );
+    assert_ne!(
+        issued_by_home,
         home.served_issuer(),
-        "a pool mints under the base its own documents are served at, got {issued_by_home:?}"
+        "the provider name a pool mints under and the address this emulator serves its \
+         documents at are two names of one provider"
     );
     assert_ne!(
         minted_issuer(&foreign_issuer_token),

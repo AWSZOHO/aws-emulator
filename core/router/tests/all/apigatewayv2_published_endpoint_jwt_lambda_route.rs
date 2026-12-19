@@ -176,10 +176,9 @@ struct Addressing {
     /// Whether that client resolves nothing but the endpoint it reached, which is what decides
     /// the form of the address the minted api announces.
     reaches_only_the_emulator: bool,
-    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] announces:
-    /// the endpoint of this emulator that create reached, since an issuer is the base the
-    /// pool's well-known documents hang under, and it is the value `JWTConfiguration$Issuer`
-    /// records.
+    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] names in
+    /// its tokens: the pool's provider name, the documented regional host of its Region,
+    /// which is the value `JWTConfiguration$Issuer` records.
     issuer_authority: &'static str,
 }
 
@@ -188,14 +187,14 @@ const LOOPBACK_ENDPOINT: Addressing = Addressing {
     cognito_host: "127.0.0.1:45923",
     control_host: "127.0.0.1:45923",
     reaches_only_the_emulator: true,
-    issuer_authority: "127.0.0.1:45923",
+    issuer_authority: "cognito-idp.us-east-1.amazonaws.com",
 };
 const NAMED_LOCAL_ENDPOINT: Addressing = Addressing {
     case: "the same endpoint named by its loopback NAME, on another port",
     cognito_host: "localhost:9297",
     control_host: "localhost:9297",
     reaches_only_the_emulator: true,
-    issuer_authority: "localhost:9297",
+    issuer_authority: "cognito-idp.us-east-1.amazonaws.com",
 };
 const PUBLISHED_REGIONAL_HOSTS: Addressing = Addressing {
     case: "a client that resolves AWS's own hosts: each service's own regional host",
@@ -845,14 +844,14 @@ async fn the_jwt_surface_at(addressing: &Addressing) {
     let admitted_token = access_tokens[0].clone();
     let second_client_token = access_tokens[1].clone();
 
-    // The issuer the pool announces: the base its well-known documents are served at — the
-    // endpoint the create reached — which is the value `JWTConfiguration$Issuer` records.
+    // The issuer the pool names in its tokens: its own provider name, which is the value
+    // `JWTConfiguration$Issuer` records.
     let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
     let (header, claims) = parts_of(&admitted_token);
     assert_eq!(
         claims.get("iss").and_then(Value::as_str),
         Some(issuer.as_str()),
-        "case {case:?}: the pool's access token must name the issuer the pool announces, got \
+        "case {case:?}: the pool's access token must name the pool's own issuer, got \
          {claims}"
     );
     // An ACCESS token names its client in `client_id` rather than in `aud`, which is the

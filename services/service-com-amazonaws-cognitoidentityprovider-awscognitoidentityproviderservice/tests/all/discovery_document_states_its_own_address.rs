@@ -15,7 +15,8 @@
 //! > base, which is an address this emulator answers on, because the request that fetched the
 //! > document just arrived there. The issuer a document states NAMES the pool whose document
 //! > it is, so a party that bootstrapped from it accepts that pool's tokens — whose own `iss`
-//! > claim is the base the pool publishes its documents at.
+//! > claim is the pool's provider name, the issuer every caller that federates the pool
+//! > presents, and which names that same pool.
 //!
 //! Neither the discovery document nor the `iss` claim is a modelled shape — the surrounding
 //! control-plane call is `CreateUserPoolDomain{Domain, UserPoolId, ManagedLoginVersion?,
@@ -50,8 +51,8 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state;
 
 use crate::pool_issuer_address::{
-    authorization, header_and_claims, member, GOOD_PASSWORD, JWKS, OPENID_CONFIGURATION,
-    TARGET_PREFIX, TOKEN_MEMBERS,
+    authorization, documented_issuer, header_and_claims, member, GOOD_PASSWORD, JWKS,
+    OPENID_CONFIGURATION, TARGET_PREFIX, TOKEN_MEMBERS,
 };
 
 /// The Region every pool of this suite lives in, which is what its id carries and what the
@@ -460,7 +461,7 @@ async fn a_discovery_document_states_the_base_it_was_fetched_under() {
 
 /// ONE pool, read at several addresses in turn: each answer states the address of its own
 /// fetch, the reads change nothing the pool holds, and the `iss` claim its tokens carry stays
-/// the base the pool publishes — the two values a relying party joins.
+/// the pool's provider name — the two values a relying party joins.
 #[tokio::test]
 async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer() {
     let case = "one pool read at every address this emulator answers on";
@@ -469,15 +470,15 @@ async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer()
     let user_pool_id = pool(&router, case, created_at, 500, true).await;
     let (client_id, result) = signed_in(&router, case, created_at, &user_pool_id).await;
 
-    // The issuer BOTH signed tokens of that sign-in announce: the base the pool publishes its
-    // own documents at, which is the endpoint the create reached.
-    let published = format!("https://{created_at}/{user_pool_id}");
+    // The issuer BOTH signed tokens of that sign-in name: the pool's provider name, which
+    // names the pool whatever address its documents are read at.
+    let published = documented_issuer(REGION, None, &user_pool_id);
     for token_member in TOKEN_MEMBERS {
         let token = member(case, &result, token_member);
         let announced = member(case, &header_and_claims(case, &token).1, "iss");
         assert_eq!(
             announced, published,
-            "case {case:?}: {token_member} must announce iss {published:?}, got {announced:?}"
+            "case {case:?}: {token_member} must name iss {published:?}, got {announced:?}"
         );
     }
 
@@ -511,10 +512,9 @@ async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer()
         );
     }
 
-    // The pool still announces the base it PUBLISHES on, unmoved by any read above — so a
-    // verifier that bootstrapped from the document served at that base and a holder of the
-    // pool's tokens compare the one value, and a verifier that read any other address resolves
-    // the same pool through the reading they share.
+    // The pool still names the same issuer, unmoved by any read above — so a verifier that
+    // bootstrapped from the document served at any of those addresses resolves the pool its
+    // tokens name through the reading they share.
     let again = sign_in(&router, case, "localhost:4566", &user_pool_id, &client_id).await;
     for token_member in TOKEN_MEMBERS {
         let token = member(case, &again, token_member);

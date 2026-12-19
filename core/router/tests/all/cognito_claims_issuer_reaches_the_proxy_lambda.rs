@@ -6,12 +6,11 @@
 //! party can dereference.
 //!
 //! RULE: **the `iss` claim a user-pool authorizer publishes to its integration is the minting
-//! pool's own stored issuer, passed through verbatim: the base the pool's own documents are
-//! SERVED under — the address the creating request reached, with the pool's id as its whole
-//! path — whichever endpoint the sign-in reached. The documents a relying party then
-//! dereferences under it —
+//! pool's own stored issuer, passed through verbatim: the pool's PROVIDER NAME,
+//! `https://cognito-idp.<region>.<dns-suffix>/<UserPoolId>`, whichever endpoint the create or
+//! the sign-in reached. The documents a relying party then dereferences —
 //! `/.well-known/openid-configuration` and the `/.well-known/jwks.json` that document
-//! locates — are served there, the
+//! locates — are SERVED by this emulator under the pool's id on an address it answers on, the
 //! key set holding the key the presented token names.**
 //!
 //! The issuer is token content, which no model describes. What states its FORM is API
@@ -482,7 +481,9 @@ async fn pool(router: &MultiServiceRouter, row: &Row, index: usize) -> Pool {
     )
     .await;
     let served_base = format!("https://{}/{id}", row.expected_authority);
-    let expected_issuer = served_base.clone();
+    // The issuer the pool's tokens name is its PROVIDER NAME, whatever endpoint the create
+    // reached; `served_base` is where this emulator serves the documents under it.
+    let expected_issuer = format!("https://{}/{id}", published_host());
     Pool {
         case: row.case,
         id,

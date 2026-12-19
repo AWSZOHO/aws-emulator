@@ -11,13 +11,12 @@
 //!
 //! The rule the rows assert, one level above the recorded case:
 //!
-//! > A user pool announces its token issuer as the base the verification material under it
-//! > is served at — the endpoint of this emulator the pool was CREATED through, with the
-//! > pool's id as the path, which is the value `JWTConfiguration$Issuer` records — and that
-//! > value is the `iss` claim its tokens carry, whatever endpoint a later token was minted
-//! > on, with the OpenID Connect discovery document and the key set published under it, so a
-//! > verifier can fetch
-//! > it. A route whose `AuthorizationType` is `JWT` therefore admits a request to its
+//! > A user pool's token issuer is its PROVIDER NAME — `https://cognito-idp.<region>.
+//! > <dns-suffix>/<UserPoolId>`, which is the value `JWTConfiguration$Issuer` records — and
+//! > that value is the `iss` claim its tokens carry, whatever endpoint the pool was created
+//! > through or a later token was minted on, with the OpenID Connect discovery document and
+//! > the key set published by THIS emulator at an address a client of it can fetch
+//! > them from. A route whose `AuthorizationType` is `JWT` therefore admits a request to its
 //! > integration exactly when the token at the authorizer's identity source is a signed JWT
 //! > whose `iss` is that authorizer's `Issuer` (compared as a base URI, so a trailing `/`
 //! > names the same provider) and whose `aud` — or, for an access token, `client_id` —
@@ -101,10 +100,9 @@ struct Addressing {
     cognito_host: &'static str,
     /// The authority the API Gateway V2 control plane is dialled at.
     control_host: &'static str,
-    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] announces:
-    /// the endpoint of this emulator that create reached, since an issuer is the base the
-    /// pool's well-known documents hang under, and it is the value `JWTConfiguration$Issuer`
-    /// records.
+    /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] names in
+    /// its tokens: the pool's provider name, the documented regional host of its Region,
+    /// which is the value `JWTConfiguration$Issuer` records.
     issuer_authority: &'static str,
     /// The AUTHORITY the pool's well-known documents are served on: the endpoint of this
     /// emulator that create reached — the one address a client of this emulator resolves —
@@ -120,14 +118,14 @@ const LOOPBACK_ENDPOINT: Addressing = Addressing {
     case: "a loopback address with a port, which is how this emulator is reached",
     cognito_host: "127.0.0.1:9297",
     control_host: "127.0.0.1:9297",
-    issuer_authority: "127.0.0.1:9297",
+    issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
     documents_authority: "127.0.0.1:9297",
 };
 const NAMED_LOCAL_ENDPOINT: Addressing = Addressing {
     case: "a named local endpoint with a port",
     cognito_host: "localhost:4566",
     control_host: "localhost:4566",
-    issuer_authority: "localhost:4566",
+    issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
     documents_authority: "localhost:4566",
 };
 const PUBLISHED_REGIONAL_HOSTS: Addressing = Addressing {
@@ -582,16 +580,16 @@ async fn the_gate_at(addressing: &Addressing) {
         let admitted_token = access_tokens[0].clone();
         let second_client_token = access_tokens[1].clone();
 
-        // The issuer the pool announces: the base its well-known documents are served at —
-        // the endpoint the create reached — which is the value a relying party and
-        // `JWTConfiguration$Issuer` record, and the documents under it are served there.
+        // The issuer the pool names in its tokens: its provider name, which is the value a
+        // relying party and `JWTConfiguration$Issuer` record — while the documents under it
+        // are served at the address this emulator answers on.
         let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
         let served_base = format!("https://{}/{pool_id}", addressing.documents_authority);
         let (header, claims) = parts_of(&admitted_token);
         assert_eq!(
             claims.get("iss").and_then(Value::as_str),
             Some(issuer.as_str()),
-            "case {case:?}: the pool's access token must name the issuer the pool announces, \
+            "case {case:?}: the pool's access token must name the pool's own issuer, \
              got {claims}"
         );
         // An ACCESS token names its client in `client_id` rather than in `aud`, which is

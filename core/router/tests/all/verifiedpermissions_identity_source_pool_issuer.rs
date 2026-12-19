@@ -22,14 +22,14 @@
 //! that points to this user pool's OIDC discovery endpoint"
 //! (`smithy_query(query="shape",shape="CognitoUserPoolConfigurationDetail,IdentitySourceDetails")`,
 //! verifiedpermissions model) — both are statements about the POOL. What a pool puts in `iss`
-//! is token content no Cognito model describes, and the pool publishes it at an address this
-//! emulator answers on, which is what every URL this emulator hands a caller to fetch later
-//! carries (`AGENTS.md`).
+//! is token content no Cognito model describes; it is the pool's provider name, the issuer
+//! form `IssuerConfigurationType.Type` documents, and this emulator serves the documents under
+//! it on an address a client of it can fetch them from.
 //!
 //! The rows span what the rule generalises over: the DEPLOYMENT the pool lives on (an
 //! emulator served on a port, reached at its own endpoint and reached through this service's
-//! regional host, and an emulator served on no port at all, where the pool publishes the
-//! documented regional form), WHICH of the store's two user-pool sources is read, WHICH read
+//! regional host, and an emulator served on no port at all), WHICH of the store's two
+//! user-pool sources is read, WHICH read
 //! reports it (`GetIdentitySource`'s `configuration` and its deprecated `details`, and
 //! `ListIdentitySources`), and WHICH token of the pool the reported issuer is compared
 //! against (the identity and the access token of an admin sign-in, and the identity token of
@@ -371,13 +371,10 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
         } else {
             published_host()
         };
-        // A pool's issuer is the base its own documents are SERVED at: the endpoint of this
-        // emulator the create reached, and the documented regional host only for an emulator
-        // served on no port, whose caller is the one that resolves that host.
-        let authority = match deployment.served_base {
-            Some(_) => SERVED_AUTHORITY.to_string(),
-            None => published_host(),
-        };
+        // A pool's issuer is its PROVIDER NAME: the documented regional host of the pool's own
+        // Region with the pool's id as the path, whatever endpoint the create reached. The
+        // documents under it are served by this emulator under that same path.
+        let authority = published_host();
 
         let pools = [
             seed_pool(&router, &host, "ledger-pool-one").await,

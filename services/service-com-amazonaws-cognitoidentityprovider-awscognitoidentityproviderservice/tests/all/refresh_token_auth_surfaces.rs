@@ -49,11 +49,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// authority the pools it creates publish their documents on.
 const EMULATOR_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The ISSUER AUTHORITY a pool created through that endpoint announces: the endpoint
-/// itself, because an issuer is the base a relying party fetches
-/// `/.well-known/openid-configuration` and the pool's key set under, so it has to lead back
-/// to the emulator the holder reached.
-const ISSUER_AUTHORITY: &str = EMULATOR_ENDPOINT;
+/// The ISSUER HOST a pool of the suite's Region names in the `iss` claim of its tokens: the
+/// pool's provider name, `cognito-idp.<region>.amazonaws.com`, which is the issuer form
+/// `IssuerConfigurationType.Type` documents and the name every caller that federates the pool
+/// presents. The documents under it are served on [`EMULATOR_ENDPOINT`].
+const ISSUER_HOST: &str = "cognito-idp.us-west-2.amazonaws.com";
 
 /// A password satisfying a default pool's password policy.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
@@ -513,8 +513,8 @@ async fn a_deactivated_user_cannot_refresh_until_it_is_re_enabled() {
     );
 
     // The refreshed token is the same pool's: it names the same subject and the same
-    // issuer the sign-in's own token named, which is the issuer a verifier fetches the
-    // pool's key set from.
+    // issuer the sign-in's own token named, which is the provider name a verifier resolves
+    // the pool by.
     let signed_in_claims = claims(case, &member(case, &re_signed_in, "IdToken"));
     let refreshed_claims = claims(case, &refreshed_id);
     for claim in ["sub", "iss", "aud"] {
@@ -527,8 +527,8 @@ async fn a_deactivated_user_cannot_refresh_until_it_is_re_enabled() {
     let issuer = member(case, &refreshed_claims, "iss");
     assert_eq!(
         issuer,
-        format!("https://{ISSUER_AUTHORITY}/{user_pool_id}"),
-        "case {case:?}: the refreshed token announces the pool's own issuer, the endpoint \
-         this emulator serves the pool's documents on, got {issuer:?}"
+        format!("https://{ISSUER_HOST}/{user_pool_id}"),
+        "case {case:?}: the refreshed token names the pool's own issuer, its provider name, \
+         got {issuer:?}"
     );
 }

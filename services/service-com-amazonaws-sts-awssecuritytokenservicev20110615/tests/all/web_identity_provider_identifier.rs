@@ -15,12 +15,12 @@
 //! Cognito, the ID token comes from a real sign-in, the provider is registered through
 //! `iam:CreateOpenIDConnectProvider` and the role's trust policy is the document
 //! `iam:CreateRole` stored. The rows differ along what the rule generalises over — which
-//! issuer the token names, in each part the identifier is built from: the HOST (the authority
-//! the pool publishes its issuer on, which is the endpoint its creating client reached —
-//! that service's regional endpoint for a client that resolves AWS's own hostnames, this
-//! emulator's own address, and that address on another port) and the PATH, which is the
-//! pool's own id. The identifier is read off the token the pool signed rather than composed
-//! from the address a later call reached, which is asserted on its own below.
+//! issuer the token names, in each part the identifier is built from: the PATH, which is the
+//! pool's own id, and the ENDPOINT the creating client reached (that service's regional
+//! endpoint for a client that resolves AWS's own hostnames, this emulator's own address, and
+//! that address on another port), which never moves the issuer, since a pool's issuer is its
+//! own provider name. The identifier is read off the token the pool signed rather than
+//! composed from the address a later call reached, which is asserted on its own below.
 //!
 //! The issuer that carries NO scheme to drop — `cognito-identity.amazonaws.com`, which
 //! every identity pool's own tokens name — is reported unchanged by the same derivation;
@@ -38,13 +38,13 @@ use super::web_identity_verification::{
 };
 
 /// The regional endpoint of the user-pool service, the host a client that resolves AWS's
-/// own hostnames reaches a pool at — and the authority every pool of that Region publishes
-/// its token issuer on, whichever endpoint its creator dialled.
+/// own hostnames reaches a pool at — and the authority every pool of that Region names in the
+/// issuer of its tokens, whichever endpoint its creator dialled.
 const REGIONAL_COGNITO_HOST: &str = "cognito-idp.us-east-1.amazonaws.com";
 
 /// This emulator's own address, which names no service: a client pointed at a locally served
-/// emulator creates its pools through it, and a pool created through it publishes its issuer
-/// there — the address a holder of its tokens fetches the key set from.
+/// emulator creates its pools through it, and a pool created through it serves the documents
+/// under its issuer there — the address a holder of its tokens fetches the key set from.
 const EMULATOR_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The same emulator bound on another port, so nothing is keyed to one of them.
@@ -133,17 +133,18 @@ async fn the_exchange_reports_the_issuer_without_its_scheme() {
         ),
         (
             // The deployment a client pointed at a locally served emulator meets: the create
-            // reaches this emulator's own address, and the pool publishes its issuer there.
+            // reaches this emulator's own address, and the pool still names its own provider
+            // name as its issuer.
             "a pool created through this emulator's own address",
             "provider-loopback",
             EMULATOR_AUTHORITY,
-            EMULATOR_AUTHORITY,
+            REGIONAL_COGNITO_HOST,
         ),
         (
             "a pool created through the same address on another port",
             "provider-loopback-other-port",
             OTHER_EMULATOR_AUTHORITY,
-            OTHER_EMULATOR_AUTHORITY,
+            REGIONAL_COGNITO_HOST,
         ),
     ];
 
@@ -154,12 +155,12 @@ async fn the_exchange_reports_the_issuer_without_its_scheme() {
         assert!(
             issuer.starts_with(ISSUER_SCHEME)
                 && expected.starts_with(&format!("{issuer_authority}/")),
-            "case {case:?}: expected the pool created at {host:?} to publish an issuer on \
+            "case {case:?}: expected the pool created at {host:?} to name an issuer on \
              {issuer_authority:?}, got {issuer:?}"
         );
         // The identifier is the ISSUER's own authority and path, not the address the
         // exchange call reached: every call below is sent to this service's own endpoint,
-        // while the rows' identifiers carry the authority each pool was created through.
+        // while the rows' identifiers carry each pool's own provider name.
         assert!(
             expected.starts_with(&format!("{issuer_authority}/"))
                 && !expected.contains(ISSUER_SCHEME),

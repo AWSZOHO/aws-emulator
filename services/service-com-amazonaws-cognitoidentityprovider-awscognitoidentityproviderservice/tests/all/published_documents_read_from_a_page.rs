@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The bootstrap a relying party running IN A PAGE performs: it reads a token's `iss`, fetches
-//! the discovery document under it, follows that document's own `jwks_uri` to the key set, and
-//! verifies the token against the key its `kid` names — every fetch cross-origin.
+//! The bootstrap a relying party running IN A PAGE performs: it reads a token, fetches the
+//! discovery document this emulator publishes for the pool, follows that document's own
+//! `jwks_uri` to the key set, and verifies the token against the key its `kid` names — every
+//! fetch cross-origin.
 //!
 //! The rule the rows assert:
 //!
@@ -29,7 +30,8 @@
 //! `cors_preflight` holds the preflight a browser sends before a call to this API, and the
 //! same permission on the two documents' paths as fetched directly;
 //! `discovery_document_states_its_own_address` holds the `issuer` a document states. This
-//! suite is the page's whole round trip: token -> `iss` -> document -> `jwks_uri` -> key.
+//! suite is the page's whole round trip: token -> published base -> document -> `jwks_uri` ->
+//! key.
 
 use std::sync::Arc;
 
@@ -40,7 +42,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use crate::pool_issuer_address::{
-    authorization, header_and_claims, member, GOOD_PASSWORD, OPENID_CONFIGURATION, TARGET_PREFIX,
+    authorization, documented_issuer, header_and_claims, member, GOOD_PASSWORD,
+    OPENID_CONFIGURATION, TARGET_PREFIX,
 };
 
 /// The response header a browser hands a cross-origin answer to a page by, and the one value
@@ -307,14 +310,15 @@ async fn a_page_bootstraps_from_a_token_through_both_published_documents() {
     let signing_key = member(fixture, &token_header, "kid");
     assert_eq!(
         issuer,
-        format!("https://{CREATED_AT}/{user_pool_id}"),
-        "case {fixture:?}: the token must announce the base the pool publishes at, got \
+        documented_issuer(REGION, None, &user_pool_id),
+        "case {fixture:?}: the token must name the pool's provider name as its issuer, got \
          {issuer:?}"
     );
 
     for row in ROWS {
         let case = row.case;
-        // A page dereferences the issuer it read, at the address of this emulator it reached.
+        // A page dereferences the pool's published base, at the address of this emulator it
+        // reached.
         let base = format!("https://{}/{user_pool_id}", row.fetched_at);
         let discovery_url = format!("{base}{OPENID_CONFIGURATION}");
         let discovery = fetch(&router, case, &discovery_url, row.origin).await;
