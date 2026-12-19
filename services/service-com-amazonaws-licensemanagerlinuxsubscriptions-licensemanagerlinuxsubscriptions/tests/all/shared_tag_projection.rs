@@ -26,7 +26,9 @@ use crate::harness::{
     harness, list_tags, provider_arn, register, reported_tags, reported_tags_of, seed_provider,
     tag, untag, Harness, ACCOUNT, RED_HAT,
 };
-use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::MAX_TAGS_PER_RESOURCE as MAX_TAGS;
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
+    provider_id, MAX_TAGS_PER_RESOURCE as MAX_TAGS,
+};
 
 /// One row: a label and the tag set the resource is made to carry.
 struct Row {
@@ -104,18 +106,18 @@ fn secret_arn(index: usize) -> String {
     format!("arn:aws:secretsmanager:us-west-2:{ACCOUNT}:secret:rhel-token-{index}")
 }
 
-/// The provider id of slot `index`, in the lowercase-hex UUID shape the service mints.
-fn provider_id(index: usize) -> String {
-    format!("00000000-0000-4000-8000-{:012x}", index + 1)
-}
-
 /// Seed one provider carrying `tags` through the harness's store seam, and answer its ARN.
 fn seed(h: &Harness, index: usize, tags: &[(String, String)]) -> String {
     let borrowed: Vec<(&str, &str)> = tags
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-    seed_provider(h, &provider_id(index), &secret_arn(index), &borrowed)
+    seed_provider(
+        h,
+        &provider_id(index as u64 + 1),
+        &secret_arn(index),
+        &borrowed,
+    )
 }
 
 /// Read the set `arn` carries through BOTH forms of the shared projection and answer it,

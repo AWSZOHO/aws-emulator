@@ -39,6 +39,7 @@ use crate::harness::{
     provider_arn_for, register, seed_provider, stored_provider_count, untag, update_settings,
     Reply, ACCOUNT, RED_HAT, REGION, SIGNING_NAME,
 };
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::provider_id;
 
 /// The `Status` a settled change reports, and the value this emulator used to report in
 /// its place. Both are members of the modelled `Status` enum
@@ -505,7 +506,7 @@ async fn the_tag_apis_separate_a_bad_arn_from_a_missing_resource() {
         let case = format!("remove {remove:?}");
         let arn = seed_provider(
             &h,
-            &format!("00000000-0000-4000-8000-{:012x}", index + 100),
+            &provider_id(index as u64 + 100),
             "arn:aws:secretsmanager:us-east-1:123456789012:secret:rhel-token",
             &stored,
         );

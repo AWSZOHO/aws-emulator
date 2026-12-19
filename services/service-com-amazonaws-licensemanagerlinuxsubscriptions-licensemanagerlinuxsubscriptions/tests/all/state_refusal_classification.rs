@@ -31,7 +31,9 @@ use crate::harness::{
     call, deregister, enable_discovery, get_provider, harness, provider_arn_for, seed_provider,
     Harness, Reply,
 };
-use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::DiscoveredInstanceRecord;
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
+    provider_id, DiscoveredInstanceRecord,
+};
 
 /// `POST /subscription/ListLinuxSubscriptionInstances` (`OPERATIONS.md`).
 const INSTANCES: &str = "/subscription/ListLinuxSubscriptionInstances";
@@ -95,7 +97,7 @@ async fn seeded() -> Harness {
     for index in 0..2 {
         seed_provider(
             &h,
-            &provider_id(index),
+            &seeded_id(index),
             &format!("arn:aws:secretsmanager:{REGION}:000000000000:secret:rhel-{index}"),
             &[],
         );
@@ -130,9 +132,16 @@ fn seed_discovered_instance_record(
 
 /// The id of the `index`th seeded registration, inside the modelled
 /// `SubscriptionProviderArn` grammar.
-fn provider_id(index: usize) -> String {
-    format!("00000000-0000-4000-8000-{:012x}", 0x5000 + index)
+///
+/// Rendered by the crate's own statement of the minted id shape, offset past the sequence a
+/// wire registration in the same store would mint, so a seeded row carries an id the
+/// service really mints and no row collides with one.
+fn seeded_id(index: usize) -> String {
+    provider_id(SEEDED_SEQUENCE_BASE + index as u64)
 }
+
+/// The sequence the seeded registrations start at.
+const SEEDED_SEQUENCE_BASE: u64 = 0x5000;
 
 /// The message a refusal carries, for a row that compares a prefix rather than the whole
 /// sentence.
@@ -214,7 +223,7 @@ async fn a_lookup_that_found_no_registration_is_the_operations_resource_not_foun
     // came to be absent: never registered at all, and removed by a deregistration that
     // succeeded.
     let absent = provider_arn_for("00000000-0000-4000-8000-00000000aaaa");
-    let removed = provider_arn_for(&provider_id(0));
+    let removed = provider_arn_for(&seeded_id(0));
     deregister(&h, &removed)
         .await
         .ok("the seeded registration is removed first");
@@ -228,7 +237,7 @@ async fn a_lookup_that_found_no_registration_is_the_operations_resource_not_foun
 
     // A registration the store DOES hold is still served by both the read and the listing,
     // so the refusal above is about the lookup and not about the operations.
-    let held = provider_arn_for(&provider_id(1));
+    let held = provider_arn_for(&seeded_id(1));
     let case = "GetRegisteredSubscriptionProvider for a registration the store holds";
     assert_eq!(
         get_provider(&h, &held)

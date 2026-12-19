@@ -24,8 +24,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
-    DiscoveredInstanceRecord, SubscriptionProviderRecord, PROVIDER_STATUS_ACTIVE,
-    PROVIDER_STATUS_INVALID, PROVIDER_STATUS_PENDING, TOKEN_VALIDATION_DELAY,
+    provider_arn as minted_provider_arn, DiscoveredInstanceRecord, SubscriptionProviderRecord,
+    PROVIDER_STATUS_ACTIVE, PROVIDER_STATUS_INVALID, PROVIDER_STATUS_PENDING,
+    TOKEN_VALIDATION_DELAY,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::{
     ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscriptionsState,
@@ -635,8 +636,14 @@ pub fn is_iso8601_utc(value: &str) -> bool {
 }
 
 /// An ARN of this service's one resource kind, for `id`.
+///
+/// Built by the crate's own statement of that grammar, reached through the same function
+/// the handler mints with, so a suite addresses and asserts the ARNs the service really
+/// produces instead of a second spelling of them that a change to the grammar would leave
+/// behind. This is the suites' single call site for it: the one [`REGION`] every request
+/// here is signed for is the Region the ARN names.
 pub fn provider_arn_for(id: &str) -> String {
-    format!("arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT}:subscription-provider/{id}")
+    minted_provider_arn(REGION, id)
 }
 
 /// Seed one registration DIRECTLY into the store, in a TERMINAL `ACTIVE` status, and

@@ -33,7 +33,7 @@ use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, seed_provider, Harness, Reply,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
-    AUTHENTICATOR_BYTES, DiscoveredInstanceRecord, PageTokenKey,
+    provider_id, AUTHENTICATOR_BYTES, DiscoveredInstanceRecord, PageTokenKey,
 };
 
 /// `POST /subscription/ListLinuxSubscriptionInstances` (`OPERATIONS.md`).
@@ -118,7 +118,7 @@ async fn seeded() -> Harness {
     for index in 0..DISCOVERED.len() {
         seed_provider(
             &h,
-            &format!("00000000-0000-4000-8000-{:012x}", 0x3000 + index),
+            &provider_id(0x3000 + index as u64),
             &format!("arn:aws:secretsmanager:{REGION}:000000000000:secret:rhel-{index}"),
             &[],
         );

@@ -26,7 +26,7 @@ use crate::harness::{
     Harness, Reply, RED_HAT,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
-    DiscoveredInstanceRecord, MAX_NEXT_TOKEN,
+    provider_id, DiscoveredInstanceRecord, MAX_NEXT_TOKEN,
 };
 
 /// `POST /subscription/ListLinuxSubscriptions` (`OPERATIONS.md`).
@@ -332,7 +332,7 @@ async fn the_provider_list_mints_a_cursor_of_the_same_fixed_size() {
         .map(|index| {
             seed_provider(
                 &h,
-                &format!("00000000-0000-4000-8000-{:012x}", 0x2000 + index),
+                &provider_id(0x2000 + index as u64),
                 &format!("arn:aws:secretsmanager:{REGION}:000000000000:secret:rhel-{index}"),
                 &[],
             )

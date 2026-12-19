@@ -37,6 +37,7 @@ use crate::harness::{
     harness, provider_arn_for, register, reported_tags_of, seed_provider, stored_provider_count,
     tag, untag, Harness, Reply, ACCOUNT, RED_HAT, UNMODELLED_CODE,
 };
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::provider_id;
 
 /// The most tags one request may select: the `@length` maximum the model gives every
 /// member a tag selection travels in (`smithy_query(query="operation",
@@ -107,16 +108,16 @@ fn seed(h: &Harness, label: &str, count: usize) -> String {
         .collect();
     seed_provider(
         h,
-        &format!("00000000-0000-4000-8000-{:012x}", provider_index(label)),
+        &provider_id(provider_index(label)),
         &secret_arn(label),
         &borrowed,
     )
 }
 
 /// A provider id derived from a row's label, so two rows never seed the same ARN.
-fn provider_index(label: &str) -> usize {
-    label.bytes().fold(1_usize, |acc, byte| {
-        acc.wrapping_mul(31).wrapping_add(byte as usize) % 0xffff_ffff
+fn provider_index(label: &str) -> u64 {
+    label.bytes().fold(1_u64, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u64) % 0xffff_ffff
     })
 }
 

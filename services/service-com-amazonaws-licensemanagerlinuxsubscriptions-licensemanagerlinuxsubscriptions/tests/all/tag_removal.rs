@@ -33,6 +33,7 @@ use crate::harness::{
     deregister, get_provider, harness, provider_arn_for, reported_tags_of, seed_provider,
     stored_provider_count, tag, untag, Harness, Reply, ACCOUNT, ACTIVE, RED_HAT, REGION,
 };
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::provider_id;
 
 /// The largest number of keys one removal may name: the modelled `tagKeys` list is
 /// `len 0..50` (`smithy_query(query="operation",operation="UntagResource")`), which is
@@ -47,11 +48,6 @@ const NOT_FOUND: (u16, &str) = (404, "NotFoundException");
 /// A Secrets Manager ARN satisfying the modelled `SecretArn` pattern, distinct per index.
 fn secret_arn(index: usize) -> String {
     format!("arn:aws:secretsmanager:us-west-2:{ACCOUNT}:secret:rhel-token-{index}")
-}
-
-/// The provider id of row `index`, in the lowercase-hex UUID shape the service mints.
-fn provider_id(index: usize) -> String {
-    format!("00000000-0000-4000-8000-{:012x}", index + 1)
 }
 
 /// Owned `(key, value)` rows, so a table can hold computed pairs beside written-out ones.
@@ -84,7 +80,12 @@ fn seed(h: &Harness, index: usize, tags: &[(String, String)]) -> String {
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-    seed_provider(h, &provider_id(index), &secret_arn(index), &borrowed)
+    seed_provider(
+        h,
+        &provider_id(index as u64 + 1),
+        &secret_arn(index),
+        &borrowed,
+    )
 }
 
 /// Remove `keys` from `arn`, passing them as the `&[&str]` the shared helper takes.

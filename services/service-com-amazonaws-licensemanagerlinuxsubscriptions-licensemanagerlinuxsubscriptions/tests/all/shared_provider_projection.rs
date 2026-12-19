@@ -32,7 +32,7 @@ use crate::harness::{
     register, Harness, Reply, ACCOUNT, ACTIVE, INVALID, PENDING, RED_HAT,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
-    iso8601, SubscriptionProviderRecord,
+    iso8601, provider_id, SubscriptionProviderRecord,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscriptionsState as ServiceState;
 
@@ -164,7 +164,7 @@ fn reported(body: &Value, case: &str) -> BTreeMap<&'static str, Option<String>> 
 /// `sequence` gives the resource id, in the lowercase-hex UUID shape this service mints, so
 /// the records are held in a stable order a single listing reports in full.
 fn seed(h: &Harness, sequence: usize, row: &Row) -> String {
-    let arn = provider_arn_for(&format!("00000000-0000-4000-8000-{:012x}", sequence + 1));
+    let arn = provider_arn_for(&provider_id(sequence as u64 + 1));
     let mut record = SubscriptionProviderRecord::settled(
         arn.clone(),
         RED_HAT.to_string(),

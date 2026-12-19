@@ -47,6 +47,7 @@ use crate::harness::{
     stored_provider_count, tag, Harness, Reply, ACCOUNT, RED_HAT, REGION, SIGNING_NAME,
 };
 
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::provider_id;
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscriptionsState as ServiceState;
 
 /// The largest tag set a resource may carry: the modelled `Tags` map is `len 0..50`,
@@ -110,7 +111,7 @@ fn register(h: &Harness, case: &str, index: usize, tags: &[(String, String)]) ->
     let before = stored_provider_count(h);
     let arn = seed_provider(
         h,
-        &format!("00000000-0000-4000-8000-{:012x}", index + 1),
+        &provider_id(index as u64 + 1),
         &secret_arn(index),
         &borrowed,
     );

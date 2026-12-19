@@ -31,7 +31,9 @@ use serde_json::{json, Value};
 use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, seed_provider, Harness, Reply,
 };
-use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::DiscoveredInstanceRecord;
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
+    provider_id, DiscoveredInstanceRecord,
+};
 
 /// The Region the fixture records were found in, and the Region the account's settings
 /// discover, so the seeded records are the inventory the two discovery lists project.
@@ -111,7 +113,7 @@ async fn seeded() -> Harness {
         );
         seed_provider(
             &h,
-            &format!("00000000-0000-4000-8000-{:012x}", 0x6000 + index),
+            &provider_id(0x6000 + index as u64),
             &format!("arn:aws:secretsmanager:{REGION}:000000000000:secret:rhel-{index}"),
             &[],
         );

@@ -29,6 +29,7 @@ use crate::harness::{
     deregister, get_provider, harness, list_providers, listed, provider_arn, register,
     seed_provider, Harness, RED_HAT,
 };
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::provider_id;
 
 /// How many registrations the walks below page over: enough that several page sizes take
 /// more than two pages, so a write can land between pages in more than one place.
@@ -36,13 +37,15 @@ const PROVIDERS: usize = 5;
 
 /// The id of the `index`-th seeded registration.
 ///
-/// UUID-shaped with an ascending sequence in the node field, the form a minted
-/// `SubscriptionProviderArn` carries (`crate::state::provider_id`), offset well past the
-/// sequence a wire registration in the same store mints so a registration created mid-walk
-/// cannot land on a seeded ARN.
+/// Rendered by the crate's own statement of the minted id shape
+/// (`crate::state::provider_id`), offset well past the sequence a wire registration in the
+/// same store mints so a registration created mid-walk cannot land on a seeded ARN.
 fn seeded_id(index: usize) -> String {
-    format!("00000000-0000-4000-8000-{:012x}", 0x1000 + index)
+    provider_id(SEEDED_SEQUENCE_BASE + index as u64)
 }
+
+/// The sequence the seeded block starts at, and the one the row ordered after it carries.
+const SEEDED_SEQUENCE_BASE: u64 = 0x1000;
 
 /// Seed [`PROVIDERS`] registrations and answer their ARNs in the order the list reports
 /// them.
@@ -233,10 +236,7 @@ async fn a_registration_added_between_two_pages_is_reported_at_most_once() {
     // The two sides of the cursor: a record ordered BEFORE the seeded block and one ordered
     // after it, so the rule is asserted for a record that appears behind the walk and for
     // one it has not reached.
-    let added_ids = [
-        "00000000-0000-4000-8000-000000000001".to_string(),
-        format!("00000000-0000-4000-8000-{:012x}", 0x2000),
-    ];
+    let added_ids = [provider_id(1), provider_id(0x2000)];
 
     let mut walked: Vec<String> = Vec::new();
     let mut token: Option<String> = None;

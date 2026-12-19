@@ -31,6 +31,7 @@ use crate::harness::{
     call_in_region, deregister, get_provider, get_settings, harness, is_iso8601_utc,
     list_providers, listed, seed_provider, update_settings, ACTIVE, RED_HAT, REGION,
 };
+use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::provider_id;
 
 /// Secret ARNs spanning the modelled `SecretArn` grammar
 /// `^arn:[a-z0-9-\.]{1,63}:secretsmanager:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:secret:[^/]{1,1023}$`:
@@ -59,7 +60,7 @@ fn seeded(h: &crate::harness::Harness) -> Vec<String> {
         .map(|(index, secret_arn)| {
             seed_provider(
                 h,
-                &format!("00000000-0000-4000-8000-{:012x}", index + 1),
+                &provider_id(index as u64 + 1),
                 secret_arn,
                 &[("owner", "platform")],
             )
