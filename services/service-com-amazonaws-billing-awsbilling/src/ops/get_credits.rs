@@ -5,8 +5,11 @@
 //! [`crate::state::ComAmazonawsBillingAwsbillingState::credits`] — the credits the
 //! store holds for the requested account (or, when the CALLER is the management
 //! account of the consolidated billing family and `payerAccountFlag` is set, for that
-//! whole family), narrowed to the requested period. This is a pure
-//! read: it writes nothing, so a later caller sees exactly what it saw.
+//! whole family), narrowed to the requested period. A reporting operation: the only
+//! thing it writes is what the CLOCK had already made due before it was called — the
+//! credit-application pass, which finalizes against a credit's unused balance the
+//! application it made to a bill whose billing month has since closed — so a later
+//! caller reads the same credits this one did.
 //!
 //! ## Shape of an operation
 //!
@@ -163,7 +166,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`accountId` targets the bare `String` shape), so the rules its
         // documentation states are enforced here, with the modeled
         // `ValidationException` naming the member that failed.
-        let now_secs = crate::state::epoch_secs(std::time::SystemTime::now());
+        //
+        // The instant this read answers at, read ONCE: the request's window is
+        // placed against it, and so is every bill the credits were applied to.
+        let now = std::time::SystemTime::now();
+        let now_secs = crate::state::epoch_secs(now);
 
         if !crate::state::is_account_id(&input.account_id) {
             return Err(field_validation_failed(
@@ -211,7 +218,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the billing credit store is unavailable".to_string(),
             })
         })?;
-        let state = state.lock();
+        // A reporting operation: what the clock ALREADY made due is materialised
+        // before the credits are read. A bill is finalized once its billing month
+        // has closed, whatever ran then, and the application a credit made to that
+        // bill while it was in flight comes out of the credit's unused balance when
+        // it is — so `remainingAmount`, `estimatedAmount` and `exhaustDate` are what
+        // the applications owed AT THIS INSTANT, not what the last write to this
+        // store happened to leave, and this read cannot contradict
+        // `GetCreditAllocationHistory`, which reports the same bill's standing as of
+        // the instant IT answers. Nothing else is written: the pass is convergent,
+        // dates each application at the instant that application fell due, and so
+        // leaves a settled store untouched (the `credit_application` module).
+        let mut state = state.lock();
+        state.apply_credits_to_bills(now);
 
         // "When the caller is the management account of a consolidated billing
         // family and payerAccountFlag is true, the response aggregates credits

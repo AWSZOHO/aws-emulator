@@ -29,10 +29,12 @@
 //! again over the same bills and credits records and consumes nothing. That is
 //! what lets it run at every event that can make an application due — a credit
 //! entering the ledger, a credit moving to another account of the family, a
-//! bill being recorded — without applying one twice.
+//! bill being recorded, and the clock crossing the close of a credited bill's
+//! billing month, which is why the reporting read of the credits runs it too —
+//! without applying one twice.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{
     amount, amount_minor, date_time_secs, epoch_secs, month_period,
@@ -63,6 +65,11 @@ struct PlannedApplication {
     credit_id: String,
     remaining_after_minor: i64,
     estimated_after_minor: i64,
+    /// The instant this application fell due, which is the instant a credit it
+    /// leaves nothing of "reached zero" (`CreditData$exhaustDate`) — not this
+    /// reading of the clock, so a balance the clock spent is dated when it was
+    /// spent however long afterwards the pass runs.
+    due_at: SystemTime,
 }
 
 /// One credit's balances and restrictions as the pass consumes them, in the
@@ -165,19 +172,27 @@ impl ComAmazonawsBillingAwsbillingState {
     /// each application as a credit-allocation entry and consuming the balance
     /// it drew on. Answers how many entries were written.
     ///
-    /// `at` is the instant the applications become due, which is the instant a
-    /// credit this pass exhausts "reached zero" (`CreditData$exhaustDate`).
+    /// `at` is the instant this pass runs at, which places the bills it walks
+    /// against the clock. Each application it makes is dated at the instant that
+    /// application itself fell due — this instant for a new one, the instant the
+    /// bill became final for the finalization of one already committed to it —
+    /// which is the instant a credit the application leaves nothing of "reached
+    /// zero" (`CreditData$exhaustDate`), so nothing the pass writes depends on
+    /// when it was called.
     ///
     /// Convergent and so safe to run at every event that can make an
-    /// application due: an application already recorded covers that much of the
-    /// charge, so it is neither recorded nor consumed a second time (see the
-    /// module docs). An application to an in-flight bill reduces only the
-    /// estimated balance — the bill is not final, so the credit's unused
-    /// balance is not spent yet — and is finalized, against the credit's
-    /// `remainingAmount`, by the pass that sees that same bill finalized —
-    /// its billing month having closed, or the record of it no longer stating
-    /// that it is open — whatever the credit's status then says about billing
-    /// runs: that amount is already committed to that bill.
+    /// application due — every write that puts a credit or a charge in the
+    /// store, and every read of the credits the applications are taken out of,
+    /// which is how a finalization the CLOCK alone made due is materialised —
+    /// because an application already recorded covers that much of the charge,
+    /// so it is neither recorded nor consumed a second time (see the module
+    /// docs). An application to an in-flight bill reduces only the estimated
+    /// balance — the bill is not final, so the credit's unused balance is not
+    /// spent yet — and is finalized, against the credit's `remainingAmount`, by
+    /// the pass that sees that same bill finalized — its billing month having
+    /// closed, or the record of it no longer stating that it is open — whatever
+    /// the credit's status then says about billing runs: that amount is already
+    /// committed to that bill.
     pub fn apply_credits_to_bills(&mut self, at: SystemTime) -> usize {
         let mut recorded = 0;
         for planned in self.planned_credit_applications(at) {
@@ -200,7 +215,7 @@ impl ComAmazonawsBillingAwsbillingState {
                         currency_amount: amount(planned.estimated_after_minor),
                     });
                 if planned.remaining_after_minor == 0 && credit.exhaust_date.is_none() {
-                    credit.exhaust_date = Some(at);
+                    credit.exhaust_date = Some(planned.due_at);
                 }
             }
             recorded += 1;
@@ -237,6 +252,17 @@ impl ComAmazonawsBillingAwsbillingState {
             // it draws on the estimated balance alone, and the pass that runs
             // once the month has closed finalizes it.
             let in_flight = spend.is_in_flight(at);
+            // When an application to this bill fell DUE: a new application falls
+            // due as this pass runs, while the finalization of an amount already
+            // committed to a bill that is no longer in flight fell due when that
+            // bill became final — a bill of a closed month having been final from
+            // the instant that month closed, whether or not anything ran then.
+            // Never later than this pass: what has not happened yet is nothing to
+            // date a change at.
+            let finalized_at = (!in_flight)
+                .then(|| month_close_instant(&period_end))
+                .flatten()
+                .map_or(at, |closed| closed.min(at));
             let recorded = self.recorded_applications(spend);
             for (service, charged_minor) in bill_lines(spend) {
                 let mut uncovered_minor = charged_minor.saturating_sub(
@@ -297,6 +323,7 @@ impl ComAmazonawsBillingAwsbillingState {
                         credit_id: budget.credit_id.clone(),
                         remaining_after_minor: budget.remaining_minor,
                         estimated_after_minor: budget.estimated_minor,
+                        due_at: if applied_minor > 0 { at } else { finalized_at },
                     });
                     // No early exit once the charge is fully covered: a charge
                     // several credits paid between them owes EVERY one of them
@@ -416,6 +443,19 @@ impl ComAmazonawsBillingAwsbillingState {
         }
         recorded
     }
+}
+
+/// The instant a billing month closed, as the clock holds one: the first
+/// instant of the month after it ([`month_period`]'s exclusive end), which is
+/// the instant a bill of that month stopped accruing spend and so became final.
+///
+/// `None` for a period end that falls off the instants this platform's clock
+/// carries, which dates nothing: the pass then falls back on the instant it
+/// runs at.
+fn month_close_instant(period_end: &::aws_smithy_types::DateTime) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_secs(
+        u64::try_from(period_end.secs()).ok()?,
+    ))
 }
 
 /// The charges on one bill a credit can be applied to: the service the charge is
