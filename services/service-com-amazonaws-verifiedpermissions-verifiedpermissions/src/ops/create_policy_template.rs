@@ -293,9 +293,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(CreatePolicyTemplateErrorModeled::ConflictException)?;
 
+        // The store's Cedar-text budget, decided in the one place every writer of
+        // Cedar text in this crate decides it
+        // ([`crate::state::PolicyStore::has_room_for_cedar_text`]), which this
+        // create lifts into its own modelled error; a create replaces no record,
+        // so nothing comes out of the total.
         if store.policy_templates.len() >= crate::state::MAX_POLICY_TEMPLATES_PER_STORE
-            || store.cedar_bytes() + input.statement.len()
-                > crate::state::MAX_POLICY_BYTES_PER_STORE
+            || !store.has_room_for_cedar_text(&input.statement, None)
         {
             // The quota is on this store's contents as a whole, so the resource
             // the refusal names is the policy store that is at its limit — built

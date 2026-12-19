@@ -415,9 +415,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::ops::name_already_taken(store.policies.values(), input.name.as_deref(), None)
             .map_err(CreatePolicyErrorModeled::ConflictException)?;
 
+        // The store's Cedar-text budget, decided in the one place every writer of
+        // Cedar text in this crate decides it
+        // ([`crate::state::PolicyStore::has_room_for_cedar_text`]), which this
+        // create lifts into its own modelled error; a create replaces no record,
+        // so nothing comes out of the total, and a template-linked policy submits
+        // no text of its own.
         if store.policies.len() >= crate::state::MAX_POLICIES_PER_STORE
-            || store.cedar_bytes() + statement.as_ref().map_or(0, String::len)
-                > crate::state::MAX_POLICY_BYTES_PER_STORE
+            || !store.has_room_for_cedar_text(statement.as_deref().unwrap_or_default(), None)
         {
             return Err(CreatePolicyErrorModeled::ServiceQuotaExceededException(
                 crate::ops::per_store_quota_exceeded(

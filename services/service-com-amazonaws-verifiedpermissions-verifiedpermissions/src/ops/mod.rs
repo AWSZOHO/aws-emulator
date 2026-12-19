@@ -1909,17 +1909,25 @@ mod tests {
     /// identity source resolves its pool reference against, over one shared
     /// engine — the wiring the emulator's own binary uses.
     fn router() -> MultiServiceRouter {
-        let engine: ::std::sync::Arc<::engine::InMemoryEngine> =
-            ::std::sync::Arc::new(::engine::InMemoryEngine::new());
+        router_with_engine().0
+    }
+
+    /// That same router together with the engine it serves from, for a test that
+    /// has to read or seed this service's own state.
+    fn router_with_engine() -> (MultiServiceRouter, SharedEngine) {
+        let engine: SharedEngine = ::std::sync::Arc::new(::engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(crate::EmulatedService::new(::std::sync::Arc::clone(&engine)));
         router.register_service(
             ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::
-                EmulatedService::new(engine),
+                EmulatedService::new(::std::sync::Arc::clone(&engine)),
         );
-        router
+        (router, engine)
     }
+
+    /// The one engine every service on the router above serves from.
+    type SharedEngine = ::std::sync::Arc<::engine::InMemoryEngine>;
 
     /// Dispatch one request and return `(http status, parsed body)`.
     async fn dispatch(
@@ -2619,6 +2627,337 @@ mod tests {
                      got {fetched}"
                 );
             }
+        }
+    }
+
+    /// The scope the static-policy rows below write, WITHOUT its terminating `;`:
+    /// [`sized_statement`] spends the rest of a chosen byte count on a condition
+    /// clause, so the scope — the part a replacement may not change — is identical
+    /// however long the text is.
+    const BUDGET_SCOPE: &str = "permit(principal, action, resource)";
+
+    /// The same scope as a Cedar TEMPLATE, whose principal position is the
+    /// `?principal` placeholder that makes the text a template.
+    const BUDGET_TEMPLATE_SCOPE: &str = "permit(principal == ?principal, action, resource)";
+
+    /// How many bytes of a filled store's Cedar budget the rows below leave free.
+    ///
+    /// Under [`crate::state::cedar::MAX_STATEMENT_BYTES`], so a row's submission
+    /// is refused for the STORE's budget rather than for its own size, and a
+    /// divisor of [`crate::state::MAX_POLICY_BYTES_PER_STORE`], so the fill lands
+    /// on that free margin exactly.
+    const BUDGET_HEADROOM: usize = 4096;
+
+    /// `scope` as a Cedar statement of EXACTLY `bytes` bytes, padded inside a
+    /// condition clause. A `bytes` smaller than the unpadded form yields that
+    /// form, which is the smallest statement these rows can write.
+    fn sized_statement(scope: &str, bytes: usize) -> String {
+        let prefix = format!("{scope} when {{ context.tag == \"");
+        let suffix = "\" };";
+        let padding = bytes.saturating_sub(prefix.len() + suffix.len());
+        format!("{prefix}{}{suffix}", "x".repeat(padding))
+    }
+
+    /// The bytes of Cedar text `store_id` holds, read straight out of state: the
+    /// quantity the store's budget bounds.
+    fn cedar_bytes(engine: &SharedEngine, store_id: &str) -> usize {
+        let state = crate::state::service_state(&**engine).expect("this service's state");
+        let state = state.lock();
+        state
+            .policy_stores
+            .get(store_id)
+            .expect("the store this test created is in state")
+            .cedar_bytes()
+    }
+
+    /// Fill `store_id` until exactly [`BUDGET_HEADROOM`] bytes of its Cedar budget
+    /// are free, in records shaped as this service's writers write them — policies
+    /// and policy TEMPLATES in turn, because both kinds of text count toward the
+    /// one total the budget bounds.
+    ///
+    /// Seeded into state rather than created one request at a time: what the
+    /// decision reads is the text a store HOLDS, and filling a mebibyte of it
+    /// through the API would be hundreds of requests per row.
+    fn fill_cedar_budget(engine: &SharedEngine, store_id: &str) {
+        let state = crate::state::service_state(&**engine).expect("this service's state");
+        let mut state = state.lock();
+        let store = state
+            .policy_stores
+            .get_mut(store_id)
+            .expect("the store this test created is in state");
+        let target = crate::state::MAX_POLICY_BYTES_PER_STORE - BUDGET_HEADROOM;
+        let mut as_template = false;
+        while store.cedar_bytes() < target {
+            let step = (target - store.cedar_bytes()).min(BUDGET_HEADROOM);
+            let created = crate::state::now();
+            if as_template {
+                let statement = sized_statement(BUDGET_TEMPLATE_SCOPE, step);
+                assert_eq!(
+                    statement.len(),
+                    step,
+                    "a fill step must be exactly {step} bytes, got {}",
+                    statement.len()
+                );
+                let id = store.mint_policy_template_id();
+                store.policy_templates.insert(
+                    id.clone(),
+                    crate::state::PolicyTemplate {
+                        policy_template_id: id,
+                        policy_store_id: store_id.to_string(),
+                        name: None,
+                        description: None,
+                        statement,
+                        created_date: created,
+                        last_updated_date: created,
+                    },
+                );
+            } else {
+                let statement = sized_statement(BUDGET_SCOPE, step);
+                assert_eq!(
+                    statement.len(),
+                    step,
+                    "a fill step must be exactly {step} bytes, got {}",
+                    statement.len()
+                );
+                let policy_id = store.mint_policy_id();
+                store.policies.insert(
+                    policy_id.clone(),
+                    crate::state::Policy {
+                        policy_id,
+                        policy_store_id: store_id.to_string(),
+                        policy_type: "STATIC".to_string(),
+                        name: None,
+                        statement: Some(statement),
+                        description: None,
+                        template_link: None,
+                        effect: Some("Permit".to_string()),
+                        principal: None,
+                        resource: None,
+                        actions: Vec::new(),
+                        created_date: created,
+                        last_updated_date: created,
+                    },
+                );
+            }
+            as_template = !as_template;
+        }
+        assert_eq!(
+            store.cedar_bytes(),
+            target,
+            "a filled store must hold its budget less the {BUDGET_HEADROOM} bytes the rows write \
+             into"
+        );
+    }
+
+    /// One writer of Cedar text, as the budget decision sees it.
+    struct BudgetRow {
+        case: &'static str,
+        /// The kind of record the row writes, spelled as this service's operation
+        /// names spell it: `Create<kind>`, `Update<kind>`, `Get<kind>`.
+        kind: &'static str,
+        /// Whether the row REPLACES a record's text (`Update<kind>`) or writes a
+        /// record that holds none yet (`Create<kind>`).
+        replaces: bool,
+        /// The status and error code this writer lifts a "no room" answer into.
+        refusal: (u16, &'static str),
+    }
+
+    impl BudgetRow {
+        /// The member a record of this kind is addressed by.
+        fn id_member(&self) -> &'static str {
+            if self.kind == "Policy" {
+                "policyId"
+            } else {
+                "policyTemplateId"
+            }
+        }
+
+        /// The Cedar form this writer's text takes.
+        fn scope(&self) -> &'static str {
+            if self.kind == "Policy" {
+                BUDGET_SCOPE
+            } else {
+                BUDGET_TEMPLATE_SCOPE
+            }
+        }
+
+        /// The request submitting `statement` to this writer, addressing `subject`
+        /// where the row replaces a record's text.
+        fn request(&self, store_id: &str, subject: Option<&str>, statement: &str) -> Value {
+            let mut body = json!({ "policyStoreId": store_id });
+            if self.kind == "Policy" {
+                body["definition"] = json!({ "static": { "statement": statement } });
+            } else {
+                body["statement"] = json!(statement);
+            }
+            if let Some(id) = subject {
+                body[self.id_member()] = json!(id);
+            }
+            body
+        }
+    }
+
+    /// The Cedar text `Get<kind>` reports for the record `id`.
+    async fn budget_stored_statement(
+        router: &MultiServiceRouter,
+        row: &BudgetRow,
+        store_id: &str,
+        id: &str,
+    ) -> String {
+        let fetched = ok(
+            router,
+            &format!("Get{}", row.kind),
+            &reference(store_id, row.id_member(), id),
+        )
+        .await;
+        let reported = if row.kind == "Policy" {
+            &fetched["definition"]["static"]["statement"]
+        } else {
+            &fetched["statement"]
+        };
+        reported.as_str().unwrap_or_default().to_string()
+    }
+
+    /// RULE: a policy store has room for a piece of Cedar text when the text it
+    /// already holds, less the bytes of the record the write REPLACES, plus the
+    /// submitted text, is at most `MAX_POLICY_BYTES_PER_STORE` — a total the store
+    /// may REACH but not pass — and a write with no room is refused, whichever
+    /// writer of Cedar text submitted it.
+    ///
+    /// Every writer is driven through the ONE decision
+    /// ([`crate::state::PolicyStore::has_room_for_cedar_text`]): each row fills a
+    /// store to exactly [`BUDGET_HEADROOM`] free bytes — in policies AND policy
+    /// templates, since both count toward the one total — and then submits the
+    /// text that exactly fills that margin and the text one byte past it. The rows
+    /// span the two Cedar forms (a static policy's text and a template's) crossed
+    /// with the two ways of writing one (a create, which replaces nothing, and an
+    /// update, which swaps a record's own bytes out), and so also the two refusals
+    /// the writers model: the quota error the three that model it answer, and the
+    /// validation error `UpdatePolicyTemplate`, which models no quota error,
+    /// answers.
+    #[tokio::test]
+    async fn one_cedar_budget_decision_answers_every_cedar_text_writer() {
+        let rows = [
+            BudgetRow {
+                case: "CreatePolicy",
+                kind: "Policy",
+                replaces: false,
+                refusal: (402, "ServiceQuotaExceededException"),
+            },
+            BudgetRow {
+                case: "CreatePolicyTemplate",
+                kind: "PolicyTemplate",
+                replaces: false,
+                refusal: (402, "ServiceQuotaExceededException"),
+            },
+            BudgetRow {
+                case: "UpdatePolicy",
+                kind: "Policy",
+                replaces: true,
+                refusal: (402, "ServiceQuotaExceededException"),
+            },
+            BudgetRow {
+                case: "UpdatePolicyTemplate",
+                kind: "PolicyTemplate",
+                replaces: true,
+                refusal: (400, "ValidationException"),
+            },
+        ];
+
+        for row in &rows {
+            let case = row.case;
+            let (router, engine) = router_with_engine();
+            let store_id = policy_store(&router).await;
+            fill_cedar_budget(&engine, &store_id);
+            let operation = format!(
+                "{}{}",
+                if row.replaces { "Update" } else { "Create" },
+                row.kind
+            );
+
+            // The record an update replaces: the smallest text these rows write,
+            // so the margin it leaves is SMALLER than what the update below
+            // submits — the replacement fits only because this record's own bytes
+            // come out of the total.
+            let smallest = sized_statement(row.scope(), 0);
+            let subject = if row.replaces {
+                let created = ok(
+                    &router,
+                    &format!("Create{}", row.kind),
+                    &row.request(&store_id, None, &smallest),
+                )
+                .await;
+                let id = minted_id(&created, row.id_member());
+                assert!(
+                    cedar_bytes(&engine, &store_id) + BUDGET_HEADROOM
+                        > crate::state::MAX_POLICY_BYTES_PER_STORE,
+                    "case {case:?}: the record this row replaces must leave less room free than \
+                     the replacement needs, or nothing would turn on its bytes coming out"
+                );
+                Some(id)
+            } else {
+                None
+            };
+            let held = cedar_bytes(&engine, &store_id);
+
+            // One byte past the margin: refused, with this writer's own refusal,
+            // and nothing written.
+            let too_long = sized_statement(row.scope(), BUDGET_HEADROOM + 1);
+            let (status, body) = call(
+                &router,
+                &operation,
+                &row.request(&store_id, subject.as_deref(), &too_long),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                row.refusal,
+                "case {case:?}: {operation} must refuse {} bytes the store has no room for, \
+                 got {status} {body}",
+                too_long.len()
+            );
+            assert_eq!(
+                cedar_bytes(&engine, &store_id),
+                held,
+                "case {case:?}: a refused {operation} must leave the store's Cedar text alone"
+            );
+            if let Some(id) = subject.as_deref() {
+                assert_eq!(
+                    budget_stored_statement(&router, row, &store_id, id).await,
+                    smallest,
+                    "case {case:?}: a refused {operation} must leave the record's text alone"
+                );
+            }
+
+            // The margin exactly: served, stored, and the store left holding
+            // exactly the total it may hold.
+            let exactly = sized_statement(row.scope(), BUDGET_HEADROOM);
+            let (status, body) = call(
+                &router,
+                &operation,
+                &row.request(&store_id, subject.as_deref(), &exactly),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: {operation} must serve the {} bytes that exactly fill the \
+                 store's remaining budget, got {status} {body}",
+                exactly.len()
+            );
+            let written = subject
+                .clone()
+                .unwrap_or_else(|| minted_id(&body, row.id_member()));
+            assert_eq!(
+                budget_stored_statement(&router, row, &store_id, &written).await,
+                exactly,
+                "case {case:?}: Get{kind} must report the text {operation} wrote",
+                kind = row.kind
+            );
+            assert_eq!(
+                cedar_bytes(&engine, &store_id),
+                crate::state::MAX_POLICY_BYTES_PER_STORE,
+                "case {case:?}: the store must now hold exactly the Cedar text it may hold"
+            );
         }
     }
 }

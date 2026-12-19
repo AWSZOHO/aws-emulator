@@ -1587,6 +1587,35 @@ impl PolicyStore {
             )
             .sum()
     }
+
+    /// Does this store have room for `statement`, with the text of the record the
+    /// write REPLACES swapped out?
+    ///
+    /// The one place this service COMPARES what a store holds against what it may
+    /// hold: [`Self::cedar_bytes`] with the replaced record's own contribution
+    /// taken out and the submitted text put in, against
+    /// [`MAX_POLICY_BYTES_PER_STORE`] — a bound the store may REACH, so a store
+    /// holding exactly its budget has room for nothing further. Every writer of
+    /// Cedar text in this crate asks here and lifts the answer into its own
+    /// modelled refusal, the same decide-once/lift-per-operation split
+    /// [`crate::ops::name_already_taken`] makes for the unique-name rule it is
+    /// ordered after, so what counts toward the total, whether the bound is
+    /// inclusive and whether a replaced record's bytes come out cannot drift from
+    /// one writer to the next.
+    ///
+    /// `statement` is the Cedar text the request submits — empty for a write that
+    /// submits none, such as a template-linked policy, whose text is its
+    /// template's and is already counted there. `replacing` is the text the record
+    /// being updated holds today, and `None` on a create, which replaces no
+    /// record; a record that holds no text of its own subtracts nothing.
+    ///
+    /// Deciding reads state and changes nothing a later caller sees.
+    pub fn has_room_for_cedar_text(&self, statement: &str, replacing: Option<&str>) -> bool {
+        self.cedar_bytes()
+            .saturating_sub(replacing.map_or(0, str::len))
+            .saturating_add(statement.len())
+            <= MAX_POLICY_BYTES_PER_STORE
+    }
 }
 
 /// SplitMix64's finalizer: a BIJECTION on `u64`, so distinct counter values give

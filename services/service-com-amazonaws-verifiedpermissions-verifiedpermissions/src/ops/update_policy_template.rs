@@ -300,13 +300,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The store's Cedar-text budget, which a replacement can grow: the bytes
         // this template already contributes come out and the replacement's go in,
-        // so an update is held to the same bound a create is. This operation
+        // so an update is held to the same bound a create is. Decided in the one
+        // place every writer of Cedar text in this crate decides it
+        // ([`crate::state::PolicyStore::has_room_for_cedar_text`]). This operation
         // models no `ServiceQuotaExceededException`, so a replacement the store
         // has no room for is refused as the invalid member it is.
-        let without_this_template = store.cedar_bytes().saturating_sub(template.statement.len());
-        if without_this_template + input.statement.len()
-            > crate::state::MAX_POLICY_BYTES_PER_STORE
-        {
+        if !store.has_room_for_cedar_text(&input.statement, Some(&template.statement)) {
             return Err(invalid(crate::ops::InvalidInput::new(
                 crate::ops::paths::TEMPLATE_STATEMENT,
                 format!(

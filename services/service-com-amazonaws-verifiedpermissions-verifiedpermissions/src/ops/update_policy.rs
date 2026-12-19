@@ -369,29 +369,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store's Cedar-text budget, which a replacement can grow: the bytes
         // this policy already contributes come out and the replacement's go in,
         // so an update is held to the same bound `CreatePolicy` holds a create to
-        // — the bound every later authorization request parses within.
+        // — the bound every later authorization request parses within. Decided in
+        // the one place every writer of Cedar text in this crate decides it
+        // ([`crate::state::PolicyStore::has_room_for_cedar_text`]), which this
+        // update lifts into its own modelled error.
         //
         // Decided AFTER the name conflict above, which is the ordering stated
         // once in [`crate::ops::name_already_taken`].
-        if let Some((def, _)) = replacement.as_ref() {
-            let without_this_policy = store
-                .cedar_bytes()
-                .saturating_sub(policy.statement.as_ref().map_or(0, String::len));
-            if without_this_policy + def.statement.len()
-                > crate::state::MAX_POLICY_BYTES_PER_STORE
-            {
-                return Err(UpdatePolicyErrorModeled::ServiceQuotaExceededException(
-                    crate::ops::per_store_quota_exceeded(
-                        &store_id,
-                        crate::state::RESOURCE_TYPE_POLICY,
-                        format!(
-                            "policy store {store_id} is at its limit of {} bytes of Cedar text",
-                            crate::state::MAX_POLICY_BYTES_PER_STORE
-                        ),
+        if replacement.as_ref().is_some_and(|(def, _)| {
+            !store.has_room_for_cedar_text(&def.statement, policy.statement.as_deref())
+        }) {
+            return Err(UpdatePolicyErrorModeled::ServiceQuotaExceededException(
+                crate::ops::per_store_quota_exceeded(
+                    &store_id,
+                    crate::state::RESOURCE_TYPE_POLICY,
+                    format!(
+                        "policy store {store_id} is at its limit of {} bytes of Cedar text",
+                        crate::state::MAX_POLICY_BYTES_PER_STORE
                     ),
-                )
-                .into());
-            }
+                ),
+            )
+            .into());
         }
 
         let store = state
