@@ -347,8 +347,9 @@ where
                 .collect();
             // The one requirement this service DECLARES and does not APPLY is dropped
             // before anything is worded, so no refusal states it
-            // ([`unenforced_dead_letter_minimum`]).
-            let applied = unenforced_dead_letter_minimum::applied(&refused);
+            // ([`unenforced_dead_letter_minimum`]) — on the one operation it is unapplied
+            // on, which is why the served operation's own name decides it.
+            let applied = unenforced_dead_letter_minimum::applied(Op::NAME, &refused);
             if let Some(message) =
                 constraint_envelope(&applied, &|path| collections.get(path).cloned())
             {

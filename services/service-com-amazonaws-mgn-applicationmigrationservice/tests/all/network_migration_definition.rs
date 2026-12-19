@@ -38,10 +38,10 @@ const GET: &str = "network-migration/GetNetworkMigrationDefinition";
 /// Every member of the modelled `NetworkMigrationDefinition` output shape that a create
 /// request can set and that the record reports back exactly as the request named it, so a
 /// row asserts the whole echoed surface rather than a few members. The members the
-/// service maintains a value for — `vpcProvisioningStrategy`, the target
+/// service maintains a value for — `vpcProvisioningStrategy`, `targetDeployment`, the target
 /// network's service-provisioned CIDRs and the `tags` container — are asserted beside this
-/// list, as is `targetDeployment`, which the service maintains none for and reports only
-/// where the request named one.
+/// list; `targetDeployment` is the one of them the CREATE states as the request stated it,
+/// so it is read back from the stored record rather than off the create's own answer.
 /// Source: `smithy_query(query="shape",shape="NetworkMigrationDefinition")`.
 const CONFIGURED_MEMBERS: [&str; 6] = [
     "name",
@@ -57,13 +57,17 @@ const CONFIGURED_MEMBERS: [&str; 6] = [
 /// pins a value rather than reading the implementation's.
 const MAINTAINED_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
-/// What the record must report for the setting the service maintains, for the deployment
-/// target and for the tag
-/// container, given the create `request`: the value the request named, the service's own
-/// value where it named no provisioning strategy, no `targetDeployment` at all where the
-/// request named none — the service keeps no deployment target of its own — and the tag
-/// container as the map it is — empty rather than
-/// absent — because the definition is a resource the tag API addresses.
+/// The `TargetDeployment` a definition created without one is maintained under, re-stated
+/// here for the same reason.
+const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
+
+/// What the CREATE's own answer must report for the setting the service maintains, for the
+/// deployment target and for the tag container, given the create `request`: the value the
+/// request named, the service's own value where it named no provisioning strategy, no
+/// `targetDeployment` at all where the request named none — that member is stated as the
+/// request stated it, and the target the definition is maintained under is what a READ
+/// reports ([`maintained_target_deployment`]) — and the tag container as the map it is —
+/// empty rather than absent — because the definition is a resource the tag API addresses.
 fn maintained_members(request: &Value) -> Value {
     let value_or = |member: &str, maintained: &str| match request[member].clone() {
         Value::Null => json!(maintained),
@@ -80,6 +84,18 @@ fn maintained_members(request: &Value) -> Value {
             named => named,
         },
     })
+}
+
+/// `created` as a READ of the same definition reports it: every member the create answered,
+/// with the deployment target the definition is maintained under — the one the request named,
+/// or the service's own where it named none.
+fn as_read_back(request: &Value, created: &Value) -> Value {
+    let mut expected = created.clone();
+    expected["targetDeployment"] = match request["targetDeployment"].clone() {
+        Value::Null => json!(MAINTAINED_TARGET_DEPLOYMENT),
+        named => named,
+    };
+    expected
 }
 
 /// Assert the target network the record reports: the `topology` and the `inboundCidr` are
@@ -370,8 +386,9 @@ async fn a_network_migration_definition_is_created_and_read_back_from_state() {
             "case {case:?}: nothing has updated a new definition, so updatedAt must equal createdAt, got {updated_at}"
         );
 
-        // Round trip: the reader answers the stored record, and reading twice does not
-        // change what the next caller sees.
+        // Round trip: the reader answers the stored record — every member the create
+        // answered, plus the deployment target the definition is maintained under — and
+        // reading twice does not change what the next caller sees.
         let (status, fetched) = mgn
             .call(GET, &json!({"networkMigrationDefinitionID": id}))
             .await;
@@ -380,8 +397,9 @@ async fn a_network_migration_definition_is_created_and_read_back_from_state() {
             "case {case:?}: GetNetworkMigrationDefinition expected 200, got {status} with {fetched:?}"
         );
         assert_eq!(
-            fetched, created,
-            "case {case:?}: a get must answer the created record unchanged, got {fetched:?}"
+            fetched,
+            as_read_back(&request, &created),
+            "case {case:?}: a get must answer the stored record, got {fetched:?}"
         );
         let (_, again) = mgn
             .call(GET, &json!({"networkMigrationDefinitionID": id}))

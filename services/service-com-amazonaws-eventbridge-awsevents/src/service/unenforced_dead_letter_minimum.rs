@@ -1,28 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The one modelled `@length` MINIMUM this service's front door declares and does not
-//! APPLY: the ARN of an event bus's own dead-letter configuration.
+//! APPLY: the ARN of an event bus's own dead-letter configuration, on the write that TAKES
+//! THAT SETTING AWAY.
 //!
 //! # The rule
 //!
 //! A bus holds its dead-letter queue as a SETTING, and a write of that setting may take it
 //! away: `DeadLetterConfig` carries nothing but the `Arn` of the queue
 //! (`smithy_query(query="shape", shape="DeadLetterConfig")`), so a configuration naming no
-//! queue states the absence of one. This API is recorded SERVING such a write — the bus is
-//! answered with its ARN and its name, and a later read of it reports no dead-letter
-//! configuration at all — so the member's modelled minimum of one character is not applied
-//! at the position a bus's own configuration sits at. What that write MEANS is the
-//! handler's: `CreateEventBus` and `UpdateEventBus` leave the bus holding none
-//! (`crate::state::request_validation::names_no_dead_letter_queue`), which is the reading
-//! they take of a configuration carrying no `Arn` at all as well — the two spellings of
-//! "no queue" are one configuration.
+//! queue states the absence of one. This API is recorded SERVING such a write to an existing
+//! bus — the bus is answered with its ARN and its name, and a later read of it reports no
+//! dead-letter configuration at all — so the member's modelled minimum of one character is
+//! not applied at the position a bus's own configuration sits at, on the UPDATE that states
+//! it. What that write MEANS is the handler's: `UpdateEventBus` leaves the bus holding none
+//! (`crate::state::request_validation::names_no_dead_letter_queue`), which is the reading it
+//! takes of a configuration carrying no `Arn` at all as well — the two spellings of "no
+//! queue" are one configuration.
+//!
+//! The CREATE is not that write: a bus that does not exist yet holds no setting to take
+//! away, so an empty `Arn` there is a value that is no ARN rather than the absence of one,
+//! and this API is recorded REFUSING it — 400 `ValidationException` in the ARN-format
+//! sentence every value of that member that is no ARN earns
+//! ([`super::dead_letter_destination`]), the submitted value quoted back as the empty text
+//! it was. A create carrying no `Arn` at all breaks no bound and reaches the handler, which
+//! reads it as the configuration naming no queue it is, exactly as the update does.
 //!
 //! Nothing else is relaxed. The member's modelled MAXIMUM still refuses a value past it,
 //! in the counted envelope every other broken bound of this surface takes; a value that is
-//! no ARN still earns this service's ARN-format sentence
-//! ([`super::dead_letter_destination`]); and the same member inside one TARGET of a rule —
-//! part of the target being written rather than a setting of a resource — keeps every
-//! clause it had.
+//! no ARN still earns this service's ARN-format sentence; and the same member inside one
+//! TARGET of a rule — part of the target being written rather than a setting of a resource —
+//! keeps every clause it had.
 //!
 //! # WHY a seam in front of the walk
 //!
@@ -53,15 +61,22 @@ use super::arn_valued_members::DEAD_LETTER_ARN_PATH;
 const DEAD_LETTER_CONFIG_MEMBER: &str = "DeadLetterConfig";
 const ARN_MEMBER: &str = "Arn";
 
-/// Whether `violation` is the one requirement this service does not apply: the modelled
-/// minimum on the ARN of an EVENT BUS's own dead-letter configuration, which sits at the
-/// top level of the request that writes it.
+/// The operation that writes a bus's dead-letter setting on a bus that already holds one —
+/// the only write that can TAKE IT AWAY, and so the only one the minimum goes unapplied on.
+const UPDATE_EVENT_BUS: &str = "UpdateEventBus";
+
+/// Whether `violation` is the one requirement this service does not apply on `operation`:
+/// the modelled minimum on the ARN of an EVENT BUS's own dead-letter configuration, which
+/// sits at the top level of the request that writes it, on the update that takes that
+/// setting away.
 ///
 /// Keyed on the whole path rather than on its last segments, which is what keeps a TARGET's
-/// own configuration — `targets.<n>.member.deadLetterConfig.arn` — outside it, and on the
-/// class of violation, which keeps the member's maximum and every other clause inside it.
-pub(super) fn is_unenforced(violation: &Violation) -> bool {
-    matches!(violation.kind, ViolationKind::MinLength(_))
+/// own configuration — `targets.<n>.member.deadLetterConfig.arn` — outside it, on the
+/// class of violation, which keeps the member's maximum and every other clause inside it,
+/// and on the operation, which keeps the CREATE's own refusal of a value that is no ARN.
+pub(super) fn is_unenforced(operation: &str, violation: &Violation) -> bool {
+    operation == UPDATE_EVENT_BUS
+        && matches!(violation.kind, ViolationKind::MinLength(_))
         && violation.path.eq_ignore_ascii_case(DEAD_LETTER_ARN_PATH)
 }
 
@@ -70,10 +85,10 @@ pub(super) fn is_unenforced(violation: &Violation) -> bool {
 ///
 /// What a refusal is worded over, so a refusal never states a requirement this service does
 /// not apply.
-pub(super) fn applied(violations: &[Violation]) -> Vec<Violation> {
+pub(super) fn applied(operation: &str, violations: &[Violation]) -> Vec<Violation> {
     violations
         .iter()
-        .filter(|violation| !is_unenforced(violation))
+        .filter(|violation| !is_unenforced(operation, violation))
         .cloned()
         .collect()
 }
@@ -130,9 +145,9 @@ fn body_without_the_empty_arn(body: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    //! Which requirement this module relaxes, over a SET of positions and classes, and what
-    //! it takes out of a body. The rule is driven through real requests in
-    //! `tests/all/event_bus_dead_letter_clearance.rs`.
+    //! Which requirement this module relaxes, over a SET of positions, classes and
+    //! operations, and what it takes out of a body. The rule is driven through real requests
+    //! in `tests/all/event_bus_dead_letter_clearance.rs`.
 
     use super::*;
 
@@ -146,19 +161,28 @@ mod tests {
         }
     }
 
-    /// Only the bus's own dead-letter ARN, and only its minimum, goes unapplied: not the
-    /// same member's maximum, not the same member inside a target, and no other member.
+    /// Only the bus's own dead-letter ARN, only its minimum and only on the UPDATE goes
+    /// unapplied: not the same member's maximum, not the same member inside a target, not the
+    /// same member on the create, and no other member.
     #[test]
     fn only_the_buses_own_dead_letter_minimum_is_unapplied() {
         let over_long = "a".repeat(8);
-        let rows: [(&str, Violation, bool); 7] = [
+        let rows: [(&str, &str, Violation, bool); 8] = [
             (
-                "the bus's own dead-letter ARN, empty",
+                "the bus's own dead-letter ARN, empty, on the update that takes it away",
+                UPDATE_EVENT_BUS,
                 violation(DEAD_LETTER_ARN_PATH, ViolationKind::MinLength(1), ""),
                 true,
             ),
             (
+                "the same member, empty, on the create that holds no setting yet",
+                "CreateEventBus",
+                violation(DEAD_LETTER_ARN_PATH, ViolationKind::MinLength(1), ""),
+                false,
+            ),
+            (
                 "the same member's published maximum",
+                UPDATE_EVENT_BUS,
                 violation(
                     DEAD_LETTER_ARN_PATH,
                     ViolationKind::MaxLength(1600),
@@ -168,6 +192,7 @@ mod tests {
             ),
             (
                 "one target's dead-letter ARN, empty",
+                "PutTargets",
                 violation(
                     "targets.1.member.deadLetterConfig.arn",
                     ViolationKind::MinLength(1),
@@ -177,49 +202,59 @@ mod tests {
             ),
             (
                 "the resource a tag read addresses",
+                "ListTagsForResource",
                 violation("resourceARN", ViolationKind::MinLength(1), ""),
                 false,
             ),
             (
                 "the target a rule listing names",
+                "ListRuleNamesByTarget",
                 violation("targetArn", ViolationKind::MinLength(1), ""),
                 false,
             ),
             (
                 "a target's own ARN",
+                "PutTargets",
                 violation("targets.1.member.arn", ViolationKind::MinLength(1), ""),
                 false,
             ),
             (
                 "the configuration structure itself rather than its member",
+                UPDATE_EVENT_BUS,
                 violation("deadLetterConfig", ViolationKind::MinLength(1), ""),
                 false,
             ),
         ];
-        for (case, refused, expected) in &rows {
-            let actual = is_unenforced(refused);
+        for (case, operation, refused, expected) in &rows {
+            let actual = is_unenforced(operation, refused);
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected is_unenforced == {expected}, got {actual}"
             );
         }
 
-        // What a refusal is worded over: every violation this service applies, in the order
-        // the walk found them.
+        // What a refusal of an UPDATE is worded over: every violation this service applies,
+        // in the order the walk found them.
         let all: Vec<Violation> = rows
             .iter()
-            .map(|(_, violation, _)| violation.clone())
+            .map(|(_, _, violation, _)| violation.clone())
             .collect();
-        let applied = applied(&all);
-        let expected: Vec<&str> = rows
+        let applied_to_update = applied(UPDATE_EVENT_BUS, &all);
+        let dropped = all
             .iter()
-            .filter(|(_, _, unapplied)| !unapplied)
-            .map(|(case, _, _)| *case)
-            .collect();
+            .filter(|violation| is_unenforced(UPDATE_EVENT_BUS, violation))
+            .count();
         assert_eq!(
-            applied.len(),
-            expected.len(),
-            "expected the applied violations {expected:?}, got {applied:?}"
+            applied_to_update.len(),
+            all.len() - dropped,
+            "expected only the update's own empty dead-letter ARN to be dropped, got \
+             {applied_to_update:?}"
+        );
+        // And a refusal of the CREATE is worded over every one of them.
+        assert_eq!(
+            applied("CreateEventBus", &all).len(),
+            all.len(),
+            "expected the create to apply every requirement"
         );
     }
 

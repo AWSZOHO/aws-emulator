@@ -789,7 +789,7 @@ fn addressed_by_input(
             |input: &ListNodegroupsInput, violations| {
                 addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
                     .with_page_size_refusal(super::parameter_contract::page_size_refusal(
-                        violations,
+                        key, violations,
                     ))
             },
         ),
@@ -800,7 +800,7 @@ fn addressed_by_input(
             |input: &ListAddonsInput, violations| {
                 addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
                     .with_page_size_refusal(super::parameter_contract::page_size_refusal(
-                        violations,
+                        key, violations,
                     ))
             },
         ),
@@ -811,7 +811,7 @@ fn addressed_by_input(
             |input: &ListCapabilitiesInput, violations| {
                 addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
                     .with_page_size_refusal(super::parameter_contract::page_size_refusal(
-                        violations,
+                        key, violations,
                     ))
             },
         ),
@@ -822,7 +822,7 @@ fn addressed_by_input(
             |input: &ListFargateProfilesInput, violations| {
                 addresses_cluster(CLUSTER_NAME_MEMBER, &input.cluster_name)
                     .with_page_size_refusal(super::parameter_contract::page_size_refusal(
-                        violations,
+                        key, violations,
                     ))
             },
         ),
@@ -833,10 +833,15 @@ fn addressed_by_input(
             |input: &ListUpdatesInput, violations| {
                 addresses_cluster(CLUSTER_SCOPE_NAME_MEMBER, &input.name)
                     .with_page_size_refusal(super::parameter_contract::page_size_refusal(
-                        violations,
+                        key, violations,
                     ))
             },
         ),
+        // The ACCESS MANAGEMENT and EKS Pod Identity reads bound `maxResults` in the query
+        // string too, and state that bound in their own family's sentence — but they are not
+        // claimed here: their page size is read from the REQUEST LINE, where no input has to be
+        // deserialized to see it, by the layer that words that sentence
+        // ([`super::page_size_sentence`]).
         _ => None,
     }
 }

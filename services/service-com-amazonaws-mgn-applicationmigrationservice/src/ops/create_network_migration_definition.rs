@@ -213,6 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         let cidr_mappings = input.cidr_mappings.unwrap_or_default();
+        // What the REQUEST stated about the deployment target, kept for the response below:
+        // the create answers the definition as the request stated it, while the stored record
+        // carries the setting the service maintains it under.
+        let requested_target_deployment = input.target_deployment.clone();
         let migrates_into_existing_vpcs = input.vpc_provisioning_strategy.as_deref()
             == Some(crate::state::VPC_PROVISIONING_USE_EXISTING);
         if !cidr_mappings.is_empty() && !migrates_into_existing_vpcs {
@@ -243,12 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             scope_tags: input.scope_tags.unwrap_or_default().into_iter().collect(),
         }
-        // `vpcProvisioningStrategy` and `definitionType` are optional on the wire but the
-        // service maintains one of each on every definition, so a request that named none of
-        // them is stored under the values they resolve to rather than without them.
-        // `targetDeployment` is NOT resolved: the member carries no modelled default and the
-        // service keeps no deployment target of its own, so a request that named none leaves
-        // the definition without one and this response omits the member.
+        // `vpcProvisioningStrategy`, `definitionType` and `targetDeployment` are optional on
+        // the wire but the service maintains one of each on every definition, so a request
+        // that named none of them is stored under the values they resolve to rather than
+        // without them.
         .with_service_defaults();
 
         let mut store = state.lock();
@@ -261,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .find(|definition| definition.configuration.matches(&configuration))
         {
-            let replayed = existing.to_shape();
+            let replayed = answered_as_requested(existing.to_shape(), &requested_target_deployment);
             crate::state::audit(
                 ctx.parts(),
                 Self::NAME,
@@ -327,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             configuration,
         };
 
-        let created = definition.to_shape();
+        let created = answered_as_requested(definition.to_shape(), &requested_target_deployment);
         let stored = store.insert_network_migration_definition(definition);
         debug_assert!(stored, "the store bound is checked above this insert");
         // A new definition is staged one execution: the run a caller then names in
@@ -361,5 +363,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "created",
         );
         Ok(created)
+    }
+}
+
+/// `created` with the deployment target the REQUEST stated, which is what a create answers.
+///
+/// RULE: `targetDeployment` is the one setting of a network migration definition whose
+/// maintained value a create does not report — RECORDED, a create that names no deployment
+/// target is answered without the member, while a later read of the same definition reports
+/// the single-account target the service maintains it under
+/// ([`crate::state::DEFAULT_TARGET_DEPLOYMENT`]). So the create states this member exactly as
+/// the request did and every other member as the stored record carries it.
+fn answered_as_requested(
+    mut created: CreateNetworkMigrationDefinitionOutput,
+    requested: &Option<String>,
+) -> CreateNetworkMigrationDefinitionOutput {
+    created.target_deployment = requested.clone();
+    created
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: whatever the stored record is maintained under, the create answers the
+    /// deployment target the request stated — including none at all.
+    #[test]
+    fn the_create_answers_the_deployment_target_the_request_stated() {
+        // (case, what the request stated, what the stored record is maintained under)
+        let rows: [(&str, Option<&str>, &str); 3] = [
+            (
+                "a request that named none",
+                None,
+                crate::state::DEFAULT_TARGET_DEPLOYMENT,
+            ),
+            (
+                "a request that named the maintained default",
+                Some(crate::state::DEFAULT_TARGET_DEPLOYMENT),
+                crate::state::DEFAULT_TARGET_DEPLOYMENT,
+            ),
+            (
+                "a request that named the other target",
+                Some("MULTI_ACCOUNT"),
+                "MULTI_ACCOUNT",
+            ),
+        ];
+        for (case, requested, stored) in rows {
+            let answered = answered_as_requested(
+                CreateNetworkMigrationDefinitionOutput {
+                    target_deployment: Some(stored.to_string()),
+                    ..Default::default()
+                },
+                &requested.map(str::to_string),
+            );
+            assert_eq!(
+                answered.target_deployment.as_deref(),
+                requested,
+                "case {case:?}: expected the create to answer {requested:?}, got {:?}",
+                answered.target_deployment
+            );
+        }
     }
 }

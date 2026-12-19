@@ -2,18 +2,22 @@
 
 //! `targetDeployment` on a network migration definition, end to end over HTTP.
 //!
-//! The rule this suite pins: an optional member the service keeps no value of its own for is
-//! serialized only where a request set it, so a `CreateNetworkMigrationDefinition` that omits
-//! `targetDeployment` answers a 201 body with no `targetDeployment` member at all, and so does
-//! every later projection of that definition, until an update names one. The member carries no
-//! `@default` and the model documents no resolution for its absence
-//! (`smithy_query(query="doc",shape="CreateNetworkMigrationDefinitionRequest",member="targetDeployment")`),
-//! so there is nothing for the service to substitute.
+//! The rule this suite pins: a definition is migrated into either one account or several, so
+//! the service maintains a deployment target for EVERY definition — a create that names none
+//! leaves the definition maintained as a single-account one
+//! (`crate::state::DEFAULT_TARGET_DEPLOYMENT`) — while the CREATE's own response states the
+//! member exactly as the request stated it, so a create that named no deployment target
+//! answers a 201 body with no `targetDeployment` member at all. Every later projection of the
+//! definition — the read, the update's own answer, the read after it — reports the target the
+//! definition is maintained under. The member carries no `@default`
+//! (`smithy_query(query="shape",shape="TargetDeployment")`: `MULTI_ACCOUNT` |
+//! `SINGLE_ACCOUNT`), so both halves are recorded behaviour of the service rather than of the
+//! model.
 //!
 //! The rows span what the rule generalises over: whether the request names the member, which
-//! of the modelled values it names, and what else the request carries beside it — the absence
-//! is asserted on the create's own body, on a read, on a partial update that mentions nothing
-//! of it, and after an update that sets the member on a definition that carried none.
+//! of the modelled values it names, and what else the request carries beside it — asserted on
+//! the create's own body, on a read, on a partial update that mentions nothing of it, and
+//! after an update that moves a definition to the other deployment target.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and reads the service's state back
@@ -35,6 +39,10 @@ const UPDATE: &str = "network-migration/UpdateNetworkMigrationDefinition";
 /// (`smithy_query(query="shape",shape="TargetDeployment")`: `MULTI_ACCOUNT` |
 /// `SINGLE_ACCOUNT`).
 const TARGET_DEPLOYMENT_VALUES: [&str; 2] = ["MULTI_ACCOUNT", "SINGLE_ACCOUNT"];
+
+/// The target a definition no request named one for is maintained under. Written out here
+/// rather than imported, so a wrong constant in the implementation cannot make a row pass.
+const MAINTAINED_BY_DEFAULT: &str = "SINGLE_ACCOUNT";
 
 /// A create request carrying the required members only, plus `extra` merged over it.
 fn create_request(name: &str, extra: &Value) -> Value {
@@ -105,15 +113,19 @@ fn creation_cases() -> Vec<(&'static str, Option<&'static str>, Value)> {
 }
 
 /// The create reports the deployment target the request named and NOTHING where it named
-/// none, a read answers the same record, and a partial update that mentions neither keeps it
-/// that way.
+/// none, while every projection of the stored definition — a read, a partial update that
+/// mentions neither, and the read after it — reports the target the definition is maintained
+/// under.
 #[tokio::test]
-async fn a_target_deployment_is_reported_only_where_a_request_set_it() {
-    for (case, want, extra) in creation_cases() {
+async fn a_definition_is_maintained_under_a_deployment_target_the_create_only_echoes() {
+    for (case, requested, extra) in creation_cases() {
         // One emulator per row: the create is `@idempotent` with no token, so two rows whose
         // members agreed would share one record.
         let mgn = Mgn::new();
-        let case = &format!("{case} ({want:?})");
+        let case = &format!("{case} ({requested:?})");
+        // What the definition is maintained under: the target the request named, or the
+        // service's own for a request that named none.
+        let maintained = requested.unwrap_or(MAINTAINED_BY_DEFAULT);
 
         let (status, created) = mgn
             .call(CREATE, &create_request("deployment-target-plan", &extra))
@@ -123,7 +135,7 @@ async fn a_target_deployment_is_reported_only_where_a_request_set_it() {
             "case {case:?}: CreateNetworkMigrationDefinition expected 201, got {status} with \
              {created:?}"
         );
-        assert_deployment(case, "the create", &created, want);
+        assert_deployment(case, "the create", &created, requested);
 
         let id = definition_id(&created);
         let (status, fetched) = mgn
@@ -134,7 +146,7 @@ async fn a_target_deployment_is_reported_only_where_a_request_set_it() {
             "case {case:?}: GetNetworkMigrationDefinition expected 200, got {status} with \
              {fetched:?}"
         );
-        assert_deployment(case, "the read", &fetched, want);
+        assert_deployment(case, "the read", &fetched, Some(maintained));
 
         let (status, updated) = mgn
             .call(
@@ -150,7 +162,7 @@ async fn a_target_deployment_is_reported_only_where_a_request_set_it() {
             "case {case:?}: UpdateNetworkMigrationDefinition expected 200, got {status} with \
              {updated:?}"
         );
-        assert_deployment(case, "the partial update", &updated, want);
+        assert_deployment(case, "the partial update", &updated, Some(maintained));
 
         let (status, after) = mgn
             .call(GET, &json!({"networkMigrationDefinitionID": id}))
@@ -159,14 +171,14 @@ async fn a_target_deployment_is_reported_only_where_a_request_set_it() {
             status, 200,
             "case {case:?}: the read after the update expected 200, got {status} with {after:?}"
         );
-        assert_deployment(case, "the read after the update", &after, want);
+        assert_deployment(case, "the read after the update", &after, Some(maintained));
     }
 }
 
-/// The other side of the rule: a definition that carries no deployment target gets one from
-/// an update that names it — to either modelled value — and reports it from then on.
+/// The other side of the rule: an update that names a deployment target moves the definition
+/// onto it — to either modelled value — and every projection reports it from then on.
 #[tokio::test]
-async fn an_update_sets_a_deployment_target_a_definition_carried_none_of() {
+async fn an_update_moves_a_definition_onto_the_deployment_target_it_names() {
     for named in TARGET_DEPLOYMENT_VALUES {
         let mgn = Mgn::new();
         let case = &format!("an update naming {named}");
@@ -180,6 +192,20 @@ async fn an_update_sets_a_deployment_target_a_definition_carried_none_of() {
         );
         assert_deployment(case, "the base create", &created, None);
         let id = definition_id(&created);
+
+        let (status, before) = mgn
+            .call(GET, &json!({"networkMigrationDefinitionID": id}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the read before the update expected 200, got {status} with {before:?}"
+        );
+        assert_deployment(
+            case,
+            "the read before the update",
+            &before,
+            Some(MAINTAINED_BY_DEFAULT),
+        );
 
         let (status, updated) = mgn
             .call(

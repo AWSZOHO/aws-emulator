@@ -108,12 +108,31 @@ pub const MIN_LIST_MAX_RESULTS: i64 = 1;
 /// See [`MIN_LIST_MAX_RESULTS`].
 pub const MAX_LIST_MAX_RESULTS: i64 = 100;
 
-/// The sentence a `maxResults` outside its bounds is refused with: fixed text whose
-/// two numbers are the bounds the model declares for the member, and no closing full
-/// stop — the form this API was recorded stating the page-size bound in, on every
-/// listing that publishes the member.
+/// The sentence a `maxResults` outside its bounds is refused with by the listings of a
+/// cluster and the resources inside one: fixed text whose two numbers are the bounds the
+/// model declares for the member, and no closing full stop — the form this API was
+/// recorded stating the page-size bound in on those listings.
 pub fn max_results_range_message() -> String {
     format!("maxResults needs to be between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}")
+}
+
+/// The sentence a `maxResults` outside the same bounds is refused with by the ACCESS
+/// MANAGEMENT and EKS Pod Identity listings: the same two bounds, the member named the same
+/// way, and this family's own verb phrase and closing full stop.
+///
+/// RECORDED: a page size outside its bounds is refused "maxResults must be a number between
+/// 1 and 100." on those reads, where the listings of a cluster and of the resources inside
+/// one state [`max_results_range_message`] for the same defect. The bound a sentence states
+/// is the model's either way (`smithy_query(query="operation",
+/// operation="ListAccessEntries,ListAccessPolicies,ListAssociatedAccessPolicies,
+/// ListPodIdentityAssociations")` reports `@range {min: 1, max: 100}` on each
+/// `maxResults`); which sentence is a fact about the operation, which is why this API's
+/// page-size refusals are worded per operation (see
+/// `crate::service::parameter_contract::page_size_refusal`).
+pub fn max_results_number_range_message() -> String {
+    format!(
+        "maxResults must be a number between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}."
+    )
 }
 
 /// The sentence a value outside the control-plane log types is refused with: the

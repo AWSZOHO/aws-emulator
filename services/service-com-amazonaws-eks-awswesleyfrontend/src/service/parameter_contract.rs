@@ -193,8 +193,9 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
     }
 }
 
-/// The refusal a listing's `maxResults` outside its published bounds earns, or
-/// `None` when that is not what the walk refused.
+/// The refusal a listing's `maxResults` outside its published bounds earns, in the
+/// sentence the SERVED operation states for that parameter, or `None` when that is not
+/// what the walk refused.
 ///
 /// `maxResults` travels in the QUERY STRING (`@httpQuery`), so it is part of the
 /// request's own addressing rather than of a body: Amazon EKS answers a page size
@@ -202,7 +203,18 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
 /// the refusal carries the sentence ALONE — no cluster is named, because the complaint
 /// is about the page the caller asked for and not about any resource (see
 /// [`super::precedence`] for where in the order this is answered).
-pub fn page_size_refusal(violations: &[Violation]) -> Option<InvalidParameterException> {
+///
+/// WHICH sentence is a fact about the operation, not about the member: this API words the
+/// page-size bound one way on the listings of a cluster and of the resources inside one
+/// ([`state::max_results_range_message`]) and another on the access-management and Pod
+/// Identity reads ([`state::max_results_number_range_message`]), over the same modelled
+/// bound. That is why it is worded HERE, where the served operation is known, rather than in
+/// the per-service message seam, which is handed violations and no operation identity (see
+/// [`crate::service::EmulatedService::override_refusal`]).
+pub fn page_size_refusal(
+    operation: &str,
+    violations: &[Violation],
+) -> Option<InvalidParameterException> {
     let violation = violations.first()?;
     if member_of(&violation.path)? != MAX_RESULTS_MEMBER {
         return None;
@@ -212,13 +224,44 @@ pub fn page_size_refusal(violations: &[Violation]) -> Option<InvalidParameterExc
     // revision keeps the framework's report rather than being told a bound it does not
     // have.
     let message = match &violation.kind {
-        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => refusal_message(violations)?,
+        ViolationKind::MinValue(min) if min.as_str() == state::MIN_LIST_MAX_RESULTS.to_string() => {
+            page_size_message(operation)
+        }
+        ViolationKind::MaxValue(max) if max.as_str() == state::MAX_LIST_MAX_RESULTS.to_string() => {
+            page_size_message(operation)
+        }
         _ => return None,
     };
     Some(InvalidParameterException {
         message: Some(message),
         ..Default::default()
     })
+}
+
+/// The listings that state the page-size bound in the access-management family's own
+/// sentence ([`state::max_results_number_range_message`]): the reads of this API's access
+/// entries and access policies, and of its EKS Pod Identity associations. Every other
+/// listing states [`state::max_results_range_message`].
+const NUMBER_RANGE_PAGE_SIZE_READS: &[&str] = &[
+    "ListAccessEntries",
+    "ListAccessPolicies",
+    "ListAssociatedAccessPolicies",
+    "ListPodIdentityAssociations",
+];
+
+/// Whether `operation` is one of those reads — the question
+/// [`super::page_size_sentence`] asks before it reads the page size off the request line.
+pub fn states_the_number_range_page_size(operation: &str) -> bool {
+    NUMBER_RANGE_PAGE_SIZE_READS.contains(&operation)
+}
+
+/// The page-size sentence `operation` states.
+pub fn page_size_message(operation: &str) -> String {
+    if states_the_number_range_page_size(operation) {
+        state::max_results_number_range_message()
+    } else {
+        state::max_results_range_message()
+    }
 }
 
 /// The refusal an operation that names the cluster it acts on in its BODY —
@@ -261,6 +304,97 @@ mod tests {
             kind,
             value: value.map(str::to_string),
             sensitive: false,
+        }
+    }
+
+    /// RULE: a page size outside the published bounds earns the sentence the SERVED
+    /// operation states for that parameter — the cluster-scope wording on the listings of
+    /// the account's clusters and of the resources inside one, and the number-range wording
+    /// on the access-management and Pod Identity reads — whichever end of the range the
+    /// value lay outside; a bound that is not the published one earns neither.
+    #[test]
+    fn the_page_size_sentence_is_the_one_the_served_operation_states() {
+        // (case, the operation, the sentence it states)
+        let rows: Vec<(&str, &str, String)> = vec![
+            (
+                "a listing of the account's clusters",
+                "ListClusters",
+                state::max_results_range_message(),
+            ),
+            (
+                "a listing of one cluster's node groups",
+                "ListNodegroups",
+                state::max_results_range_message(),
+            ),
+            (
+                "the published cluster-version calendar",
+                "DescribeClusterVersions",
+                state::max_results_range_message(),
+            ),
+            (
+                "a read of one cluster's access entries",
+                "ListAccessEntries",
+                state::max_results_number_range_message(),
+            ),
+            (
+                "a read of the account's access policies",
+                "ListAccessPolicies",
+                state::max_results_number_range_message(),
+            ),
+            (
+                "a read of one access entry's associated policies",
+                "ListAssociatedAccessPolicies",
+                state::max_results_number_range_message(),
+            ),
+            (
+                "a read of one cluster's pod identity associations",
+                "ListPodIdentityAssociations",
+                state::max_results_number_range_message(),
+            ),
+        ];
+        for (case, operation, expected) in rows {
+            for (end, kind) in [
+                (
+                    "below the minimum",
+                    ViolationKind::MinValue(state::MIN_LIST_MAX_RESULTS.to_string()),
+                ),
+                (
+                    "above the maximum",
+                    ViolationKind::MaxValue(state::MAX_LIST_MAX_RESULTS.to_string()),
+                ),
+            ] {
+                let refused = page_size_refusal(
+                    operation,
+                    &[violation("maxResults", kind, Some("101"))],
+                );
+                assert_eq!(
+                    refused.as_ref().and_then(|refusal| refusal.message.as_deref()),
+                    Some(expected.as_str()),
+                    "case {case:?} ({operation}, {end}): expected {expected:?}, got {refused:?}"
+                );
+            }
+        }
+
+        // Nothing else is answered here: another member's range, and a bound this model
+        // does not publish.
+        for (case, path, kind) in [
+            (
+                "another member's range",
+                "diskSize",
+                ViolationKind::MinValue("1".to_string()),
+            ),
+            (
+                "a maximum this model does not publish",
+                "maxResults",
+                ViolationKind::MaxValue("1000".to_string()),
+            ),
+        ] {
+            let refused =
+                page_size_refusal("ListAccessEntries", &[violation(path, kind, Some("0"))]);
+            assert!(
+                refused.is_none(),
+                "case {case:?}: expected the framework's report, got {refused:?}"
+            );
         }
     }
 

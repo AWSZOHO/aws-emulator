@@ -224,12 +224,20 @@ pub const DEFAULT_DEFINITION_TYPE: &str = "MIGRATION";
 /// `state/target_network_cidrs.rs`.
 pub const DEFAULT_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
-// `targetDeployment` has NO constant beside these two: it is optional on the create, carries
-// no `@default`, and the model documents no resolution for a request that omits it
-// (`smithy_query(query="doc",shape="CreateNetworkMigrationDefinitionRequest",
-// member="targetDeployment")`), so the service keeps no deployment target of its own. A
-// definition created without one holds none, and every projection of it leaves the member out
-// until a request sets it.
+/// The `TargetDeployment` a network migration definition is maintained under when the
+/// request that created it named none.
+///
+/// The member is optional on the create and carries no `@default`
+/// (`smithy_query(query="shape",shape="TargetDeployment")`: `SINGLE_ACCOUNT` |
+/// `MULTI_ACCOUNT`), but a definition is migrated into either one account or several, so the
+/// service maintains a deployment target for every definition and a definition created
+/// without one is maintained as a single-account one: RECORDED, a read of a definition whose
+/// create named no deployment target reports `SINGLE_ACCOUNT`.
+///
+/// What the CREATE answers is not this value: that response states the definition as the
+/// request stated it, so a create that named no deployment target answers none — see
+/// `crate::ops::create_network_migration_definition`.
+pub const DEFAULT_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
 
 /// How many `[0-9a-zA-Z]` characters follow the prefix of a `SourceServerID`
 /// (model pattern `^s-[0-9a-zA-Z]{17}$`, length 19..19).
@@ -1629,9 +1637,8 @@ pub struct NetworkMigrationDefinitionConfiguration {
     pub target_s3_configuration: TargetS3Configuration,
     pub target_network: TargetNetwork,
     /// One of the model's `TargetDeployment` values (`SINGLE_ACCOUNT`,
-    /// `MULTI_ACCOUNT`), or `None` for a definition no request named one on: the service
-    /// keeps no deployment target of its own, so the absence is stored as the absence it is
-    /// and every projection of the definition leaves the member out until a request sets it.
+    /// `MULTI_ACCOUNT`), resolved by [`Self::with_service_defaults`] for a request that
+    /// named none ([`DEFAULT_TARGET_DEPLOYMENT`]).
     pub target_deployment: Option<String>,
     /// One of the model's `VpcProvisioningStrategy` values (`CREATE_NEW`,
     /// `USE_EXISTING`), resolved by [`Self::with_service_defaults`] for a request that
@@ -1646,13 +1653,10 @@ pub struct NetworkMigrationDefinitionConfiguration {
 
 impl NetworkMigrationDefinitionConfiguration {
     /// This configuration with the settings the service maintains a value for resolved:
-    /// `definitionType` and `vpcProvisioningStrategy` are optional on the request, so one the
-    /// caller named none for takes the service's own value ([`DEFAULT_DEFINITION_TYPE`],
-    /// [`DEFAULT_VPC_PROVISIONING_STRATEGY`]).
-    ///
-    /// `targetDeployment` is NOT among them: the service keeps no deployment target of its
-    /// own, so a configuration the request named none on keeps the absence and every
-    /// projection of the definition leaves the member out.
+    /// `definitionType`, `vpcProvisioningStrategy` and `targetDeployment` are optional on the
+    /// request, so one the caller named none for takes the service's own value
+    /// ([`DEFAULT_DEFINITION_TYPE`], [`DEFAULT_VPC_PROVISIONING_STRATEGY`],
+    /// [`DEFAULT_TARGET_DEPLOYMENT`]).
     ///
     /// The target network's service-provisioned subnets are NOT among them: they are handed
     /// out of the space they come from rather than defaulted to one value
@@ -1668,6 +1672,8 @@ impl NetworkMigrationDefinitionConfiguration {
             .get_or_insert_with(|| DEFAULT_DEFINITION_TYPE.to_string());
         self.vpc_provisioning_strategy
             .get_or_insert_with(|| DEFAULT_VPC_PROVISIONING_STRATEGY.to_string());
+        self.target_deployment
+            .get_or_insert_with(|| DEFAULT_TARGET_DEPLOYMENT.to_string());
         self
     }
 

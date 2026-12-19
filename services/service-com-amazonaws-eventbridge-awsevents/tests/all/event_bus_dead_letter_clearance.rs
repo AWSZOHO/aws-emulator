@@ -7,11 +7,15 @@
 //! The RULE asserted here: a bus holds its dead-letter queue as a SETTING, and
 //! `DeadLetterConfig` carries nothing but the `Arn` of that queue
 //! (`smithy_query(query="shape", shape="DeadLetterConfig")`) — so a configuration
-//! naming NO queue states the absence of the setting: the write is taken, answers
-//! the bus, and leaves the bus holding no dead-letter configuration at all, exactly
-//! as the empty `KmsKeyIdentifier` leaves it on the Amazon Web Services owned key.
-//! A configuration that does name a queue is held to everything this service checks
-//! about one: the published length of the member, and the queue it has to be.
+//! naming NO queue states the absence of the setting on the UPDATE that takes it
+//! away: the write is taken, answers the bus, and leaves the bus holding no
+//! dead-letter configuration at all, exactly as the empty `KmsKeyIdentifier` leaves
+//! it on the Amazon Web Services owned key. A CREATE holds no setting to take away,
+//! so an EMPTY `Arn` there is a value that is no ARN and is refused with this
+//! service's ARN-format sentence, while a create carrying no `Arn` at all breaks no
+//! bound and leaves the new bus holding none. A configuration that does name a queue
+//! is held to everything this service checks about one: the published length of the
+//! member, and the queue it has to be.
 //!
 //! The rows span the class: the configuration that names no queue in both of its
 //! spellings (the empty ARN and no ARN at all), both writers of a bus's
@@ -123,16 +127,24 @@ async fn describe_bus(router: &MultiServiceRouter, case: &str, name: &str) -> Va
     body
 }
 
-/// A configuration naming no queue, in both spellings the shape admits.
-fn configurations_naming_no_queue() -> [(&'static str, Value); 2] {
+/// A configuration naming no queue, in both spellings the shape admits, with whether a
+/// CREATE carrying it is taken: the empty `Arn` is a value that is no ARN, and a create holds
+/// no setting to take away.
+fn configurations_naming_no_queue() -> [(&'static str, Value, bool); 2] {
     [
-        ("the empty ARN", json!({ "Arn": "" })),
-        ("no ARN at all", json!({})),
+        ("the empty ARN", json!({ "Arn": "" }), false),
+        ("no ARN at all", json!({}), true),
     ]
 }
 
-/// A bus write carrying a configuration that names no queue is TAKEN, and the bus
-/// holds no dead-letter configuration afterwards.
+/// The ARN-format sentence a value that is no ARN earns, quoting the submitted value.
+fn arn_form_message(value: &str) -> String {
+    format!("Parameter {value} is not valid. Reason: Provided Arn is not in correct format.")
+}
+
+/// A bus write carrying a configuration that names no queue is TAKEN on the UPDATE, and the
+/// bus holds no dead-letter configuration afterwards; a CREATE takes the spelling that
+/// carries no `Arn` at all and refuses the empty one.
 ///
 /// Asserted on both writers of a bus's configuration and on both spellings of a
 /// configuration that names none, and — for the update — from a bus that really
@@ -140,35 +152,50 @@ fn configurations_naming_no_queue() -> [(&'static str, Value); 2] {
 /// set one.
 #[tokio::test]
 async fn a_bus_configuration_naming_no_queue_leaves_the_bus_holding_none() {
-    for (spelling, configuration) in configurations_naming_no_queue() {
-        // The create: the bus comes into being holding none.
+    for (spelling, configuration, created) in configurations_naming_no_queue() {
+        // The create: the bus comes into being holding none, where the spelling is one a
+        // create takes at all.
         let case = format!("a create carrying {spelling}");
         let router = emulator();
         let name = "created-bus";
-        let (status, created) = events(
+        let (status, answered) = events(
             &router,
             "CreateEventBus",
             &json!({ "Name": name, "DeadLetterConfig": configuration }),
         )
         .await;
-        assert_eq!(
-            (status, created["EventBusArn"].clone()),
-            (200, json!(bus_arn(name))),
-            "case {case:?}: the create is taken and answers the bus, got {status} {created}"
-        );
-        assert_eq!(
-            created.get("DeadLetterConfig"),
-            None,
-            "case {case:?}: the created bus holds no configuration, got {created}"
-        );
-        let described = describe_bus(&router, &case, name).await;
-        assert_eq!(
-            described.get("DeadLetterConfig"),
-            None,
-            "case {case:?}: the read reports no configuration, got {described}"
-        );
+        if created {
+            assert_eq!(
+                (status, answered["EventBusArn"].clone()),
+                (200, json!(bus_arn(name))),
+                "case {case:?}: the create is taken and answers the bus, got {status} {answered}"
+            );
+            assert_eq!(
+                answered.get("DeadLetterConfig"),
+                None,
+                "case {case:?}: the created bus holds no configuration, got {answered}"
+            );
+            let described = describe_bus(&router, &case, name).await;
+            assert_eq!(
+                described.get("DeadLetterConfig"),
+                None,
+                "case {case:?}: the read reports no configuration, got {described}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&answered), message(&answered)),
+                (400, "ValidationException", arn_form_message("").as_str()),
+                "case {case:?}: expected the ARN-format sentence, got {status} {answered}"
+            );
+            let (status, read) =
+                events(&router, "DescribeEventBus", &json!({ "Name": name })).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a refused create leaves no bus behind, got {status} {read}"
+            );
+        }
 
-        // The update: a bus that HOLDS a queue has it taken away.
+        // The update: a bus that HOLDS a queue has it taken away, in either spelling.
         let case = format!("an update carrying {spelling}");
         let router = emulator();
         let name = "updated-bus";
@@ -323,13 +350,7 @@ async fn a_targets_own_dead_letter_destination_still_states_the_arn_sentence() {
         .await;
         assert_eq!(
             (status, error_code(&body), message(&body)),
-            (
-                400,
-                "ValidationException",
-                format!("Parameter {arn} is not valid. Reason: Provided Arn is not in correct \
-                         format.")
-                .as_str()
-            ),
+            (400, "ValidationException", arn_form_message(arn).as_str()),
             "case {case:?}: expected the ARN-format sentence, got {status} {body}"
         );
     }

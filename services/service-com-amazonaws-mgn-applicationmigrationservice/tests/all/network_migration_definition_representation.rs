@@ -3,10 +3,11 @@
 //! The `NetworkMigrationDefinition` representation every network-migration-definition
 //! operation answers with, end to end over HTTP.
 //!
-//! The rule these tests pin: the service maintains a `vpcProvisioningStrategy` on every
-//! definition — the value the create named, or the service's own value where the create named
-//! none — while `targetDeployment`, which the service keeps no value of its own for, is
-//! reported only where a request set it; and
+//! The rule these tests pin: the service maintains a `vpcProvisioningStrategy` and a
+//! `targetDeployment` on every definition — the value the create named, or the service's own
+//! value where the create named none — and the CREATE's own answer states `targetDeployment`
+//! exactly as the request stated it, so a create that named none answers without the member
+//! while every read of the definition reports the target it is maintained under; and
 //! the definition's tag container is part of that representation whether or not
 //! it holds entries, so it is reported as the map it is (empty rather than absent), while
 //! `scopeTags`, a setting rather than that container, stays absent while it is empty.
@@ -49,6 +50,10 @@ const TARGET_DEPLOYMENT_VALUES: [&str; 2] = ["SINGLE_ACCOUNT", "MULTI_ACCOUNT"];
 /// (`smithy_query(query="shape",shape="VpcProvisioningStrategy")`: `CREATE_NEW` |
 /// `USE_EXISTING`).
 const MAINTAINED_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
+
+/// The `TargetDeployment` a definition created without one is maintained under, one of the
+/// two values above.
+const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
 
 /// The modelled `TagKey` / `TagValue` maximum length
 /// (`smithy_query(query="shape",shape="TagsMap")`: key and value `@length` 0..256).
@@ -148,11 +153,11 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// What `request` must leave on the record for the provisioning strategy, the deployment
+/// What `request` must leave on the RECORD for the provisioning strategy, the deployment
 /// target and the tag container: the service's own value where the request named no
-/// provisioning strategy, the deployment target exactly as the request named it — absent
-/// where it named none, since the service keeps no deployment target of its own — and the tag
-/// container as a map, empty rather than absent.
+/// provisioning strategy, the service's own deployment target where it named none — a
+/// definition is maintained under one either way — and the tag container as a map, empty
+/// rather than absent.
 fn expected_maintained(request: &Value) -> Value {
     let named_or = |member: &str, maintained: &str| match request[member].clone() {
         Value::Null => json!(maintained),
@@ -165,7 +170,7 @@ fn expected_maintained(request: &Value) -> Value {
         );
     }
     json!({
-        "targetDeployment": request["targetDeployment"].clone(),
+        "targetDeployment": named_or("targetDeployment", MAINTAINED_TARGET_DEPLOYMENT),
         "vpcProvisioningStrategy": named_or(
             "vpcProvisioningStrategy",
             MAINTAINED_VPC_PROVISIONING_STRATEGY,
@@ -175,6 +180,15 @@ fn expected_maintained(request: &Value) -> Value {
             named => named,
         },
     })
+}
+
+/// What the CREATE's own answer must report for the same three: the maintained values, except
+/// that `targetDeployment` is stated exactly as the request stated it — absent where it named
+/// none, while the stored record is maintained under the service's own target.
+fn expected_created(request: &Value) -> Value {
+    let mut expected = expected_maintained(request);
+    expected["targetDeployment"] = request["targetDeployment"].clone();
+    expected
 }
 
 /// Assert that `record` reports exactly `want`, member by member, naming the case and
@@ -222,7 +236,7 @@ async fn the_maintained_settings_and_the_tag_container_are_reported_by_every_pro
             "case {case:?}: CreateNetworkMigrationDefinition expected 201, got {status} with \
              {created:?}"
         );
-        assert_maintained(case, "the create", &created, &want);
+        assert_maintained(case, "the create", &created, &expected_created(&request));
         // `scopeTags` is a setting, not the tag container: an empty one is absent.
         let expected_scope_tags = match request["scopeTags"].clone() {
             Value::Object(pairs) if pairs.is_empty() => Value::Null,
@@ -244,8 +258,13 @@ async fn the_maintained_settings_and_the_tag_container_are_reported_by_every_pro
              {fetched:?}"
         );
         assert_eq!(
-            fetched, created,
-            "case {case:?}: a read must answer the created record unchanged, got {fetched:?}"
+            fetched,
+            {
+                let mut stored = created.clone();
+                stored["targetDeployment"] = want["targetDeployment"].clone();
+                stored
+            },
+            "case {case:?}: a read must answer the stored record, got {fetched:?}"
         );
 
         // Partial updates that mention none of the three, applied one after another: each

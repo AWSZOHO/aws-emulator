@@ -291,9 +291,16 @@ async fn every_reported_instant_is_published_at_millisecond_granularity() {
     for member in ["createdAt", "updatedAt"] {
         assert_reported_instant(&format!("{case} / the read"), member, &fetched[member]);
     }
+    // The read answers the stored record: every member the create answered, plus the
+    // deployment target the definition is maintained under, which the create itself states
+    // only as the request stated it (see `a_target_deployment_is_echoed_by_the_create_and_
+    // maintained_on_the_record` below, and `network_migration_definition_target_deployment.rs`
+    // for the rule over its whole class).
+    let mut stored = created.clone();
+    stored["targetDeployment"] = json!("SINGLE_ACCOUNT");
     assert_eq!(
-        fetched, created,
-        "case {case:?}: a read must answer the created record unchanged, got {fetched:?}"
+        fetched, stored,
+        "case {case:?}: a read must answer the stored record, got {fetched:?}"
     );
 
     let staged = staged_execution(&mgn, case, &definition_id).await;
@@ -351,10 +358,11 @@ async fn every_reported_instant_is_published_at_millisecond_granularity() {
     );
 }
 
-/// RULE 2: `targetDeployment` is reported exactly as the request named it, and is left out of
-/// the record of a definition whose request named none.
+/// RULE 2: the CREATE reports `targetDeployment` exactly as the request named it — leaving
+/// the member out where it named none — while the definition is maintained under a deployment
+/// target either way, which every later read of it reports.
 #[tokio::test]
-async fn a_target_deployment_is_reported_only_where_a_request_named_one() {
+async fn a_target_deployment_is_echoed_by_the_create_and_maintained_on_the_record() {
     // The modelled values plus the absence
     // (`smithy_query(query="shape",shape="TargetDeployment")`: SINGLE_ACCOUNT |
     // MULTI_ACCOUNT).
@@ -370,13 +378,16 @@ async fn a_target_deployment_is_reported_only_where_a_request_named_one() {
         if let Some(named) = named {
             request["targetDeployment"] = json!(named);
         }
-        // A request that named none leaves the definition without a deployment target: the
-        // member carries no modelled default and the service keeps no value of its own for it,
-        // so every read of the definition leaves it out.
+        // The create states the member exactly as the request did, so a request that named
+        // none is answered without it.
         let want = match named {
             Some(named) => json!(named),
             None => Value::Null,
         };
+        // The definition is maintained under a deployment target whether or not the request
+        // named one: a definition created without one is a single-account one, which is what
+        // every later read of it reports.
+        let maintained = json!(named.unwrap_or("SINGLE_ACCOUNT"));
 
         let created = create_definition(&mgn, case, &request).await;
         let definition_id = definition_id_of(case, &created);
@@ -398,8 +409,8 @@ async fn a_target_deployment_is_reported_only_where_a_request_named_one() {
              {fetched:?}"
         );
         assert_eq!(
-            fetched["targetDeployment"], want,
-            "case {case:?}: the read must report targetDeployment as {want:?}, got {:?}",
+            fetched["targetDeployment"], maintained,
+            "case {case:?}: the read must report targetDeployment as {maintained:?}, got {:?}",
             fetched["targetDeployment"]
         );
 
@@ -432,9 +443,9 @@ async fn a_target_deployment_is_reported_only_where_a_request_named_one() {
              {updated:?}"
         );
         assert_eq!(
-            updated["targetDeployment"], want,
-            "case {case:?}: the partial update must report targetDeployment as {want:?}, got \
-             {:?}",
+            updated["targetDeployment"], maintained,
+            "case {case:?}: the partial update must report targetDeployment as {maintained:?}, \
+             got {:?}",
             updated["targetDeployment"]
         );
     }

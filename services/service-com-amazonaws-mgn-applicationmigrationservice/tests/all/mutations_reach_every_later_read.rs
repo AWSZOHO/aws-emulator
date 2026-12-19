@@ -337,8 +337,8 @@ fn target_deployments() -> Vec<(&'static str, Option<&'static str>)> {
 
 /// RULE: a member an update OMITS keeps the value the definition holds, so a partial
 /// `UpdateNetworkMigrationDefinition` and the `GetNetworkMigrationDefinition` that follows both
-/// report the definition's `targetDeployment` as the create left it — the value the create
-/// named, or no member at all where it named none.
+/// report the deployment target the definition is maintained under — the one the create named,
+/// or the service's own where it named none, which the create itself does not state.
 #[tokio::test]
 async fn a_partial_definition_update_keeps_the_deployment_mode_on_every_read() {
     for (case, named) in target_deployments() {
@@ -360,14 +360,16 @@ async fn a_partial_definition_update_keeps_the_deployment_mode_on_every_read() {
             status, 201,
             "case {case:?}: the create expected 201, got {status} with {created:?}"
         );
-        let expected = match named {
+        let echoed = match named {
             Some(named) => json!(named),
             None => Value::Null,
         };
+        // What the definition is maintained under, which is what every read reports.
+        let expected = json!(named.unwrap_or("SINGLE_ACCOUNT"));
         assert_eq!(
             member(&created, "targetDeployment"),
-            expected,
-            "case {case:?}: the create must report targetDeployment {expected:?}, got {:?}",
+            echoed,
+            "case {case:?}: the create must report targetDeployment {echoed:?}, got {:?}",
             member(&created, "targetDeployment")
         );
         let definition_id = member(&created, "networkMigrationDefinitionID");

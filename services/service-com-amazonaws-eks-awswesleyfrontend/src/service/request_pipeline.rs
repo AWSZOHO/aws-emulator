@@ -9,8 +9,10 @@
 //! `AccessDeniedException` whatever else is wrong with the request, and nothing it asked
 //! for is read or written — and only then does the service judge the request itself: the
 //! tag contract and the precedence layer, each of which answers a request its own way
-//! (see [`super::tag_contract`] and [`super::precedence`]), and then the ceiling this API
-//! applies to a page token the request carries (see [`super::page_token_ceiling`]). A
+//! (see [`super::tag_contract`] and [`super::precedence`]), then the page-size sentence the
+//! reads that state their own word it with ([`super::page_size_sentence`]), and then the
+//! ceiling this API applies to a page token the request carries (see
+//! [`super::page_token_ceiling`]). A
 //! request none of them claims is served by the generated operation exactly as it always
 //! was.
 //!
@@ -44,7 +46,7 @@ use smithy_server_runtime::{
 
 use crate::ops::types::{AccessDeniedException, SCHEMA_ACCESS_DENIED_EXCEPTION};
 
-use super::{page_token_ceiling, precedence, tag_contract};
+use super::{page_size_sentence, page_token_ceiling, precedence, tag_contract};
 
 /// The error code the model pins on `AccessDeniedException`, which is also its shape name.
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
@@ -182,18 +184,32 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
                             Some(response) => Ok(response),
                             None => match self.contract(key, body, req) {
                                 Some(operation) => Err(operation),
-                                // A page token past the ceiling this API applies to the
-                                // member is answered for every operation alike, after the
-                                // contracts that word a request's own addressing and
-                                // before the handler that would have tried to read the
-                                // token (see [`page_token_ceiling`]).
-                                None => match page_token_ceiling::refusal_response(
-                                    definition, req,
+                                // A page size outside its published bounds on one of the
+                                // reads that state their own sentence for it, which only a
+                                // layer that knows the served operation can word (see
+                                // [`page_size_sentence`]) — answered after the contracts
+                                // that word a request's own addressing and before the page
+                                // token's ceiling, the page size being part of that
+                                // addressing too.
+                                None => match page_size_sentence::refusal_response(
+                                    definition, key, req,
                                 ) {
                                     Some(response) => Ok(response),
-                                    None => match definition.routing_table().get(key) {
-                                        Some(operation) => Err(operation),
-                                        None => Ok(definition.routing_error_response(req)),
+                                    // A page token past the ceiling this API applies to the
+                                    // member is answered for every operation alike, after
+                                    // the contracts that word a request's own addressing
+                                    // and before the handler that would have tried to read
+                                    // the token (see [`page_token_ceiling`]).
+                                    None => match page_token_ceiling::refusal_response(
+                                        definition, req,
+                                    ) {
+                                        Some(response) => Ok(response),
+                                        None => match definition.routing_table().get(key) {
+                                            Some(operation) => Err(operation),
+                                            None => {
+                                                Ok(definition.routing_error_response(req))
+                                            }
+                                        },
                                     },
                                 },
                             },

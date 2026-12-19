@@ -545,9 +545,32 @@ async fn listing_does_not_change_what_a_later_caller_sees() {
             status, 200,
             "case {case:?}: GetNetworkMigrationDefinition expected 200, got {status} with {fetched:?}"
         );
+        // Read twice: what the first read reports is what the next caller is reported, so a
+        // listing between them changed nothing. (The read is compared against the read rather
+        // than against the create, because the create states `targetDeployment` as the request
+        // stated it while a read reports the target the definition is maintained under — see
+        // `network_migration_definition_target_deployment.rs`.)
+        let (status, again) = mgn
+            .call(GET, &json!({"networkMigrationDefinitionID": id}))
+            .await;
         assert_eq!(
-            &fetched, created,
-            "case {case:?}: a listing must not change the stored record, got {fetched:?}"
+            status, 200,
+            "case {case:?}: the second GetNetworkMigrationDefinition expected 200, got {status} \
+             with {again:?}"
         );
+        assert_eq!(
+            again, fetched,
+            "case {case:?}: a listing must not change the stored record, got {again:?}"
+        );
+        for (member, value) in created.as_object().expect("the create answered an object") {
+            if member == "targetDeployment" {
+                continue;
+            }
+            assert_eq!(
+                &fetched[member], value,
+                "case {case:?}: the read must report {member} as the create answered it, got {:?}",
+                fetched[member]
+            );
+        }
     }
 }
