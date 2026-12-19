@@ -83,15 +83,6 @@ pub(crate) fn is_published_edge_address(domain: &str) -> bool {
     domain.parse::<::std::net::SocketAddr>().is_ok()
 }
 
-/// The AUTHORITY a client dials to reach a published edge address, which is the published value
-/// itself ([`is_published_edge_address`]).
-///
-/// `pub(crate)` so every suite that opens a connection to a published address takes the address
-/// out of it the one way.
-pub(crate) fn published_edge_authority(domain: &str) -> &str {
-    domain
-}
-
 /// The `host:port` of the listener the distribution `id`'s edge is served on, as the store the
 /// create wrote it to reports it — `None` for a distribution this emulator opened no listener
 /// for, which is the engine that vends none.

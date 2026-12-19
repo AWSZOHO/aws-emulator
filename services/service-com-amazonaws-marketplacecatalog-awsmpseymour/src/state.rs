@@ -683,9 +683,59 @@ pub const CHANGE_SET_RESOURCE_TYPE: &str = "ChangeSet";
 /// assessment's.
 pub const CHANGE_SET_ID_PREFIX: &str = "cs-";
 
-/// The prefix every entity id this service mints carries
-/// ([`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_entity_id`]).
+/// The prefix an entity id this service mints carries when the model states no
+/// narrower form for the ids of that entity's TYPE
+/// ([`entity_id_prefix`],
+/// [`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_entity_id`]).
 pub const ENTITY_ID_PREFIX: &str = "ent-";
+
+/// The prefix the model states an OFFER SET's own id carries.
+///
+/// Both members that carry one declare it: `OfferSetEntityIdString`, the member
+/// shape of the value list `OfferSetFilters$EntityId` takes an offer set's
+/// entity id back through, is
+/// `@pattern("^offerset-[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$")`, and
+/// `OfferSetIdString`, which `OfferSummary$OfferSetId` reports the offer set an
+/// offer belongs to in, declares the same form behind a tighter `@length`.
+pub const OFFER_SET_ID_PREFIX: &str = "offerset-";
+
+/// The entity types whose own entity id the model states a PREFIXED form for,
+/// each paired with that prefix.
+///
+/// The model declares one `EntityId` filter per shaped entity type
+/// ([`SHAPED_ENTITY_TYPES`]), and the value list each takes states the form an
+/// id of THAT type has: ten of them bound their member with the bare
+/// [`ENTITY_ID_PATTERN`] (`OfferEntityIdString`, `AmiProductEntityIdString`,
+/// `DataProductEntityIdString`, `SaaSProductEntityIdString`,
+/// `ContainerProductEntityIdString`, `MachineLearningProductEntityIdString`,
+/// `PrincipalOfferEntityIdString`, `ResaleAuthorizationEntityIdString`,
+/// `ExpressPrivateOfferConfigurationEntityIdString`,
+/// `SubsidiaryAuthorizationEntityIdString`), and `OfferSetEntityIdString` is the
+/// one that puts a prefix in front of it
+/// (`smithy_query(query="shape",
+/// shape="OfferSetEntityIdFilterValueList,OfferEntityIdFilterValueList")`).
+///
+/// A type absent from this table takes [`ENTITY_ID_PREFIX`].
+pub const PREFIXED_ENTITY_ID_TYPES: &[(&str, &str)] = &[("OfferSet", OFFER_SET_ID_PREFIX)];
+
+/// The prefix an entity id minted for an entity of `entity_type` carries: the
+/// prefix the model states for the ids of that type ([`PREFIXED_ENTITY_ID_TYPES`]),
+/// or [`ENTITY_ID_PREFIX`] for a type the model states none for.
+///
+/// This is the same rule every other value this service mints follows (the one
+/// `MINTED_ARN_MAX` states for a minted ARN): a minted value has to satisfy every member
+/// that takes it back, or it would be answered in a member that reports it and
+/// then refused as input by the very operation that reported it. An entity's id
+/// is reported by `ListEntities` / `DescribeEntity` / `BatchDescribeEntities`
+/// and taken back by the `EntityId` filter the model provides for exactly that
+/// entity type, so the form that filter declares is the form the id is minted
+/// in.
+pub fn entity_id_prefix(entity_type: &str) -> &'static str {
+    PREFIXED_ENTITY_ID_TYPES
+        .iter()
+        .find(|(named, _)| *named == entity_type)
+        .map_or(ENTITY_ID_PREFIX, |(_, prefix)| *prefix)
+}
 
 /// How many hex digits of its counter an id this service mints carries after its
 /// prefix — the width every minter writes
@@ -2260,14 +2310,19 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         }
     }
 
-    /// Mint an unused entity id matching `ResourceId`'s `^[\w\-]+$`.
+    /// Mint an unused entity id for an entity of `entity_type`, in the form the
+    /// model states for the ids of THAT type ([`entity_id_prefix`]) — a prefix
+    /// and [`MINTED_ID_DIGITS`] hex digits, which is inside `ResourceId`'s
+    /// `^[\w\-]+$` and inside [`ENTITY_ID_PATTERN`] whichever prefix it
+    /// carries.
     ///
     /// The loop also skips an id a running change set has already reserved, so
     /// two change sets in flight never name the same new entity.
-    pub fn mint_entity_id(&mut self) -> String {
+    pub fn mint_entity_id(&mut self, entity_type: &str) -> String {
+        let prefix = entity_id_prefix(entity_type);
         loop {
             self.entity_seq = self.entity_seq.wrapping_add(1);
-            let id = format!("{ENTITY_ID_PREFIX}{:012x}", self.entity_seq & 0xffff_ffff_ffff);
+            let id = format!("{prefix}{:012x}", self.entity_seq & 0xffff_ffff_ffff);
             if !self.entities.contains_key(&id) && self.locking_change_set(&id).is_none() {
                 return id;
             }

@@ -653,7 +653,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             }
                             (entity.id.clone(), false)
                         }
-                        None => (store.mint_entity_id(), true),
+                        // A change naming no entity CREATES one, so the id is
+                        // minted here — in the form the model states for the
+                        // ids of that entity's own type, which is the form the
+                        // per-type `EntityId` filter takes the id back through
+                        // once a listing has reported it.
+                        None => (store.mint_entity_id(target_entity_type), true),
                     };
                     resolved[target] = Some(held.clone());
                     held

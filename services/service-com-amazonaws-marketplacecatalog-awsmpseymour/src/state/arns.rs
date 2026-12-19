@@ -583,12 +583,25 @@ const MINTED_RESOURCE_TYPE_MAX: usize = {
 /// The id in one of these ARNs is always a minted one — a change set's and an
 /// assessment's are minted where the resource is created, and an entity's is
 /// either minted with the entity or the id of an entity this catalog already
-/// holds — so no caller-chosen value stands here.
-const MINTED_ID_MAX: usize = longest(&[
-    CHANGE_SET_ID_PREFIX,
-    ENTITY_ID_PREFIX,
-    ASSESSMENT_ID_PREFIX,
-]) + MINTED_ID_DIGITS;
+/// holds — so no caller-chosen value stands here. An ENTITY's prefix is the one
+/// the model states for its type ([`entity_id_prefix`]), so every prefix an
+/// entity id can be minted with is measured here beside the two fixed ones.
+const MINTED_ID_MAX: usize = {
+    let fixed = longest(&[
+        CHANGE_SET_ID_PREFIX,
+        ENTITY_ID_PREFIX,
+        ASSESSMENT_ID_PREFIX,
+    ]);
+    let mut widest = fixed;
+    let mut index = 0;
+    while index < PREFIXED_ENTITY_ID_TYPES.len() {
+        if PREFIXED_ENTITY_ID_TYPES[index].1.len() > widest {
+            widest = PREFIXED_ENTITY_ID_TYPES[index].1.len();
+        }
+        index += 1;
+    }
+    widest + MINTED_ID_DIGITS
+};
 
 /// How long the region field of a minted ARN may be: what [`MINTED_ARN_MAX`]
 /// leaves for it once the longest ARN this service mints has taken its other

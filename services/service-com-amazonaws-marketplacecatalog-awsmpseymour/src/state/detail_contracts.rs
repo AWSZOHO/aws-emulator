@@ -293,7 +293,7 @@ pub(super) const ACCOUNT_ID_DIGITS: usize = 12;
 pub(super) const OFFER_SET_ID: DetailContract = DetailContract {
     values: &[],
     length: (1, 50),
-    syntax: &[DetailSyntax::PrefixedId("offerset-")],
+    syntax: &[DetailSyntax::PrefixedId(OFFER_SET_ID_PREFIX)],
     items: None,
 };
 
