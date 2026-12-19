@@ -915,10 +915,14 @@ async fn an_appliance_this_emulator_does_not_hold_is_refused() {
                 "case {case:?}: got {}",
                 answer.document
             );
+            // The refusal names the appliance IDENTIFIER the request asked for, not the
+            // whole ARN it travelled as; the wording itself is pinned by the
+            // `refusal_wording` suite.
+            let id = arn.rsplit(':').next().unwrap_or(arn);
             assert!(
-                answer.message().contains(arn),
-                "case {case:?}: the report must name the resource that was not found, got \
-                 {:?}",
+                answer.message().contains(id) && !answer.message().contains(arn),
+                "case {case:?}: the report must name the identifier that was not found and \
+                 not the whole ARN, got {:?}",
                 answer.message()
             );
             assert!(
@@ -1030,7 +1034,7 @@ async fn a_listing_pages_the_stored_appliances_in_creation_order() {
             answer.document
         );
         assert!(
-            answer.message().contains("nextToken"),
+            answer.message().to_ascii_lowercase().contains("nexttoken"),
             "case {case:?}: the report must name the member at fault, got {:?}",
             answer.message()
         );

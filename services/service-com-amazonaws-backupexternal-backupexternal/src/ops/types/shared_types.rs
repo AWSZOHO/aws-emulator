@@ -49,21 +49,43 @@ pub struct InternalServerException {
     pub message: String,
 }
 
+/// A `ResourceNotFoundException` worded the terse way this service words one: the resource
+/// that was not found, the words `not found`, a colon, and the bare IDENTIFIER of the
+/// resource the request named. No sentence around it, no trailing period, and never a whole
+/// ARN where an identifier is promised, so a caller that recognises the refusal by its text,
+/// or reads the identifier back out of it, gets what the service sends.
+///
+/// Stated here once so every operation of this service that cannot resolve the resource a
+/// request identifies refuses it identically.
+#[must_use]
+pub fn resource_not_found(resource: &str, resource_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!("{resource} not found: {resource_id}"),
+    }
+}
+
 /// The `ResourceNotFoundException` every operation addressed by an `ApplianceArn` answers
 /// when this emulator holds no such appliance in the Region the request was signed for.
 ///
-/// The sentence opens with the model's own wording for the shape ("The specified resource
-/// was not found.") and names the resource the request asked for, which is the one thing
-/// the caller has to correct. Stated here once so the four operations that resolve an
-/// appliance refuse an unknown one identically.
+/// Worded by [`resource_not_found`], and the identifier it names is the appliance's own —
+/// the id the `ApplianceArn` ends with (`:appliance:[a-zA-Z0-9-]{36}$`), not the whole ARN.
+/// A value that is not an appliance ARN at all cannot reach this from the wire, since the
+/// request boundary refuses it against that pattern first; it is named as it arrived.
 #[must_use]
 pub fn appliance_not_found(appliance_arn: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: format!(
-            "The specified resource was not found: appliance {appliance_arn}."
-        ),
-    }
+    resource_not_found(
+        APPLIANCE_RESOURCE_LABEL,
+        ::service_common::arn::resource_id_of_type(
+            appliance_arn,
+            crate::state::APPLIANCE_RESOURCE_TYPE,
+        )
+        .unwrap_or(appliance_arn),
+    )
 }
+
+/// How this service's refusals NAME the appliance resource: the resource type an
+/// `ApplianceArn` carries (`appliance`), capitalised as the word a message opens with.
+pub const APPLIANCE_RESOURCE_LABEL: &str = "Appliance";
 
 /// The `ConflictException` an operation answers when the appliance it names cannot serve
 /// the request in the management status it stands in.
@@ -88,7 +110,7 @@ pub fn appliance_state_conflict(
 }
 
 /// The `ValidationException` an operation answers for a value the model's own constraints
-/// cannot refuse — a continuation token this listing never issued, say.
+/// cannot refuse — an upgrade window narrower than the rule its member publishes, say.
 ///
 /// The sentence opens with the model's own wording for the shape ("The request contains
 /// invalid parameters.") and names the member at fault, the way the request boundary's own
@@ -99,6 +121,24 @@ pub fn invalid_parameter(member: &str, clause: &str) -> ValidationException {
         message: format!("The request contains invalid parameters: {member} {clause}."),
     }
 }
+
+/// The `ValidationException` a listing answers for a continuation token it never issued —
+/// one inside `NextToken`'s own constraints, so nothing the request boundary can refuse.
+///
+/// Entirely fixed text naming the member at fault: the token is the caller's own value and
+/// no state of this service explains the refusal, so nothing of the request or of the store
+/// is interpolated. A paginating client tells a stale or forged token apart from other
+/// validation faults by exactly this text, and restarts from the first page.
+#[must_use]
+pub fn invalid_next_token() -> ValidationException {
+    ValidationException {
+        message: INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+    }
+}
+
+/// See [`invalid_next_token`]. Spelled with the member's shape name (`NextToken`), the way
+/// the service's own refusal of one reads.
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken";
 
 /// The `InternalServerException` a handler answers when the shared store cannot be reached
 /// at all, worded as the model words the shape.

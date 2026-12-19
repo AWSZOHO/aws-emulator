@@ -159,10 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(cursor) => Some(cursor),
                 None => {
                     return Err(ListAppliancesErrorModeled::ValidationException(
-                        invalid_parameter(
-                            NEXT_TOKEN_MEMBER,
-                            "is not a continuation token this operation issued",
-                        ),
+                        invalid_next_token(),
                     )
                     .into())
                 }
@@ -181,7 +178,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The request member a refused continuation token travels on, as the `@httpQuery` binding
-/// spells it (`nextToken`).
-const NEXT_TOKEN_MEMBER: &str = "nextToken";
