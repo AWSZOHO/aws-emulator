@@ -17,7 +17,7 @@
 //! at all is told that, and the `YYYY-MM-DD` form of a restore date is read only
 //! where the date is a member of a request the service would act on. Every
 //! operation that takes such a source answers the same sentence, in its own
-//! member names and its own verb.
+//! member names.
 //!
 //! The rows differ along which of the four members the request carried, along the
 //! FORM of the restore date (a date, a date with the wrong separators, one with
@@ -58,6 +58,23 @@ const PROBE_SNAPSHOT: &str = "probe-snapshot";
 /// See [`PROBE_SNAPSHOT`].
 const PROBE_SOURCE: &str = "probe-source";
 
+/// The sentence Lightsail refuses a request that supplied more than one of a set
+/// of MUTUALLY EXCLUSIVE parameters with: fixed text closed by the names of the
+/// parameters of that set, as the model spells them, in the order the model
+/// declares the members.
+///
+/// SOURCE: the recorded refusal of a `CreateDiskSnapshot` that named both a disk
+/// and an instance. Written out here independently of the service's own builder,
+/// so these rows pin the wording rather than restating whatever the code happens
+/// to hold.
+fn only_one_parameter(parameters: &[&str]) -> String {
+    let (last, rest) = parameters.split_last().expect("a set has a last member");
+    format!(
+        "Only 1 of the following parameters can be provided in the same request: {} and {last}.",
+        rest.join(", ")
+    )
+}
+
 /// One operation that takes such a source: its name, the two source members it
 /// takes them under, the words its own modelled documentation describes them
 /// with, and a body that is well formed apart from those members.
@@ -75,10 +92,6 @@ struct Door {
     /// The clause the automatic-snapshot members' documentation states their
     /// applicability with ("Define this parameter only when …").
     only_when: &'static str,
-    /// What the operation does with the snapshot it is given.
-    verb: &'static str,
-    /// How a refusal describes the manual snapshot.
-    snapshot_description: &'static str,
     /// How a refusal describes the resource the automatic source member names.
     source_description: &'static str,
     /// What naming one source or the other does.
@@ -94,8 +107,6 @@ const DOORS: &[Door] = &[
         snapshot_member: "sourceSnapshotName",
         source_member: "sourceResourceName",
         only_when: "copying an automatic snapshot as a manual snapshot",
-        verb: "copy",
-        snapshot_description: "the manual snapshot",
         source_description: "the source instance or disk",
         either_source: "a manual snapshot is copied as another manual snapshot, or an automatic \
                         snapshot of an instance or disk is copied as a manual one",
@@ -106,8 +117,6 @@ const DOORS: &[Door] = &[
         snapshot_member: "diskSnapshotName",
         source_member: "sourceDiskName",
         only_when: "creating a new disk from an automatic snapshot",
-        verb: "restore",
-        snapshot_description: "the disk snapshot",
         source_description: "the source disk",
         either_source: "a disk is created from a manual snapshot of a disk, or from an automatic \
                         snapshot of one",
@@ -118,8 +127,6 @@ const DOORS: &[Door] = &[
         snapshot_member: "instanceSnapshotName",
         source_member: "sourceInstanceName",
         only_when: "creating a new instance from an automatic snapshot",
-        verb: "restore",
-        snapshot_description: "the instance snapshot",
         source_description: "the source instance",
         either_source: "an instance is created from a manual snapshot of an instance, or from an \
                         automatic snapshot of one",
@@ -165,8 +172,6 @@ impl Expected {
             snapshot_member,
             source_member,
             only_when,
-            verb,
-            snapshot_description,
             source_description,
             either_source,
             ..
@@ -177,11 +182,10 @@ impl Expected {
                  {only_when}, which {source_member} names the source of, not together with \
                  {snapshot_member}"
             ),
-            Self::AutomaticMembersTogether => format!(
-                "restoreDate and useLatestRestorableAutoSnapshot are mutually exclusive: name \
-                 the date of the automatic snapshot to {verb}, or ask for the latest restorable \
-                 one, but not both"
-            ),
+            Self::AutomaticMembersTogether => only_one_parameter(&[
+                "restoreDate",
+                "useLatestRestorableAutoSnapshot",
+            ]),
             Self::MalformedDate(date) => {
                 format!("restoreDate '{date}' must be specified in YYYY-MM-DD format")
             }
@@ -189,11 +193,7 @@ impl Expected {
                 "{source_member} names {source_description} of an automatic snapshot, so one of \
                  restoreDate or useLatestRestorableAutoSnapshot must be defined with it"
             ),
-            Self::BothSources => format!(
-                "{snapshot_member} and {source_member} are mutually exclusive: name \
-                 {snapshot_description} to {verb}, or {source_description} of the automatic \
-                 snapshot to {verb}, but not both"
-            ),
+            Self::BothSources => only_one_parameter(&[snapshot_member, source_member]),
             Self::NoSource => format!(
                 "one of {snapshot_member} or {source_member} must be defined: {either_source}"
             ),
@@ -464,11 +464,6 @@ const POINT_IN_TIME_WITH_A_SNAPSHOT_SOURCE: &str =
      relationalDatabaseSnapshotName, which names the snapshot to restore";
 
 /// See [`POINT_IN_TIME_WITH_A_SNAPSHOT_SOURCE`].
-const POINT_IN_TIME_MEMBERS_TOGETHER: &str =
-    "restoreTime and useLatestRestorableTime are mutually exclusive: name the point in time to \
-     restore the database from, or ask for the latest restorable one, but not both";
-
-/// See [`POINT_IN_TIME_WITH_A_SNAPSHOT_SOURCE`].
 const POINT_IN_TIME_SOURCE_WITHOUT_A_TIME: &str =
     "sourceRelationalDatabaseName names the database to restore a point in time of, so one of \
      restoreTime or useLatestRestorableTime must be defined with it";
@@ -484,6 +479,15 @@ async fn the_point_in_time_members_are_judged_against_the_source_first() {
     // An instant inside the restorable history a database would have, in the
     // seconds-since-the-epoch form the modelled `timestamp` is carried as.
     let instant = 1_538_424_000_i64;
+
+    // The two sets of mutually exclusive parameters this door judges: the pair
+    // that addresses a point in time, and the two sources.
+    let point_in_time_members_together =
+        only_one_parameter(&["restoreTime", "useLatestRestorableTime"]);
+    let both_sources = only_one_parameter(&[
+        "relationalDatabaseSnapshotName",
+        "sourceRelationalDatabaseName",
+    ]);
 
     // The rows differ along which of the four members the request carried and
     // along whether the pair that addresses a point in time is complete.
@@ -524,7 +528,7 @@ async fn the_point_in_time_members_are_judged_against_the_source_first() {
                 "restoreTime": instant,
                 "useLatestRestorableTime": true,
             }),
-            POINT_IN_TIME_MEMBERS_TOGETHER,
+            point_in_time_members_together.as_str(),
         ),
         (
             "a database source saying which point in time neither way",
@@ -552,9 +556,7 @@ async fn the_point_in_time_members_are_judged_against_the_source_first() {
                 "restoreTime": instant,
                 "useLatestRestorableTime": true,
             }),
-            "relationalDatabaseSnapshotName and sourceRelationalDatabaseName are mutually \
-             exclusive: name the database snapshot to restore, or the database to restore a \
-             point in time of, but not both",
+            both_sources.as_str(),
         ),
         (
             "no source at all, with both point-in-time members",

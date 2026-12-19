@@ -973,6 +973,161 @@ async fn a_deployment_created_while_one_waits_supersedes_it() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// The public endpoint names a container of the request
+// ---------------------------------------------------------------------------
+
+/// The whole sentence a deployment whose `publicEndpoint` names a container the
+/// request's own `containers` map does not describe is refused with.
+///
+/// SOURCE: the recorded refusal of a `CreateContainerServiceDeployment` whose
+/// endpoint named a container the request did not describe. Every character of
+/// it is fixed text: it states what such a name must be and where the request
+/// states it, and interpolates neither the name that was sent nor the names the
+/// deployment describes.
+const INVALID_CONTAINER_NAME: &str = "Invalid container name. You must specify the name of a \
+                                      container that is in the containers portion of the request.";
+
+/// RULE: a `publicEndpoint` whose `containerName` names no container of the
+/// request's own `containers` map is refused with the service's one sentence for
+/// that fault, which states nothing the request carried — at every door that
+/// takes a deployment, however the name misses and whatever the deployment
+/// describes.
+#[tokio::test]
+async fn a_public_endpoint_naming_no_container_of_the_request_states_the_fixed_sentence() {
+    let emulator = Emulator::new();
+    let region = "eu-central-1";
+    let name = "endpoint-name-service";
+    emulator
+        .create(
+            region,
+            json!({
+                "serviceName": name,
+                "power": "nano",
+                "scale": 1,
+                "deployment": {
+                    "containers": {"seed": {"image": "nginx:stable", "ports": {"80": "HTTP"}}},
+                },
+            }),
+        )
+        .await;
+    let before = wait_for_state(&emulator, region, name, "RUNNING").await;
+
+    // The rows differ along how the endpoint's name misses the map and along what
+    // the map describes: a name of no container beside one container, beside
+    // several, a name differing from one of them only in case, and a name sent
+    // where the request describes no container under any name.
+    let rows: &[(&str, Value)] = &[
+        (
+            "a name of no container, beside one",
+            json!({
+                "serviceName": name,
+                "containers": {"web": {"image": "nginx", "ports": {"80": "HTTP"}}},
+                "publicEndpoint": {"containerName": "api", "containerPort": 80},
+            }),
+        ),
+        (
+            "a name of no container, beside several",
+            json!({
+                "serviceName": name,
+                "containers": {
+                    "web": {"image": "nginx", "ports": {"80": "HTTP"}},
+                    "api": {"image": "nginx", "ports": {"80": "HTTP"}},
+                },
+                "publicEndpoint": {"containerName": "database", "containerPort": 80},
+            }),
+        ),
+        (
+            "a name differing from a described container only in case",
+            json!({
+                "serviceName": name,
+                "containers": {"web": {"image": "nginx", "ports": {"80": "HTTP"}}},
+                "publicEndpoint": {"containerName": "WEB", "containerPort": 80},
+            }),
+        ),
+    ];
+    for (case, body) in rows {
+        let (status, parsed) = emulator.deploy(region, body.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} {parsed:?}"
+        );
+        assert_eq!(
+            error_code(&parsed),
+            "InvalidInputException",
+            "case {case}: expected the modelled InvalidInputException, got {parsed:?}"
+        );
+        assert_eq!(
+            parsed["message"].as_str(),
+            Some(INVALID_CONTAINER_NAME),
+            "case {case}: expected the service's fixed sentence {INVALID_CONTAINER_NAME:?}, got \
+             {parsed:?}"
+        );
+        let after = emulator.read(region, name).await;
+        assert_eq!(
+            after, before,
+            "case {case}: a refused deployment must leave the service as it was"
+        );
+    }
+
+    // The OTHER door that takes a deployment — the `deployment` member of the
+    // create — answers the same sentence, and creates nothing.
+    let (status, parsed) = emulator
+        .call(
+            region,
+            "CreateContainerService",
+            json!({
+                "serviceName": "endpoint-name-created",
+                "power": "nano",
+                "scale": 1,
+                "deployment": {
+                    "containers": {"web": {"image": "nginx", "ports": {"80": "HTTP"}}},
+                    "publicEndpoint": {"containerName": "api", "containerPort": 80},
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case the create's own deployment: expected HTTP 400, got {status} {parsed:?}"
+    );
+    assert_eq!(
+        parsed["message"].as_str(),
+        Some(INVALID_CONTAINER_NAME),
+        "case the create's own deployment: expected the service's fixed sentence, got {parsed:?}"
+    );
+    let (status, read) = emulator
+        .call(
+            region,
+            "GetContainerServices",
+            json!({"serviceName": "endpoint-name-created"}),
+        )
+        .await;
+    assert_ne!(
+        status, 200,
+        "case the create's own deployment: a refused create stores nothing, got {read:?}"
+    );
+
+    // The control, in the SAME path: an endpoint naming a container the request
+    // DOES describe is served, so the refusals above are about the name.
+    let served = emulator
+        .deploy_ok(
+            "an endpoint naming a described container",
+            region,
+            json!({
+                "serviceName": name,
+                "containers": {"web": {"image": "nginx", "ports": {"80": "HTTP"}}},
+                "publicEndpoint": {"containerName": "web", "containerPort": 80},
+            }),
+        )
+        .await;
+    assert_eq!(
+        served["nextDeployment"]["publicEndpoint"]["containerName"].as_str(),
+        Some("web"),
+        "case an endpoint naming a described container: expected it stored, got {served:?}"
+    );
+}
+
 /// A deployment of one container fronted by a public endpoint whose health check
 /// asks for exactly `asked`.
 fn health_check_body(name: &str, asked: Value) -> Value {

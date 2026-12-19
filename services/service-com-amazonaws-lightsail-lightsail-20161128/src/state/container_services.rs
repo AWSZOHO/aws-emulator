@@ -1824,14 +1824,9 @@ pub fn deployment_from_request(
     let public_endpoint = match &request.public_endpoint {
         None => None,
         Some(endpoint) => {
-            let container = containers.get(&endpoint.container_name).ok_or_else(|| {
-                format!(
-                    "deployment.publicEndpoint.containerName '{}' names no container of this \
-                     deployment, which describes [{}]",
-                    endpoint.container_name,
-                    containers.keys().cloned().collect::<Vec<_>>().join(", ")
-                )
-            })?;
+            let container = containers
+                .get(&endpoint.container_name)
+                .ok_or_else(|| crate::scaffolded::INVALID_CONTAINER_NAME_MESSAGE.to_string())?;
             let open_ports = container.ports.clone().unwrap_or_default();
             if !open_ports.contains_key(&endpoint.container_port.to_string()) {
                 let mut open: Vec<String> = open_ports.keys().cloned().collect();

@@ -210,12 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(disk_name), None) => RequestedSource::Disk(disk_name),
             (None, Some(instance_name)) => RequestedSource::Instance(instance_name),
             (Some(_), Some(_)) => {
-                return Err(invalid(
-                    "diskName and instanceName are mutually exclusive: name the disk to \
-                     snapshot, or the instance whose system volume to snapshot, but not \
-                     both"
-                        .to_string(),
-                ))
+                return Err(invalid(crate::scaffolded::only_one_parameter_message(&[
+                    "diskName",
+                    "instanceName",
+                ])))
             }
             (None, None) => {
                 return Err(invalid(

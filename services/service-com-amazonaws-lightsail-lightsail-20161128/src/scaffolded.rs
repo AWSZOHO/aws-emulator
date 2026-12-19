@@ -564,6 +564,49 @@ pub fn invalid_resource_state(
     }
 }
 
+/// The message Lightsail refuses a request that supplied more than one of a set of
+/// MUTUALLY EXCLUSIVE parameters with: fixed text closed by the names of the parameters
+/// of that set, as the model spells them.
+///
+/// The fixed text is AWS's generic one for this fault, which the service reuses across
+/// the operations that take such a set, and the only variable part is the member names
+/// themselves — taken from the MODEL rather than from the request, since what the caller
+/// needs is which parameters cannot stand together, not the values it sent in them. The
+/// names are listed in the order the model declares the members.
+///
+/// Owned here beside the other refusal wordings because every operation of this crate
+/// that judges such a set states it the same way.
+pub fn only_one_parameter_message(parameters: &[&str]) -> String {
+    format!(
+        "Only 1 of the following parameters can be provided in the same request: {}.",
+        joined_parameter_names(parameters)
+    )
+}
+
+/// `parameters` as the sentence above lists them: the last two joined by "and", any
+/// earlier ones separated by commas.
+fn joined_parameter_names(parameters: &[&str]) -> String {
+    match parameters {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The whole message a deployment whose `publicEndpoint` names a container the
+/// request's own `containers` map does not describe is refused with.
+///
+/// Every character is fixed text: the sentence states what a public endpoint's
+/// `containerName` must name and where the request states it, and interpolates
+/// neither the name that was sent nor the names the deployment does describe —
+/// so a refusal discloses nothing about the request back to the caller. Shared by
+/// every door that takes a deployment (`CreateContainerServiceDeployment` and the
+/// `deployment` of `CreateContainerService`), so one rule is refused with one
+/// sentence.
+pub const INVALID_CONTAINER_NAME_MESSAGE: &str = "Invalid container name. You must specify the \
+                                                  name of a container that is in the containers \
+                                                  portion of the request.";
+
 /// The message Lightsail refuses a request whose value is outside the set of values the
 /// member it arrived in accepts with: fixed text around the member's own name and every
 /// value it admits, each quoted.

@@ -609,24 +609,20 @@ fn requested_source(
                 database_name: database_name.clone(),
                 time: "the latest restorable time".to_string(),
             }),
-            (Some(_), true) => Err(invalid(
-                "restoreTime and useLatestRestorableTime are mutually exclusive: name the point \
-                 in time to restore the database from, or ask for the latest restorable one, but \
-                 not both"
-                    .to_string(),
-            )),
+            (Some(_), true) => Err(invalid(crate::scaffolded::only_one_parameter_message(&[
+                "restoreTime",
+                "useLatestRestorableTime",
+            ]))),
             (None, false) => Err(invalid(
                 "sourceRelationalDatabaseName names the database to restore a point in time of, \
                  so one of restoreTime or useLatestRestorableTime must be defined with it"
                     .to_string(),
             )),
         },
-        (Some(_), Some(_)) => Err(invalid(
-            "relationalDatabaseSnapshotName and sourceRelationalDatabaseName are mutually \
-             exclusive: name the database snapshot to restore, or the database to restore a point \
-             in time of, but not both"
-                .to_string(),
-        )),
+        (Some(_), Some(_)) => Err(invalid(crate::scaffolded::only_one_parameter_message(&[
+            "relationalDatabaseSnapshotName",
+            "sourceRelationalDatabaseName",
+        ]))),
         (None, None) => Err(invalid(
             "one of relationalDatabaseSnapshotName or sourceRelationalDatabaseName must be \
              defined: a database is restored from a snapshot of a database, or from a point in \

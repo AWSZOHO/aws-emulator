@@ -3492,8 +3492,9 @@ add_on_records!(StoredInstance, StoredDisk);
 /// `crate::state::…` exactly like the rest of this module.
 pub mod add_ons;
 pub use add_ons::{
-    add_on_resource_not_found, cannot_delete_with_add_ons_message, configured_add_on_types,
-    AddOnMember, ADD_ONS_LIST_MEMBER, ADD_ON_REQUEST_MEMBER,
+    add_on_resource_not_found, auto_snapshot_hour_format_refusal,
+    cannot_delete_with_add_ons_message, configured_add_on_types, AddOnMember, ADD_ONS_LIST_MEMBER,
+    ADD_ON_REQUEST_MEMBER,
 };
 
 /// The add-ons of `record` with the one of type `add_on_type` removed.
@@ -3725,11 +3726,7 @@ pub fn add_ons_from_requests(
                     .and_then(|auto| auto.snapshot_time_of_day.clone());
                 if let Some(time_of_day) = &named {
                     if !is_hourly_time_of_day(time_of_day) {
-                        return Err(format!(
-                            "{}.autoSnapshotAddOnRequest.snapshotTimeOfDay '{time_of_day}' \
-                             must be in HH:00 format, and in an hourly increment",
-                            member.entry
-                        ));
+                        return Err(auto_snapshot_hour_format_refusal());
                     }
                 }
                 Ok(AddOn {

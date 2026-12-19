@@ -129,6 +129,20 @@ pub fn unpublished_tls_policy_message(member: &str, name: &str) -> String {
     )
 }
 
+/// The message `UpdateLoadBalancerAttribute` refuses an `attributeValue` that is
+/// no value of the attribute the request named with.
+///
+/// ONE sentence for every member of the modelled `LoadBalancerAttributeName`
+/// enum: each attribute documents its own value domain, but the service states a
+/// value outside any of them the same way, so the attribute whose domain was
+/// missed is a variable part of the sentence rather than a wording of its own.
+/// The fixed text is AWS's and the two variable parts are copied from the
+/// request: the `attributeValue` it carried, single-quoted, and the
+/// `attributeName` it named.
+pub fn invalid_attribute_value_message(attribute_value: &str, attribute_name: &str) -> String {
+    format!("The given attributeValue '{attribute_value}' is invalid for {attribute_name}.")
+}
+
 /// The DNS suffix a load balancer's `dnsName` is published under.
 ///
 /// AWS publishes it under its own `elb.amazonaws.com` zone. That HOSTNAME is

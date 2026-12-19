@@ -57,9 +57,6 @@ pub struct SnapshotSourceMembers {
     pub only_when: &'static str,
     /// What this operation does with the snapshot it is given, as a bare verb.
     pub verb: &'static str,
-    /// How a refusal describes the manual snapshot [`Self::snapshot_member`]
-    /// names.
-    pub snapshot_description: &'static str,
     /// How a refusal describes the resource [`Self::source_member`] names.
     pub source_description: &'static str,
     /// What naming one source or the other does, for the refusal a request
@@ -73,7 +70,6 @@ pub const COPY_SNAPSHOT_SOURCE_MEMBERS: SnapshotSourceMembers = SnapshotSourceMe
     source_member: "sourceResourceName",
     only_when: "copying an automatic snapshot as a manual snapshot",
     verb: "copy",
-    snapshot_description: "the manual snapshot",
     source_description: "the source instance or disk",
     either_source: "a manual snapshot is copied as another manual snapshot, or an automatic \
                     snapshot of an instance or disk is copied as a manual one",
@@ -86,7 +82,6 @@ pub const DISK_RESTORE_SOURCE_MEMBERS: SnapshotSourceMembers = SnapshotSourceMem
     source_member: "sourceDiskName",
     only_when: "creating a new disk from an automatic snapshot",
     verb: "restore",
-    snapshot_description: "the disk snapshot",
     source_description: "the source disk",
     either_source: "a disk is created from a manual snapshot of a disk, or from an automatic \
                     snapshot of one",
@@ -99,7 +94,6 @@ pub const INSTANCE_RESTORE_SOURCE_MEMBERS: SnapshotSourceMembers = SnapshotSourc
     source_member: "sourceInstanceName",
     only_when: "creating a new instance from an automatic snapshot",
     verb: "restore",
-    snapshot_description: "the instance snapshot",
     source_description: "the source instance",
     either_source: "an instance is created from a manual snapshot of an instance, or from an \
                     automatic snapshot of one",
@@ -147,10 +141,9 @@ pub fn requested_snapshot_source(
         snapshot_member,
         source_member,
         only_when,
-        verb,
-        snapshot_description,
         source_description,
         either_source,
+        ..
     } = members;
     let wants_latest = use_latest_restorable_auto_snapshot == Some(true);
     match (snapshot_name, source_name) {
@@ -180,21 +173,19 @@ pub fn requested_snapshot_source(
                 resource_name: source_name.to_string(),
                 date: None,
             }),
-            (Some(_), true) => Err(format!(
-                "restoreDate and useLatestRestorableAutoSnapshot are mutually exclusive: name \
-                 the date of the automatic snapshot to {verb}, or ask for the latest restorable \
-                 one, but not both"
-            )),
+            (Some(_), true) => Err(crate::scaffolded::only_one_parameter_message(&[
+                "restoreDate",
+                "useLatestRestorableAutoSnapshot",
+            ])),
             (None, false) => Err(format!(
                 "{source_member} names {source_description} of an automatic snapshot, so one of \
                  restoreDate or useLatestRestorableAutoSnapshot must be defined with it"
             )),
         },
-        (Some(_), Some(_)) => Err(format!(
-            "{snapshot_member} and {source_member} are mutually exclusive: name \
-             {snapshot_description} to {verb}, or {source_description} of the automatic snapshot \
-             to {verb}, but not both"
-        )),
+        (Some(_), Some(_)) => Err(crate::scaffolded::only_one_parameter_message(&[
+            snapshot_member,
+            source_member,
+        ])),
         (None, None) => Err(format!(
             "one of {snapshot_member} or {source_member} must be defined: {either_source}"
         )),

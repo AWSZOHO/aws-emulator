@@ -76,6 +76,31 @@ pub fn add_on_resource_not_found(name: &str) -> String {
     )
 }
 
+/// The message every operation that takes an automatic-snapshot add-on request
+/// refuses a `snapshotTimeOfDay` that is not an hourly increment with.
+///
+/// The WHOLE sentence is fixed text: it names the add-on class whose request was
+/// wrong, the member of it that is wrong and the form that member takes, and
+/// nothing in it comes from the request — a caller that sent a wall-clock minute
+/// is told the form, not told its own value back. It is closed by the envelope
+/// the SDK layer in front of Lightsail states around a failed call
+/// ([`crate::scaffolded::sdk_envelope_message`]), which is part of the message
+/// for this class of refusal, exactly as it is for
+/// [`add_on_resource_not_found`].
+///
+/// Shared by every door that converts such a request
+/// ([`super::add_ons_from_requests`]), so the one hourly-increment rule the
+/// modelled `AutoSnapshotAddOnRequest$snapshotTimeOfDay` documentation states
+/// ("Must be in `HH:00` format, and in an hourly increment") is refused with one
+/// sentence wherever the request arrives.
+pub fn auto_snapshot_hour_format_refusal() -> String {
+    crate::scaffolded::sdk_envelope_message(
+        "AutoSnapshotAddOn: snapshotTimeOfDay should be in HH:00 format.",
+        crate::scaffolded::INVALID_INPUT_STATUS,
+        crate::scaffolded::INVALID_INPUT_EXCEPTION_CODE,
+    )
+}
+
 /// The modelled `AddOnType` of every add-on CONFIGURED on `add_ons`, in the
 /// order the record holds them.
 ///

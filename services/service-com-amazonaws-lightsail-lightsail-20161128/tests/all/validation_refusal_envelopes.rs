@@ -24,6 +24,10 @@
 //!   range and echoes nothing;
 //! * a pair of values that cannot stand together states the comparison, not the
 //!   two values;
+//! * more than one of a set of mutually exclusive parameters names the parameters
+//!   of that set, as the model spells them, and nothing the request carried;
+//! * a value no value of the attribute a request named names that value and that
+//!   attribute, whichever attribute it was;
 //! * a member a particular request has to supply but did not is the
 //!   missing-parameter class, whichever member the model marks optional;
 //! * an identifier a call has to RESOLVE, when it resolves to nothing, is
@@ -880,4 +884,296 @@ async fn a_call_blocked_by_a_resources_state_carries_the_state_blocked_class() {
         "case a detach from a running instance: expected the instance's current state in the \
          sentence, got {refused:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// More than one of a set of mutually exclusive parameters
+// ---------------------------------------------------------------------------
+
+/// The sentence a request that supplied more than one of a set of MUTUALLY
+/// EXCLUSIVE parameters is refused with: fixed text closed by the names of the
+/// parameters of that set, as the MODEL spells them and in the order it declares
+/// the members, with nothing from the request.
+///
+/// SOURCE: the recorded refusal of a `CreateDiskSnapshot` that named both a disk
+/// and an instance. Written out here independently of the service's own builder,
+/// so these rows pin the wording rather than restating whatever the code happens
+/// to hold.
+fn only_one_parameter_message(parameters: &[&str]) -> String {
+    format!(
+        "Only 1 of the following parameters can be provided in the same request: {}.",
+        parameters.join(" and ")
+    )
+}
+
+/// The restore date and the point in time the rows below carry, each well formed
+/// for its member: `YYYY-MM-DD` for the modelled `restoreDate` string, and
+/// seconds since the epoch for the modelled `restoreTime` timestamp.
+const RESTORE_DATE: &str = "2026-10-24";
+/// See [`RESTORE_DATE`].
+const RESTORE_TIME: i64 = 1_538_424_000;
+
+/// RULE: a request that supplies more than one of a set of mutually exclusive
+/// parameters is refused with the service's one sentence for that fault, which
+/// names the parameters of the set and nothing the request carried — at every
+/// operation of this service that takes such a set, and for every set it takes.
+#[tokio::test]
+async fn more_than_one_of_a_mutually_exclusive_set_names_the_parameters_of_the_set() {
+    let emulator = Emulator::new();
+
+    // (case, operation, request, the set the request broke). The rows differ
+    // along the operation that judges the set, along which set of that operation
+    // was broken — the two sources, or the two members that say WHICH copy of an
+    // automatic source — and along the kind of resource the call creates.
+    let rows: &[(&str, &str, Value, &[&str])] = &[
+        (
+            "a disk snapshot of both a disk and an instance",
+            "CreateDiskSnapshot",
+            json!({
+                "diskSnapshotName": "exclusive-snapshot",
+                "diskName": "exclusive-disk",
+                "instanceName": "exclusive-host",
+            }),
+            &["diskName", "instanceName"],
+        ),
+        (
+            "a copy of both a manual snapshot and an automatic source",
+            "CopySnapshot",
+            json!({
+                "targetSnapshotName": "exclusive-copy",
+                "sourceRegion": REGION,
+                "sourceSnapshotName": "exclusive-snapshot",
+                "sourceResourceName": "exclusive-disk",
+            }),
+            &["sourceSnapshotName", "sourceResourceName"],
+        ),
+        (
+            "a copy asking for both a date and the latest restorable copy",
+            "CopySnapshot",
+            json!({
+                "targetSnapshotName": "exclusive-copy",
+                "sourceRegion": REGION,
+                "sourceResourceName": "exclusive-disk",
+                "restoreDate": RESTORE_DATE,
+                "useLatestRestorableAutoSnapshot": true,
+            }),
+            &["restoreDate", "useLatestRestorableAutoSnapshot"],
+        ),
+        (
+            "a disk restored from both a manual snapshot and an automatic source",
+            "CreateDiskFromSnapshot",
+            json!({
+                "diskName": "exclusive-new-disk",
+                "availabilityZone": ZONE,
+                "sizeInGb": MIN_DISK_SIZE,
+                "diskSnapshotName": "exclusive-snapshot",
+                "sourceDiskName": "exclusive-disk",
+            }),
+            &["diskSnapshotName", "sourceDiskName"],
+        ),
+        (
+            "a disk restore asking for both a date and the latest restorable copy",
+            "CreateDiskFromSnapshot",
+            json!({
+                "diskName": "exclusive-new-disk",
+                "availabilityZone": ZONE,
+                "sizeInGb": MIN_DISK_SIZE,
+                "sourceDiskName": "exclusive-disk",
+                "restoreDate": RESTORE_DATE,
+                "useLatestRestorableAutoSnapshot": true,
+            }),
+            &["restoreDate", "useLatestRestorableAutoSnapshot"],
+        ),
+        (
+            "an instance restored from both a manual snapshot and an automatic source",
+            "CreateInstancesFromSnapshot",
+            json!({
+                "instanceNames": ["exclusive-new-host"],
+                "availabilityZone": ZONE,
+                "bundleId": BUNDLE,
+                "instanceSnapshotName": "exclusive-snapshot",
+                "sourceInstanceName": "exclusive-host",
+            }),
+            &["instanceSnapshotName", "sourceInstanceName"],
+        ),
+        (
+            "an instance restore asking for both a date and the latest restorable copy",
+            "CreateInstancesFromSnapshot",
+            json!({
+                "instanceNames": ["exclusive-new-host"],
+                "availabilityZone": ZONE,
+                "bundleId": BUNDLE,
+                "sourceInstanceName": "exclusive-host",
+                "restoreDate": RESTORE_DATE,
+                "useLatestRestorableAutoSnapshot": true,
+            }),
+            &["restoreDate", "useLatestRestorableAutoSnapshot"],
+        ),
+        (
+            "a database restored from both a snapshot and a source database",
+            "CreateRelationalDatabaseFromSnapshot",
+            json!({
+                "relationalDatabaseName": "exclusive-database",
+                "relationalDatabaseSnapshotName": "exclusive-snapshot",
+                "sourceRelationalDatabaseName": "exclusive-source-database",
+            }),
+            &[
+                "relationalDatabaseSnapshotName",
+                "sourceRelationalDatabaseName",
+            ],
+        ),
+        (
+            "a database restore asking for both a time and the latest restorable one",
+            "CreateRelationalDatabaseFromSnapshot",
+            json!({
+                "relationalDatabaseName": "exclusive-database",
+                "sourceRelationalDatabaseName": "exclusive-source-database",
+                "restoreTime": RESTORE_TIME,
+                "useLatestRestorableTime": true,
+            }),
+            &["restoreTime", "useLatestRestorableTime"],
+        ),
+    ];
+
+    for (case, operation, request, parameters) in rows {
+        let expected = only_one_parameter_message(parameters);
+        let (status, refused) = emulator.call(operation, request.clone()).await;
+        assert_refusal(
+            case,
+            status,
+            &refused,
+            INVALID_INPUT,
+            INVALID_PARAMS,
+            &expected,
+        );
+
+        // The refusal is about the SET: the same request carrying only the first
+        // of the two parameters is answered about something else (nothing
+        // resolves the source it names), never about parameters that cannot
+        // stand together.
+        let mut one_of_them = request.clone();
+        one_of_them
+            .as_object_mut()
+            .expect("the request is an object")
+            .remove(parameters[parameters.len() - 1]);
+        let (_, answered) = emulator.call(operation, one_of_them).await;
+        assert_ne!(
+            answered["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case}: expected one of the parameters alone not to break the set, got \
+             {answered:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A value outside the domain of the attribute the request named
+// ---------------------------------------------------------------------------
+
+/// The sentence an `attributeValue` that is no value of the attribute the request
+/// named is refused with: fixed text around the request's own `attributeValue`,
+/// single-quoted, and the `attributeName` it named.
+///
+/// SOURCE: the recorded refusal of an `UpdateLoadBalancerAttribute` that set the
+/// session-stickiness cookie duration to a word. One sentence for every member of
+/// the modelled `LoadBalancerAttributeName` enum
+/// (`smithy_query(query="shape",shape="LoadBalancerAttributeName")`): the
+/// attribute whose domain was missed is a variable part of it, not a wording of
+/// its own.
+fn invalid_attribute_value_message(attribute_value: &str, attribute_name: &str) -> String {
+    format!("The given attributeValue '{attribute_value}' is invalid for {attribute_name}.")
+}
+
+/// RULE: an `attributeValue` outside the domain the attribute the request named
+/// documents is refused with that one sentence, whichever attribute it named and
+/// however the value misses that domain, and the load balancer keeps every
+/// configuration option it had.
+#[tokio::test]
+async fn an_attribute_value_outside_the_attributes_domain_names_the_value_and_the_attribute() {
+    let emulator = Emulator::new();
+    let name = "attribute-value-lb";
+    emulator
+        .ok(
+            "CreateLoadBalancer",
+            json!({"loadBalancerName": name, "instancePort": 80}),
+        )
+        .await;
+    let options = |body: &Value| body["loadBalancer"]["configurationOptions"].clone();
+    let before = options(
+        &emulator
+            .ok("GetLoadBalancer", json!({"loadBalancerName": name}))
+            .await,
+    );
+
+    // (attribute, the value sent) — one row per member of the modelled enum, the
+    // rows differing along how the value misses the attribute's own domain: a
+    // path of nothing but whitespace, a word and a number where a boolean
+    // belongs, a word and each step past each published bound where an integer in
+    // range belongs, and a policy name the published catalog does not report.
+    let rows: &[(&str, &str)] = &[
+        ("HealthCheckPath", "   "),
+        ("SessionStickinessEnabled", "yes"),
+        ("HttpsRedirectionEnabled", "1"),
+        ("SessionStickiness_LB_CookieDurationSeconds", "not-a-number"),
+        ("SessionStickiness_LB_CookieDurationSeconds", "0"),
+        ("SessionStickiness_LB_CookieDurationSeconds", "604801"),
+        ("TlsPolicyName", "TLS-FS-1-2-Res-2099-01"),
+    ];
+    for (attribute, value) in rows {
+        let (status, refused) = emulator
+            .call(
+                "UpdateLoadBalancerAttribute",
+                json!({
+                    "loadBalancerName": name,
+                    "attributeName": attribute,
+                    "attributeValue": value,
+                }),
+            )
+            .await;
+        assert_refusal(
+            &format!("{attribute} set to {value:?}"),
+            status,
+            &refused,
+            INVALID_INPUT,
+            INVALID_PARAMS,
+            &invalid_attribute_value_message(value, attribute),
+        );
+    }
+
+    // Nothing the refused calls asked for was written: every configuration option
+    // is the one the create left.
+    let after = options(
+        &emulator
+            .ok("GetLoadBalancer", json!({"loadBalancerName": name}))
+            .await,
+    );
+    assert_eq!(
+        after, before,
+        "case the refused calls: expected the load balancer's options untouched, got {after:?}"
+    );
+
+    // A value each attribute DOES admit is served, so the refusals above are
+    // about the value rather than about the call.
+    for (attribute, value) in [
+        ("HealthCheckPath", "/health"),
+        ("SessionStickinessEnabled", "true"),
+        ("HttpsRedirectionEnabled", "false"),
+        ("SessionStickiness_LB_CookieDurationSeconds", "600"),
+        ("TlsPolicyName", "TLS-FS-1-2-Res-2019-08"),
+    ] {
+        let (status, body) = emulator
+            .call(
+                "UpdateLoadBalancerAttribute",
+                json!({
+                    "loadBalancerName": name,
+                    "attributeName": attribute,
+                    "attributeValue": value,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {attribute} set to {value:?}: expected it to be served, got {status} {body:?}"
+        );
+    }
 }

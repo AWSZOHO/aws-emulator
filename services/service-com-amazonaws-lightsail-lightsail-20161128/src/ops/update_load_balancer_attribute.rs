@@ -219,7 +219,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// One arm per member of the modelled `LoadBalancerAttributeName` enum, each
 /// reading `value` as the domain that member's own `attributeValue`
-/// documentation states.
+/// documentation states. A value outside any of those domains is refused with the
+/// service's ONE sentence for that fault ([`invalid_value`]), which names the
+/// attribute whose domain was missed rather than restating that domain.
 fn parsed_attribute(
     attribute_name: &str,
     value: &str,
@@ -233,53 +235,35 @@ fn parsed_attribute(
         // read of this load balancer could answer.
         crate::state::LOAD_BALANCER_ATTRIBUTE_HEALTH_CHECK_PATH => {
             let Some(path) = crate::state::health_check_path_value(value) else {
-                return Err(invalid(format!(
-                    "attributeValue '{value}' is not a value of {attribute_name}: it must be \
-                     the non-whitespace path to ping on the target"
-                )));
+                return Err(invalid_value(attribute_name, value));
             };
             Ok(LoadBalancerAttribute::HealthCheckPath(path))
         }
         // "must be true to activate session stickiness or false to deactivate
         // session stickiness".
         crate::state::LOAD_BALANCER_ATTRIBUTE_SESSION_STICKINESS_ENABLED => Ok(
-            LoadBalancerAttribute::SessionStickinessEnabled(boolean_value(
-                attribute_name,
-                value,
-                "session stickiness",
-            )?),
+            LoadBalancerAttribute::SessionStickinessEnabled(boolean_value(attribute_name, value)?),
         ),
         // "must be an integer that represents the cookie duration in seconds",
         // within the range the load-balancing attribute Lightsail surfaces here
         // admits.
         crate::state::LOAD_BALANCER_ATTRIBUTE_SESSION_STICKINESS_COOKIE_DURATION => {
-            let seconds: i64 = value.trim().parse().map_err(|_| {
-                invalid(format!(
-                    "attributeValue '{value}' is not a value of {attribute_name}: it must be \
-                     an integer that represents the cookie duration in seconds"
-                ))
-            })?;
+            let seconds: i64 = value
+                .trim()
+                .parse()
+                .map_err(|_| invalid_value(attribute_name, value))?;
             if !(crate::state::MIN_SESSION_STICKINESS_COOKIE_DURATION_SECONDS
                 ..=crate::state::MAX_SESSION_STICKINESS_COOKIE_DURATION_SECONDS)
                 .contains(&seconds)
             {
-                return Err(invalid(format!(
-                    "attributeValue '{value}' is not a value of {attribute_name}: the cookie \
-                     duration ranges from {} second to {} seconds",
-                    crate::state::MIN_SESSION_STICKINESS_COOKIE_DURATION_SECONDS,
-                    crate::state::MAX_SESSION_STICKINESS_COOKIE_DURATION_SECONDS
-                )));
+                return Err(invalid_value(attribute_name, value));
             }
             Ok(LoadBalancerAttribute::SessionStickinessCookieDurationSeconds(seconds))
         }
         // "must be true to activate HTTP to HTTPS redirection or false to
         // deactivate HTTP to HTTPS redirection".
         crate::state::LOAD_BALANCER_ATTRIBUTE_HTTPS_REDIRECTION_ENABLED => Ok(
-            LoadBalancerAttribute::HttpsRedirectionEnabled(boolean_value(
-                attribute_name,
-                value,
-                "HTTP to HTTPS redirection",
-            )?),
+            LoadBalancerAttribute::HttpsRedirectionEnabled(boolean_value(attribute_name, value)?),
         ),
         // "must be the name of the TLS policy. Use the
         // GetLoadBalancerTlsPolicies action to get a list of TLS policy names
@@ -287,10 +271,7 @@ fn parsed_attribute(
         crate::state::LOAD_BALANCER_ATTRIBUTE_TLS_POLICY_NAME => {
             let policy = value.trim();
             if !crate::state::publishes_load_balancer_tls_policy(policy) {
-                return Err(invalid(crate::state::unpublished_tls_policy_message(
-                    "attributeValue",
-                    value,
-                )));
+                return Err(invalid_value(attribute_name, value));
             }
             Ok(LoadBalancerAttribute::TlsPolicyName(policy.to_string()))
         }
@@ -304,22 +285,30 @@ fn parsed_attribute(
     }
 }
 
-/// `value` read as the boolean the attribute `attribute_name` documents, whose
-/// refusal names `activates` — what sending `true` turns on.
+/// `value` read as the boolean the attribute `attribute_name` documents.
 ///
 /// The value is read ignoring the whitespace around it, the same way the path
 /// and the cookie duration are: one whitespace rule for every attribute.
 fn boolean_value(
     attribute_name: &str,
     value: &str,
-    activates: &str,
 ) -> Result<bool, UpdateLoadBalancerAttributeError> {
-    value.trim().parse::<bool>().map_err(|_| {
-        invalid(format!(
-            "attributeValue '{value}' is not a value of {attribute_name}: it must be true to \
-             activate {activates} or false to deactivate {activates}"
-        ))
-    })
+    value
+        .trim()
+        .parse::<bool>()
+        .map_err(|_| invalid_value(attribute_name, value))
+}
+
+/// This operation's refusal of an `attributeValue` that is no value of the
+/// attribute the request named: the modelled `InvalidInputException` carrying the
+/// service's one sentence for that fault
+/// (`crate::state::invalid_attribute_value_message`), whichever member of the
+/// modelled `LoadBalancerAttributeName` enum the request named.
+fn invalid_value(attribute_name: &str, value: &str) -> UpdateLoadBalancerAttributeError {
+    invalid(crate::state::invalid_attribute_value_message(
+        value,
+        attribute_name,
+    ))
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

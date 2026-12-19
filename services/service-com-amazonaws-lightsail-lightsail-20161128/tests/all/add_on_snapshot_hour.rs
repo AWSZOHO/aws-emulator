@@ -15,11 +15,15 @@
 //! `HH:00` format, and in an hourly increment" — so every operation that carries
 //! an add-on request stores the hour the request named when its minutes are `00`
 //! and refuses it with the modelled `InvalidInputException` when they are not,
-//! writing nothing. That holds wherever such a request is accepted: the single
+//! writing nothing. The refusal carries the service's OWN sentence for that
+//! fault, which states the form the member takes and nothing the request carried,
+//! closed by the envelope the SDK layer in front of Lightsail states around a
+//! failed call. That holds wherever such a request is accepted: the single
 //! `addOnRequest` of `EnableAddOn` and the `addOns` list of `CreateInstances`,
 //! `CreateDisk`, `CreateInstancesFromSnapshot` and `CreateDiskFromSnapshot`.
 
 use serde_json::{json, Value};
+use service_common::query_error_envelope::is_request_id;
 
 // The harness and the wire error code this test target already exposes: this
 // suite drives the service through the same front door rather than keeping a
@@ -115,10 +119,28 @@ async fn add_ons(emulator: &Emulator, kind: Kind, name: &str) -> Vec<Value> {
     resource["addOns"].as_array().cloned().unwrap_or_default()
 }
 
+/// The fixed text of the whole refusal up to the id it states: the service's
+/// sentence for a snapshot hour that is not an hourly increment, then the
+/// envelope's service, status and class.
+///
+/// SOURCE: the recorded refusal of an `EnableAddOn` naming a half-hour time.
+/// Every character of it is fixed text — the sentence names the add-on class and
+/// the member, and neither the hour the request sent nor the member path it
+/// arrived under appears in it — and the one variable part of the message is the
+/// id of the answer, which the envelope the SDK layer in front of Lightsail states
+/// around a failed call closes with.
+const FORMAT_REFUSAL_HEAD: &str = "AutoSnapshotAddOn: snapshotTimeOfDay should be in HH:00 \
+                                   format. (Service: Lightsail; Status Code: 400; Error Code: \
+                                   InvalidInputException; Request ID: ";
+
+/// The fixed text that closes that envelope, after the id it states.
+const ENVELOPE_TAIL: &str = "; Proxy: null)";
+
 /// Assert that `body` is this service's refusal of a snapshot hour that is not
-/// an hourly increment: the modelled `InvalidInputException`, naming the member
-/// the caller sent, the value that broke the rule and the constraint it broke.
-fn assert_refused(case: &str, status: u16, body: &Value, member: &str, time_of_day: &str) {
+/// an hourly increment: the modelled `InvalidInputException`, carrying the
+/// service's own sentence for that fault closed by the SDK envelope, and nothing
+/// the request carried.
+fn assert_refused(case: &str, status: u16, body: &Value, time_of_day: &str) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected the modelled InvalidInputException status, got {body:?}"
@@ -129,13 +151,30 @@ fn assert_refused(case: &str, status: u16, body: &Value, member: &str, time_of_d
         "case {case:?}: expected the modelled InvalidInputException, got {body:?}"
     );
     let message = body["message"].as_str().unwrap_or_default();
+    let stated = message
+        .strip_prefix(FORMAT_REFUSAL_HEAD)
+        .and_then(|rest| rest.strip_suffix(ENVELOPE_TAIL))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected {FORMAT_REFUSAL_HEAD:?}<request id>{ENVELOPE_TAIL:?}, \
+                 got {message:?}"
+            )
+        });
     assert!(
-        message.contains(member)
-            && message.contains(time_of_day)
-            && message.contains("hourly increment"),
-        "case {case:?}: expected the message to name {member}, {time_of_day} and the \
-         constraint it broke, got {body:?}"
+        is_request_id(stated),
+        "case {case:?}: expected the message to state an id of the form AWS names a request \
+         in, got {stated:?}"
     );
+    // The sentence states the FORM the member takes, so nothing the request
+    // carried is named back: neither the hour it sent nor the member path it
+    // arrived under.
+    for absent in [time_of_day, "addOnRequest", "addOns[]"] {
+        assert!(
+            !message.contains(absent),
+            "case {case:?}: expected the refusal to name nothing of the request, but it names \
+             {absent:?}: {message:?}"
+        );
+    }
 }
 
 /// RULE: a snapshot hour on an hourly increment is stored as the resource's
@@ -211,20 +250,10 @@ async fn enable_add_on_refuses_a_snapshot_time_that_is_not_hourly() {
                     }),
                 )
                 .await;
-            // The member path is this request's own single `addOnRequest`, never
+            // The sentence is the service's own, and it is the SAME at every
+            // door: it names neither this request's single `addOnRequest` nor
             // the create calls' list.
-            assert_refused(
-                &case,
-                status,
-                &body,
-                "addOnRequest.autoSnapshotAddOnRequest.snapshotTimeOfDay",
-                time_of_day,
-            );
-            let message = body["message"].as_str().unwrap_or_default();
-            assert!(
-                !message.contains("addOns[]"),
-                "case {case:?}: expected the member the caller sent, got {body:?}"
-            );
+            assert_refused(&case, status, &body, time_of_day);
 
             // A refused request writes nothing: the schedule is the one the
             // accepted call left.
@@ -377,13 +406,7 @@ async fn the_create_calls_refuse_a_snapshot_time_that_is_not_hourly() {
             let (status, body) = emulator
                 .call(creator.operation(), creator.body(&name, time_of_day))
                 .await;
-            assert_refused(
-                &case,
-                status,
-                &body,
-                "addOns[].autoSnapshotAddOnRequest.snapshotTimeOfDay",
-                time_of_day,
-            );
+            assert_refused(&case, status, &body, time_of_day);
 
             // A refused create creates nothing: the name it would have taken
             // holds no resource.
