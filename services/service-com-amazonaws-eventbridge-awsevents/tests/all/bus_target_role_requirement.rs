@@ -12,10 +12,11 @@
 //! rule is triggered" (`Target$RoleArn`) — so a target whose `Arn` names an event
 //! bus and carries no `RoleArn` names nothing for EventBridge to publish as,
 //! whichever account and Region that bus belongs to. Such a request is refused
-//! WHOLE: HTTP 400 `ValidationException` naming the RULE the target was submitted
-//! for and the offending target's own ARN, and not one target of the request is
-//! written, so a valid target submitted beside it does not reach the rule either
-//! and the rule still lists exactly the targets it had.
+//! WHOLE: HTTP 400 `ValidationException` stating the MEMBER the request has to
+//! carry and the offending target's own ARN (`submitted_value_refusals`'
+//! `role_less_message`, which words each class as the service does), and not one
+//! target of the request is written, so a valid target submitted beside it does not
+//! reach the rule either and the rule still lists exactly the targets it had.
 //!
 //! `PutTargets` models no client-input error (`ConcurrentModificationException`,
 //! `InternalException`, `LimitExceededException`, `ManagedRuleException` and
