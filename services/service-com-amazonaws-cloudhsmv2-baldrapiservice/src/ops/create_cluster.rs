@@ -272,10 +272,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // The emulator keeps every cluster in memory for the life of the process and this
-        // is the only operation that adds one, so the store needs a maximum entry count:
-        // a deleted cluster is reclaimed only after its retention window, and nothing
-        // else evicts.
-        if store.clusters.len() >= crate::state::MAX_CLUSTERS {
+        // is the only operation that adds one, so the store needs a maximum entry count.
+        // It counts the LIVE clusters: the record a deleted cluster leaves behind stays
+        // describable in its terminal state and is bounded by its own ceiling instead.
+        if store.live_cluster_count() >= crate::state::MAX_CLUSTERS {
             return Err(limit_exceeded(format!(
                 "this emulator already holds the maximum of {} clusters",
                 crate::state::MAX_CLUSTERS
@@ -317,8 +317,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
                 crate::state::Owed::ToState(crate::state::CLUSTER_UNINITIALIZED),
             )),
-            // Nothing to reclaim until the cluster is deleted.
-            reclaim_at: None,
+            // Nothing has deleted the cluster yet.
+            deleted_at: None,
         };
 
         let cluster = record.to_shape();

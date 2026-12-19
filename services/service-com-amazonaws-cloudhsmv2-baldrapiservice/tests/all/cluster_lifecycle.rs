@@ -809,17 +809,190 @@ async fn every_transition_this_emulator_owes_comes_due_on_its_own() {
         );
     }
 
-    // Once the retention window on the terminal state has passed, the store reclaims the
-    // record instead of holding it for the life of the process: look again until the
-    // store reports no cluster at all.
-    poll_until("cluster", || async {
-        described_clusters(&emulator, "cluster").await.is_empty()
+    // DELETED is terminal, not a window: the record the delete left behind keeps being
+    // reported in it — the refusals above resolved the cluster, and none of them, nor any
+    // further read, takes the record out of the store.
+    let described = described_clusters(&emulator, "cluster").await;
+    assert_eq!(
+        described
+            .iter()
+            .map(|cluster| cluster["State"].as_str())
+            .collect::<Vec<Option<&str>>>(),
+        vec![Some(DELETED_STATE)],
+        "case \"cluster\": expected the deleted cluster to stay describable in its \
+         terminal state, got {described:?}"
+    );
+}
+
+/// One way a caller reads a deleted cluster back, and what that read must report: the
+/// rows differ in the documented filter the read carries (none, each of `clusterIds`,
+/// `states` and `vpcIds`, and a `states` list naming more than one state) and therefore
+/// in which of the two clusters the answer must hold.
+struct TombstoneRead {
+    name: &'static str,
+    /// The `Filters` member of the read, over (the deleted cluster, the live one, the
+    /// VPC both are placed in).
+    filters: fn(&str, &str, &str) -> Value,
+    /// Whether the answer must hold the cluster whose deletion has come due.
+    reports_deleted: bool,
+    /// Whether it must hold the cluster that was never deleted.
+    reports_live: bool,
+}
+
+/// The table: every documented way of asking for the deleted cluster back.
+fn tombstone_reads() -> Vec<TombstoneRead> {
+    vec![
+        TombstoneRead {
+            name: "no filter at all",
+            filters: |_, _, _| json!({}),
+            reports_deleted: true,
+            reports_live: true,
+        },
+        TombstoneRead {
+            name: "clusterIds naming the deleted cluster",
+            filters: |deleted, _, _| json!({ "clusterIds": [deleted] }),
+            reports_deleted: true,
+            reports_live: false,
+        },
+        TombstoneRead {
+            name: "clusterIds naming both clusters",
+            filters: |deleted, live, _| json!({ "clusterIds": [deleted, live] }),
+            reports_deleted: true,
+            reports_live: true,
+        },
+        TombstoneRead {
+            name: "states naming the terminal state only",
+            filters: |_, _, _| json!({ "states": [DELETED_STATE] }),
+            reports_deleted: true,
+            reports_live: false,
+        },
+        TombstoneRead {
+            name: "states naming the terminal state beside the live one",
+            filters: |_, _, _| json!({ "states": [DELETED_STATE, SETTLED_STATE] }),
+            reports_deleted: true,
+            reports_live: true,
+        },
+        TombstoneRead {
+            name: "states naming the live state only",
+            filters: |_, _, _| json!({ "states": [SETTLED_STATE] }),
+            reports_deleted: false,
+            reports_live: true,
+        },
+        TombstoneRead {
+            name: "vpcIds naming the VPC both clusters are placed in",
+            filters: |_, _, vpc| json!({ "vpcIds": [vpc] }),
+            reports_deleted: true,
+            reports_live: true,
+        },
+        TombstoneRead {
+            name: "the terminal state inside the VPC both clusters are placed in",
+            filters: |_, _, vpc| json!({ "vpcIds": [vpc], "states": [DELETED_STATE] }),
+            reports_deleted: true,
+            reports_live: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_deleted_cluster_is_reported_in_its_terminal_state_by_every_documented_read() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+    let vpc = emulator.vpc_of(REGION, &subnets[0]).await;
+
+    // Two clusters of the same VPC: one is deleted, the other is not, so a read that
+    // reports the deleted one is shown to be SELECTING rather than reporting everything.
+    let (deleted, _) = settled_cluster(&emulator, "the deleted cluster", &subnets[0]).await;
+    let (live, _) = settled_cluster(&emulator, "the live cluster", &subnets[0]).await;
+    emulator
+        .ok(
+            "the deleted cluster",
+            "DeleteCluster",
+            &json!({ "ClusterId": deleted }),
+        )
+        .await;
+    // The delete is owed its terminal state: look again until the record reports it.
+    poll_until("the deleted cluster", || async {
+        described_cluster(&emulator, "the deleted cluster", &deleted).await["State"]
+            == json!(DELETED_STATE)
     })
     .await;
-    let described = described_clusters(&emulator, "cluster").await;
-    assert!(
-        described.is_empty(),
-        "case \"cluster\": expected the deleted cluster to be reclaimed, got {described:?}"
+
+    for case in tombstone_reads() {
+        let name = case.name;
+        let filters = (case.filters)(&deleted, &live, &vpc);
+        // Read twice: a read reports a record, so the second answer must say what the
+        // first did.
+        for pass in ["the first read", "the second read"] {
+            let answered = emulator
+                .ok(name, "DescribeClusters", &json!({ "Filters": filters }))
+                .await;
+            let reported: Vec<(&str, &str)> = answered["Clusters"]
+                .as_array()
+                .map(|clusters| {
+                    clusters
+                        .iter()
+                        .map(|cluster| {
+                            (
+                                cluster["ClusterId"].as_str().unwrap_or_default(),
+                                cluster["State"].as_str().unwrap_or_default(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                reported
+                    .iter()
+                    .any(|(id, state)| *id == deleted && *state == DELETED_STATE),
+                case.reports_deleted,
+                "case {name:?} ({pass}): expected the deleted cluster {deleted} to be \
+                 reported in {DELETED_STATE}: {}, got {reported:?}",
+                case.reports_deleted
+            );
+            assert_eq!(
+                reported.iter().any(|(id, _)| *id == live),
+                case.reports_live,
+                "case {name:?} ({pass}): expected the live cluster {live} to be \
+                 reported: {}, got {reported:?}",
+                case.reports_live
+            );
+        }
+    }
+
+    // A second deletion keeps the first record: the store holds a record per deleted
+    // cluster, not one.
+    emulator
+        .ok(
+            "the live cluster",
+            "DeleteCluster",
+            &json!({ "ClusterId": live }),
+        )
+        .await;
+    poll_until("the live cluster", || async {
+        described_cluster(&emulator, "the live cluster", &live).await["State"]
+            == json!(DELETED_STATE)
+    })
+    .await;
+    let mut both: Vec<(String, String)> = described_clusters(&emulator, "both clusters")
+        .await
+        .iter()
+        .map(|cluster| {
+            (
+                cluster["ClusterId"].as_str().unwrap_or_default().to_string(),
+                cluster["State"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    both.sort();
+    let mut expected = vec![
+        (deleted.clone(), DELETED_STATE.to_string()),
+        (live.clone(), DELETED_STATE.to_string()),
+    ];
+    expected.sort();
+    assert_eq!(
+        both, expected,
+        "case \"both clusters\": expected both deleted clusters to stay describable in \
+         {DELETED_STATE}, got {both:?}"
     );
 }
 
@@ -2929,6 +3102,11 @@ const SETTLED_STATE: &str = "UNINITIALIZED";
 
 /// The state `InitializeCluster` answers with while it installs the submitted certificate.
 const CLAIMING_STATE: &str = "INITIALIZE_IN_PROGRESS";
+
+/// The terminal state a cluster whose deletion has come due reports
+/// (`smithy_query(query="shape",shape="ClusterState")`), and one of the values the
+/// `states` filter selects on.
+const DELETED_STATE: &str = "DELETED";
 
 /// The state a claimed cluster settles in, where it waits for its HSMs to be activated —
 /// one of the states in which this service serves a modification.

@@ -207,12 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
             crate::state::Owed::ToState(crate::state::CLUSTER_DELETED),
         ));
-        // And DELETED is readable only for the store's retention window, after which
-        // the record is reclaimed rather than kept for the life of the process.
-        cluster.reclaim_at = Some(now + crate::state::DELETED_CLUSTER_RETENTION);
+        // DELETED is a state a cluster REPORTS, so the record stays describable in it
+        // from here on; the instant is only what orders the store's own reclamation.
+        cluster.deleted_at = Some(now);
+
+        let deleted = cluster.to_shape();
+        // Adding this record is what can take the store past the number of deleted
+        // clusters it keeps, so the ones deleted longest ago go now — never this one.
+        store.reclaim_excess_deleted_clusters();
 
         Ok(DeleteClusterOutput {
-            cluster: Some(cluster.to_shape()),
+            cluster: Some(deleted),
         })
     }
 }

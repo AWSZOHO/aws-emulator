@@ -146,12 +146,15 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// create or delete still observes the transient state.
 pub const TRANSITION_DELAY: Duration = Duration::from_millis(400);
 
-/// The most clusters this emulator's store holds.
+/// The most LIVE clusters this emulator's store holds — the ones that have not been
+/// taken into deletion.
 ///
 /// A generated emulator keeps its resources in memory for the life of the process
 /// and `CreateCluster` is the only thing that adds one, so the store needs a
 /// maximum entry count: this is the emulator's OWN ceiling, well above AWS's own
-/// per-region cluster quota, not a modelled limit.
+/// per-region cluster quota, not a modelled limit. A cluster whose deletion has been
+/// accepted is no longer one of them; the records those leave behind are bounded
+/// separately, by [`MAX_DELETED_CLUSTERS`].
 pub const MAX_CLUSTERS: usize = 100;
 
 /// The most HSMs one cluster holds — again the emulator's own ceiling, at AWS's
@@ -159,12 +162,17 @@ pub const MAX_CLUSTERS: usize = 100;
 /// that supplies its own `IpAddress` grows a cluster's HSM list without limit.
 pub const MAX_HSMS_PER_CLUSTER: usize = 28;
 
-/// How long a cluster stays readable in the terminal `DELETED` state before the
-/// store reclaims it, so repeated create/delete cycles do not grow the store
-/// monotonically. The emulator's own retention window, not an AWS-documented one;
-/// it only has to outlast the `DELETE_IN_PROGRESS` span so a caller can observe
-/// the terminal state.
-pub const DELETED_CLUSTER_RETENTION: Duration = Duration::from_secs(2);
+/// The most deleted clusters the store keeps as the describable records their
+/// deletion leaves behind.
+///
+/// A cluster that has finished deleting keeps REPORTING its terminal state for the
+/// life of the process, so nothing in the lifecycle takes its record out again and
+/// repeated create/delete cycles would grow the store without bound. This is the
+/// emulator's own ceiling on that growth, not an AWS-documented retention window:
+/// once the store holds more such records than this, the ones deleted LONGEST ago
+/// are reclaimed first ([`ComAmazonawsCloudhsmv2BaldrapiserviceState::reclaim_excess_deleted_clusters`]),
+/// so a caller reading back a cluster it has just deleted always finds it.
+pub const MAX_DELETED_CLUSTERS: usize = 100;
 
 /// Cluster states this service reports. Spelled exactly as `ClusterState` models
 /// them (`smithy_query(query="shape",shape="ClusterState")`).
@@ -378,9 +386,11 @@ pub struct ClusterRecord {
     pub tags: Vec<Tag>,
     /// The transition the clock owes this cluster, if any.
     pub pending: Option<Pending>,
-    /// When the store reclaims this deleted cluster. Set by `DeleteCluster`; until
-    /// it passes the cluster stays readable in its terminal state.
-    pub reclaim_at: Option<SystemTime>,
+    /// When `DeleteCluster` accepted this cluster's deletion, if it has. The record
+    /// stays describable in its terminal state from then on; this is only the order
+    /// in which the store reclaims the records it holds beyond
+    /// [`MAX_DELETED_CLUSTERS`].
+    pub deleted_at: Option<SystemTime>,
 }
 
 impl ClusterRecord {
@@ -487,11 +497,6 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
     /// change was owed at `now` whether or not anybody called, so applying it
     /// here is what makes a read and a later read agree.
     pub fn settle(&mut self, now: SystemTime) {
-        // A deleted cluster is readable for its retention window and then reclaimed,
-        // so create/delete cycles do not grow the store monotonically.
-        self.clusters
-            .retain(|_, cluster| cluster.reclaim_at.is_none_or(|at| now < at));
-
         for cluster in self.clusters.values_mut() {
             if let Some(pending) = cluster.pending {
                 if now >= pending.due {
@@ -519,6 +524,41 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
                     }
                 }
             }
+        }
+    }
+
+    /// How many of the clusters this emulator holds are still live — a record a deleted
+    /// cluster left behind occupies no room under [`MAX_CLUSTERS`].
+    pub fn live_cluster_count(&self) -> usize {
+        self.clusters
+            .values()
+            .filter(|cluster| !cluster.is_gone())
+            .count()
+    }
+
+    /// Reclaim the records of the clusters deleted longest ago, until the store holds no
+    /// more than [`MAX_DELETED_CLUSTERS`] of them.
+    ///
+    /// Called by the operation that ADDS one, never by a read: a cluster that has been
+    /// deleted stays describable in its terminal state, and only another deletion past
+    /// the store's own ceiling takes the oldest ones out.
+    pub fn reclaim_excess_deleted_clusters(&mut self) {
+        let mut deleted: Vec<(SystemTime, String)> = self
+            .clusters
+            .values()
+            .filter_map(|cluster| {
+                cluster
+                    .deleted_at
+                    .map(|at| (at, cluster.cluster_id.clone()))
+            })
+            .collect();
+        let Some(excess) = deleted.len().checked_sub(MAX_DELETED_CLUSTERS) else {
+            return;
+        };
+        // Oldest deletion first, ties broken by id so the eviction order is total.
+        deleted.sort();
+        for (_, cluster_id) in deleted.into_iter().take(excess) {
+            self.clusters.remove(&cluster_id);
         }
     }
 
@@ -764,4 +804,148 @@ pub fn decode_next_token(token: &str) -> Option<String> {
     let bytes = hex::decode(token).ok()?;
     let resume_at = String::from_utf8(bytes).ok()?;
     (!resume_at.is_empty()).then_some(resume_at)
+}
+
+#[cfg(test)]
+mod deleted_clusters {
+    //! What the store does with a cluster whose deletion has come due: it keeps
+    //! reporting it. The clock is supplied to [`settle`] rather than waited for, so a
+    //! case names the instant it reads the store at.
+    //!
+    //! [`settle`]: ComAmazonawsCloudhsmv2BaldrapiserviceState::settle
+
+    use super::*;
+
+    /// An identifier inside the modelled `^cluster-[2-7a-zA-Z]{11,16}$` pattern, distinct
+    /// per `index`.
+    fn cluster_id(index: usize) -> String {
+        let letter = |value: usize| char::from(b'a' + (value % 26) as u8);
+        format!(
+            "cluster-aabbccdde{}{}",
+            letter(index / 26),
+            letter(index)
+        )
+    }
+
+    /// A cluster record as `CreateCluster` mints one, minus the transition it owes.
+    fn cluster(cluster_id: &str, created: SystemTime) -> ClusterRecord {
+        ClusterRecord {
+            cluster_id: cluster_id.to_string(),
+            hsm_type: HSM_TYPES[0].to_string(),
+            state: CLUSTER_UNINITIALIZED.to_string(),
+            state_message: None,
+            create_timestamp: created,
+            subnet_mapping: HashMap::new(),
+            vpc_id: "vpc-0123456789abcdef0".to_string(),
+            security_group: "sg-0123456789abcdef0".to_string(),
+            backup_policy: BACKUP_POLICY_DEFAULT.to_string(),
+            backup_retention_policy: default_backup_retention_policy(),
+            mode: DEFAULT_CLUSTER_MODE.to_string(),
+            network_type: DEFAULT_NETWORK_TYPE.to_string(),
+            source_backup_id: None,
+            pre_co_password: None,
+            certificates: None,
+            hsms: Vec::new(),
+            tags: Vec::new(),
+            pending: None,
+            deleted_at: None,
+        }
+    }
+
+    /// A store holding one cluster that `DeleteCluster` has just accepted at `now`, as
+    /// that operation leaves it: deleting, owed its terminal state, stamped with when
+    /// the deletion was accepted.
+    fn store_with_a_deleting_cluster(
+        now: SystemTime,
+    ) -> ComAmazonawsCloudhsmv2BaldrapiserviceState {
+        let mut store = ComAmazonawsCloudhsmv2BaldrapiserviceState::default();
+        let mut record = cluster(&cluster_id(0), now);
+        record.state = CLUSTER_DELETE_IN_PROGRESS.to_string();
+        record.pending = Some(Pending::after(now, Owed::ToState(CLUSTER_DELETED)));
+        record.deleted_at = Some(now);
+        store.clusters.insert(record.cluster_id.clone(), record);
+        store
+    }
+
+    #[test]
+    fn a_deleted_cluster_is_still_held_however_far_the_clock_has_moved_on() {
+        // Each case is how long after the delete the store is read at: the span the
+        // terminal transition itself is owed in, and spans far past any window.
+        let cases: &[(&str, Duration)] = &[
+            ("the instant the terminal state comes due", TRANSITION_DELAY),
+            ("a second after the delete", Duration::from_secs(1)),
+            ("a minute after the delete", Duration::from_secs(60)),
+            ("an hour after the delete", Duration::from_secs(60 * 60)),
+            ("a day after the delete", Duration::from_secs(24 * 60 * 60)),
+            (
+                "a year after the delete",
+                Duration::from_secs(365 * 24 * 60 * 60),
+            ),
+        ];
+
+        for (case, elapsed) in cases {
+            let accepted = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut store = store_with_a_deleting_cluster(accepted);
+            store.settle(accepted + *elapsed);
+
+            let held: Vec<(&str, &str)> = store
+                .clusters
+                .values()
+                .map(|cluster| (cluster.cluster_id.as_str(), cluster.state.as_str()))
+                .collect();
+            let only = cluster_id(0);
+            assert_eq!(
+                held,
+                vec![(only.as_str(), CLUSTER_DELETED)],
+                "case {case:?}: expected the deleted cluster to stay held in \
+                 {CLUSTER_DELETED}, got {held:?}"
+            );
+            // And it is no longer a cluster another operation can act on, nor one that
+            // occupies room under the live ceiling.
+            assert_eq!(
+                (store.live_cluster_count(), store.clusters.len()),
+                (0, 1),
+                "case {case:?}: expected the deleted cluster to be held but not live, \
+                 got {} live of {} held",
+                store.live_cluster_count(),
+                store.clusters.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_store_reclaims_the_clusters_deleted_longest_ago_first() {
+        // Each case: how many deleted clusters the store holds beyond its ceiling.
+        for excess in [0usize, 1, 3] {
+            let case = format!("{excess} deleted clusters past the ceiling");
+            let accepted = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut store = ComAmazonawsCloudhsmv2BaldrapiserviceState::default();
+            let total = MAX_DELETED_CLUSTERS + excess;
+            // Deleted one second apart, oldest first, so the eviction order is the
+            // order they were deleted in.
+            for index in 0..total {
+                let mut record = cluster(&cluster_id(index), accepted);
+                record.state = CLUSTER_DELETED.to_string();
+                record.deleted_at = Some(accepted + Duration::from_secs(index as u64));
+                store.clusters.insert(record.cluster_id.clone(), record);
+            }
+            // One live cluster, which no reclamation may touch.
+            let live_id = cluster_id(total);
+            let live = cluster(&live_id, accepted);
+            store.clusters.insert(live.cluster_id.clone(), live);
+
+            store.reclaim_excess_deleted_clusters();
+
+            let mut held: Vec<String> = store.clusters.keys().cloned().collect();
+            held.sort_unstable();
+            let mut expected: Vec<String> = (excess..total).map(cluster_id).collect();
+            expected.push(live_id.clone());
+            expected.sort_unstable();
+            assert_eq!(
+                held, expected,
+                "case {case:?}: expected the {excess} clusters deleted longest ago to be \
+                 reclaimed and nothing else, got {held:?}"
+            );
+        }
+    }
 }
