@@ -19,6 +19,12 @@
 //!    the utterances AMAZON supplies for it too
 //!    ([`crate::state::built_in_utterances`]) — and the best match at or above
 //!    the locale's own `nluIntentConfidenceThreshold` is the intent of the turn.
+//!    How well one sample matched is how much of it the utterance SAYS: its own
+//!    words, said in order, over the longer of its own word count and the stretch
+//!    of the utterance they span ([`overlap`]), so the words a user puts around
+//!    the sample utterance he said do not count against the intent while a sample
+//!    whose words are merely scattered across a sentence accounts for little of
+//!    itself and scores low.
 //!    When nothing matches, the conversation stays on the intent whose dialog is
 //!    still being CONDUCTED ([`conducting`]) and otherwise falls back to the
 //!    locale's own fallback intent
@@ -1733,10 +1739,23 @@ fn spans(pattern: &[PatternToken], said: &[Token]) -> Option<Vec<(String, String
     (at == said.len()).then_some(captures)
 }
 
-/// How much of the sample utterance and of what was said the words they share
-/// account for: the words the pattern states that were said, in order, over the
-/// longer of the two word counts. It is 0.00 when they share nothing and below
-/// 1.00 whenever either carries a word the other does not.
+/// How much of the sample utterance the words it shares with what was said
+/// account for: the words it states that were said, in order, over the longer of
+/// its own word count and the stretch of the utterance those words span.
+///
+/// What is measured is the sample utterance INSIDE what the user said: the words
+/// a user puts before and after the sample utterance he said — a greeting, a
+/// please, a sentence about how he feels — are not part of the utterance he
+/// said, so they do not count against the intent. A sample whose words are
+/// scattered across the utterance rather than said together spans a long stretch
+/// of it and so accounts for little of itself, which is what tells a sentence
+/// that happens to share a word or two of a sample from one that says it.
+///
+/// It is 0.00 when they share nothing, and 1.00 only where the sample's words are
+/// the WHOLE of what was said — every word of the sample, said one after another,
+/// with nothing else anywhere in the utterance — since full confidence is the
+/// sample utterance said as it is written ([`FULL_MATCH`]); anything the sample
+/// does not account for scores below it ([`NEARLY_FULL_MATCH`]).
 fn overlap(pattern: &[PatternToken], said: &[Token]) -> f64 {
     let words: Vec<&String> = pattern
         .iter()
@@ -1750,25 +1769,57 @@ fn overlap(pattern: &[PatternToken], said: &[Token]) -> f64 {
     }
     let mut shared = 0usize;
     let mut at = 0usize;
+    // Where in the utterance the sample's words were found: the first and the
+    // last of them, which is the stretch of it they span.
+    let mut first: Option<usize> = None;
+    let mut last = 0usize;
     for word in &words {
         if at >= said.len() {
             break;
         }
         if let Some(position) = said[at..].iter().position(|token| token.folded == **word) {
+            let index = at + position;
             shared += 1;
-            at += position + 1;
+            first.get_or_insert(index);
+            last = index;
+            at = index + 1;
         }
     }
-    let longer = words.len().max(said.len());
+    let Some(first) = first else {
+        return 0.0;
+    };
+    // The stretch of the utterance the sample's words span, from the first of
+    // them to the last.
+    let spanned = last - first + 1;
+    // The sample said in full, word after word, and nothing else said anywhere
+    // in the utterance: what was said IS that sample utterance, which is the one
+    // reading that is certain.
+    if shared == words.len() && spanned == shared && first == 0 && last + 1 == said.len() {
+        return FULL_MATCH;
+    }
+    // What the user said around the sample utterance he said is not part of it,
+    // so the stretch those words span is what the sample is measured against.
+    let longer = words.len().max(spanned);
     // Two decimals, the precision the modelled score is stated to ("ranges
     // between 0.00 and 1.00").
-    (shared as f64 / longer as f64 * 100.0).round() / 100.0
+    let score = (shared as f64 / longer as f64 * 100.0).round() / 100.0;
+    score.min(NEARLY_FULL_MATCH)
 }
+
+/// The most an utterance the sample does not account for in full can score: the
+/// top of the modelled range is the sample utterance said as it is written
+/// ([`FULL_MATCH`]), so an utterance that says more than the sample does, or less
+/// of it, stays below that however much of the sample it carries.
+const NEARLY_FULL_MATCH: f64 = 0.99;
 
 #[cfg(test)]
 mod tests {
-    //! Rule 7 over the forms an authored message takes, where the end-to-end
-    //! dialog that sends one is driven in `tests/all/intent_confirmation.rs`, and
+    //! Rule 1 over what one sample utterance scores against what was said
+    //! ([`overlap`]), with the turns that drive the scoring end to end in
+    //! `tests/all/utterance_carrying_more_than_a_sample.rs` and
+    //! `tests/all/recognize_text_nlu.rs`; Rule 7 over the forms an authored
+    //! message takes, where the end-to-end dialog that sends one is driven in
+    //! `tests/all/intent_confirmation.rs`, and
     //! Rule 3 over WHO is conducting the dialog a code hook handed back
     //! ([`Conducted`]), whose own end-to-end conversation needs the function that
     //! conducts it and so is driven in
@@ -1777,6 +1828,92 @@ mod tests {
     use super::*;
     use crate::ops::types::ImageResponseCard;
     use crate::state::bot_model::{ModelConfirmation, ModelFulfillment};
+
+    /// RULE: a sample utterance scores by how much of ITSELF the utterance said
+    /// and how much of the UTTERANCE it accounts for — full confidence only for
+    /// the sample said as it is written, nothing at all where they share no word.
+    #[test]
+    fn how_much_of_a_sample_one_utterance_says() {
+        // (case, the sample utterance authored on the intent, what the user
+        // said, the confidence that sample reaches)
+        let rows: [(&str, &str, &str, f64); 9] = [
+            (
+                "the sample said as it is written",
+                "I want to order a pizza",
+                "I want to order a pizza",
+                FULL_MATCH,
+            ),
+            (
+                // Said as it is written but for the case and the punctuation,
+                // neither of which changes what was said.
+                "the same sentence shouted and punctuated",
+                "I want to order a pizza",
+                "I WANT TO ORDER A PIZZA!",
+                FULL_MATCH,
+            ),
+            (
+                "a greeting before the sample",
+                "I want to order a pizza",
+                "hello there I want to order a pizza",
+                NEARLY_FULL_MATCH,
+            ),
+            (
+                "a please after the sample",
+                "I want to order a pizza",
+                "I want to order a pizza please",
+                NEARLY_FULL_MATCH,
+            ),
+            (
+                // Every word of the sample, in order, with one of the user's own
+                // INSIDE it: what was said is not that sample utterance, so the
+                // reading is not the certain one.
+                "a word of the user's own inside the sample",
+                "I want to order a pizza",
+                "I want to order a big pizza",
+                0.86,
+            ),
+            (
+                // One word of a long sample, said on its own: most of the sample
+                // was not said at all.
+                "one word of a long sample, said alone",
+                "I want to order a pizza",
+                "pizza",
+                0.17,
+            ),
+            (
+                "a sentence sharing no word with the sample",
+                "I want to order a pizza",
+                "what is the weather like tomorrow",
+                0.0,
+            ),
+            (
+                // Only the words said IN ORDER count as the sample's, and they
+                // span the whole sentence: two of its six words, over the stretch
+                // they span.
+                "a sentence that says the sample's words in another order",
+                "I want to order a pizza",
+                "I think a pizza is what you want",
+                0.25,
+            ),
+            (
+                // A sample that references a slot states the words around it,
+                // and those are the whole of what was said here.
+                "a sample whose slot was left unsaid",
+                "I want a {PizzaSize} pizza",
+                "I want a pizza",
+                FULL_MATCH,
+            ),
+        ];
+
+        for (case, sample, text, expected) in rows {
+            let scored = overlap(&pattern(sample), &tokens(text));
+            assert!(
+                (scored - expected).abs() < 1e-9,
+                "case {case:?}: expected {sample:?} to score {expected} on {text:?}, \
+                 got {scored}"
+            );
+        }
+    }
 
     /// The slot the conversation filled, and one it declares without a value:
     /// "if a slot has not been filled, the value is null" (`Intent$slots`).

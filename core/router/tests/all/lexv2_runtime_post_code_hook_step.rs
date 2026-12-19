@@ -21,8 +21,11 @@
 //!    dialog step from which the dialog code hook is happening" — so the pass taken at a slot's
 //!    `slotCaptureSetting.codeHook` ("called after Amazon Lex successfully captures a slot
 //!    value") carries that hook's label and the pass taken at its `elicitationCodeHook`
-//!    ("called when Amazon Lex doesn't capture a slot value") carries that one's, whichever
-//!    branch of the question triggered the invocation.
+//!    ("called when Amazon Lex doesn't capture a slot value") carries that one's. The
+//!    elicitation step is the one an ANSWER to that prompt replies to, so a turn whose answer
+//!    was captured is taken at it and then at the capture step, each pass carrying its own
+//!    label; where the bot configured no step for one of those two points, the pass taken there
+//!    is the intent's own `dialogCodeHook` and carries no label.
 //! 3. The branch is a STEP of the dialog and not only a response: the `<outcome>NextStep` the
 //!    bot wired that outcome into is a `DialogState`, whose `sessionAttributes` are the "map of
 //!    key/value pairs representing session-specific context information" it puts on the
@@ -577,8 +580,10 @@ async fn each_configured_step_carries_its_own_invocation_label() {
          that captured nothing, got {again}"
     );
 
-    // And an answer it CAN read is captured, which is the step the slot's `codeHook` labelled —
-    // the branch "called after Amazon Lex successfully captures a slot value".
+    // And an answer it CAN read replies to that same elicitation and is then CAPTURED, so the
+    // turn is taken at both of the slot's steps in order: the branch "called when Amazon Lex
+    // doesn't capture a slot value", which the answer was given for, and then the branch
+    // "called after Amazon Lex successfully captures a slot value".
     let captured = fixture.say(&router, case, session, "4", plain).await;
     assert_eq!(
         passes(case, &captured),
@@ -586,10 +591,12 @@ async fn each_configured_step_carries_its_own_invocation_label() {
             format!("DialogCodeHook:{OPENING_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{RETRY_LABEL}"),
+            format!("DialogCodeHook:{RETRY_LABEL}"),
             format!("DialogCodeHook:{CAPTURED_LABEL}"),
         ],
-        "case {case:?}: expected the capture branch's own label, with no unlabelled pass \
-         anywhere ({NO_LABEL} stands for one), got {captured}"
+        "case {case:?}: expected the answered elicitation's label and then the capture \
+         branch's own label, with no unlabelled pass anywhere ({NO_LABEL} stands for one), \
+         got {captured}"
     );
 }
 

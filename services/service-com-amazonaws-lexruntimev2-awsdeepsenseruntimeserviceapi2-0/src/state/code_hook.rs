@@ -28,13 +28,17 @@
 //! function has replied, because its reply IS part of the answer — and bounded
 //! by [`CODE_HOOK_DEADLINE`].
 //!
-//! Two passes, in the order Amazon Lex V2 documents them: the DIALOG pass runs
-//! on a turn of an intent whose `dialogCodeHook` is enabled, and the FULFILLMENT
-//! pass on a turn that leaves the intent ready to be fulfilled with
+//! Two kinds of pass, in the order Amazon Lex V2 documents them: a DIALOG pass
+//! runs at each point of the bot's dialog the turn carried it through — the step
+//! an intent it activated configures, or the elicitation an answer replies to and
+//! the capture that follows it ([`dialog_steps`]) — on a turn of an intent whose
+//! `dialogCodeHook` is enabled or whose step turns the invocation on, and the
+//! FULFILLMENT pass on a turn that leaves the intent ready to be fulfilled with
 //! `fulfillmentCodeHook` enabled — "the Lambda function that Amazon Lex V2
 //! invokes when the intent is ready for fulfillment". A reply is applied to the
-//! session before the turn is serialized, so what the response reports and what
-//! a later `GetSession` reports are the one state the hook left behind.
+//! session before the next pass is taken and before the turn is serialized, so
+//! what the response reports and what a later `GetSession` reports are the one
+//! state the hook left behind.
 //!
 //! Both encodings of a turn drive this (`RecognizeText` and
 //! `RecognizeUtterance`), so neither holds a copy of the dialog's code-hook leg.
@@ -542,47 +546,49 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     };
     let dialog_hook = intent.dialog_by_code_hook;
     let fulfillment_hook = intent.fulfillment_by_code_hook();
-    // The STEP of the bot's dialog this turn reached, which is the step a dialog
-    // pass is taken AT: a turn that ACTIVATED the intent is the step the intent's
-    // own `initialResponseSetting` configures, and a turn that asked a question
-    // again, or answered the one it was asked, is the step that question
-    // configures ([`dialog_step`]). A step's setting says both whether a function
-    // is invoked there and which step the event reports it as.
-    let step = dialog_step(model, intent, &turn);
-    // "Indicates whether a Lambda function should be invoked for the dialog"
-    // (`enableCodeHookInvocation`): where the bot configured the step the turn
-    // reached, that setting decides — so a step it turned off invokes nothing
-    // even on an intent whose `dialogCodeHook` is enabled, and a step it turned
-    // on invokes the function even where that setting is not. A step the bot
-    // configured nothing for is the dialog hook the intent itself enables.
-    let step_invokes = step_invokes(step.as_ref(), dialog_hook);
+    // The STEPS of the bot's dialog this turn reached, in the order the dialog
+    // takes them, each of which is a step a dialog pass is taken AT: a turn that
+    // ACTIVATED the intent is the step the intent's own `initialResponseSetting`
+    // configures, and a turn that ANSWERED the question the conversation was
+    // waiting on is that question's own elicitation step, followed by its capture
+    // step where the answer was captured ([`dialog_steps`]). A step's setting says
+    // both whether a function is invoked there and which step the event reports it
+    // as.
+    let steps = dialog_steps(model, intent, &turn);
     let mut turn = turn;
-    // A step the bot USES with its invocation turned off is still a step the
-    // dialog takes: nothing ran at it, so nothing could have thrown, timed out or
-    // reported a failed intent, and the step came to the SUCCEEDED outcome — so
-    // the branch its own `postCodeHookSpecification` authors for success is what
-    // follows it, response and next step alike
-    // ([`CodeHookStep::taken_without_a_function`]), exactly as it would had a
-    // silent function returned it.
-    if let Some(taken) = step
-        .as_ref()
-        .filter(|step| !step_invokes && step.taken_without_a_function())
-    {
-        pass.step = Some(taken.clone());
-        pass.run = HookRun::Succeeded;
-        turn = record_step_attributes(store, key, now, &taken.success_attributes, turn);
-    }
-    if !step_invokes && !fulfillment_hook {
-        return Ok((turn, pass));
-    }
+    for step in steps {
+        // "Indicates whether a Lambda function should be invoked for the dialog"
+        // (`enableCodeHookInvocation`): where the bot configured the step the turn
+        // reached, that setting decides — so a step it turned off invokes nothing
+        // even on an intent whose `dialogCodeHook` is enabled, and a step it turned
+        // on invokes the function even where that setting is not. A step the bot
+        // configured nothing for is the dialog hook the intent itself enables.
+        let step_invokes = step_invokes(step.as_ref(), dialog_hook);
+        // A step the bot USES with its invocation turned off is still a step the
+        // dialog takes: nothing ran at it, so nothing could have thrown, timed out
+        // or reported a failed intent, and the step came to the SUCCEEDED outcome
+        // — so the branch its own `postCodeHookSpecification` authors for success
+        // is what follows it, response and next step alike
+        // ([`CodeHookStep::taken_without_a_function`]), exactly as it would had a
+        // silent function returned it.
+        if let Some(taken) = step
+            .as_ref()
+            .filter(|step| !step_invokes && step.taken_without_a_function())
+        {
+            pass.step = Some(taken.clone());
+            pass.run = HookRun::Succeeded;
+            turn = record_step_attributes(store, key, now, &taken.success_attributes, turn);
+        }
+        if !step_invokes {
+            continue;
+        }
 
-    let step_label = step
-        .as_ref()
-        .and_then(|step| step.invocation_label.as_deref());
-    // How long THIS turn gives one invocation to answer, which the conversation
-    // may have bounded ([`invocation_budget`]).
-    let budget = invocation_budget(&turn);
-    if step_invokes {
+        let step_label = step
+            .as_ref()
+            .and_then(|step| step.invocation_label.as_deref());
+        // How long THIS turn gives one invocation to answer, which the
+        // conversation may have bounded ([`invocation_budget`]).
+        let budget = invocation_budget(&turn);
         let answered = invoke_code_hook(
             ctx,
             &hook,
@@ -695,7 +701,9 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             input,
             response_content_type,
             request_attributes,
-            budget,
+            // How long this turn gives the fulfilment invocation to answer, read
+            // off the conversation as it now stands ([`invocation_budget`]).
+            invocation_budget(&turn),
             turn,
             pass,
         )
@@ -851,10 +859,11 @@ pub async fn run_session_code_hooks<Eng: Send + Sync + 'static>(
 /// response the bot plays for them ([`outcome_response`]).
 #[derive(Debug, Clone, Default)]
 struct DialogPass {
-    /// The step the DIALOG pass was taken at, where it was taken at a step the
-    /// bot configured: the step whose own `postCodeHookSpecification` follows
-    /// that run. `None` where no dialog pass ran, and where the one that ran was
-    /// taken at a step the bot configured nothing for.
+    /// The step the LAST dialog pass of the turn was taken at, where it was
+    /// taken at a step the bot configured: the step whose own
+    /// `postCodeHookSpecification` follows that run. `None` where no dialog pass
+    /// ran, and where the last one that ran was taken at a point the bot
+    /// configured no step for.
     step: Option<CodeHookStep>,
     /// How that run ended.
     run: HookRun,
@@ -1313,56 +1322,68 @@ fn step_invokes(step: Option<&CodeHookStep>, dialog_hook: bool) -> bool {
     step.map_or(dialog_hook, |step| step.enabled)
 }
 
-/// The dialog STEP this turn was taken at, as the bot configured it.
+/// The dialog STEPS this turn was taken at, as the bot configured them, in the
+/// order the dialog takes them.
 ///
-/// A turn reaches exactly one step of the bot's dialog, and the bot configures a
-/// code hook per step:
+/// The bot configures a code hook per step of its dialog, and a turn is taken at
+/// the steps that one utterance carries the dialog through:
 ///
 /// * a turn that ACTIVATED the intent is at the step the intent's
 ///   `initialResponseSetting.codeHook` configures — `active` there "determines
-///   whether a dialog code hook is used when the intent is activated";
-/// * a turn that was asked the same question AGAIN is at the step configured for
-///   an answer that captured nothing: a slot's
+///   whether a dialog code hook is used when the intent is activated" — and at no
+///   step of a question, since nothing had been asked for it to answer;
+/// * a turn that ANSWERED the question the dialog was waiting on is at that
+///   question's ELICITATION step first: a slot's
 ///   `slotCaptureSetting.elicitationCodeHook`, the "code hook called when Amazon
 ///   Lex doesn't capture a slot value", or the confirmation's own
-///   `elicitationCodeHook`. The FIRST ask is not that step — nothing had been
-///   offered for it to fail to capture;
-/// * a turn that ANSWERED the question the dialog was waiting on is at the step
-///   configured for an answer that was captured: a slot's
+///   `elicitationCodeHook`. That step is the elicitation this answer replies to,
+///   so it is taken whether or not the answer turned out to carry a value, which
+///   is why the event it is invoked for reports the dialog as the turn
+///   interpreted it. The FIRST ask is not that step — nothing had been offered
+///   for it to capture;
+/// * and then, where the answer WAS captured and the dialog moved past the
+///   question, at that question's capture step: a slot's
 ///   `slotCaptureSetting.codeHook`, the "code hook called after Amazon Lex
 ///   successfully captures a slot value", or the confirmation's own `codeHook`.
 ///
-/// `None` where the bot configured nothing for the step the turn reached, and for
-/// every other step of a dialog.
-fn dialog_step(
+/// Each entry is the step the bot configured for that point of the dialog, or
+/// `None` where it configured none: the point is one the dialog passes through
+/// either way, so a pass is taken there, and what decides whether a function runs
+/// at it is then the intent's own `dialogCodeHook` — unlabelled, there being no
+/// configured step for the event to name.
+fn dialog_steps(
     model: &BotLocaleModel,
     intent: &super::bot_model::ModelIntent,
     turn: &Turn,
-) -> Option<CodeHookStep> {
+) -> Vec<Option<CodeHookStep>> {
     if turn.opened_intent {
-        return intent.initial_response_code_hook.clone();
+        return vec![intent.initial_response_code_hook.clone()];
     }
-    // The question this turn asks, where it is the same question again: the
-    // answer it was given captured nothing.
-    if let Some(again) = turn.elicitation.as_ref().filter(|asked| asked.asks > 1) {
-        return question_step(model, again, Captured::No);
-    }
-    // The question the conversation was waiting on, which this turn moved past:
-    // its answer was captured. A turn that moved to another intent answered no
-    // question of the one it left.
-    let answered = turn.asked.as_ref().filter(|asked| {
+    // The question the conversation was waiting on when this turn opened, which
+    // is the question this turn answered. A turn that moved to another intent
+    // answered no question of the one it left, and a turn that was asked nothing
+    // answered nothing.
+    let Some(asked) = turn.asked.as_ref().filter(|asked| {
         turn.session_state
             .intent
             .as_ref()
             .is_some_and(|intent| intent.name == asked.intent)
-            && turn.elicitation.as_ref().map(|asking| &asking.slot) != Some(&asked.slot)
-    })?;
-    question_step(model, answered, Captured::Yes)
+    }) else {
+        return vec![None];
+    };
+    // Was the answer CAPTURED — did the dialog move past the question it was
+    // given for?
+    let captured = turn.elicitation.as_ref().map(|asking| &asking.slot) != Some(&asked.slot);
+    let mut taken = vec![question_step(model, asked, Captured::No)];
+    if captured {
+        taken.push(question_step(model, asked, Captured::Yes));
+    }
+    taken
 }
 
 /// Was the answer to the question a turn was asked CAPTURED, which is what
-/// decides which of the two code hooks a question configures is the step the turn
-/// was taken at ([`dialog_step`])?
+/// decides which of the two code hooks a question configures a pass is taken at
+/// ([`dialog_steps`])?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Captured {
     Yes,
@@ -2079,6 +2100,7 @@ mod tests {
                 ),
                 slot("Grind", Some(step(false, Some("GrindRetry"))), None),
                 slot("Cups", None, None),
+                slot("Pour", None, Some(step(true, Some("PourHeard")))),
             ],
             confirmation: Some(ModelConfirmation {
                 active: true,
@@ -2180,41 +2202,40 @@ mod tests {
         }
     }
 
-    /// RULE: a dialog pass is taken at the step the turn reached, that step's own
-    /// setting decides whether a function runs there, and the event reports the
-    /// label the bot gave it.
+    /// RULE: a dialog pass is taken at each step the turn carried the dialog
+    /// through — the elicitation a turn's answer replies to, and then the capture
+    /// step where that answer was captured — each step's own setting decides
+    /// whether a function runs there, and the event reports the label the bot gave
+    /// it.
     #[test]
-    fn the_step_a_turn_reached_decides_the_pass_it_takes() {
-        // (case, the intent, the turn, whether a pass is taken, the label it
-        // reports)
-        let rows: [(&str, ModelIntent, Turn, bool, Option<&str>); 11] = [
+    fn the_steps_a_turn_reached_decide_the_passes_it_takes() {
+        // (case, the intent, the turn, the label of each pass that is taken, in
+        // the order they are taken — `None` for a pass taken at a step the bot
+        // configured nothing for)
+        let rows: [(&str, ModelIntent, Turn, Vec<Option<&str>>); 14] = [
             (
                 "the turn that activated an intent whose opening step is labelled",
                 intent("Opened", false, Some(step(true, Some("BrewStart")))),
                 turn("Opened", true, None, None),
-                true,
-                Some("BrewStart"),
+                vec![Some("BrewStart")],
             ),
             (
                 "the turn that activated an intent whose opening step is switched off",
                 intent("Opened", true, Some(step(false, Some("BrewStart")))),
                 turn("Opened", true, None, None),
-                false,
-                None,
+                Vec::new(),
             ),
             (
                 "the turn that activated an intent with no opening step configured",
                 intent("Opened", true, None),
                 turn("Opened", true, None, None),
-                true,
-                None,
+                vec![None],
             ),
             (
                 "an intent that configures neither a step nor a dialog hook",
                 intent("Opened", false, None),
                 turn("Opened", true, None, None),
-                false,
-                None,
+                Vec::new(),
             ),
             (
                 // The first ask captured nothing because nothing had been offered
@@ -2223,8 +2244,7 @@ mod tests {
                 "the first ask for a slot whose elicitation step is labelled",
                 intent("Asking", true, None),
                 turn("Asking", false, None, Some((Some("Roast"), 1))),
-                true,
-                None,
+                vec![None],
             ),
             (
                 "the re-ask for a slot whose elicitation step is labelled",
@@ -2235,8 +2255,7 @@ mod tests {
                     Some((Some("Roast"), 1)),
                     Some((Some("Roast"), 2)),
                 ),
-                true,
-                Some("RoastRetry"),
+                vec![Some("RoastRetry")],
             ),
             (
                 "the re-ask for a slot whose elicitation step is switched off",
@@ -2247,8 +2266,7 @@ mod tests {
                     Some((Some("Grind"), 2)),
                     Some((Some("Grind"), 3)),
                 ),
-                false,
-                None,
+                Vec::new(),
             ),
             (
                 "the re-ask for a slot with no elicitation step configured",
@@ -2259,33 +2277,56 @@ mod tests {
                     Some((Some("Cups"), 1)),
                     Some((Some("Cups"), 2)),
                 ),
-                true,
-                None,
+                vec![None],
             ),
             (
                 "the turn whose answer CAPTURED the slot it was asked for",
                 intent("Asking", true, None),
                 turn("Asking", false, Some((Some("Roast"), 1)), None),
-                true,
-                Some("RoastHeard"),
+                vec![Some("RoastRetry"), Some("RoastHeard")],
+            ),
+            (
+                // The elicitation this answer replies to is switched off, so
+                // nothing runs there; the capture the slot configures no step for
+                // is still a point the dialog passes through, and the intent's own
+                // `dialogCodeHook` takes it unlabelled.
+                "the captured answer to a slot whose elicitation step is switched off",
+                intent("Asking", true, None),
+                turn("Asking", false, Some((Some("Grind"), 2)), None),
+                vec![None],
+            ),
+            (
+                // Neither point of this slot carries a configured step, so both
+                // passes are the intent's own, unlabelled.
+                "the captured answer to a slot with no step configured",
+                intent("Asking", true, None),
+                turn("Asking", false, Some((Some("Cups"), 1)), None),
+                vec![None, None],
+            ),
+            (
+                // Only the capture is configured: the elicitation this answer
+                // replies to is the intent's own unlabelled pass, and the capture
+                // carries the label the bot wrote on it.
+                "the captured answer to a slot that configures the capture step alone",
+                intent("Asking", true, None),
+                turn("Asking", false, Some((Some("Pour"), 1)), None),
+                vec![None, Some("PourHeard")],
             ),
             (
                 "the turn that answered the intent's confirmation",
                 intent("Asking", true, None),
                 turn("Asking", false, Some((None, 1)), None),
-                true,
-                Some("Answered"),
+                vec![Some("AskedAgain"), Some("Answered")],
             ),
             (
                 "the turn whose answer the confirmation could not read",
                 intent("Asking", true, None),
                 turn("Asking", false, Some((None, 1)), Some((None, 2))),
-                true,
-                Some("AskedAgain"),
+                vec![Some("AskedAgain")],
             ),
         ];
 
-        for (case, authored, taken, expected_pass, expected_label) in rows {
+        for (case, authored, taken, expected) in rows {
             let model = BotLocaleModel {
                 nlu_intent_confidence_threshold: 0.4,
                 // The step a pass is taken at is no business of the locale's
@@ -2293,21 +2334,21 @@ mod tests {
                 voice: None,
                 intents: vec![authored.clone()],
             };
-            let step = dialog_step(&model, &authored, &taken);
-            let invokes = step_invokes(step.as_ref(), authored.dialog_by_code_hook);
-            // The label the EVENT would carry, which is nothing at all where no
-            // pass is taken and so no event is built.
-            let label = invokes
-                .then(|| {
+            let steps = dialog_steps(&model, &authored, &taken);
+            // The label each EVENT would carry, for the passes that are taken: a
+            // step that invokes nothing builds no event at all.
+            let invoked: Vec<Option<&str>> = steps
+                .iter()
+                .filter(|step| step_invokes(step.as_ref(), authored.dialog_by_code_hook))
+                .map(|step| {
                     step.as_ref()
                         .and_then(|step| step.invocation_label.as_deref())
                 })
-                .flatten();
+                .collect();
             assert_eq!(
-                (invokes, label),
-                (expected_pass, expected_label),
-                "case {case:?}: expected the pass {expected_pass} labelled \
-                 {expected_label:?}, got {step:?}"
+                invoked, expected,
+                "case {case:?}: expected the passes {expected:?}, got {invoked:?} \
+                 from {steps:?}"
             );
         }
     }

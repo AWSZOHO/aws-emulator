@@ -20,9 +20,12 @@
 //! 2. A pass taken at a step the bot LABELLED carries that label: "a label that
 //!    indicates the dialog step from which the dialog code hook is happening"
 //!    (`invocationLabel`, on `initialResponseSetting.codeHook` and on a slot's
-//!    `slotCaptureSetting.elicitationCodeHook`). A pass taken at no configured
-//!    step — the turn that captures the answer, and the fulfilment itself —
-//!    carries none, so a hook that routes on the label can tell the steps apart.
+//!    `slotCaptureSetting.elicitationCodeHook`). The elicitation step is the one
+//!    an ANSWER to that prompt replies to, whether or not the answer turned out to
+//!    carry a value, so the turn that captures the answer is taken at it and then
+//!    at the capture point that follows it; a pass taken where the bot configured
+//!    no step — that capture point here, and the fulfilment itself — carries no
+//!    label, so a hook that routes on the label can tell the steps apart.
 //! 3. The event's `responseContentType` is the canonical media-type spelling of
 //!    the format the turn will be answered in, which for a text turn is the
 //!    `text/plain; charset=utf-8` the member that takes the value lists.
@@ -404,9 +407,9 @@ fn echoed(case: &str, turn: &Value, name: &str) -> Value {
 }
 
 /// RULES 1, 2 and 3: every event carries the one full-confidence transcription of
-/// a typed turn with the slots it filled, the label of the step the pass was taken
-/// at (and none at the unlabelled steps), and the canonical spelling of the
-/// content type the turn will be answered in.
+/// a typed turn with the slots it filled, the label of the step each pass was
+/// taken at (and none at the unlabelled fulfilment), and the canonical spelling of
+/// the content type the turn will be answered in.
 #[tokio::test]
 async fn an_event_carries_its_transcription_step_label_and_canonical_content_type() {
     let router = build_router();
@@ -476,19 +479,20 @@ async fn an_event_carries_its_transcription_step_label_and_canonical_content_typ
          still being elicited, got {retried}"
     );
 
-    // Turn three answers it with a value of the slot's type: the pass is taken at
-    // no configured step, so it carries no label, and the fulfilment pass follows
-    // it — also unlabelled.
+    // Turn three answers it with a value of the slot's type: it is taken first at
+    // the elicitation this answer replies to, which the slot labelled, and then at
+    // the capture point the bot configured no step for — so that pass carries no
+    // label — and the fulfilment pass follows them, also unlabelled.
     let case = "the turn that captures the answer and reaches fulfilment";
     let captured = turn(&router, &fixture, session, case, "7", plain, None).await;
     assert_eq!(
         attribute(case, &captured, "log"),
         format!(
-            "DialogCodeHook:{OPENING_LABEL}|DialogCodeHook:{RETRY_LABEL}|DialogCodeHook:\
-             |FulfillmentCodeHook:"
+            "DialogCodeHook:{OPENING_LABEL}|DialogCodeHook:{RETRY_LABEL}\
+             |DialogCodeHook:{RETRY_LABEL}|DialogCodeHook:|FulfillmentCodeHook:"
         ),
-        "case {case:?}: expected both unlabelled passes, in the documented order, after \
-         the two labelled steps, got {captured}"
+        "case {case:?}: expected the answered elicitation's own label, then the \
+         unlabelled capture and fulfilment passes, in the documented order, got {captured}"
     );
     // RULE 1, on a turn that DID resolve a slot: the reading's own
     // `resolvedSlots` carry the slot, with the resolutions the value carries.

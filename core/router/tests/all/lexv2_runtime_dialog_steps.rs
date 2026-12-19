@@ -1004,7 +1004,10 @@ async fn a_delegating_dialog_hook_is_shown_a_proposal_only_while_there_is_one() 
     );
 
     // The answer fills the slot, so the engine has nothing left to propose — and the dialog
-    // the function delegated goes on into its fulfilment pass inside the same turn.
+    // the function delegated goes on into its fulfilment pass inside the same turn. The
+    // answer passes through both points of the question it was given for — the elicitation it
+    // replies to and the capture that follows it — and this bot configures a step for neither,
+    // so each is the intent's own unlabelled dialog pass.
     let answered = fixture
         .say(&router, "the turn that fills the slot", session, "fast", None)
         .await;
@@ -1012,6 +1015,7 @@ async fn a_delegating_dialog_hook_is_shown_a_proposal_only_while_there_is_one() 
         trail(&answered),
         vec![
             "DialogCodeHook|ElicitSlot:Speed".to_string(),
+            "DialogCodeHook|".to_string(),
             "DialogCodeHook|".to_string(),
             "FulfillmentCodeHook|".to_string(),
         ],
@@ -1366,6 +1370,11 @@ async fn a_hook_that_elicits_a_slot_itself_is_handed_the_dialog_back() {
             Some(SECOND_SLOT),
             vec![
                 format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
+                // The answer passes through both points of the question it was given for —
+                // the elicitation it replies to and the capture that follows it — and this
+                // intent configures a step for neither, so each is its own unlabelled pass,
+                // both shown the next slot the engine proposes.
+                format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
                 format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
             ],
         ),
@@ -1380,6 +1389,8 @@ async fn a_hook_that_elicits_a_slot_itself_is_handed_the_dialog_back() {
         vec![
             format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
             format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
+            format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
+            format!("DialogCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
             format!("DialogCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
             format!("FulfillmentCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
         ],
