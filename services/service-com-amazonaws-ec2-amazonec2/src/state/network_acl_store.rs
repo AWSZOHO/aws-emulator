@@ -297,6 +297,33 @@ impl ComAmazonawsEc2Amazonec2State {
         self.associate_subnet_with_network_acl(&subnet_id, network_acl_id)
     }
 
+    /// Put the network ACL `network_acl_id` in the place of whichever ACL the subnet
+    /// `subnet_id` is associated with now, and answer the `NetworkAclAssociationId` of the
+    /// association that replaces it.
+    ///
+    /// [`Self::replace_network_acl_association`] stated for a SUBNET rather than for one
+    /// association's id: what a writer that provisions a subnet and names the ACL it uses
+    /// needs, since it holds the subnet it just stored and not the id of the association
+    /// [`Self::insert_subnet`] recorded with the VPC's default ACL. The subnet keeps being
+    /// associated with exactly one ACL — every association naming it goes and one with the
+    /// named ACL takes their place, written through
+    /// [`Self::associate_subnet_with_network_acl`] like every other — so the invariant
+    /// [`Self::insert_subnet`] establishes still holds afterwards.
+    ///
+    /// `None`, with nothing written and the subnet left associated with the ACL it is
+    /// associated with now, when the store holds no ACL with that id.
+    pub fn replace_subnet_network_acl_association(
+        &mut self,
+        subnet_id: &str,
+        network_acl_id: &str,
+    ) -> Option<String> {
+        if !self.network_acls.contains_key(network_acl_id) {
+            return None;
+        }
+        self.disassociate_subnet_from_network_acls(subnet_id);
+        self.associate_subnet_with_network_acl(subnet_id, network_acl_id)
+    }
+
     /// Remove the network ACL `network_acl_id` names and answer it as it was last reported,
     /// or `None` when the store holds no such ACL.
     ///

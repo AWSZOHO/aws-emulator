@@ -67,7 +67,7 @@
 //!   EC2 subnets of the caller's account, so they are created in and removed from EC2's
 //!   own store through EC2's own writers ([`provision_vlan_subnets`],
 //!   [`release_vlan_subnets`]) rather than existing only inside this service's records:
-//!   an id no other service holds would name nothing.
+//!   an id no other service holds would name nothing \u2014 and a VLAN subnet the request\n//!   named a network access control list for is associated WITH that list in that same\n//!   store, because the list is the one \"the HCX VLAN uses\" (`hcxNetworkAclId` doc) and\n//!   what a subnet uses is the ACL it is associated with, so EC2 reports the list the\n//!   request named governing the subnet Amazon EVS provisioned for that VLAN.
 //!
 //! * an Elastic IP address `AssociateEipToVlan` associates with a public HCX VLAN stays
 //!   ALLOCATED to the caller, but the ASSOCIATION is an EC2 fact — `allocationId` is an
@@ -1255,9 +1255,11 @@ pub const EVS_SUBNET_TYPE: &str = "Elastic VMware Service";
 
 /// One VLAN subnet of an environment, as the request described it: the `initialVlans`
 /// member it came from (so a refusal names the member the caller sent), the CIDR
-/// block supplied for it, and whether Amazon EVS provisions it PUBLIC — which narrows
+/// block supplied for it, whether Amazon EVS provisions it PUBLIC — which narrows
 /// the address space of the VPC that block may come out of
-/// ([`vlan_placement_failures`]).
+/// ([`vlan_placement_failures`]) — and the network access control list the request named
+/// for it, which is the list the subnet is provisioned to USE
+/// ([`provision_vlan_subnets`]).
 #[derive(Debug, Clone, Copy)]
 pub struct VlanSubnetRequest<'a> {
     /// The path of the `initialVlans` member this VLAN subnet came from.
@@ -1266,6 +1268,10 @@ pub struct VlanSubnetRequest<'a> {
     pub cidr: &'a str,
     /// Whether Amazon EVS provisions this VLAN subnet public.
     pub is_public: bool,
+    /// The `NetworkAclId` the request named for this VLAN subnet, if it named one — a
+    /// network ACL of the caller's own account, resolved against the environment's VPC by
+    /// [`network_acl_failures`] before the subnet is provisioned.
+    pub network_acl_id: Option<&'a str>,
 }
 
 /// One VLAN subnet as Amazon EC2 provisioned it: the id EC2 minted for it, the block it
@@ -1520,6 +1526,18 @@ pub fn subnet_room_shortfall<Eng: Send + Sync + 'static>(
 /// `CreateSubnet` created — EC2 owns its own resource's lifecycle, so the span is EC2's
 /// and not this service's.
 ///
+/// A VLAN subnet the request named a network access control list for is provisioned
+/// ASSOCIATED with that list in that same store: the list is "a network access control
+/// list that the HCX VLAN uses" (`hcxNetworkAclId` doc), and what a subnet of a VPC uses
+/// is the ACL it is associated with — EC2's own `insert_subnet` associates every subnet
+/// it stores with the VPC's DEFAULT list, so the named list takes that association's
+/// place through EC2's own writer
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::replace_subnet_network_acl_association`]) and
+/// `DescribeNetworkAcls` reports the VLAN's subnet among the associations of the list the
+/// request named. A list the store no longer holds in this VPC associates nothing, exactly
+/// as a placement [`launch_host_instance`] can no longer read records nothing: the subnet
+/// keeps the association EC2 gave it rather than naming a list no describe can report.
+///
 /// NOTHING is written when the store cannot hold them all, or when no Availability Zone
 /// can be named for them: an environment's VLAN subnets are provisioned together or not
 /// at all, and never as a subnet of no zone.
@@ -1573,6 +1591,22 @@ pub fn provision_vlan_subnets<Eng: Send + Sync + 'static>(
         });
         if let Some(subnet) = store.subnets.get_mut(&subnet_id) {
             subnet.r#type = Some(EVS_SUBNET_TYPE.to_string());
+        }
+        // The list this VLAN subnet USES, recorded as an association of that list with
+        // this subnet, so the one store both services read cannot disagree about which
+        // ACL governs the subnet. Read against the store under this same lock, at the
+        // scope the precondition that admitted the request judged it at — a list OF this
+        // VPC ([`network_acl_failures`]) — so a list the store no longer holds, or holds
+        // for another VPC, leaves the subnet associated with the VPC's default list
+        // rather than with one that governs no subnet of it.
+        if let Some(network_acl_id) = vlan.network_acl_id {
+            let held_in_this_vpc = store
+                .network_acls
+                .get(network_acl_id)
+                .is_some_and(|network_acl| network_acl.vpc_id.as_deref() == Some(vpc_id));
+            if held_in_this_vpc {
+                store.replace_subnet_network_acl_association(&subnet_id, network_acl_id);
+            }
         }
         store
             .subnet_available_at

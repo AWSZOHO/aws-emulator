@@ -11,7 +11,9 @@
 //! otherwise, and they are subnets of the caller's own VPC — so each is created in the
 //! account's Amazon EC2 store through EC2's own writer
 //! ([`crate::state::ec2_resources::provision_vlan_subnets`]), and the `Vlan` reports
-//! the `subnetId` and `availabilityZone` of the subnet EC2 holds.
+//! the `subnetId` and `availabilityZone` of the subnet EC2 holds — associated, for the
+//! HCX VLAN of a request that names `initialVlans.hcxNetworkAclId`, with the network
+//! access control list that VLAN uses, so EC2 reports that list governing the subnet.
 //!
 //! The `hosts` the request carries are MATERIALISED the same way, not merely recorded:
 //! they are "The ESX hosts to add to the environment" (`hosts` doc) and "When you
@@ -766,6 +768,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         member: planned.member,
                         cidr: planned.cidr,
                         is_public: planned.is_public,
+                        network_acl_id: planned.network_acl_id,
                     })
                     .collect()
             };
@@ -893,6 +896,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     member: planned.member,
                     cidr: planned.cidr,
                     is_public: planned.is_public,
+                    // The list the VLAN uses travels with the subnet to be provisioned:
+                    // the subnet is provisioned ASSOCIATED with it in Amazon EC2's own
+                    // store, so the id the VLAN reports is the id EC2 reports governing
+                    // that subnet.
+                    network_acl_id: planned.network_acl_id,
                 })
                 .collect();
             crate::state::ec2_resources::provision_vlan_subnets(
