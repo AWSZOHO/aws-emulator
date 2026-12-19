@@ -20,6 +20,9 @@
 //!   resolved against registrations this account or a partner makes, which a declaration
 //!   may name before the registration is read back, so an id of either owner the catalog
 //!   does not carry is not refused here.)
+//! * an action's own declaration is held to what that resolution publishes about it: the
+//!   configuration parameters the action type documents, and the pipeline type it can run
+//!   in ([`super::action_configuration`]);
 //! * an action takes and produces the artifacts its action type publishes bounds for:
 //!   `ArtifactDetails$maximumCount` is "the maximum number of artifacts allowed for the
 //!   action type", so an `inputArtifacts` or `outputArtifacts` list longer than that bound
@@ -177,16 +180,26 @@ pub fn artifact_count_message(
 const ARTIFACT_MEMBERS: [(&str, &str); 2] = [("inputArtifacts", "input"), ("outputArtifacts", "output")];
 
 /// Refuse an action whose `actionTypeId` names no action type the service publishes in
-/// `region`, or which declares more artifacts than that action type takes.
+/// `region`, whose type that pipeline cannot run, which declares more artifacts than that
+/// action type takes, or whose configuration is not the one that action type publishes.
+///
+/// `pipeline_type` is the type the declaration RESOLVES to
+/// ([`super::resolved_pipeline_type`]), which is what decides whether an action type
+/// published only for V2 pipelines can be declared at all.
 ///
 /// `Ok(())` for an action this file's rules say nothing about: an id of an owner whose
-/// catalog is open (see the module docs), whose artifact lists are then bounded by nothing
-/// this file knows.
+/// catalog is open (see the module docs), whose artifact lists and configuration are then
+/// bounded by nothing this file knows.
 pub fn validate_action_type(
     action: &ActionDeclaration,
     region: &str,
+    pipeline_type: &str,
 ) -> Result<(), DeclarationProblem> {
     let id = &action.action_type_id;
+    // Judged before the catalog is read, because it is a property of the action type's
+    // IDENTITY: a provider published only for V2 pipelines cannot be declared in a V1 one
+    // whether or not the catalog carries detail for it.
+    validate_action_pipeline_type(action, pipeline_type)?;
     let Some(action_type) = built_in_action_type(id) else {
         if id.owner == ACTION_OWNER_AWS && !action_type_is_published(id) {
             return Err(DeclarationProblem::Action(unknown_action_type_message(
@@ -218,7 +231,9 @@ pub fn validate_action_type(
             )));
         }
     }
-    Ok(())
+    // What the action's own configuration must be, read off the same catalog entry the
+    // artifact bounds came from.
+    validate_action_configuration(action, action_type)
 }
 
 /// The message `InvalidStageDeclarationException` carries when a declaration names two

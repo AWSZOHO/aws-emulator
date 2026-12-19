@@ -621,13 +621,32 @@ async fn an_execution_reaches_a_terminal_status_and_delivers_what_its_actions_pr
 #[tokio::test]
 async fn an_action_this_emulator_cannot_run_fails_its_execution_with_the_reason() {
     // One row per action class no provider here can perform: nothing is reported as
-    // having run, and the execution reaches the modelled Failed status.
+    // having run, and the execution reaches the modelled Failed status. Each row declares
+    // the configuration its action type publishes as required
+    // (`state::BUILT_IN_ACTION_TYPES`) — naming a resource the account does not hold, which
+    // is what the action cannot be run against — since a declaration leaving one out is
+    // refused outright (`tests/all/declaration_action_configuration.rs`).
     let rows = [
-        ("a build action", "Build", "CodeBuild"),
-        ("an invoke action", "Invoke", "Lambda"),
-        ("a deploy through CloudFormation", "Deploy", "CloudFormation"),
+        (
+            "a build action",
+            "Build",
+            "CodeBuild",
+            json!({"ProjectName": "no-such-project"}),
+        ),
+        (
+            "an invoke action",
+            "Invoke",
+            "Lambda",
+            json!({"FunctionName": "no-such-function"}),
+        ),
+        (
+            "a deploy through CloudFormation",
+            "Deploy",
+            "CloudFormation",
+            json!({}),
+        ),
     ];
-    for (case, category, provider) in rows {
+    for (case, category, provider, configuration) in rows {
         let emulator = Emulator::new();
         let pipeline = format!("unrunnable-{provider}");
         emulator.bucket(&artifact_bucket(&pipeline)).await;
@@ -652,6 +671,7 @@ async fn an_action_this_emulator_cannot_run_fails_its_execution_with_the_reason(
                                     "provider": provider,
                                     "version": "1",
                                 },
+                                "configuration": configuration,
                                 "inputArtifacts": [{"name": "SourceArtifact"}],
                             }],
                         },

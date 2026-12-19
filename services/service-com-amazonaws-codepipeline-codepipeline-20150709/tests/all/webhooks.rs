@@ -127,6 +127,13 @@ impl Emulator {
                                 "provider": "S3",
                                 "version": "1",
                             },
+                            // The parameters each of these action types publishes as
+                            // required (`state::BUILT_IN_ACTION_TYPES`), without which the
+                            // declaration is refused.
+                            "configuration": {
+                                "S3Bucket": "my-bucket",
+                                "S3ObjectKey": "app.zip",
+                            },
                         }],
                     },
                     {
@@ -139,6 +146,7 @@ impl Emulator {
                                 "provider": "CodeBuild",
                                 "version": "1",
                             },
+                            "configuration": {"ProjectName": "demo-project"},
                         }],
                     },
                 ],

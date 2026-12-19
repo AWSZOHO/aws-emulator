@@ -12,10 +12,12 @@
 //! land beneath, and a declaration without one unzips the artifact into the bucket
 //! itself.
 //!
-//! The rows span what the rule generalises over: whether `Extract` is declared at all,
-//! the letter case of its value, whether `ObjectKey` is declared, and whether that key
-//! ends in a separator — plus the two declarations the rule does refuse, each of which
-//! must fail its action with a reason naming the key it is missing.
+//! The rows span what the rule generalises over: the letter case of `Extract`'s value,
+//! whether `ObjectKey` is declared, and whether that key ends in a separator — plus the
+//! declaration the rule does refuse, which must fail its action with a reason naming the
+//! key it is missing. A declaration leaving out a key the provider publishes as REQUIRED
+//! (`BucketName`, `Extract`) never reaches a run at all: `CreatePipeline` refuses it
+//! (`tests/all/declaration_action_configuration.rs`).
 //!
 //! The harness comes from `tests/all/execution_engine.rs`, so every assertion goes
 //! through the same router the production emulator builds and the bytes really move
@@ -111,19 +113,9 @@ async fn an_s3_deploy_action_needs_an_object_key_only_when_it_does_not_extract()
             Expected::Delivered(vec![("delivered.zip".to_string(), archive.clone())]),
         ),
         (
-            "no Extract member at all, with an ObjectKey",
-            json!({"BucketName": DEPLOY_BUCKET, "ObjectKey": "plain.zip"}),
-            Expected::Delivered(vec![("plain.zip".to_string(), archive.clone())]),
-        ),
-        (
             "Extract false and no ObjectKey",
             json!({"BucketName": DEPLOY_BUCKET, "Extract": "false"}),
             Expected::Refused("ObjectKey"),
-        ),
-        (
-            "no BucketName",
-            json!({"ObjectKey": "delivered.zip", "Extract": "true"}),
-            Expected::Refused("BucketName"),
         ),
     ];
 

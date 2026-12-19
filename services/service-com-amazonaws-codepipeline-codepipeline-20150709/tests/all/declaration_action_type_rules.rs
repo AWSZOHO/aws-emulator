@@ -78,11 +78,46 @@ fn source_stage() -> Value {
     })
 }
 
+/// The `ActionTypeId` the wire form `id` carries, as the catalog is keyed by.
+fn action_type_key(id: &Value) -> ActionTypeId {
+    ActionTypeId {
+        category: id["category"].as_str().unwrap_or_default().to_string(),
+        owner: id["owner"].as_str().unwrap_or_default().to_string(),
+        provider: id["provider"].as_str().unwrap_or_default().to_string(),
+        version: id["version"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+/// The configuration an action of `id` has to declare: one value per parameter that action
+/// type publishes as REQUIRED, read off the catalog itself, so a row carries what the
+/// action type requires rather than a table copied by hand. An id the catalog does not
+/// carry requires nothing, which is the empty configuration.
+///
+/// Every row here is about the action-type and stage-name rules rather than about the
+/// configuration one, so each row's action declares exactly what that rule needs to be
+/// reached (`tests/all/declaration_action_configuration.rs` is the configuration rule's own
+/// suite).
+fn required_configuration(id: &Value) -> Value {
+    let mut configuration = serde_json::Map::new();
+    if let Some(entry) = built_in_action_type(&action_type_key(id)) {
+        for property in entry
+            .configuration_properties
+            .iter()
+            .filter(|property| property.required)
+        {
+            configuration.insert(property.name.to_string(), json!(property.name));
+        }
+    }
+    Value::Object(configuration)
+}
+
 /// One acting stage carrying a single action of `id`, with the artifact lists given.
 fn acting_stage(stage: &str, action: &str, id: Value, inputs: &[&str], outputs: &[&str]) -> Value {
+    let configuration = required_configuration(&id);
     let mut declaration = json!({
         "name": action,
         "actionTypeId": id,
+        "configuration": configuration,
     });
     if !inputs.is_empty() {
         declaration["inputArtifacts"] =
@@ -283,12 +318,7 @@ async fn an_aws_owned_action_type_the_service_does_not_publish_is_refused() {
             acting_stage("Act", "Work", id.clone(), &[SOURCE_ARTIFACT], &[]),
         ]);
         let expected = (!accepted).then(|| {
-            let identity = action_type_identity(&ActionTypeId {
-                category: id["category"].as_str().unwrap_or_default().to_string(),
-                owner: id["owner"].as_str().unwrap_or_default().to_string(),
-                provider: id["provider"].as_str().unwrap_or_default().to_string(),
-                version: id["version"].as_str().unwrap_or_default().to_string(),
-            });
+            let identity = action_type_identity(&action_type_key(&id));
             // The refusal states the identity the request named, the action that named
             // it and the Region it is not available in: every row is signed for the
             // harness's default Region.

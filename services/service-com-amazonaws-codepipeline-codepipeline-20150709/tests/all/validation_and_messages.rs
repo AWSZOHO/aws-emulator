@@ -389,7 +389,11 @@ async fn a_declaration_past_a_quota_is_refused_before_it_is_walked() {
                 "actionTypeId": {
                     "category": "Deploy", "owner": "AWS", "provider": "S3", "version": "1"
                 },
-                "configuration": {"BucketName": "out", "ObjectKey": format!("k{index}")},
+                "configuration": {
+                    "BucketName": "out",
+                    "ObjectKey": format!("k{index}"),
+                    "Extract": "false",
+                },
                 "inputArtifacts": [{"name": "SourceArtifact"}],
             })).collect::<Vec<_>>(),
         })
@@ -857,6 +861,19 @@ async fn a_map_entrys_constraint_is_reported_against_the_map_member() {
 /// action name, category, count or index is interpolated into it.
 const FIRST_STAGE_MESSAGE: &str = "Pipeline should start with a stage that only contains source actions";
 
+/// The configuration an action of `provider` declares: the parameters that provider's
+/// action type publishes as REQUIRED (`state::BUILT_IN_ACTION_TYPES`), since a declaration
+/// leaving one out is refused as a malformed action declaration — which is not what any row
+/// here is about.
+fn provider_configuration(provider: &str) -> Value {
+    match provider {
+        "CodeBuild" => json!({"ProjectName": "a-project"}),
+        "Lambda" => json!({"FunctionName": "a-function"}),
+        // The manual approval action requires none of its three parameters.
+        _ => json!({}),
+    }
+}
+
 /// One action with no artifact members: the category and provider are what the
 /// first-stage law looks at.
 fn categorised_action(name: &str, category: &str, provider: &str, run_order: i32) -> Value {
@@ -865,6 +882,7 @@ fn categorised_action(name: &str, category: &str, provider: &str, run_order: i32
         "actionTypeId": {
             "category": category, "owner": "AWS", "provider": provider, "version": "1",
         },
+        "configuration": provider_configuration(provider),
         "runOrder": run_order,
     })
 }

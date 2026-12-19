@@ -666,35 +666,15 @@ struct RefusalRow {
 /// A declaration either action kind cannot be run as fails that action with the
 /// `ConfigurationError` failure type, and starts nothing in the owning service.
 ///
-/// The rows differ along WHAT cannot be run: a source naming no repository, a source that
-/// produces no artifact, a source whose repository the registry does not hold, a source
-/// whose tag it holds no image for, a build naming no project, and a build whose
-/// environment variables are not the document that configuration carries.
+/// The rows differ along WHAT cannot be run: a source that produces no artifact, a source
+/// whose repository the registry does not hold, a source whose tag it holds no image for, a
+/// build whose environment variables are not the document that configuration carries, and a
+/// build naming a project the account does not hold. A declaration that leaves out a
+/// configuration parameter its action type publishes as required never reaches a run at all
+/// — `CreatePipeline` refuses it (`tests/all/declaration_action_configuration.rs`).
 #[tokio::test]
 async fn a_declaration_that_cannot_be_run_fails_its_action_as_a_configuration_error() {
     let rows: &[RefusalRow] = &[
-        RefusalRow {
-            case: "a source action naming no repository",
-            stages: || {
-                vec![
-                    json!({
-                        "name": "Source",
-                        "actions": [{
-                            "name": "Image",
-                            "actionTypeId": {
-                                "category": "Source", "owner": "AWS", "provider": "ECR",
-                                "version": "1",
-                            },
-                            "configuration": {"ImageTag": "latest"},
-                            "outputArtifacts": [{"name": "ImageArt"}],
-                        }],
-                    }),
-                    approval_gate(),
-                ]
-            },
-            stage: "Source",
-            action: "Image",
-        },
         RefusalRow {
             case: "a source action that produces no artifact",
             stages: || {
@@ -737,28 +717,6 @@ async fn a_declaration_that_cannot_be_run_fails_its_action_as_a_configuration_er
             },
             stage: "Source",
             action: "Image",
-        },
-        RefusalRow {
-            case: "a build action naming no project",
-            stages: || {
-                vec![
-                    ecr_source("refused", Some("latest"), "ImageArt"),
-                    json!({
-                        "name": "Build",
-                        "actions": [{
-                            "name": "Build",
-                            "actionTypeId": {
-                                "category": "Build", "owner": "AWS", "provider": "CodeBuild",
-                                "version": "1",
-                            },
-                            "configuration": {"PrimarySource": "ImageArt"},
-                            "inputArtifacts": [{"name": "ImageArt"}],
-                        }],
-                    }),
-                ]
-            },
-            stage: "Build",
-            action: "Build",
         },
         RefusalRow {
             case: "a build action whose environment variables are not that document",

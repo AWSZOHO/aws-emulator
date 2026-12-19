@@ -228,6 +228,10 @@ impl Emulator {
                                 "provider": "CodeBuild",
                                 "version": "1",
                             },
+                            // The parameter this action type publishes as required
+                            // (`state::BUILT_IN_ACTION_TYPES`), without which the
+                            // declaration is refused.
+                            "configuration": {"ProjectName": "demo-project"},
                         }],
                     },
                 ],

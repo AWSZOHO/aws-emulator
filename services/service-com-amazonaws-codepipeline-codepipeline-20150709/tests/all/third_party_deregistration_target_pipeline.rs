@@ -75,7 +75,15 @@ fn pipeline(name: &str) -> Value {
                         "provider": "GitHub",
                         "version": "1",
                     },
-                    "configuration": {"S3Bucket": "my-bucket", "S3ObjectKey": "app.zip"},
+                    // The parameters this action type publishes as required
+                    // (`state::BUILT_IN_ACTION_TYPES`), without which the declaration is
+                    // refused.
+                    "configuration": {
+                        "Owner": "an-owner",
+                        "Repo": "a-repo",
+                        "Branch": "main",
+                        "OAuthToken": "an-oauth-token",
+                    },
                     "outputArtifacts": [{"name": "SourceOut"}],
                 }],
             },

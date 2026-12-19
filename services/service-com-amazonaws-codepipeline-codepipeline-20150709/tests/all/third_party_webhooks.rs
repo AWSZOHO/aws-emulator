@@ -60,6 +60,21 @@ fn pipeline_name(provider: &str) -> String {
     format!("hooked-{}", provider.to_lowercase())
 }
 
+/// The configuration a source action of `provider` declares: the parameters that
+/// provider's own action type publishes as required (`state::BUILT_IN_ACTION_TYPES`),
+/// since a declaration leaving one out is refused.
+fn source_configuration(provider: &str) -> Value {
+    match provider {
+        "GitHub" => json!({
+            "Owner": "an-owner",
+            "Repo": "a-repo",
+            "Branch": "main",
+            "OAuthToken": "an-oauth-token",
+        }),
+        _ => json!({"S3Bucket": "my-bucket", "S3ObjectKey": "app.zip"}),
+    }
+}
+
 /// A pipeline whose source action declares `provider`, with the non-`Source` stage
 /// every declaration has to carry (`state::validate_declaration`).
 ///
@@ -82,7 +97,7 @@ fn pipeline(provider: &str, owner: &str) -> Value {
                         "provider": provider,
                         "version": "1",
                     },
-                    "configuration": {"S3Bucket": "my-bucket", "S3ObjectKey": "app.zip"},
+                    "configuration": source_configuration(provider),
                     "outputArtifacts": [{"name": "SourceOut"}],
                 }],
             },

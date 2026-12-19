@@ -73,6 +73,9 @@ mod rule_type_catalog;
 /// Resolving the action type a declared action names, and the artifact arity that
 /// resolution decides for it.
 mod action_type_resolution;
+/// What a declared action's CONFIGURATION is held to, and the pipeline type its action
+/// type can run in.
+mod action_configuration;
 /// The deep links a reported action carries, resolved from the URL templates its action
 /// type publishes.
 pub mod action_urls;
@@ -116,6 +119,10 @@ pub use announced_address::announced_authority;
 pub use built_in_catalog::{
     BuiltInActionType, BuiltInConfigurationProperty, BUILT_IN_ACTION_TYPES,
     CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER,
+};
+pub use action_configuration::{
+    action_type_is_v2_only, unknown_action_configuration_message, validate_action_configuration,
+    validate_action_pipeline_type, v2_only_action_type_message, V2_ONLY_ACTION_PROVIDERS,
 };
 pub use action_type_resolution::{
     action_type_identity, action_type_is_published, artifact_count_message,
@@ -4517,8 +4524,10 @@ pub fn arn_resource(resource_arn: &str) -> String {
 ///   under one name ([`duplicate_stage_name_message`]) — a defect of the stage
 ///   declaration, refused before the whole-pipeline laws below, which could not say
 ///   which of two indistinguishable stages they were about.
-/// * every action's `actionTypeId` is resolved, and the artifact bounds the action type
-///   publishes are held to ([`validate_action_type`]).
+/// * every action's `actionTypeId` is resolved, and what that resolution publishes about
+///   the action is held to: the artifact bounds, the configuration parameters the action
+///   type documents, and the pipeline type the action type can run in
+///   ([`validate_action_type`]).
 /// * an `inputArtifacts` entry must name an artifact some EARLIER action outputs (an
 ///   earlier stage, or the same stage at a lower `runOrder`): an action cannot consume
 ///   an artifact nothing produces, and two actions cannot output the same name. Both
@@ -4742,12 +4751,15 @@ pub fn validate_declaration(
     validate_rule_declarations(declaration, region)?;
 
     // Every action's own `actionTypeId` is resolved IN THE REGION the request was signed
-    // for, and what that resolution publishes about the action's artifacts is held to: a
-    // defect of one action declaration, judged per action by the one rule for it
-    // (`action_type_resolution`).
+    // for, and what that resolution publishes about the action is held to — its artifact
+    // bounds, its configuration parameters and the pipeline type its action type can run
+    // in: a defect of one action declaration, judged per action by the one rule for it
+    // (`action_type_resolution`). The pipeline type is the one the declaration RESOLVES to,
+    // so a declaration that states none is judged as the type it is created as.
+    let pipeline_type = resolved_pipeline_type(declaration);
     for stage in &declaration.stages {
         for action in &stage.actions {
-            validate_action_type(action, region)?;
+            validate_action_type(action, region, &pipeline_type)?;
         }
     }
 
