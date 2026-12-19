@@ -8,12 +8,16 @@
 //! product handlers share (its id and ARN forms, its API-selection validation and the
 //! shape every response reports it in). The pages a product publishes, and the parsing
 //! a page reference in its navigation order goes through, live in [`pages`].
+//! [`tagging`] owns the rule the ARN-addressed tagging operations share: which resource
+//! an ARN names, and how a tag set is reported.
 
 mod pages;
 mod products;
+mod tagging;
 
 pub use pages::*;
 pub use products::*;
+pub use tagging::*;
 
 use std::collections::BTreeMap;
 
@@ -98,10 +102,7 @@ pub fn resource_not_found_message(arn: &str) -> String {
     if parse_product_api_page_arn(arn).is_some() {
         return PRODUCT_API_PAGE_NOT_FOUND_MESSAGE.to_string();
     }
-    match parse_apiportal_resource(arn)
-        .and_then(|resource| resource.strip_prefix("products/"))
-        .filter(|product_id| !product_id.contains('/'))
-    {
+    match parse_product_arn(arn) {
         Some(product_id) => product_not_found_message(product_id),
         None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
@@ -229,11 +230,7 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     /// The product a `ProductArn` names, or `None` when this store holds no such
     /// product — what a tag write against a product ARN resolves through.
     pub fn product_by_arn_mut(&mut self, arn: &str) -> Option<&mut Product> {
-        let product_id = parse_apiportal_resource(arn)?.strip_prefix("products/")?;
-        if product_id.contains('/') {
-            return None;
-        }
-        self.products.get_mut(product_id)
+        self.products.get_mut(parse_product_arn(arn)?)
     }
 
     /// The product page a `ProductPageArn` names, or `None` when this store holds no

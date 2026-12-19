@@ -1180,17 +1180,20 @@ pub(crate) fn csv_rows(document: &str) -> Vec<Vec<String>> {
 
 /// An instant stated as a count of SECONDS carrying a fraction, as a count of whole
 /// milliseconds since the epoch — the resolution a modelled timestamp of this service is
-/// compared at, rounded to the nearest millisecond.
+/// compared at.
 ///
 /// Applied to BOTH sides of such a comparison, which is what makes it about the INSTANT: an
-/// `awsJson` timestamp crosses the wire as a binary float, so an instant whose fraction is
-/// `.509` arrives as `…986.5089998` and one whose fraction is `.73753` as `…635.737531`.
-/// Reducing each side by truncating its nanosecond part puts those two on different sides of a
-/// millisecond from the same instant rendered in the export file, so such a comparison passes
-/// or fails by the fraction the clock happened to hand the recommendation; rounding both sides
-/// from the same representation cannot.
+/// `awsJson` timestamp crosses the wire as a NUMBER carrying fewer decimal places than the
+/// microseconds an export file states, so the same instant arrives as `…177.2055` on the wire
+/// and as `…177.205499` in the file. Each side is therefore first snapped to the TENTH of a
+/// millisecond the wire number carries and only then rounded to whole milliseconds: without
+/// that step two renderings of ONE instant can sit either side of a half-millisecond and the
+/// comparison passes or fails by the fraction the clock happened to hand the recommendation.
+/// Snapping first puts them on the same side of it, while any other instant — a whole
+/// millisecond away or more — still differs.
 pub(crate) fn reported_millis(timestamp_seconds: f64) -> i64 {
-    (timestamp_seconds * 1_000.0).round() as i64
+    let tenths_of_a_millisecond = (timestamp_seconds * 10_000.0).round();
+    (tenths_of_a_millisecond / 10.0).round() as i64
 }
 
 /// The cell of `row` under `column`, by the header the document carries.

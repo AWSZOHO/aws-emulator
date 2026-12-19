@@ -117,6 +117,19 @@ pub fn product_arn(region: &str, product_id: &str) -> String {
     ::engine::emulator_arn("apiportal", region, &format!("products/{product_id}"))
 }
 
+/// The `productId` a `ProductArn` names, or `None` when `arn` is not an API Portal ARN
+/// of this account naming a product.
+///
+/// The inverse of [`product_arn`] and the ONE reading of a product ARN: every operation
+/// addressed by ARN rather than by id — the tagging surface's reader and its writes —
+/// resolves the same values through it, so a read and a write of one product's tags
+/// cannot disagree about which product an ARN names. A resource portion carrying a
+/// further `/` names a page of the product rather than the product itself.
+pub fn parse_product_arn(arn: &str) -> Option<&str> {
+    let product_id = super::parse_apiportal_resource(arn)?.strip_prefix("products/")?;
+    (!product_id.contains('/')).then_some(product_id)
+}
+
 /// Whether two `ruleFilters` lists select the same Managed APIs.
 ///
 /// `RuleFilter` carries no equality impl, and a list is "replaced as a whole on update,
@@ -347,15 +360,7 @@ impl Product {
     /// `tags`, or `None` when the product carries none: `Tags` is
     /// `@length(min: 1, max: 50)`, so an empty map is not a value the shape admits.
     pub fn tags(&self) -> Option<HashMap<String, String>> {
-        if self.tags.is_empty() {
-            return None;
-        }
-        Some(
-            self.tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        super::tags_or_none(&self.tags)
     }
 
     /// `description` as a shape that requires it reports it: the empty string for a

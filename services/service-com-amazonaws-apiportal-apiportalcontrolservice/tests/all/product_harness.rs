@@ -139,6 +139,18 @@ impl Emulator {
         self.call("GET", &uri, &Value::Null).await
     }
 
+    /// `ListTagsForResource` for `resource_arn`, which the model binds as one
+    /// `@httpLabel` path segment, so the ARN's colons and slashes are percent-encoded
+    /// the way an AWS SDK encodes them.
+    pub async fn list_tags_for_resource(&self, resource_arn: &str) -> Answer {
+        self.call(
+            "GET",
+            &format!("/tags/{}", encode(resource_arn)),
+            &Value::Null,
+        )
+        .await
+    }
+
     pub async fn create_product_page(&self, product_id: &str, request: &Value) -> Answer {
         self.call(
             "POST",
