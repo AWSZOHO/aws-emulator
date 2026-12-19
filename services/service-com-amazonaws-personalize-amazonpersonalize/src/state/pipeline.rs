@@ -34,8 +34,8 @@ use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state a
 
 use crate::ops::types::{
     Campaign, CampaignConfig, DataSource, DatasetImportJob, DatasetImportJobSummary, Filter, Recipe,
-    RecipeSummary, Solution, SolutionConfig, SolutionUpdateConfig, SolutionUpdateSummary,
-    SolutionVersion, SolutionVersionSummary, Tag,
+    RecipeSummary, Solution, SolutionConfig, SolutionSummary, SolutionUpdateConfig,
+    SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{
     active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
@@ -802,6 +802,26 @@ pub fn solution_of(record: &SolutionRecord, versions: &[&SolutionVersionRecord])
         // solution an `UpdateSolution` really did change, so one nobody updated describes
         // none.
         latest_solution_update: record.latest_update.as_ref().map(solution_update_summary_of),
+    }
+}
+
+/// The `SolutionSummary` a solution listing reports for a stored record.
+///
+/// "Provides a summary of the properties of a solution. For a complete listing, call the
+/// DescribeSolution API" (`smithy_query(query="shape", shape="SolutionSummary")`), so every
+/// member it carries reports exactly what the full [`solution_of`] reports for the same
+/// record — the summary is a projection of the solution, never a second account of it.
+pub fn solution_summary_of(record: &SolutionRecord) -> SolutionSummary {
+    // The versions a solution holds decide only its `latestSolutionVersion`, which a
+    // summary does not carry, so none need be read to project one.
+    let solution = solution_of(record, &[]);
+    SolutionSummary {
+        name: solution.name,
+        solution_arn: solution.solution_arn,
+        status: solution.status,
+        creation_date_time: solution.creation_date_time,
+        last_updated_date_time: solution.last_updated_date_time,
+        recipe_arn: solution.recipe_arn,
     }
 }
 

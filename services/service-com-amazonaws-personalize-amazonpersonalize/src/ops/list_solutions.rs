@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSolutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSolutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSolutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the solutions this account holds, narrowed to one dataset group when the
+//! request names its ARN: each one summarised from its stored record
+//! ([`crate::state::pipeline::solution_summary_of`]), in the ARN order the store is keyed
+//! by, one page at a time. A pure read — the status a summary carries is a function of the
+//! solution's stored due instant and the clock, so nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -144,20 +141,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSolutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSolutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSolutions"))
+        use crate::state::{
+            decode_next_token, encode_next_token, page_size, pipeline::solution_summary_of,
+            take_page,
+        };
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListSolutions",
+            ));
+        };
+
+        let page_size = page_size(input.max_results);
+
+        // A `nextToken` carries the ARN of the last solution the previous page emitted, so
+        // this page resumes at the next key in order. A token this operation did not issue
+        // is refused rather than silently read as "from the start".
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match decode_next_token(TOKEN_KIND, token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(ListSolutionsErrorModeled::InvalidNextTokenException(
+                        InvalidNextTokenException {
+                            message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // A pure read, in the store's own key order: every summary is rebuilt from the
+        // stored record, with its `status` derived from the solution's due instant.
+        let state = state.lock();
+        let matching: Vec<SolutionSummary> = state
+            .solutions
+            .iter()
+            // "Returns a list of solutions in a given dataset group. When a dataset group
+            // is not specified, all the solutions associated with the account are listed."
+            // This operation models no `ResourceNotFoundException`, so a group this
+            // account holds no solution for is answered with an empty listing.
+            .filter(|(_, record)| {
+                input
+                    .dataset_group_arn
+                    .as_ref()
+                    .is_none_or(|group_arn| &record.dataset_group_arn == group_arn)
+            })
+            .filter(|(arn, _)| resume_after.as_ref().is_none_or(|after| *arn > after))
+            .map(|(_, record)| solution_summary_of(record))
+            .collect();
+
+        let (solutions, next_token) = take_page(matching, page_size, |summary| {
+            encode_next_token(TOKEN_KIND, summary.solution_arn.as_deref().unwrap_or_default())
+        });
+
+        Ok(ListSolutionsOutput {
+            solutions: Some(solutions),
+            next_token,
+        })
     }
 }
+
+/// The kind tag this operation's `nextToken` carries, so a token issued by another
+/// paginated operation is refused rather than resumed against the wrong collection.
+const TOKEN_KIND: &str = "solutions";
+
+#[cfg(test)]
+#[path = "list_solutions/solutions_listed_from_the_store.rs"]
+mod solutions_listed_from_the_store;
