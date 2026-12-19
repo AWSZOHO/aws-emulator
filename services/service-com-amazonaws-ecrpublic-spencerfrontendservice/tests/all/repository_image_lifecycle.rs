@@ -23,6 +23,14 @@ use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{
 use sha2::{Digest, Sha256};
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The STATUS an image of this registry carries, and what setting it does to the image a
+/// later reader sees. A child module of this suite because it is the same image lifecycle
+/// read one step further on — it drives the same front door through the helpers below; the
+/// `#[path]` names its file because this suite's own module path is set by one (see
+/// `tests/all.rs`).
+#[path = "repository_image_lifecycle/image_status.rs"]
+mod image_status;
+
 /// The `X-Amz-Target` prefix from the crate's `OPERATIONS.md` wire-protocol section.
 const TARGET_PREFIX: &str = "SpencerFrontendService";
 

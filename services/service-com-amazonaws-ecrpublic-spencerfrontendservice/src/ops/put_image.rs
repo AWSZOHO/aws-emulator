@@ -489,6 +489,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 subject_manifest_digest: subject_manifest_digest.clone(),
                 pushed_at,
                 tags: ::std::collections::BTreeSet::new(),
+                // A push makes no statement about an image's status: only
+                // `SetImageStatus` sets one, and a manifest already in the repository
+                // keeps whatever status that call left on it.
+                status: None,
+                scheduled_deletion_at: None,
             });
         if let Some(tag) = image_tag {
             stored.tags.insert(tag.to_string());

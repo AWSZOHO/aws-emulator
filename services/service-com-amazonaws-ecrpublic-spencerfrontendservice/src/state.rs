@@ -237,6 +237,32 @@ pub const REGISTRY_ALIAS_STATUS_ACTIVE: &str = "ACTIVE";
 /// `tests/all/repository_tier_selection.rs`.
 pub const DEFAULT_REPOSITORY_TYPE: &str = "FREE";
 
+/// The other tier a public registry hosts repositories in: the one that holds paid content
+/// sold through Amazon Web Services Marketplace, created by `CreatePremiumRepository`
+/// ([`crate::ops::types::REPOSITORY_TYPE_VALUES`]).
+///
+/// Stated here rather than read off the value list for the reason
+/// [`DEFAULT_REPOSITORY_TYPE`] is, and asserted against that list by the suites that use
+/// it.
+pub const PREMIUM_REPOSITORY_TYPE: &str = "PREMIUM";
+
+/// The `ImageStatus` of an image that is not scheduled for deletion
+/// ([`crate::ops::types::IMAGE_STATUS_VALUES`]): "ACTIVE: The image isn't scheduled for
+/// deletion."
+pub const IMAGE_STATUS_ACTIVE: &str = "ACTIVE";
+
+/// The `ImageStatus` of an image that is: "DEPRECATED: The image is scheduled for
+/// deletion. Entitled buyers can still pull it until it's deleted."
+pub const IMAGE_STATUS_DEPRECATED: &str = "DEPRECATED";
+
+/// How long one day of a deprecation period is.
+///
+/// `SetImageStatus$deprecationPeriodDays` is "the number of days that Amazon ECR waits
+/// before it deletes the deprecated image", and `scheduledDeletionAt` is "the time of the
+/// `SetImageStatus` request plus the deprecation period" — so the instant is that many
+/// days after the call, each day being 24 hours.
+pub const SECONDS_PER_DEPRECATION_DAY: u64 = 24 * 60 * 60;
+
 /// The registry tier a request selected: the `repositoryType` it named, else
 /// [`DEFAULT_REPOSITORY_TYPE`].
 ///
@@ -507,6 +533,39 @@ pub struct StoredImage {
     pub pushed_at: SystemTime,
     /// Every tag currently pointing at this digest, in tag order.
     pub tags: BTreeSet<String>,
+    /// `ImageDetail$imageStatus`: the status `SetImageStatus` last set on this image
+    /// ([`IMAGE_STATUS_ACTIVE`] / [`IMAGE_STATUS_DEPRECATED`]), or `None` while no call
+    /// has set one.
+    ///
+    /// Absent rather than defaulted: the member is neither `@required` nor `@default`, so
+    /// an image nothing has ever set a status on makes no statement about one, and a push
+    /// never writes it — only `SetImageStatus` does.
+    pub status: Option<String>,
+    /// `ImageDetail$scheduledDeletionAt`: "the time of the `SetImageStatus` request plus
+    /// the deprecation period", so it exists only for an image a call DEPRECATED and is
+    /// cleared when a later call cancels that pending deletion by setting the image
+    /// `ACTIVE` ("Amazon ECR returns this value only when the image status is
+    /// `DEPRECATED`").
+    pub scheduled_deletion_at: Option<SystemTime>,
+}
+
+impl StoredImage {
+    /// Whether this image is scheduled for deletion — the state a manifest list may not
+    /// reference while it is itself `ACTIVE`, and the one an image a list references has
+    /// to be in before that list can be deprecated.
+    pub fn is_deprecated(&self) -> bool {
+        self.status.as_deref() == Some(IMAGE_STATUS_DEPRECATED)
+    }
+
+    /// The digests of the manifests this image references, for a manifest list or OCI
+    /// index; empty for an image manifest, which references blobs rather than manifests.
+    pub fn referenced_manifests(&self) -> impl Iterator<Item = &String> {
+        let referenced: Option<&BTreeSet<String>> = match &self.references {
+            ManifestContent::List(digests) => Some(digests),
+            ManifestContent::Blobs(_) | ManifestContent::Opaque => None,
+        };
+        referenced.into_iter().flatten()
+    }
 }
 
 /// One image tag of a repository: the manifest it points at, and when the push that
@@ -665,15 +724,15 @@ impl StoredRepository {
             artifact_media_type: image.artifact_media_type.clone(),
             repository_type: Some(self.repository_type.clone()),
             subject_manifest_digest: image.subject_manifest_digest.clone(),
-            // `imageStatus` / `scheduledDeletionAt` describe an image DEPRECATED by
-            // `SetImageStatus`, which operates on an image of a premium repository and
-            // schedules it for deletion. Nothing has deprecated an image of this
-            // repository, so neither member is reported: `scheduledDeletionAt` is returned
-            // "only when the image status is DEPRECATED", and claiming a status for an
-            // image no call has ever set one on would be a statement this registry has not
-            // made.
-            image_status: None,
-            scheduled_deletion_at: None,
+            // `imageStatus` / `scheduledDeletionAt` describe an image `SetImageStatus`
+            // has acted on, so both are projected from what that call persisted
+            // ([`StoredImage::status`] / [`StoredImage::scheduled_deletion_at`]) and are
+            // absent for an image no call has set a status on — claiming a status for
+            // such an image would be a statement this registry has not made.
+            // `scheduledDeletionAt` is returned "only when the image status is
+            // DEPRECATED", which is the only status a deletion instant is stored for.
+            image_status: image.status.clone(),
+            scheduled_deletion_at: image.scheduled_deletion_at.map(as_timestamp),
         }
     }
 
@@ -693,10 +752,10 @@ impl StoredRepository {
             image_pushed_at: Some(as_timestamp(image.pushed_at)),
             image_manifest_media_type: image.manifest_media_type.clone(),
             artifact_media_type: image.artifact_media_type.clone(),
-            // Absent for the same reason they are absent from [`Self::image_detail`]: no
-            // call has deprecated an image of this repository.
-            image_status: None,
-            scheduled_deletion_at: None,
+            // Projected from the same stored pair [`Self::image_detail`] reports, so the
+            // two readers never disagree about one image's status.
+            image_status: image.status.clone(),
+            scheduled_deletion_at: image.scheduled_deletion_at.map(as_timestamp),
         }
     }
 

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SetImageStatus
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SetImageStatus`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SetImageStatus::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Sets the status of one image of a PREMIUM repository: `DEPRECATED` schedules the image
+//! for deletion a deprecation period after this call, and `ACTIVE` cancels a pending
+//! deletion. The status and the scheduled instant are persisted on the stored image
+//! ([`crate::state::StoredImage::status`] /
+//! [`crate::state::StoredImage::scheduled_deletion_at`]), which is where `DescribeImages`
+//! and `DescribeImageTags` read them back from.
+//!
+//! The tier is the rule this operation turns on: "you can set the image status only in a
+//! `PREMIUM` repository", so a request naming the FREE tier is refused with the modelled
+//! `InvalidParameterException` before anything is looked up — the tier a request selects is
+//! also what picks the repository, since a registry may hold one repository of each tier
+//! under one name.
 //!
 //! ## Shape of an operation
 //!
@@ -195,18 +199,267 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SetImageStatus` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SetImageStatusErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SetImageStatus"))
+        // This operation is served from every Region ECR Public publishes an endpoint in,
+        // so nothing here reads the Region the request was signed for — see
+        // `crate::state::unsupported_in_region` for the one call that is Region-scoped.
+        // Authorization comes first: an action the caller's identity-based policies do not
+        // allow is refused before this handler reads or writes anything, so a refused call
+        // leaves the registry exactly as it was.
+        if let Some(denied) = crate::state::authorization::denied_on_repository(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.repository_name,
+        ) {
+            return Err(denied);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SetImageStatusErrorModeled::ServerException(ServerException {
+                message: Some(
+                    "The ECR Public emulator could not reach its state store.".to_string(),
+                ),
+            })
+            .into());
+        };
+
+        // "You can set the image status only in a PREMIUM repository"
+        // (`SetImageStatusRequest$repositoryType`): the free tier carries no image status
+        // at all, so a request naming it is refused as an invalid parameter BEFORE
+        // anything is resolved — the registry is neither read nor written for it, and a
+        // request that is wrong about the tier is told so rather than told that the
+        // repository or the image it named cannot be found.
+        if input.repository_type != crate::state::PREMIUM_REPOSITORY_TYPE {
+            return Err(invalid_parameter(
+                FREE_TIER_CARRIES_NO_IMAGE_STATUS.to_string(),
+            ));
+        }
+
+        // `deprecationPeriodDays` is "required when you set status to DEPRECATED. Don't
+        // specify it when you set status to ACTIVE", so the member and the status are
+        // read as one pair: each status admits exactly one of the two, and the modelled
+        // range (90..365) was already applied before this handler ran.
+        let deprecating = input.status == crate::state::IMAGE_STATUS_DEPRECATED;
+        let deprecation_period = match (deprecating, input.deprecation_period_days) {
+            (true, None) => {
+                return Err(invalid_parameter(
+                    DEPRECATION_PERIOD_REQUIRED.to_string(),
+                ))
+            }
+            (false, Some(_)) => {
+                return Err(invalid_parameter(
+                    DEPRECATION_PERIOD_NOT_FOR_ACTIVE.to_string(),
+                ))
+            }
+            (true, Some(days)) => Some(::std::time::Duration::from_secs(
+                u64::try_from(days).unwrap_or_default() * crate::state::SECONDS_PER_DEPRECATION_DAY,
+            )),
+            (false, None) => None,
+        };
+
+        // "The date and time that the deprecated image is scheduled for deletion. This is
+        // the time of the SetImageStatus request plus the deprecation period" — so the
+        // instant is read once, here, and the same instant is stored and reported.
+        let requested_at = ::std::time::SystemTime::now();
+        let scheduled_deletion_at =
+            deprecation_period.and_then(|period| requested_at.checked_add(period));
+
+        let mut store = state.lock();
+        if let Some(registry_id) = input.registry_id.as_deref() {
+            if !store.is_this_registry(registry_id) {
+                let message = store.foreign_registry_message();
+                return Err(invalid_parameter(message));
+            }
+        }
+        // A registry holds a premium and a free repository under one name, so the tier the
+        // request named is half of which repository it addressed
+        // (`ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in_mut`): a name
+        // this registry holds only in the free tier answers nothing here.
+        let Some(repository) = store.repository_in_mut(
+            &input.repository_name,
+            crate::state::PREMIUM_REPOSITORY_TYPE,
+        ) else {
+            let message = store.repository_not_found_message(&input.repository_name);
+            return Err(SetImageStatusErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        };
+
+        // "If you specify a tag, the tag is resolved to the digest of the image that it
+        // currently points to, and the status is set on that image": the identifier is
+        // resolved against what the repository holds, and the digest it resolves to is
+        // what the status is written on.
+        let digest = match repository.resolve_identifier(&input.image_id) {
+            Ok(image) => image.digest.clone(),
+            Err(crate::state::IdentifierProblem::MissingDigestAndTag) => {
+                return Err(invalid_parameter(IMAGE_ID_NAMES_NEITHER.to_string()))
+            }
+            Err(_) => {
+                let message = format!(
+                    "The image with {} does not exist within the repository with name '{}' in \
+                     the registry with id '{}'",
+                    crate::state::identifier_description(&input.image_id),
+                    repository.name,
+                    repository.registry_id
+                );
+                return Err(SetImageStatusErrorModeled::ImageNotFoundException(
+                    ImageNotFoundException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        };
+
+        // The two rules a manifest list imposes on the images it references, both of them
+        // stated by `SetImageStatusRequest$status` and both failing with the modelled
+        // `ValidationException`: a referenced image may be deprecated only once every list
+        // that references it is itself scheduled for deletion BEFORE it, and a list may not
+        // be made active while it still references a deprecated image. Both are decided
+        // against what this repository holds, so neither depends on the request's shape.
+        if let Some(message) = manifest_list_violation(
+            repository,
+            &digest,
+            deprecating,
+            scheduled_deletion_at,
+        ) {
+            return Err(SetImageStatusErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        let repository_name = repository.name.clone();
+        let Some(image) = repository.images.get_mut(&digest) else {
+            // Unreachable: the digest was just resolved against this same map under this
+            // same lock. Answered as a server fault rather than invented around.
+            return Err(SetImageStatusErrorModeled::ServerException(ServerException {
+                message: Some(
+                    "The ECR Public emulator could not reach the resolved image.".to_string(),
+                ),
+            })
+            .into());
+        };
+        // "DEPRECATED: Schedules the image for deletion after the deprecation period" /
+        // "ACTIVE: Cancels a pending deletion" — so an image set active carries no
+        // scheduled deletion instant any more, and one set deprecated carries the instant
+        // computed for THIS request.
+        image.status = Some(input.status.clone());
+        image.scheduled_deletion_at = scheduled_deletion_at;
+        let reported_digest = image.digest.clone();
+        let reported_deletion_at = image.scheduled_deletion_at.map(crate::state::as_timestamp);
+        let reported_status = image.status.clone();
+        drop(store);
+
+        Ok(SetImageStatusOutput {
+            repository_name: Some(repository_name),
+            repository_type: Some(crate::state::PREMIUM_REPOSITORY_TYPE.to_string()),
+            // The image the status was set on, named by the digest it resolved to and by
+            // the tag the request named it with when it named one: a tag resolves to the
+            // digest it currently points at, and the caller asked about that tag.
+            image_id: Some(ImageIdentifier {
+                image_digest: Some(reported_digest),
+                image_tag: input
+                    .image_id
+                    .image_tag
+                    .clone()
+                    .filter(|tag| !tag.is_empty()),
+            }),
+            status: reported_status,
+            scheduled_deletion_at: reported_deletion_at,
+        })
     }
+}
+
+/// What this service tells a caller that asked to set an image status in the FREE tier.
+///
+/// The rule the model states for the member — "you can set the image status only in a
+/// `PREMIUM` repository" (`smithy_query(query="doc", shape="SetImageStatusRequest",
+/// member="repositoryType")`) — as a sentence, with nothing from the request interpolated:
+/// what is wrong with such a request is the tier it named, which is a statement about the
+/// API rather than about any repository, image or registry.
+const FREE_TIER_CARRIES_NO_IMAGE_STATUS: &str =
+    "You can set the image status only in a PREMIUM repository.";
+
+/// The clause for a `DEPRECATED` request that named no deprecation period: the service's
+/// `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'` template over
+/// the member the status requires, and nothing from the request interpolated.
+const DEPRECATION_PERIOD_REQUIRED: &str =
+    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: 'Member must \
+     not be null when status is DEPRECATED'";
+
+/// The same template for the other half of that pair: an `ACTIVE` request schedules no
+/// deletion, so it may carry no deprecation period.
+const DEPRECATION_PERIOD_NOT_FOR_ACTIVE: &str =
+    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: 'Member must \
+     be null when status is ACTIVE'";
+
+/// The clause for an `imageId` that names neither a digest nor a tag, stated over the
+/// member this operation carries it in — the same rule `DescribeImages` states for the
+/// entries of its own identifier list.
+const IMAGE_ID_NAMES_NEITHER: &str =
+    "Invalid parameter at 'imageId' failed to satisfy constraint: 'Member must specify either \
+     imageDigest or imageTag'";
+
+/// Why a manifest list stored beside this image forbids the status asked for, or `None`
+/// when nothing in the repository does.
+///
+/// Both rules come from `SetImageStatusRequest$status`: "Amazon ECR requires that a manifest
+/// list is deleted before the images that it references. To deprecate an image that a
+/// manifest list references, deprecate the manifest list first, with a scheduled deletion
+/// time before the image's. You can't set a manifest list to ACTIVE while it references
+/// deprecated images."
+///
+/// The walk is over this repository's own images, each of which states what it references
+/// once (`crate::state::StoredImage::referenced_manifests`), so the work is bounded by the
+/// repository's image cap.
+fn manifest_list_violation(
+    repository: &crate::state::StoredRepository,
+    digest: &str,
+    deprecating: bool,
+    scheduled_deletion_at: Option<::std::time::SystemTime>,
+) -> Option<String> {
+    if deprecating {
+        // Every list that references this image has to be scheduled for deletion strictly
+        // before the instant this request would schedule the image for.
+        let blocking = repository.images.values().find(|list| {
+            if list.digest == digest || !list.referenced_manifests().any(|child| child == digest) {
+                return false;
+            }
+            let deleted_first = match (list.scheduled_deletion_at, scheduled_deletion_at) {
+                (Some(list_at), Some(image_at)) => list_at < image_at,
+                _ => false,
+            };
+            !(list.is_deprecated() && deleted_first)
+        })?;
+        return Some(format!(
+            "The image with digest '{digest}' in the repository with name '{}' can't be \
+             deprecated because the manifest list with digest '{}' that references it isn't \
+             scheduled for deletion before it",
+            repository.name, blocking.digest
+        ));
+    }
+    // Setting a list active: no image it references may be scheduled for deletion.
+    let list = repository.images.get(digest)?;
+    let deprecated_child = list
+        .referenced_manifests()
+        .find(|child| repository.images.get(*child).is_some_and(|image| image.is_deprecated()))?;
+    Some(format!(
+        "The manifest list with digest '{digest}' in the repository with name '{}' can't be set \
+         to ACTIVE because it references the deprecated image with digest '{deprecated_child}'",
+        repository.name
+    ))
+}
+
+/// Refuse a parameter this operation cannot serve, with the one client-input error every
+/// ECR Public operation declares.
+fn invalid_parameter(message: String) -> SetImageStatusError {
+    SetImageStatusErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+    })
+    .into()
 }
