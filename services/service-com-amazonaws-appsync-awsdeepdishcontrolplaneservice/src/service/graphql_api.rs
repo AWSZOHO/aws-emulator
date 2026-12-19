@@ -71,6 +71,7 @@ pub mod mapping_template;
 pub mod merged_api;
 pub mod metrics;
 pub mod open_id_connect;
+pub mod open_search;
 pub mod query;
 pub mod realtime;
 pub mod relational_database;

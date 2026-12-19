@@ -496,6 +496,14 @@ const RELATIONAL_DATABASE_DATA_SOURCE: &str = crate::state::RELATIONAL_DATABASE_
 /// ([`super::bedrock_runtime`]).
 const BEDROCK_RUNTIME_DATA_SOURCE: &str = "AMAZON_BEDROCK_RUNTIME";
 
+/// The two `DataSourceType` values whose resource is an Amazon OpenSearch Service DOMAIN —
+/// "the data source is an Amazon OpenSearch Service domain" and the same offering under its old
+/// name (`DataSource$type`) — which a step resolving against one SENDS the search-engine request
+/// its request half rendered to ([`super::open_search`]). Both carry the same configuration under
+/// their own member, so one hop serves them.
+const OPENSEARCH_DATA_SOURCE: &str = "AMAZON_OPENSEARCH_SERVICE";
+const ELASTICSEARCH_DATA_SOURCE: &str = "AMAZON_ELASTICSEARCH";
+
 /// The member a request function returns the result of a local resolver in, and — for a data
 /// source that is a function — the event that function is invoked with: AppSync's Lambda
 /// data-source request carries `{"version", "operation", "payload"}`, and the `payload` IS
@@ -2812,6 +2820,48 @@ impl Execution<'_> {
                     )
                 }
             },
+            // The endpoint an OpenSearch data source names is the address Amazon OpenSearch
+            // Service PUBLISHED for the domain, reached over the emulator's own in-process
+            // transport: the request is dispatched back into this same emulator, so the domain
+            // this emulator holds answers it, no socket is opened and nothing outside this
+            // process is reachable through it ([`super::open_search`]).
+            OPENSEARCH_DATA_SOURCE | ELASTICSEARCH_DATA_SOURCE => {
+                match super::open_search::answered(
+                    self.context,
+                    &super::open_search::Configured {
+                        name: &data_source.name,
+                        endpoint: data_source.search_endpoint.as_deref(),
+                        aws_region: data_source.search_region.as_deref(),
+                        service_role_arn: data_source.service_role_arn.as_deref(),
+                    },
+                    requested,
+                )
+                .await
+                {
+                    Ok(result) => DataSourceOutcome::Result(result),
+                    // Carried as a RAISED failure, so the step's own `ctx.error` states the type
+                    // the refusal is of and an error of the field reports it as its `errorType`.
+                    // A refusal of the request OBJECT is a fault of the half that produced it, so
+                    // it is classified where every other data source classifies one
+                    // ([`reported_request_fault_class`]).
+                    Err(refused) => {
+                        let reported = match refused.error_type
+                            == data_source_role::REQUEST_FAULT_ERROR_TYPE
+                        {
+                            true => reported_request_fault_class(step).to_string(),
+                            false => refused.error_type.clone(),
+                        };
+                        requested_outcome(
+                            &refused.error_type,
+                            Failure::Raised(Box::new(Raised {
+                                message: refused.message,
+                                error_type: Some(reported),
+                                ..Raised::default()
+                            })),
+                        )
+                    }
+                }
+            }
             // The statements a `RELATIONAL_DATABASE` data source's request half returned are
             // RUN against the database the data source was configured with, through the
             // cluster's own HTTP endpoint — the Amazon RDS Data API this emulator mounts, over
@@ -3979,6 +4029,13 @@ struct StepDataSource {
     /// `httpConfig.endpoint` of an `HTTP` data source: the endpoint a step resolving against it
     /// sends its request to, and `None` for every other type — which configures none.
     endpoint: Option<String>,
+    /// The `endpoint` and `awsRegion` of an OpenSearch data source — `openSearchServiceConfig`
+    /// of an `AMAZON_OPENSEARCH_SERVICE` one and `elasticsearchConfig` of the same offering
+    /// under its old name: the domain a step resolving against it sends its request to, and the
+    /// Region that request is signed for ([`super::open_search`]). `None` for every other type,
+    /// which configures no domain.
+    search_endpoint: Option<String>,
+    search_region: Option<String>,
     /// `httpConfig.authorizationConfig.authorizationType` and the `awsIamConfig` it carries:
     /// whether such a request is signed, and for which service and Region
     /// ([`super::http_endpoint`]).
@@ -4083,6 +4140,26 @@ fn step_data_source(definitions: Definitions<'_>, name: Option<&str>) -> Option<
                 .http_config
                 .as_ref()
                 .and_then(|config| config.endpoint.clone()),
+            search_endpoint: record
+                .open_search_service_config
+                .as_ref()
+                .map(|config| config.endpoint.clone())
+                .or_else(|| {
+                    record
+                        .elasticsearch_config
+                        .as_ref()
+                        .map(|config| config.endpoint.clone())
+                }),
+            search_region: record
+                .open_search_service_config
+                .as_ref()
+                .map(|config| config.aws_region.clone())
+                .or_else(|| {
+                    record
+                        .elasticsearch_config
+                        .as_ref()
+                        .map(|config| config.aws_region.clone())
+                }),
             authorization_type: record
                 .http_config
                 .as_ref()

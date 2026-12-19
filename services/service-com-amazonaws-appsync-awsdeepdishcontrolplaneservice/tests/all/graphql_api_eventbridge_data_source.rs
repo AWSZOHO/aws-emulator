@@ -61,7 +61,7 @@ const RUNTIME: (&str, &str) = ("APPSYNC_JS", "1.0.0");
 
 /// The schema every API of this suite is created with: one mutation that publishes the events
 /// it is handed, answering what EventBridge reported about them, the two further mutations the
-/// case about a data source this endpoint does not call attaches its resolvers to, and the two
+/// case about a request object nothing is called for attaches its resolvers to, and the two
 /// the pipeline case attaches its own to.
 const SCHEMA: &str = "schema { query: Query mutation: Mutation }\n\
                       \n\
@@ -93,9 +93,10 @@ const RESOLVER_CODE: &str = "export function request(ctx) {\n\
 /// admits only identifier characters (`^[_A-Za-z][_0-9A-Za-z]*$`).
 const DATA_SOURCE: &str = "ordersBus";
 
-/// The name of the data source of a type this endpoint does NOT call, which one case attaches
-/// its own resolvers to.
+/// The name of the data source one case attaches its own resolvers to, whose request halves
+/// return a request object that data source cannot act on, and AppSync's own refusal of it.
 const UNCALLED_DATA_SOURCE: &str = "ordersTable";
+const UNCALLED_OPERATION_REFUSAL: &str = "Unsupported operation 'PutItem'.";
 
 /// The data source the step that publishes NOTHING resolves against: `NONE` is "There is no
 /// data source", so the step of a two-step pipeline that only stashes the events is bound to
@@ -573,16 +574,20 @@ async fn a_data_source_repointed_to_another_bus_publishes_onto_that_bus() {
     );
 }
 
+/// RULE: a step for which NO data-source call was made — its request half returned a request
+/// object that data source cannot act on — reports the refusal to the caller rather than leaving
+/// the field silently null, whichever half produced the object.
 #[tokio::test]
-async fn a_data_source_this_endpoint_does_not_call_is_reported_to_the_caller() {
+async fn a_request_object_no_call_was_made_for_is_reported_to_the_caller() {
     let router = emulator();
     let bus = given_bus(&router, "uncalled").await;
     let role = given_role(&router, "appsync-uncalled", Some(&allowing(&bus))).await;
     let api = create_api(&router, "uncalled", &bus, &role).await;
 
-    // A data source of a type this endpoint does NOT call — an OpenSearch domain, which names a
-    // resource of another service — named by two further resolvers, one defined by `code` and
-    // one by mapping templates, NEITHER of which reads `ctx.error`.
+    // An OpenSearch domain data source — a type this endpoint DOES call — bound to two further
+    // resolvers whose request halves return a request object it cannot act on (it names an
+    // operation an OpenSearch request is not made with), one defined by `code` and one by
+    // mapping templates, NEITHER of which reads `ctx.error`.
     // The refusal is not a failure of the data source, because no data source was called at
     // all, so it must reach the client rather than leave the field silently null.
     let (status, created) = appsync(
@@ -643,10 +648,10 @@ async fn a_data_source_this_endpoint_does_not_call_is_reported_to_the_caller() {
         })];
         let answered = published_through(case, &api, field, &events).await;
         let message = answered["errors"][0]["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains(UNCALLED_DATA_SOURCE),
-            "case {case:?}: expected the field to report the data source nothing called, got \
-             {answered}"
+        assert_eq!(
+            message, UNCALLED_OPERATION_REFUSAL,
+            "case {case:?}: expected the field to report the request object nothing was called \
+             for, got {answered}"
         );
         assert_eq!(
             answered["data"][field],
@@ -1019,8 +1024,8 @@ async fn publish(case: &str, api: &Api, events: &[Value]) -> Value {
     published_through(case, api, "publish", events).await
 }
 
-/// The same, naming the mutation to publish THROUGH — the seam the case about a data source
-/// this endpoint does not call varies.
+/// The same, naming the mutation to publish THROUGH — the seam the case about a request object
+/// nothing is called for varies.
 async fn published_through(case: &str, api: &Api, field: &str, events: &[Value]) -> Value {
     let document = json!({
         "query": format!(

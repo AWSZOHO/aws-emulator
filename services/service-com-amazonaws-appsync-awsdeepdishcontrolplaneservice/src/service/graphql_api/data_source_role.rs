@@ -227,6 +227,62 @@ pub fn value_not_found(segments: &[&str]) -> String {
     format!("Value for field '{}' not found.", field_path(segments))
 }
 
+/// How a request object carrying a field at the wrong JSON type, or carrying a value outside
+/// what that field admits, is refused: the field is named the same way, and the sentence states
+/// what it has to carry.
+///
+/// One wording for every data-source type, beside [`value_not_found`]: which fields are text,
+/// which are objects and which admit one value are the called resource's own, while the refusal
+/// of a value outside what a field carries is one fault of a request object, so it reads alike
+/// whichever data source refused it.
+#[must_use]
+pub fn value_must_be(segments: &[&str], carried: &str) -> String {
+    format!(
+        "Value for field '{}' must be {carried}.",
+        field_path(segments)
+    )
+}
+
+/// The same for the commonest of those: a field carrying the TEXT one value of a header or a
+/// query-string parameter is.
+#[must_use]
+pub fn value_must_be_text(segments: &[&str]) -> String {
+    value_must_be(segments, TEXT_TYPE)
+}
+
+/// The JSON type a field carrying one value of a header or a query-string parameter is named as
+/// in those sentences.
+const TEXT_TYPE: &str = "text";
+
+/// The JSON type a value carries, as a refusal about that value names that type.
+///
+/// One vocabulary for every data-source type, beside the wordings above: which JSON type a field
+/// of a request object has to carry is the called resource's own, while the NAME of the type a
+/// value was stated at is part of one fault of a request object, so it reads alike whichever data
+/// source refused it.
+#[must_use]
+pub fn json_type_name(carried: &::serde_json::Value) -> &'static str {
+    match carried {
+        ::serde_json::Value::Null => "NULL",
+        ::serde_json::Value::Bool(_) => "BOOLEAN",
+        ::serde_json::Value::Number(_) => "NUMBER",
+        ::serde_json::Value::String(_) => "STRING",
+        ::serde_json::Value::Array(_) => "ARRAY",
+        ::serde_json::Value::Object(_) => "OBJECT",
+    }
+}
+
+/// How a field that has to carry a JSON OBJECT but carries a plain value is refused: the field it
+/// was stated at, and the type that was carried there instead.
+#[must_use]
+pub fn expected_json_object(noun: &str, segments: &[&str], carried: &::serde_json::Value) -> String {
+    format!(
+        "Expected JSON object for {noun} '{}' but got '{}' instead.",
+        field_path(segments),
+        json_type_name(carried)
+    )
+}
+
 /// Whether a refusal of the class `error_type` is one the CALL came to.
 ///
 /// A request object the data source cannot act on is a fault of the calling definition's own

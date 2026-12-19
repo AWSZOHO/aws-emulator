@@ -2047,24 +2047,12 @@ fn requires_transact_items(operation: &str, entry: &str) -> String {
 /// How a value that has to be an ATTRIBUTE VALUE but is a plain one is refused: the field it
 /// was stated at, and the JSON type that was carried there instead.
 fn expected_an_object(segments: &[&str], carried: &Json) -> String {
-    format!(
-        "Expected JSON object for attribute value '{}' but got '{}' instead.",
-        field_path(segments),
-        json_type_name(carried)
-    )
+    super::data_source_role::expected_json_object(ATTRIBUTE_VALUE_NOUN, segments, carried)
 }
 
-/// The JSON type of a value, as a refusal about it names that type.
-fn json_type_name(carried: &Json) -> &'static str {
-    match carried {
-        Json::Null => "NULL",
-        Json::Bool(_) => "BOOLEAN",
-        Json::Number(_) => "NUMBER",
-        Json::String(_) => "STRING",
-        Json::Array(_) => "ARRAY",
-        Json::Object(_) => "OBJECT",
-    }
-}
+/// What such a refusal names the field as for this data source: the DynamoDB ATTRIBUTE VALUE a
+/// plain value was stated in place of.
+const ATTRIBUTE_VALUE_NOUN: &str = "attribute value";
 
 /// How a PARALLEL scan stating one of the two members a segment needs without the other is
 /// refused: which segment is read has no meaning without how many there are, and neither has
