@@ -400,12 +400,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The one bound of `PatchDocument`'s declared length this service applies, stated
-        // before anything the request names is resolved because it is what the boundary walk
-        // would have stated: a member carrying no document at all describes no patch. The
-        // document's SIZE is not judged here — a patch at or past the length the model
-        // declares is read by the RFC 6902 reader like any other
-        // (`crate::state::document_refusal`).
+        // `PatchDocument`'s declared length, stated before anything the request names is
+        // resolved because it is what the boundary walk would have stated: a member carrying
+        // no document at all describes no patch, and one past the length the model declares
+        // is refused for that length alone. A document INSIDE those bounds is read by the
+        // RFC 6902 reader whatever its size (`crate::state::document_refusal`).
         if let Some(refusal) =
             crate::state::document_refusal("PatchDocument", &input.patch_document)
         {
@@ -617,13 +616,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "You specify your resource property updates as a list of patch operations
-        // contained in a JSON patch document": the patch is applied to a COPY of the
-        // COMPLETE current model — the model the store holds, completed with the properties
-        // the type declares and the resource holds no value for
-        // (`crate::state::patch_base`) — with the one rule that bounds the work it can drive
+        // contained in a JSON patch document": the patch is applied to a COPY of the model
+        // the resource type's READ handler reports — the one the store holds, nothing
+        // materialised beside it — with the one rule that bounds the work it can drive
         // (`crate::state::apply_patch`), and what it produces is what the store holds next.
+        // A pointer that model does not carry therefore resolves to nothing, whichever
+        // operation names it, and only `add` puts a property there that was not reported.
         // Nothing is stored unless the whole patch succeeded.
-        let mut patched = crate::state::patch_base(&input.type_name, &base);
+        let mut patched = base.clone();
         if let Err(refusal) = crate::state::apply_patch(&mut patched, &patch) {
             // A patch that could not be applied is only the DOCUMENT's fault while the
             // model it was computed against is still the one the store holds: an
@@ -642,10 +642,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => invalid_request(refusal.detail()),
             });
         }
-        // The model the patch left behind, as this request submits it: a property it leaves
-        // with no value and did not name is no part of that model, exactly as the
-        // materialisation found it ([`crate::state::submitted_properties`]).
-        let patched = crate::state::submitted_properties(patched, &touched);
         // A patch that does not NAME the primary identifier can still change it — the
         // whole model can be replaced at the empty pointer — so the invariant is checked
         // on the model the patch left behind too: a resource never answers to an

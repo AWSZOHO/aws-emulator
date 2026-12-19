@@ -1455,31 +1455,44 @@ pub fn parse_properties(member: &str, desired_state: &str) -> Result<Value, Stri
 /// The fewest characters a structured-data document member may carry: the minimum length
 /// the model declares on `Properties` and `PatchDocument` (`@length(min: 1)`).
 ///
-/// This is the ONE part of those shapes' declared length this service applies to a REQUEST:
-/// a member that carries no document at all describes nothing, so there is nothing for a
-/// resource type's schema or the patch reader to judge. The MAXIMUM is not applied at the
-/// request boundary — a document at or past it is read and judged by what it DESCRIBES, so
-/// padding one (with whitespace, or with values of properties the call does not turn on)
-/// never decides the call. What a document describes is still held to
-/// [`MAX_PROPERTIES_CHARACTERS`] wherever this service has to REPORT the model back
-/// ([`properties_within_bound`], [`apply_patch`]), which is the length that same shape
-/// carries on the way out.
+/// A member that carries no document at all describes nothing, so there is nothing for a
+/// resource type's schema or the patch reader to judge.
 pub const MIN_DOCUMENT_CHARACTERS: usize = 1;
 
-/// The refusal the FRONT DOOR states for the document member `member` carrying fewer
-/// characters than [`MIN_DOCUMENT_CHARACTERS`], or `None` for one carrying a document.
+/// The most characters such a member may carry: the maximum length the model declares on
+/// those same shapes (`@length(max: 262144)`).
+///
+/// The declared length is applied at the request boundary in FULL, both bounds of it, so a
+/// document of exactly this many characters is read and judged by what it DESCRIBES —
+/// padding one (with whitespace, or with values of properties the call does not turn on)
+/// never decides the call — while one character past it is refused for its length alone,
+/// before anything the request names is resolved. What a document describes is held to
+/// [`MAX_PROPERTIES_CHARACTERS`] separately, wherever this service has to REPORT the model
+/// back ([`properties_within_bound`], [`apply_patch`]), which is the length the `Properties`
+/// shape carries on the way out: ONE modelled number, so this names that constant rather
+/// than repeating its value.
+pub const MAX_DOCUMENT_CHARACTERS: usize = MAX_PROPERTIES_CHARACTERS;
+
+/// The refusal the FRONT DOOR states for the document member `member` carrying a document
+/// outside the length the model declares for it ([`MIN_DOCUMENT_CHARACTERS`] to
+/// [`MAX_DOCUMENT_CHARACTERS`]), or `None` for one inside it.
 ///
 /// Worded by the framework's own constraint machinery over the bound the model declares:
 /// the clause, the spelling of the member's path and the envelope are all the boundary
-/// walk's, so the one bound this service applies is stated exactly as that walk would have
-/// stated it, and a member whose shape is `@sensitive` quotes no document.
+/// walk's, so each bound is stated exactly as that walk would have stated it, and a member
+/// whose shape is `@sensitive` quotes no document.
 pub fn document_refusal(member: &str, document: &str) -> Option<String> {
-    if document.chars().count() >= MIN_DOCUMENT_CHARACTERS {
+    let characters = document.chars().count();
+    let kind = if characters < MIN_DOCUMENT_CHARACTERS {
+        ::smithy_server_runtime::ViolationKind::MinLength(MIN_DOCUMENT_CHARACTERS as i64)
+    } else if characters > MAX_DOCUMENT_CHARACTERS {
+        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_DOCUMENT_CHARACTERS as i64)
+    } else {
         return None;
-    }
+    };
     let violation = ::smithy_server_runtime::Violation {
         path: ::aws_smithy_schema_server::constraints::path::member(member),
-        kind: ::smithy_server_runtime::ViolationKind::MinLength(MIN_DOCUMENT_CHARACTERS as i64),
+        kind,
         value: None,
         // `Properties` and `PatchDocument` are both `@sensitive`, so no clause about either
         // echoes the document the request sent.
@@ -1880,53 +1893,6 @@ impl ::std::io::Write for BoundedSink {
     fn flush(&mut self) -> ::std::io::Result<()> {
         Ok(())
     }
-}
-
-/// The model one `PatchDocument` is applied to: the resource's COMPLETE current model —
-/// every property the type's schema declares, carried with the value the resource holds and
-/// with null where it holds none.
-///
-/// A resource model REPORTS the properties a resource has, so a property the owning service
-/// answers nothing for is no part of it; the model a patch is applied to is the type's whole
-/// one, as the resource type's handler materialises it. That is what makes an operation
-/// naming a property the type declares and the resource holds no value for — one no desired
-/// state mentioned, and one no read reported — an operation that RESOLVES, rather than one
-/// that finds nothing: which properties a resource happens to carry values for is not
-/// something a caller composing a patch can know. A pointer the type's schema does not
-/// declare at all still resolves to nothing, because the model carries no such property and
-/// no value could be read or written there.
-///
-/// The declared set is the type's own ([`native::declared_properties`]), so a type this
-/// emulator catalogues no properties for is patched against exactly the model it holds.
-pub fn patch_base(type_name: &str, properties: &Value) -> Value {
-    let Some(model) = properties.as_object() else {
-        return properties.clone();
-    };
-    let mut base = model.clone();
-    for property in native::declared_properties(type_name) {
-        base.entry((*property).to_string()).or_insert(Value::Null);
-    }
-    Value::Object(base)
-}
-
-/// The model a patch left behind, as the request SUBMITS it: without the properties it
-/// carries no value for, except the ones the DOCUMENT ITSELF named.
-///
-/// A property materialised as null for the document to reach ([`patch_base`]) stands for the
-/// resource holding no value for it, so a property the document did not touch is reported
-/// exactly as a read of the resource reports it: present with its value, or not at all. A
-/// property the document WROTE is a value that document states, null included, so it stays in
-/// the model the request submits and the resource type's schema is what judges it — a schema
-/// that declares a type for it is what refuses a null there, rather than this projection
-/// quietly dropping what the caller asked for.
-///
-/// `stated` is the set of top-level properties the document changes
-/// ([`patched_properties`]).
-pub fn submitted_properties(mut patched: Value, stated: &BTreeSet<String>) -> Value {
-    if let Some(model) = patched.as_object_mut() {
-        model.retain(|property, value| !value.is_null() || stated.contains(property));
-    }
-    patched
 }
 
 /// Whether `properties` carries every member of `selector` with the same value — the

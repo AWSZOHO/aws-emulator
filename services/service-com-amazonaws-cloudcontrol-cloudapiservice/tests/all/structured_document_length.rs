@@ -6,12 +6,14 @@
 //!
 //! The rule the suites here hold the service to:
 //!
-//! * **the size of such a document is not judged at the request boundary: one at or past the
-//!   length its shape declares is read like any other and judged only by what it DESCRIBES —
-//!   the resource type's schema for a model, the RFC 6902 reader for a patch — so padding a
-//!   document with insignificant whitespace never decides the call**, while
-//! * **the one bound of that declared length the service does apply is that the member has
-//!   to carry a document at all, stated in the boundary walk's own clause**, and
+//! * **the length its shape declares is applied at the request boundary in FULL, both bounds
+//!   of it: a member carrying no document at all, and one carrying a document past the
+//!   declared maximum, are each refused in the boundary walk's own clause for the bound they
+//!   crossed, before anything the request names is resolved**, while
+//! * **a document INSIDE that length is read like any other and judged only by what it
+//!   DESCRIBES — the resource type's schema for a model, the RFC 6902 reader for a patch — so
+//!   padding one with insignificant whitespace up to the declared maximum never decides the
+//!   call**, and
 //! * **what a document DESCRIBES is held to the length a resource model can be reported
 //!   back with, because every answer about the resource carries that model.**
 //!
@@ -93,24 +95,37 @@ fn empty_document_refusal(member: &str) -> String {
     )
 }
 
+/// The clause that same walk states for one carrying a document past the declared maximum —
+/// the sibling of [`empty_document_refusal`] for the other bound of the same `@length`. The
+/// member is `@sensitive`, so neither clause quotes the document back.
+fn long_document_refusal(member: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         Member must have length less than or equal to {DECLARED_MAXIMUM}"
+    )
+}
+
 #[tokio::test]
-async fn a_desired_state_at_or_past_the_declared_length_creates_the_resource() {
+async fn a_desired_state_at_the_declared_length_creates_the_resource() {
     let emulator = Emulator::with_cloudwatch_logs();
 
-    for (case, length, padding) in [
+    for (index, (case, length, padding)) in [
         ("at the declared maximum", DECLARED_MAXIMUM, Padding::Inside),
         (
-            "one character past it",
-            DECLARED_MAXIMUM + 1,
-            Padding::Trailing,
-        ),
-        (
-            "far past it, padded before the document",
-            DECLARED_MAXIMUM * 2,
+            "at it, padded before the document",
+            DECLARED_MAXIMUM,
             Padding::Leading,
         ),
-    ] {
-        let group = format!("padded-{length}-group");
+        (
+            "one character inside it, padded after the document",
+            DECLARED_MAXIMUM - 1,
+            Padding::Trailing,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let group = format!("padded-{index}-group");
         let document = padded(
             &json!({ "LogGroupName": &group, "RetentionInDays": 7 }).to_string(),
             length,
@@ -158,7 +173,7 @@ async fn a_desired_state_at_or_past_the_declared_length_creates_the_resource() {
 }
 
 #[tokio::test]
-async fn a_resource_model_selector_at_or_past_the_declared_length_narrows_the_listing() {
+async fn a_resource_model_selector_at_the_declared_length_narrows_the_listing() {
     let emulator = Emulator::with_cloudwatch_logs();
     let group = emulator
         .provision(GROUP, &json!({ "LogGroupName": "padded-selector-group" }))
@@ -169,10 +184,10 @@ async fn a_resource_model_selector_at_or_past_the_declared_length_narrows_the_li
 
     for (case, length, padding) in [
         ("at the declared maximum", DECLARED_MAXIMUM, Padding::Inside),
-        ("one character past it", DECLARED_MAXIMUM + 1, Padding::Leading),
+        ("at it, padded before the document", DECLARED_MAXIMUM, Padding::Leading),
         (
-            "far past it",
-            DECLARED_MAXIMUM * 2,
+            "one character inside it",
+            DECLARED_MAXIMUM - 1,
             Padding::Trailing,
         ),
     ] {
@@ -214,26 +229,29 @@ async fn a_resource_model_selector_at_or_past_the_declared_length_narrows_the_li
 }
 
 #[tokio::test]
-async fn a_patch_document_at_or_past_the_declared_length_is_applied() {
+async fn a_patch_document_at_the_declared_length_is_applied() {
     let emulator = Emulator::with_cloudwatch_logs();
     let group = emulator
-        .provision(GROUP, &json!({ "LogGroupName": "padded-patch-group" }))
+        .provision(
+            GROUP,
+            &json!({ "LogGroupName": "padded-patch-group", "RetentionInDays": 1 }),
+        )
         .await;
 
     // Catalog source: the `retentionInDays` values `logs:PutRetentionPolicy` publishes, of
-    // which 1, 7 and 14 are three.
+    // which 3, 7 and 14 are three.
     for (case, length, padding, retention) in [
-        ("at the declared maximum", DECLARED_MAXIMUM, Padding::Inside, 1),
+        ("at the declared maximum", DECLARED_MAXIMUM, Padding::Inside, 3),
         (
-            "one character past it",
-            DECLARED_MAXIMUM + 1,
-            Padding::Trailing,
+            "at it, padded before the document",
+            DECLARED_MAXIMUM,
+            Padding::Leading,
             7,
         ),
         (
-            "far past it",
-            DECLARED_MAXIMUM * 2,
-            Padding::Leading,
+            "one character inside it",
+            DECLARED_MAXIMUM - 1,
+            Padding::Trailing,
             14,
         ),
     ] {
@@ -331,45 +349,209 @@ async fn a_document_member_carrying_nothing_is_refused_in_the_boundary_walks_own
     }
 }
 
-#[tokio::test]
-async fn a_desired_state_describing_an_unreportable_model_is_refused() {
-    let emulator = Emulator::new();
+/// The group an over-long desired state names, so a row's refusal can be shown to have
+/// created nothing.
+const REFUSED_GROUP: &str = "over-length-refused-group";
 
-    for (case, length, reportable) in [
-        ("a model that renders inside the bound", DECLARED_MAXIMUM / 2, true),
-        ("a model that renders past it", DECLARED_MAXIMUM, false),
-    ] {
-        let name = format!("unreportable-{length}-table");
-        let desired = json!({
-            "TableName": &name,
-            "Comment": "c".repeat(length),
-        });
-        let (status, body) = emulator.create(TABLE, &desired, None).await;
-        if reportable {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected HTTP 200, got {status} with body {body:?}"
-            );
-            continue;
+/// Which member of which operation carries a row's document: the three this service reads a
+/// structured-data document from. Named rather than keyed by the operation's text, so a row
+/// cannot name a member the request is not built for.
+#[derive(Debug, Clone, Copy)]
+enum Carrier {
+    /// `CreateResource$DesiredState`, which carries the resource model to create.
+    DesiredState,
+    /// `ListResources$ResourceModel`, which carries the model a listing is narrowed by.
+    ResourceModel,
+    /// `UpdateResource$PatchDocument`, which carries RFC 6902 operations.
+    PatchDocument,
+}
+
+impl Carrier {
+    /// The operation that takes this member.
+    fn operation(self) -> &'static str {
+        match self {
+            Self::DesiredState => "CreateResource",
+            Self::ResourceModel => "ListResources",
+            Self::PatchDocument => "UpdateResource",
         }
+    }
+
+    /// The member's path, as a constraint clause spells one.
+    fn member(self) -> &'static str {
+        match self {
+            Self::DesiredState => "desiredState",
+            Self::ResourceModel => "resourceModel",
+            Self::PatchDocument => "patchDocument",
+        }
+    }
+
+    /// A well-formed document of the kind this member takes, padded to `length` characters:
+    /// what the row is about is the LENGTH, so the document itself is one the call would
+    /// otherwise be served for.
+    fn document(self, length: usize, padding: Padding) -> String {
+        let well_formed = match self {
+            Self::PatchDocument => {
+                json!([{ "op": "add", "path": "/RetentionInDays", "value": 7 }]).to_string()
+            }
+            Self::DesiredState | Self::ResourceModel => {
+                json!({ "LogGroupName": REFUSED_GROUP }).to_string()
+            }
+        };
+        padded(&well_formed, length, padding)
+    }
+
+    /// The request carrying `document` in this member, addressed at `identifier` where the
+    /// operation resolves a resource.
+    fn request(self, document: &str, identifier: &str) -> Value {
+        let mut request = Map::new();
+        request.insert("TypeName".to_string(), json!(GROUP));
+        match self {
+            Self::DesiredState => {
+                request.insert("DesiredState".to_string(), json!(document));
+            }
+            Self::ResourceModel => {
+                request.insert("ResourceModel".to_string(), json!(document));
+            }
+            Self::PatchDocument => {
+                request.insert("Identifier".to_string(), json!(identifier));
+                request.insert("PatchDocument".to_string(), json!(document));
+            }
+        }
+        Value::Object(request)
+    }
+}
+
+#[tokio::test]
+async fn a_document_member_past_the_declared_length_is_refused_in_the_boundary_walks_own_clause() {
+    let emulator = Emulator::with_cloudwatch_logs();
+    let group = emulator
+        .provision(GROUP, &json!({ "LogGroupName": "over-length-group" }))
+        .await;
+
+    // The rows differ in how far past the maximum the document reaches, where the padding
+    // that takes it there sits, and which member of which operation carries it: the refusal
+    // is the declared length's, not one request's.
+    for (case, carrier, length, padding) in [
+        (
+            "a desired state one character past the maximum",
+            Carrier::DesiredState,
+            DECLARED_MAXIMUM + 1,
+            Padding::Trailing,
+        ),
+        (
+            "a desired state far past it",
+            Carrier::DesiredState,
+            DECLARED_MAXIMUM * 2,
+            Padding::Leading,
+        ),
+        (
+            "a selector one character past the maximum",
+            Carrier::ResourceModel,
+            DECLARED_MAXIMUM + 1,
+            Padding::Leading,
+        ),
+        (
+            "a patch one character past the maximum",
+            Carrier::PatchDocument,
+            DECLARED_MAXIMUM + 1,
+            Padding::Trailing,
+        ),
+        (
+            "a patch far past it",
+            Carrier::PatchDocument,
+            DECLARED_MAXIMUM * 2,
+            Padding::Inside,
+        ),
+    ] {
+        let document = carrier.document(length, padding);
+        let (status, body) = emulator
+            .cc(carrier.operation(), carrier.request(&document, &group))
+            .await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
         );
         assert_eq!(
             code(&body),
-            "InvalidRequestException",
-            "case {case:?}: expected an InvalidRequestException, got {:?}",
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {:?}",
             code(&body)
         );
         assert_eq!(
             message(&body),
-            format!(
-                "Invalid request provided: DesiredState describes a resource model longer \
-                 than {DECLARED_MAXIMUM} characters"
-            ),
+            long_document_refusal(carrier.member()),
             "case {case:?}: unexpected wording, got {:?}",
             message(&body)
         );
     }
+
+    // Nothing the refused requests described was written: the create's group was never
+    // provisioned and the patch's group still carries no retention.
+    let (status, body) = emulator.get(GROUP, REFUSED_GROUP).await;
+    assert_eq!(
+        status, 400,
+        "a refused create must leave no resource behind, got {status} with body {body:?}"
+    );
+    let model = emulator.properties(GROUP, &group).await;
+    assert_eq!(
+        model.get("RetentionInDays"),
+        None,
+        "a refused patch must apply nothing, got {model:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_document_describing_an_unreportable_model_is_refused() {
+    let emulator = Emulator::new();
+
+    // A desired state well inside the declared length creates the resource...
+    let comment = "c".repeat(DECLARED_MAXIMUM / 2);
+    let name = "unreportable-table";
+    let identifier = emulator
+        .provision(
+            TABLE,
+            &json!({ "TableName": name, "Comment": &comment }),
+        )
+        .await;
+
+    // ...and a patch stays inside the length its own shape declares while describing a model
+    // that could not be reported back: `copy` duplicates a whole subtree, so a document of a
+    // few bytes doubles the model it is applied to.
+    let (status, body) = emulator
+        .update(
+            TABLE,
+            &identifier,
+            &json!([{ "op": "copy", "from": "/Comment", "path": "/Schema" }]),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "a patch describing an unreportable model: expected HTTP 400, got {status} with body \
+         {body:?}"
+    );
+    assert_eq!(
+        code(&body),
+        "InvalidRequestException",
+        "expected an InvalidRequestException, got {:?}",
+        code(&body)
+    );
+    assert_eq!(
+        message(&body),
+        format!(
+            "Invalid request provided: the patch document would leave a resource model longer \
+             than {DECLARED_MAXIMUM} characters"
+        ),
+        "unexpected wording, got {:?}",
+        message(&body)
+    );
+
+    // The refused patch applied nothing.
+    let model = emulator.properties(TABLE, &identifier).await;
+    assert_eq!(
+        model.get("Schema"),
+        None,
+        "a refused patch must apply nothing, got a model carrying {:?}",
+        model.get("Schema")
+    );
 }

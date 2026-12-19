@@ -373,7 +373,7 @@ async fn a_test_operation_whose_asserted_value_does_not_hold_is_refused_as_a_val
 }
 
 #[tokio::test]
-async fn a_property_the_owning_service_reports_once_set_is_patched_before_anything_sets_it() {
+async fn a_property_the_owning_service_reports_once_set_resolves_only_once_it_is_set() {
     let emulator = Emulator::with_cloudwatch_logs();
     let group = "no-such-path-group";
     let identifier = emulator
@@ -389,38 +389,42 @@ async fn a_property_the_owning_service_reports_once_set_is_patched_before_anythi
         "a group under no retention must carry no RetentionInDays, got {model:?}"
     );
 
-    // ...but the model a patch is applied to is the type's COMPLETE one, so an operation
-    // naming a property the schema declares and the resource holds no value for resolves:
-    // which properties happen to be present is not something a caller composing a patch can
-    // know. A pointer the schema declares NOTHING at still resolves to nothing.
-    let (status, body) = emulator
-        .update(
-            GROUP,
-            &identifier,
-            &json!([{ "op": "replace", "path": "/NoSuchProperty", "value": 7 }]),
-            None,
-        )
-        .await;
-    assert_eq!(
-        status, 400,
-        "replacing an undeclared property: expected HTTP 400, got {status} with body {body:?}"
-    );
-    assert_eq!(
-        message(&body),
-        "[REPLACE Operation] noSuchPath in source, path provided : //NoSuchProperty",
-        "replacing an undeclared property: unexpected wording, got {:?}",
-        message(&body)
-    );
+    // ...and the model a patch is applied to is the model that read reports, so a pointer
+    // into a property nothing has set resolves to nothing exactly as one the schema declares
+    // NOTHING at does — each refused in the reader's own terms.
+    for (case, patch, path) in [
+        (
+            "replacing an undeclared property",
+            json!([{ "op": "replace", "path": "/NoSuchProperty", "value": 7 }]),
+            "/NoSuchProperty",
+        ),
+        (
+            "replacing the retention nothing has set",
+            json!([{ "op": "replace", "path": "/RetentionInDays", "value": 7 }]),
+            "/RetentionInDays",
+        ),
+    ] {
+        let (status, body) = emulator.update(GROUP, &identifier, &patch, None).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("[REPLACE Operation] noSuchPath in source, path provided : /{path}"),
+            "case {case:?}: unexpected wording, got {:?}",
+            message(&body)
+        );
+    }
 
-    // Each operation that WRITES a declared property applies whether or not the resource
-    // already holds a value for it — read back through `GetResource`, which is where a
-    // client reads the model it patches.
+    // Each operation that WRITES a declared property applies once the model reports one —
+    // read back through `GetResource`, which is where a client reads the model it patches.
     // Catalog source: the `retentionInDays` values `logs:PutRetentionPolicy` publishes,
     // of which 7, 14 and 30 are three.
     for (case, patch, expected) in [
         (
-            "replacing the retention nothing has set",
-            json!([{ "op": "replace", "path": "/RetentionInDays", "value": 7 }]),
+            "adding the retention nothing has set",
+            json!([{ "op": "add", "path": "/RetentionInDays", "value": 7 }]),
             7,
         ),
         (
