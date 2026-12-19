@@ -32,7 +32,9 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
     self as registry, Campaign, RecipeType, Recommender,
 };
 
-use crate::support::{actions, items, Emulator, Refusal, ACTION_RECOMMENDATIONS, RECOMMENDATIONS};
+use crate::support::{
+    absent_member_clause, actions, items, Emulator, Refusal, ACTION_RECOMMENDATIONS, RECOMMENDATIONS,
+};
 
 /// A registered `USER_PERSONALIZATION` campaign: served by `GetRecommendations` with a
 /// `userId`, and the wrong recipe type for `GetActionRecommendations`.
@@ -354,8 +356,8 @@ async fn an_unservable_resource_earns_the_same_refusal_whatever_an_optional_memb
 async fn a_resource_the_operation_serves_still_decides_the_optional_member_itself() {
     // The complement, so the invariant above is not satisfied by refusing everything the
     // same way: once the resource RESOLVES and the operation serves it, the member the
-    // resource needs decides the answer — absent it is refused naming that resource,
-    // supplied the request is served.
+    // resource needs decides the answer — absent it is refused in this service's one
+    // clause naming that member, supplied the request is served.
     let emulator = seeded();
 
     let served: [(&str, &str, &'static str, &'static str, Value); 4] = [
@@ -402,9 +404,17 @@ async fn a_resource_the_operation_serves_still_decides_the_optional_member_itsel
             (400, "InvalidInputException", "InvalidInputException"),
             "case {case}: expected 400 InvalidInputException, got {refusal:?}"
         );
+        // The resource resolved, so what is left is the member: the clause names it and
+        // states no byte of the request, the resource reference included.
+        let expected = absent_member_clause(member);
+        assert_eq!(
+            refusal.message, expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            refusal.message
+        );
         assert!(
-            refusal.message.starts_with(member) && refusal.message.contains(arn),
-            "case {case}: expected the refusal to report {member} and name {arn}, got {:?}",
+            !refusal.message.contains(arn),
+            "case {case}: the member's clause states no resource, got {:?}",
             refusal.message
         );
 

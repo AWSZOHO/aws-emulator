@@ -14,7 +14,9 @@
 //!    including metadata in recommendations, the maximum is 50. Otherwise, the maximum
 //!    is 500." — a longer list is 400, stated in the sentence this plane answers for a
 //!    list longer than it will rank, naming the member and the maximum that applied —
-//!    see [`crate::state::list_past_max`]), the `@required` `userId`, and the
+//!    see [`crate::state::list_past_max`]), the `@required` `userId` — a member this
+//!    handler requires the request to carry, so an empty one is this service's one
+//!    constraint clause naming it (see [`crate::state::Denied::absent`]) — and the
 //!    `metadataColumns` rules that read
 //!    nothing else ("The map key is `ITEMS`", "The maximum number of columns you can
 //!    provide is 10" — see [`crate::state::requested_metadata_columns`]). The column cap
@@ -258,20 +260,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    read through this crate's presence rule first, like the sibling handlers
         //    read theirs: `userId` is `@required` here, so the boundary has already
         //    refused a request that leaves it out, but its modelled length starts at 0,
-        //    so an empty string still arrives and names no user. This operation models
+        //    so an empty string still arrives and names no user — which that predicate
+        //    answers with the same clause the boundary states for the member left out,
+        //    so one member comes back in ONE dialect either way. This operation models
         //    no item input, so the item member is never supplied. This is the ONE reading
         //    of the member: everything below that consumes it — the interaction rows a
         //    filter clause reads (step 3) and the score's seed (step 4) — is handed this
         //    value rather than reading the raw member again.
         let user_id = registry::present(Some(input.user_id.as_str())).unwrap_or_default();
-        if let Some(member) = RecipeType::PersonalizedRanking
+        if let Some(denied) = RecipeType::PersonalizedRanking
             .required_input()
             .missing_input(user_id, "")
         {
-            return Err(invalid(format!(
-                "{member} is required: it is the user the campaign provides a personalized \
-                 ranking for."
-            )));
+            return Err(deny(denied));
         }
         //    The remaining request-only `metadataColumns` rule is the map key, which a
         //    map breaking asks for no metadata at all: it leaves the bound above at the

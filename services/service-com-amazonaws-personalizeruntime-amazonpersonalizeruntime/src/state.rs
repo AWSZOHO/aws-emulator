@@ -289,9 +289,9 @@ impl RequiredInput {
         }
     }
 
-    /// The request member a resource that needs `self` requires and the request did NOT
-    /// supply, out of its `userId` and `itemId` — `None` when the input is there, and
-    /// for a resource that needs neither.
+    /// The REFUSAL for the request member a resource that needs `self` requires and the
+    /// request did NOT supply, out of its `userId` and `itemId` — `None` when the input
+    /// is there, and for a resource that needs neither.
     ///
     /// This is the whole "is the personalization input the resolved resource needs
     /// supplied?" branch, stated once for every inference operation to ask: the input
@@ -300,11 +300,17 @@ impl RequiredInput {
     /// re-derived by a handler. Each argument is the request's member as the caller
     /// already read it through this crate's one presence rule ([`present`]) — this
     /// applies no normalization of its own, it reads an empty string as the member not
-    /// being supplied, because an empty string identifies no user and no item — and
-    /// each handler words its own refusal around the member this answers with.
-    pub fn missing_input(self, user_id: &str, item_id: &str) -> Option<&'static str> {
+    /// being supplied, because an empty string identifies no user and no item.
+    ///
+    /// Being supplied is one more requirement this plane measures a request member
+    /// against, so the refusal is this crate's one clause for that class
+    /// ([`Denied::absent`]), naming the member by the path the boundary names it by: no
+    /// handler words it again, so the member cannot come back one way when the boundary
+    /// refuses its absence and another way when a handler does.
+    pub fn missing_input(self, user_id: &str, item_id: &str) -> Option<Denied> {
         self.member()
             .filter(|_| self.personalization(user_id, item_id).is_empty())
+            .map(Denied::absent)
     }
 }
 
@@ -1520,6 +1526,93 @@ mod tests {
     /// The member path the ranking operation addresses its list of items to rerank by
     /// (`GetPersonalizedRankingRequest$inputList`).
     const INPUT_LIST: &str = "inputList";
+
+    /// RULE: the personalization input a resolved resource requires and the request did not
+    /// supply is refused in this crate's one clause for a member a handler requires and the
+    /// request left out ([`Denied::absent`]), naming that member — produced from the one
+    /// predicate every inference operation asks, so no handler can word it otherwise.
+    #[test]
+    fn an_unsupplied_personalization_input_is_the_absent_member_clause_naming_it() {
+        // The rows span what the rule generalises over: which input the resource needs
+        // (including a resource that needs neither), which member the request did supply,
+        // and both forms this crate reads as not supplied — the member left out, which
+        // reaches `present` as `None` and so arrives here empty, and the empty string.
+        let rows: [(&str, RequiredInput, &str, &str, Option<&str>); 8] = [
+            (
+                "a user resource with neither",
+                RequiredInput::User,
+                "",
+                "",
+                Some("userId"),
+            ),
+            (
+                "a user resource given only the item",
+                RequiredInput::User,
+                "",
+                "item-1",
+                Some("userId"),
+            ),
+            (
+                "a user resource given the user",
+                RequiredInput::User,
+                "user-1",
+                "",
+                None,
+            ),
+            (
+                "an item resource with neither",
+                RequiredInput::Item,
+                "",
+                "",
+                Some("itemId"),
+            ),
+            (
+                "an item resource given only the user",
+                RequiredInput::Item,
+                "user-1",
+                "",
+                Some("itemId"),
+            ),
+            (
+                "an item resource given the item",
+                RequiredInput::Item,
+                "",
+                "item-1",
+                None,
+            ),
+            (
+                "a resource needing neither",
+                RequiredInput::Nothing,
+                "",
+                "",
+                None,
+            ),
+            (
+                "a resource needing neither, given both",
+                RequiredInput::Nothing,
+                "user-1",
+                "item-1",
+                None,
+            ),
+        ];
+
+        for (case, required, user_id, item_id, expected) in rows {
+            let refusal = required.missing_input(user_id, item_id);
+            let message = refusal.as_ref().map(|denied| denied.message().to_string());
+            let expected = expected.map(|member| {
+                format!(
+                    "Value at '{member}' failed to satisfy constraint: {}",
+                    ::service_common::validation_message::requirement(
+                        ViolationKind::MissingRequiredMember
+                    )
+                )
+            });
+            assert_eq!(
+                message, expected,
+                "case {case}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
 
     /// RULE: a list member carrying more entries than the maximum a handler measured it
     /// against is refused in this plane's own sentence, whose fixed text is

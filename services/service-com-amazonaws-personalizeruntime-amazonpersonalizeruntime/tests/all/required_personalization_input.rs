@@ -7,8 +7,10 @@
 //! (`RequiredInput`, from the recipe type a campaign deploys or the use case a
 //! recommender is backed by), and a request that does not supply THAT member — read
 //! through this crate's one presence rule, so an empty string is a member not supplied —
-//! is refused with `InvalidInputException` (HTTP 400) naming the member, while a request
-//! that omits the input the resource does NOT need is served.
+//! is refused with `InvalidInputException` (HTTP 400) stating this service's one clause
+//! for a member a handler requires and the request left out
+//! (`absent_member_constraint_clause.rs` owns that dialect), while a request that omits
+//! the input the resource does NOT need is served.
 //!
 //! The three handlers decide it with one registry predicate
 //! (`RequiredInput::missing_input`), so the rows span an operation from each of them,
@@ -22,7 +24,8 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
 };
 
 use crate::support::{
-    actions, items, Emulator, ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING, RECOMMENDATIONS,
+    absent_member_clause, actions, items, Emulator, ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING,
+    RECOMMENDATIONS,
 };
 
 /// How many entries each seeded catalog holds.
@@ -253,8 +256,8 @@ async fn assert_served(emulator: &Emulator, row: &Row, case: &str, body: Value) 
 }
 
 /// Assert the request `body` is refused for the member `member` the resolved resource
-/// requires: 400 `InvalidInputException`, worded by the operation but opening with that
-/// member's name.
+/// requires: 400 `InvalidInputException` stating this service's one clause for a member a
+/// handler requires and the request left out, naming that member and nothing else.
 async fn assert_refused(emulator: &Emulator, row: &Row, case: &str, body: Value, member: &str) {
     let refusal = emulator.refusal(row.route, body).await;
     assert_eq!(
@@ -266,10 +269,10 @@ async fn assert_refused(emulator: &Emulator, row: &Row, case: &str, body: Value,
         (400, "InvalidInputException", "InvalidInputException"),
         "case {case}: expected 400 InvalidInputException, got {refusal:?}"
     );
-    let opening = format!("{member} is required");
-    assert!(
-        refusal.message.starts_with(&opening),
-        "case {case}: expected a refusal opening with {opening:?}, got {:?}",
+    let expected = absent_member_clause(member);
+    assert_eq!(
+        refusal.message, expected,
+        "case {case}: expected {expected:?}, got {:?}",
         refusal.message
     );
 }

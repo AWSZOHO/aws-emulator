@@ -189,6 +189,17 @@ impl Emulator {
         );
     }
 
+    /// Dispatch one INGESTION call (Amazon Personalize Events) and return `(http status,
+    /// parsed body)`, for a suite whose subject is WHICH records that plane admits: a
+    /// record it refuses is part of the rule under test, so the status is read rather
+    /// than asserted ([`ingest`](Self::ingest) is the one that must succeed).
+    pub async fn ingest_call(&self, route: &str, body: &Value) -> (u16, Value) {
+        let response = self.dispatch_to(INGESTION_HOST, REGION, route, body).await;
+        let status = response.status().as_u16();
+        let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        (status, parsed)
+    }
+
     /// Dispatch one request and return `(http status, parsed body)`.
     pub async fn call(&self, route: &str, body: &Value) -> (u16, Value) {
         let response = self.dispatch(route, body).await;
@@ -289,6 +300,15 @@ pub struct Refusal {
     pub code: String,
     /// The body's `message`.
     pub message: String,
+}
+
+/// The one clause this service states for a member a HANDLER requires the request to
+/// carry and the request did not supply: the member path the boundary names that member
+/// by, the requirement the framework words for an absent member, and no byte of the
+/// request (`absent_member_constraint_clause.rs` owns that rule; the sibling suites that
+/// drive such a refusal read the sentence from here, so one dialect is spelled once).
+pub fn absent_member_clause(member_path: &str) -> String {
+    format!("Value at '{member_path}' failed to satisfy constraint: Member must not be null")
 }
 
 /// A deterministic Items catalog of `size` entries.

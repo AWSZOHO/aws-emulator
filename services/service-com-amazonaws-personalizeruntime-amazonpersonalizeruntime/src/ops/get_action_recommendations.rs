@@ -23,7 +23,8 @@
 //!    deploy a `PERSONALIZED_ACTIONS` solution version — otherwise 400.
 //! 3. `userId` is the personalization input the RESOLVED campaign needs, not a fact
 //!    about the request: the model marks it optional, so its absence is answered only
-//!    once the campaign is in hand, and the refusal names that campaign.
+//!    once the campaign is in hand, and the refusal is this service's one constraint
+//!    clause naming that member (see [`crate::state::Denied::absent`]).
 //! 4. `filterArn` is resolved the same way (400 when unknown) and its expression, bound to
 //!    `filterValues`, decides which stored Actions-catalog entries come back — not
 //!    what any of them scores.
@@ -249,18 +250,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    campaign is in hand and the refusal names it — exactly as the sibling
         //    `GetRecommendations` reports the input ITS resolved resource needs. WHETHER
         //    that input was supplied is therefore asked of the registry's one predicate
-        //    ([`crate::state::RequiredInput::missing_input`]), which answers with the
-        //    member this sentence names: this handler does not re-state which member the
-        //    campaign it resolved requires, so a recipe type whose required input is not
-        //    the user cannot be served here without it. This operation models no item
-        //    input at all, so the item member is never supplied.
+        //    ([`crate::state::RequiredInput::missing_input`]), whose answer is this
+        //    service's one constraint clause naming that member
+        //    ([`crate::state::Denied::absent`]): this handler does not re-state which
+        //    member the campaign it resolved requires, nor word the refusal itself, so a
+        //    recipe type whose required input is not the user cannot be served here
+        //    without it. This operation models no item input at all, so the item member
+        //    is never supplied.
         let user_id = registry::present(input.user_id.as_deref()).unwrap_or_default();
-        if let Some(member) = campaign.required_input().missing_input(user_id, "") {
-            return Err(invalid(format!(
-                "{member} is required to get action recommendations from campaign {} ({}).",
-                campaign.arn,
-                campaign.recipe_type.as_str()
-            )));
+        if let Some(denied) = campaign.required_input().missing_input(user_id, "") {
+            return Err(deny(denied));
         }
 
         // 4. The catalog this call recommends from, and the request's filter over the

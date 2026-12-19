@@ -6,8 +6,10 @@
 //! `@required` is an input of the RESOLVED resource, never a fact about the request, so
 //! its absence is answered only after the request's `campaignArn` / `recommenderArn`
 //! has been resolved — the resource's own refusal (an ARN the registry does not hold, a
-//! recipe type another operation serves) wins over it, and the refusal for the missing
-//! input names the resource that needed it.
+//! recipe type another operation serves) wins over it, and once the resource IS the one
+//! that needed the input, the refusal is this service's one clause for a member a handler
+//! requires and the request left out, naming that member
+//! (`absent_member_constraint_clause.rs` owns that dialect).
 //!
 //! The rows span the operations that take such a member (`GetRecommendations`'s `userId`
 //! and `itemId`, `GetActionRecommendations`'s `userId`), the two forms an absent member
@@ -26,7 +28,9 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
     self as registry, Campaign, RecipeType, Recommender,
 };
 
-use crate::support::{actions, items, Emulator, ACTION_RECOMMENDATIONS, RECOMMENDATIONS};
+use crate::support::{
+    absent_member_clause, actions, items, Emulator, ACTION_RECOMMENDATIONS, RECOMMENDATIONS,
+};
 
 /// A registered `USER_PERSONALIZATION` campaign: what `GetRecommendations` serves with
 /// `userId`, and the wrong recipe type for `GetActionRecommendations`.
@@ -142,11 +146,11 @@ struct Row {
     body: Value,
     /// The optional member the row leaves out.
     member: &'static str,
-    /// The ARN of the resource the request names, which every one of these refusals
+    /// The ARN of the resource the request names, which a refusal of that RESOURCE
     /// reports.
     arn: &'static str,
     /// The refusal an absent `member` earns: the resource's own when the resource cannot
-    /// be served, else the one naming the resource that needs the member.
+    /// be served, else the clause naming the member the resolved resource required.
     refusal: String,
     /// Whether this row's resource is one the operation SERVES, so supplying `member` is
     /// all the request was missing.
@@ -185,10 +189,7 @@ fn rows() -> Vec<Row> {
             body: json!({ "campaignArn": CAMPAIGN_ACTIONS, "userId": "user-1" }),
             member: "userId",
             arn: CAMPAIGN_ACTIONS,
-            refusal: format!(
-                "userId is required to get action recommendations from campaign \
-                 {CAMPAIGN_ACTIONS} (PERSONALIZED_ACTIONS)."
-            ),
+            refusal: absent_member_clause("userId"),
             served: true,
         },
         Row {
@@ -227,10 +228,7 @@ fn rows() -> Vec<Row> {
             body: json!({ "campaignArn": CAMPAIGN_USER, "userId": "user-1" }),
             member: "userId",
             arn: CAMPAIGN_USER,
-            refusal: format!(
-                "userId is required to get recommendations from campaign {CAMPAIGN_USER} \
-                 (USER_PERSONALIZATION)."
-            ),
+            refusal: absent_member_clause("userId"),
             served: true,
         },
         Row {
@@ -239,10 +237,7 @@ fn rows() -> Vec<Row> {
             body: json!({ "recommenderArn": RECOMMENDER_FOR_YOU, "userId": "user-1" }),
             member: "userId",
             arn: RECOMMENDER_FOR_YOU,
-            refusal: format!(
-                "userId is required to get recommendations from recommender \
-                 {RECOMMENDER_FOR_YOU} ({USE_CASE_FOR_YOU})."
-            ),
+            refusal: absent_member_clause("userId"),
             served: true,
         },
         Row {
@@ -260,10 +255,7 @@ fn rows() -> Vec<Row> {
             body: json!({ "campaignArn": CAMPAIGN_RELATED, "itemId": "item-1" }),
             member: "itemId",
             arn: CAMPAIGN_RELATED,
-            refusal: format!(
-                "itemId is required to get recommendations from campaign {CAMPAIGN_RELATED} \
-                 (RELATED_ITEMS)."
-            ),
+            refusal: absent_member_clause("itemId"),
             served: true,
         },
     ]
@@ -292,14 +284,24 @@ async fn an_absent_optional_input_is_answered_only_once_the_resource_is_resolved
                 "case {case}: expected the refusal {:?}, got {:?}",
                 row.refusal, refusal.message
             );
-            // The absent member never earns a refusal of its own: whatever the request
-            // left out, the sentence reports the resource the request named.
-            assert!(
-                refusal.message.contains(row.arn),
-                "case {case}: expected a refusal naming {}, got {:?}",
-                row.arn,
-                refusal.message
-            );
+            // Which side refused is the whole order: a resource that cannot be served
+            // earns ITS sentence, which reports the ARN the request named, while the
+            // resource that needed the input earns the member's clause, which states no
+            // byte of the request but the member path.
+            if row.served {
+                assert!(
+                    !refusal.message.contains(row.arn),
+                    "case {case}: the member's clause states no resource, got {:?}",
+                    refusal.message
+                );
+            } else {
+                assert!(
+                    refusal.message.contains(row.arn),
+                    "case {case}: expected a refusal naming {}, got {:?}",
+                    row.arn,
+                    refusal.message
+                );
+            }
         }
     }
 }

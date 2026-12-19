@@ -56,8 +56,8 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
 };
 
 use crate::support::{
-    actions, entries, items, Emulator, ACTION_RECOMMENDATIONS, COLUMN_GENRE, PERSONALIZE_RANKING,
-    RECOMMENDATIONS,
+    absent_member_clause, actions, entries, items, Emulator, ACTION_RECOMMENDATIONS, COLUMN_GENRE,
+    PERSONALIZE_RANKING, RECOMMENDATIONS,
 };
 
 /// A registered `USER_PERSONALIZATION` campaign, with metadata in recommendations
@@ -180,10 +180,7 @@ fn input_list_past(max: usize) -> String {
 /// service answers a handler-checked requirement in
 /// (`constraint_clause_value_withholding.rs` owns that rule).
 fn absent_promotion_member(member: &str) -> String {
-    format!(
-        "Value at 'promotions.1.member.{member}' failed to satisfy constraint: Member must \
-         not be null"
-    )
+    absent_member_clause(&format!("promotions.1.member.{member}"))
 }
 
 /// `base` with every member of `patch` set on it.
@@ -277,10 +274,7 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 Resource {
                     case: "a related-items campaign the request gives no itemId for",
                     members: json!({ "campaignArn": CAMPAIGN_RELATED }),
-                    refusal: format!(
-                        "itemId is required to get recommendations from campaign \
-                         {CAMPAIGN_RELATED} (RELATED_ITEMS)."
-                    ),
+                    refusal: absent_member_clause("itemId"),
                 },
                 Resource {
                     case: "a promotion whose filter the registry does not hold",
@@ -439,9 +433,7 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 RequestOnly {
                     case: "no userId at all",
                     members: json!({ "userId": "" }),
-                    refusal: "userId is required: it is the user the campaign provides a \
-                              personalized ranking for."
-                        .to_string(),
+                    refusal: absent_member_clause("userId"),
                 },
                 RequestOnly {
                     case: "a metadataColumns map key naming another dataset type",

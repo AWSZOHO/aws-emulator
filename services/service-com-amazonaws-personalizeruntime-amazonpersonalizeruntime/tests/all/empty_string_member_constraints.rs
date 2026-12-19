@@ -17,7 +17,9 @@
 //!   resource the request never named "does not exist or is not active yet".
 //! * `UserID` / `ItemID` — `length 0..256` and no pattern. The empty string satisfies
 //!   every constraint they carry, so it reaches the handler, which reads it as the member
-//!   not being supplied (`crate::state::present`) and refuses NAMING THE MEMBER.
+//!   not being supplied (`crate::state::present`) and refuses with this service's one
+//!   clause for a member a handler requires and the request left out, naming that member
+//!   (`absent_member_constraint_clause.rs` owns that dialect).
 //!
 //! The suite spans both classes: every operation × every ARN-carrying member × a spread
 //! of values the length bound admits and the pattern refuses, and every length-only
@@ -32,8 +34,8 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
 };
 
 use crate::support::{
-    actions, entries, items, recommendation_id, Emulator, ACTION_RECOMMENDATIONS,
-    PERSONALIZE_RANKING, RECOMMENDATIONS,
+    absent_member_clause, actions, entries, items, recommendation_id, Emulator,
+    ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING, RECOMMENDATIONS,
 };
 
 /// A registered `USER_PERSONALIZATION` campaign.
@@ -401,9 +403,7 @@ fn length_only_members() -> Vec<LengthOnlyMember> {
             route: PERSONALIZE_RANKING,
             member: "userId",
             base: json!({ "campaignArn": CAMPAIGN_RANKING, "inputList": ["item-1"] }),
-            expected: "userId is required: it is the user the campaign provides a personalized \
-                       ranking for."
-                .to_string(),
+            expected: absent_member_clause("userId"),
             required: true,
         },
         LengthOnlyMember {
@@ -411,10 +411,7 @@ fn length_only_members() -> Vec<LengthOnlyMember> {
             route: RECOMMENDATIONS,
             member: "userId",
             base: json!({ "campaignArn": CAMPAIGN_USER }),
-            expected: format!(
-                "userId is required to get recommendations from campaign {CAMPAIGN_USER} \
-                 (USER_PERSONALIZATION)."
-            ),
+            expected: absent_member_clause("userId"),
             required: false,
         },
         LengthOnlyMember {
@@ -422,10 +419,7 @@ fn length_only_members() -> Vec<LengthOnlyMember> {
             route: RECOMMENDATIONS,
             member: "userId",
             base: json!({ "recommenderArn": RECOMMENDER }),
-            expected: format!(
-                "userId is required to get recommendations from recommender {RECOMMENDER} \
-                 ({USE_CASE})."
-            ),
+            expected: absent_member_clause("userId"),
             required: false,
         },
         LengthOnlyMember {
@@ -433,10 +427,7 @@ fn length_only_members() -> Vec<LengthOnlyMember> {
             route: RECOMMENDATIONS,
             member: "itemId",
             base: json!({ "campaignArn": CAMPAIGN_RELATED }),
-            expected: format!(
-                "itemId is required to get recommendations from campaign {CAMPAIGN_RELATED} \
-                 (RELATED_ITEMS)."
-            ),
+            expected: absent_member_clause("itemId"),
             required: false,
         },
         LengthOnlyMember {
@@ -444,10 +435,7 @@ fn length_only_members() -> Vec<LengthOnlyMember> {
             route: ACTION_RECOMMENDATIONS,
             member: "userId",
             base: json!({ "campaignArn": CAMPAIGN_ACTIONS }),
-            expected: format!(
-                "userId is required to get action recommendations from campaign \
-                 {CAMPAIGN_ACTIONS} (PERSONALIZED_ACTIONS)."
-            ),
+            expected: absent_member_clause("userId"),
             required: false,
         },
     ]

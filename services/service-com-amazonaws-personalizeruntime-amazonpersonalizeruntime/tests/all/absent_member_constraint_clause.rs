@@ -22,15 +22,23 @@
 //! be defined at all (`Promotion$name`, `Promotion$percentPromotedItems`,
 //! `Promotion$filterArn`: `smithy_query(query="shape",shape="Promotion")` marks none of
 //! them `@required`, so each arrives at the handler), over which of them the request leaves
-//! out, the values the others carry, and whatever else the request sends.
+//! out, the values the others carry, and whatever else the request sends — and the
+//! personalization input the RESOLVED resource requires (`userId` / `itemId`, which
+//! `smithy_query(query="shape",shape="GetRecommendationsRequest,GetActionRecommendationsRequest")`
+//! leaves optional and `GetPersonalizedRankingRequest` marks `@required` with a `@length`
+//! from 0, so an empty one reaches the handler there too), over all three operations, both
+//! resource kinds and both forms such a member is not supplied in.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
-    self as registry, Campaign, RecipeType,
+    self as registry, Campaign, RecipeType, Recommender,
 };
 
-use crate::support::{items, Emulator, COLUMN_GENRE, RECOMMENDATIONS};
+use crate::support::{
+    actions, items, Emulator, ACTION_RECOMMENDATIONS, COLUMN_GENRE, PERSONALIZE_RANKING,
+    RECOMMENDATIONS,
+};
 
 /// The registered `USER_PERSONALIZATION` campaign every request below names, with metadata
 /// in recommendations enabled so a row may ask for a metadata column.
@@ -339,5 +347,255 @@ async fn one_promotion_member_is_named_by_one_path_whichever_requirement_it_brok
                  {message:?}"
             );
         }
+    }
+}
+
+/// The `RELATED_ITEMS` campaign the rows that vary `itemId` name.
+const CAMPAIGN_RELATED: &str = "arn:aws:personalize:us-east-1:000000000000:campaign/related-items";
+
+/// The `PERSONALIZED_RANKING` campaign `GetPersonalizedRanking` serves.
+const CAMPAIGN_RANKING: &str = "arn:aws:personalize:us-east-1:000000000000:campaign/ranking";
+
+/// The `PERSONALIZED_ACTIONS` campaign `GetActionRecommendations` serves.
+const CAMPAIGN_ACTIONS: &str = "arn:aws:personalize:us-east-1:000000000000:campaign/actions";
+
+/// A domain recommender whose use case requires `userId`, and one whose use case requires
+/// `itemId` — so the rule is driven through the other resource kind as well, under both
+/// answers. Source for which input each use case needs: the registry's
+/// `RECOMMENDER_USE_CASES` catalog.
+const RECOMMENDER_USER: &str =
+    "arn:aws:personalize:us-east-1:000000000000:recommender/recommended-for-you";
+const USE_CASE_USER: &str = "Recommended for you";
+const RECOMMENDER_ITEM: &str =
+    "arn:aws:personalize:us-east-1:000000000000:recommender/frequently-bought-together";
+const USE_CASE_ITEM: &str = "Frequently bought together";
+
+/// An emulator serving one resource per (operation, required personalization input) pair
+/// the rows below drive: [`seeded`]'s `USER_PERSONALIZATION` campaign, a campaign of each
+/// remaining recipe type and a recommender under each use-case answer.
+fn seeded_inference() -> Emulator {
+    let emulator = seeded();
+    let engine = &*emulator.engine;
+    for (arn, recipe_type) in [
+        (CAMPAIGN_RELATED, RecipeType::RelatedItems),
+        (CAMPAIGN_RANKING, RecipeType::PersonalizedRanking),
+    ] {
+        assert!(
+            registry::register_campaign(
+                engine,
+                Campaign::new(arn, "demo", recipe_type, items(CATALOG_SIZE))
+            ),
+            "case {arn}: the campaign seam must register the campaign"
+        );
+    }
+    assert!(
+        registry::register_campaign(
+            engine,
+            Campaign::new_actions(CAMPAIGN_ACTIONS, "demo", actions(CATALOG_SIZE))
+        ),
+        "the campaign seam must register the action campaign"
+    );
+    for (arn, use_case) in [
+        (RECOMMENDER_USER, USE_CASE_USER),
+        (RECOMMENDER_ITEM, USE_CASE_ITEM),
+    ] {
+        assert!(
+            registry::register_recommender(
+                engine,
+                Recommender::new(arn, "demo", use_case, items(CATALOG_SIZE))
+            ),
+            "case {arn}: the recommender seam must register the recommender"
+        );
+    }
+    emulator
+}
+
+/// One personalization-input row: the operation, the member the resource it resolves
+/// requires, and the request WITHOUT that member.
+struct InputRow {
+    /// How the row reads in an assertion message.
+    case: &'static str,
+    /// The operation's modelled route.
+    route: &'static str,
+    /// The member the resolved resource requires.
+    member: &'static str,
+    /// The resource the request names, which the clause may not report.
+    arn: &'static str,
+    /// Every other member of the request.
+    base: Value,
+    /// Whether the model marks `member` `@required` on this operation, in which case
+    /// leaving it out is the BOUNDARY's refusal — the subject of the suite's last test —
+    /// so only the empty form reaches the handler here.
+    required: bool,
+}
+
+/// Every personalization-input row: each operation, each `RequiredInput` answer a resource
+/// can give, and both resource kinds.
+fn input_rows() -> Vec<InputRow> {
+    vec![
+        InputRow {
+            case: "GetRecommendations userId on a USER_PERSONALIZATION campaign",
+            route: RECOMMENDATIONS,
+            member: "userId",
+            arn: CAMPAIGN,
+            base: json!({ "campaignArn": CAMPAIGN }),
+            required: false,
+        },
+        InputRow {
+            case: "GetRecommendations itemId on a RELATED_ITEMS campaign",
+            route: RECOMMENDATIONS,
+            member: "itemId",
+            arn: CAMPAIGN_RELATED,
+            base: json!({ "campaignArn": CAMPAIGN_RELATED }),
+            required: false,
+        },
+        InputRow {
+            case: "GetRecommendations userId on a recommender whose use case needs one",
+            route: RECOMMENDATIONS,
+            member: "userId",
+            arn: RECOMMENDER_USER,
+            base: json!({ "recommenderArn": RECOMMENDER_USER }),
+            required: false,
+        },
+        InputRow {
+            case: "GetRecommendations itemId on a recommender whose use case needs one",
+            route: RECOMMENDATIONS,
+            member: "itemId",
+            arn: RECOMMENDER_ITEM,
+            base: json!({ "recommenderArn": RECOMMENDER_ITEM }),
+            required: false,
+        },
+        InputRow {
+            case: "GetActionRecommendations userId on a PERSONALIZED_ACTIONS campaign",
+            route: ACTION_RECOMMENDATIONS,
+            member: "userId",
+            arn: CAMPAIGN_ACTIONS,
+            base: json!({ "campaignArn": CAMPAIGN_ACTIONS, "numResults": 2 }),
+            required: false,
+        },
+        InputRow {
+            case: "GetPersonalizedRanking userId on a PERSONALIZED_RANKING campaign",
+            route: PERSONALIZE_RANKING,
+            member: "userId",
+            arn: CAMPAIGN_RANKING,
+            base: json!({ "campaignArn": CAMPAIGN_RANKING, "inputList": ["item-1", "item-2"] }),
+            required: true,
+        },
+    ]
+}
+
+/// The forms a member this service reads as NOT SUPPLIED arrives in: left out of the body,
+/// or sent as the empty string — `UserID` / `ItemID` carry a `@length` from 0 and no
+/// pattern, so the boundary admits an empty one and the handler is what reads it as naming
+/// no user and no item (`crate::state::present`).
+const NOT_SUPPLIED: [(&str, Option<&str>); 2] = [("left out", None), ("sent empty", Some(""))];
+
+/// `base` with `member` not supplied in the form `form`.
+fn not_supplying(base: &Value, member: &str, form: Option<&str>) -> Value {
+    let mut object: Map<String, Value> = base
+        .as_object()
+        .expect("a request body is a JSON object")
+        .clone();
+    match form {
+        Some(value) => {
+            object.insert(member.to_string(), Value::from(value));
+        }
+        None => {
+            object.remove(member);
+        }
+    }
+    Value::Object(object)
+}
+
+#[tokio::test]
+async fn an_absent_personalization_input_is_the_one_constraint_clause_naming_that_member() {
+    // The personalization input the RESOLVED resource requires is a member a HANDLER
+    // requires the request to carry, so it is the same clause the promotion members earn
+    // above: the member path the boundary names it by, the absent-member requirement, and
+    // nothing of the request — not the resource it resolved, not the recipe or use case
+    // behind it.
+    let emulator = seeded_inference();
+
+    for row in input_rows() {
+        for (described, form) in NOT_SUPPLIED {
+            if row.required && form.is_none() {
+                continue;
+            }
+            let case = format!("{}: {described}", row.case);
+            let body = not_supplying(&row.base, row.member, form);
+            let refusal = emulator.refusal(row.route, body).await;
+            assert_eq!(
+                (
+                    refusal.status,
+                    refusal.code.as_str(),
+                    refusal.errortype.as_str()
+                ),
+                (400, HANDLER_CODE, HANDLER_CODE),
+                "case {case}: expected 400 {HANDLER_CODE}, got {refusal:?}"
+            );
+            let expected = clause(row.member, ABSENT_MEMBER);
+            assert_eq!(
+                refusal.message, expected,
+                "case {case}: expected {expected:?}, got {:?}",
+                refusal.message
+            );
+            assert!(
+                !refusal.message.contains(row.arn) && !refusal.message.contains(QUOTED_VALUE),
+                "case {case}: the clause states no value and no resource, got {:?}",
+                refusal.message
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_personalization_input_is_named_by_one_path_whichever_requirement_it_broke() {
+    // The sharpest case of the same rule: `GetPersonalizedRanking$userId` is the one
+    // personalization member the model marks `@required`, and its `@length` starts at 0 —
+    // so leaving it out is the BOUNDARY's refusal and sending it empty is the HANDLER's.
+    // Both state the clause about the same path with the same requirement, so one member
+    // cannot come back in two dialects.
+    let emulator = seeded_inference();
+    let member = "userId";
+    let expected = clause(member, ABSENT_MEMBER);
+
+    let base = json!({ "campaignArn": CAMPAIGN_RANKING, "inputList": ["item-1"] });
+    let at_the_boundary = emulator
+        .refusal(PERSONALIZE_RANKING, not_supplying(&base, member, None))
+        .await;
+    assert_eq!(
+        (at_the_boundary.status, at_the_boundary.code.as_str()),
+        (400, BOUNDARY_CODE),
+        "case {member} left out: expected 400 {BOUNDARY_CODE}, got {at_the_boundary:?}"
+    );
+    assert!(
+        at_the_boundary.message.contains(&expected),
+        "case {member} left out: expected a message carrying {expected:?}, got {:?}",
+        at_the_boundary.message
+    );
+
+    let in_the_handler = emulator
+        .refusal(PERSONALIZE_RANKING, not_supplying(&base, member, Some("")))
+        .await;
+    assert_eq!(
+        (in_the_handler.status, in_the_handler.code.as_str()),
+        (400, HANDLER_CODE),
+        "case {member} sent empty: expected 400 {HANDLER_CODE}, got {in_the_handler:?}"
+    );
+    assert_eq!(
+        in_the_handler.message, expected,
+        "case {member} sent empty: expected {expected:?}, got {:?}",
+        in_the_handler.message
+    );
+
+    for (described, message) in [
+        ("left out", &at_the_boundary.message),
+        ("sent empty", &in_the_handler.message),
+    ] {
+        assert!(
+            !message.contains(QUOTED_VALUE),
+            "case {member} {described}: no clause of this service quotes a value, got \
+             {message:?}"
+        );
     }
 }

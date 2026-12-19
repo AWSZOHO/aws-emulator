@@ -38,7 +38,9 @@
 //!    used", and for a recommender the input its domain use case requires. WHETHER that
 //!    input was supplied is the registry's one predicate
 //!    ([`crate::state::RequiredInput::missing_input`]), which every inference operation
-//!    asks and whose answer names the member this one's sentence reports.
+//!    asks and whose answer is this service's one constraint clause naming that member
+//!    (see [`crate::state::Denied::absent`]), exactly as an absent `promotions` member
+//!    is stated in step 1.
 //! 4. **Read the catalog.** The resolved resource's stored catalog is what its solution
 //!    version was FITTED to; the INGESTION data plane holds what the same dataset group
 //!    has taken since — items put into its Items dataset, and the interactions its event
@@ -292,16 +294,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         // 3. The personalization input the resolved resource needs, decided by the one
-        //    registry predicate for it ([`RequiredInput::missing_input`]): the member
-        //    the resolved resource requires and this request did not supply, named in
-        //    this operation's own sentence.
+        //    registry predicate for it ([`RequiredInput::missing_input`]): the member the
+        //    resolved resource requires and this request did not supply is a requirement
+        //    measured against ONE request member, so it comes back as this service's one
+        //    constraint clause naming that member ([`crate::state::Denied::absent`]) —
+        //    the same clause the promotion members a request leaves out earn here, and
+        //    the same sentence the boundary answers for a member the model marks
+        //    `@required`.
         let user_id = registry::present(input.user_id.as_deref()).unwrap_or_default();
         let item_id = registry::present(input.item_id.as_deref()).unwrap_or_default();
-        if let Some(member) = resolved.required_input.missing_input(user_id, item_id) {
-            return Err(invalid(format!(
-                "{member} is required to get recommendations from {}.",
-                resolved.description
-            )));
+        if let Some(denied) = resolved.required_input.missing_input(user_id, item_id) {
+            return Err(deny(denied));
         }
 
         // 4. The catalog this call recommends from, and the interactions a filter clause
@@ -495,8 +498,6 @@ struct Resolved {
     /// The resolved ARN: the scope every score and the minted `recommendationId` are
     /// derived under, so two resources never share an ordering.
     scope: String,
-    /// How the resource reads in a refusal message.
-    description: String,
     /// The stored Items catalog it recommends from.
     items: Vec<Item>,
     /// Whether metadata in recommendations is enabled on it.
@@ -546,11 +547,6 @@ fn resolve(
             }
             Ok(Resolved {
                 scope: campaign.arn.clone(),
-                description: format!(
-                    "campaign {} ({})",
-                    campaign.arn,
-                    campaign.recipe_type.as_str()
-                ),
                 items: campaign.items.clone(),
                 metadata_enabled: campaign.metadata_enabled,
                 required_input: campaign.required_input(),
@@ -564,7 +560,6 @@ fn resolve(
                 .map_err(deny)?;
             Ok(Resolved {
                 scope: recommender.arn.clone(),
-                description: format!("recommender {} ({})", recommender.arn, recommender.use_case),
                 items: recommender.items.clone(),
                 metadata_enabled: recommender.metadata_enabled,
                 required_input: recommender.required_input(),
