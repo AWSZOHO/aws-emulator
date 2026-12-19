@@ -34,7 +34,9 @@
 //! ([`Application::maintenance_configuration`]), the resolution of a Studio notebook's
 //! catalog against the Glue Data Catalog ([`catalog_database_refusal`]), the resolution of
 //! the service execution role an application runs as
-//! ([`service_execution_role_is_unassumable`]) and the
+//! ([`service_execution_role_is_unassumable`]), the encryption at rest an application runs
+//! under — which key its description reports and whether this service may use the one a request
+//! names ([`encryption_at_rest`]) — and the
 //! clock-owed status settlement
 //! ([`ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State::settle`]),
 //! so an operation handler never re-derives them.
@@ -47,6 +49,9 @@ pub use enhanced_snapshots::*;
 
 mod service_execution_role;
 pub use service_execution_role::*;
+
+mod encryption_at_rest;
+pub use encryption_at_rest::*;
 
 use ::aws_smithy_types::DateTime;
 
@@ -675,9 +680,17 @@ impl Application {
             let described = cfg
                 .application_encryption_configuration_description
                 .get_or_insert_with(Default::default);
-            if let Some(key) = encryption.key_id_update.clone() {
-                described.key_id = Some(key);
-            }
+            // The update names the type the application is encrypted under from now on, and
+            // the key id follows that type: the one this update names, else the one already
+            // described — and NONE at all once the type in force is the key AWS owns, which is
+            // not the caller's to name ([`encryption_at_rest::reported_key_id`]). So an update
+            // back to the AWS owned key leaves the description reporting that type alone
+            // rather than keeping the customer key the application has stopped using.
+            let key_id = encryption
+                .key_id_update
+                .as_deref()
+                .or(described.key_id.as_deref());
+            described.key_id = reported_key_id(&encryption.key_type_update, key_id);
             described.key_type = encryption.key_type_update.clone();
         }
 
@@ -1630,7 +1643,9 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
                 .application_encryption_configuration
                 .as_ref()
                 .map(|e| ApplicationEncryptionConfigurationDescription {
-                    key_id: e.key_id.clone(),
+                    // A key id is reported only for a key the caller owns
+                    // ([`encryption_at_rest::reported_key_id`]).
+                    key_id: reported_key_id(&e.key_type, e.key_id.as_deref()),
                     key_type: e.key_type.clone(),
                 }),
         }

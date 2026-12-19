@@ -388,6 +388,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The KMS half of the create, judged before anything is written and with no store guard
+        // held: an application encrypted at rest under a key of the caller's own has its state
+        // and its snapshots wrapped under that key, so a key whose own key policy grants this
+        // service no use of it is one the application could never be encrypted under
+        // ([`crate::state::application_key_use_refusal`], which refuses only what KMS ANSWERED). The
+        // question goes to the KMS service mounted in THIS process, over the emulator's own
+        // transport through the operation callback — the same in-process seam the two reads
+        // above use — so nothing here opens a connection or resolves a host. Only a create that
+        // names a customer managed key is judged: one encrypted under the key AWS owns asks
+        // nothing of KMS.
+        if let Some(key) = input
+            .application_configuration
+            .as_ref()
+            .and_then(crate::state::configured_customer_key)
+        {
+            if let Some(message) = crate::state::application_key_use_refusal(
+                ctx,
+                &region,
+                &crate::state::application_arn(&region, &name),
+                key,
+            )
+            .await
+            {
+                return Err(crate::scaffolded::Scaffolded::access_denied(message));
+            }
+        }
+
         let mut store = state.lock();
         store.settle_named(&name);
 

@@ -436,6 +436,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The KMS half of the update, judged by the same rule as the create's and with no store
+        // guard held: an application encrypted at rest under a key of the caller's own has its
+        // state and its snapshots wrapped under that key, so a key whose own key policy grants
+        // this service no use of it is one the application could never be encrypted under
+        // ([`crate::state::application_key_use_refusal`], which refuses only what KMS ANSWERED). The
+        // question goes to the KMS service mounted in THIS process, over the emulator's own
+        // transport through the operation callback, so nothing here opens a connection or
+        // resolves a host. Only an update that MOVES the application onto a customer managed
+        // key is judged: one that reverts to the key AWS owns, or names no encryption at all,
+        // asks nothing of KMS. Refused before anything is written, so the version, the
+        // encryption description and the rest of the configuration stay as they were.
+        if let Some(key) = input
+            .application_configuration_update
+            .as_ref()
+            .and_then(crate::state::updated_customer_key)
+        {
+            if let Some(message) = crate::state::application_key_use_refusal(
+                ctx,
+                &region,
+                &crate::state::application_arn(&region, &name),
+                key,
+            )
+            .await
+            {
+                return Err(crate::scaffolded::Scaffolded::access_denied(message));
+            }
+        }
+
         let mut store = state.lock();
         // The preconditions are re-checked under THIS guard, the one the write happens
         // under: the catalog resolution above released the first one, so between them

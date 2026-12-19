@@ -762,6 +762,140 @@ async fn a_supplied_encryption_configuration_is_reported_as_given() {
     );
 }
 
+/// The key id an encryption description reports is the CALLER's own key, so a configuration
+/// in force under the key AWS owns reports its `KeyType` alone.
+///
+/// `KeyId` names "the KMS key used for encryption at rest"
+/// (`smithy_query(query="shape",shape="ApplicationEncryptionConfigurationDescription")`) — the
+/// caller's own key — so there is nothing to report beside the AWS owned type, whatever key the
+/// application used to run under and whatever key id the write names beside that type.
+///
+/// The rows differ along what the rule generalises over: the write that sets the configuration
+/// (a create, an update), the type it names, whether it names a key id with that type, and the
+/// key the application carried before. No KMS is mounted, so nothing is known about any key and
+/// the key gate refuses nothing: what each row shows is the projection alone.
+#[tokio::test]
+async fn a_key_id_is_reported_only_for_a_key_the_caller_owns() {
+    let router = router();
+
+    // (case, the encryption configuration the create carries, the description it must report)
+    let creates: [(&str, Option<Value>, Value); 4] = [
+        (
+            "a create naming no encryption at all",
+            None,
+            json!({"KeyType": "AWS_OWNED_KEY"}),
+        ),
+        (
+            "a create naming the key AWS owns",
+            Some(json!({"KeyType": "AWS_OWNED_KEY"})),
+            json!({"KeyType": "AWS_OWNED_KEY"}),
+        ),
+        (
+            // A key id named beside the AWS owned type is no key of the caller's in use, so
+            // the description reports the type alone.
+            "a create naming the key AWS owns beside a key id",
+            Some(json!({"KeyType": "AWS_OWNED_KEY", "KeyId": CUSTOMER_KEY})),
+            json!({"KeyType": "AWS_OWNED_KEY"}),
+        ),
+        (
+            "a create naming a key of the caller's own",
+            Some(json!({"KeyType": "CUSTOMER_MANAGED_KEY", "KeyId": CUSTOMER_KEY})),
+            json!({"KeyType": "CUSTOMER_MANAGED_KEY", "KeyId": CUSTOMER_KEY}),
+        ),
+    ];
+
+    for (index, (case, encryption, expected)) in creates.into_iter().enumerate() {
+        let name = format!("encryption-create-{index}");
+        let mut body = create_body(&name, "FLINK-1_20");
+        if let Some(encryption) = encryption {
+            body["ApplicationConfiguration"] =
+                json!({ "ApplicationEncryptionConfiguration": encryption });
+        }
+        let (status, created) = call(&router, "CreateApplication", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateApplication got {status} {created}"
+        );
+        assert_eq!(
+            describe(&router, &name).await["ApplicationConfigurationDescription"]
+                ["ApplicationEncryptionConfigurationDescription"],
+            expected,
+            "case {case:?}: expected the encryption description to be {expected}"
+        );
+    }
+
+    // (case, the update's encryption configuration, the description it must leave behind) —
+    // each driven against an application created under the caller's own key.
+    let updates: [(&str, Value, Value); 4] = [
+        (
+            "an update reverting to the key AWS owns",
+            json!({"KeyTypeUpdate": "AWS_OWNED_KEY"}),
+            json!({"KeyType": "AWS_OWNED_KEY"}),
+        ),
+        (
+            "an update reverting to the key AWS owns while naming a key id",
+            json!({"KeyTypeUpdate": "AWS_OWNED_KEY", "KeyIdUpdate": CUSTOMER_KEY}),
+            json!({"KeyType": "AWS_OWNED_KEY"}),
+        ),
+        (
+            "an update naming another key of the caller's own",
+            json!({"KeyTypeUpdate": "CUSTOMER_MANAGED_KEY", "KeyIdUpdate": "alias/another-key"}),
+            json!({"KeyType": "CUSTOMER_MANAGED_KEY", "KeyId": "alias/another-key"}),
+        ),
+        (
+            // The type alone, with the key the application already runs under carried over.
+            "an update naming the customer managed type alone",
+            json!({"KeyTypeUpdate": "CUSTOMER_MANAGED_KEY"}),
+            json!({"KeyType": "CUSTOMER_MANAGED_KEY", "KeyId": CUSTOMER_KEY}),
+        ),
+    ];
+
+    for (index, (case, update, expected)) in updates.into_iter().enumerate() {
+        let name = format!("encryption-update-{index}");
+        let mut body = create_body(&name, "FLINK-1_20");
+        body["ApplicationConfiguration"] = json!({
+            "ApplicationEncryptionConfiguration": {
+                "KeyType": "CUSTOMER_MANAGED_KEY",
+                "KeyId": CUSTOMER_KEY,
+            }
+        });
+        let (status, created) = call(&router, "CreateApplication", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateApplication got {status} {created}"
+        );
+        let (status, answered) = call(
+            &router,
+            "UpdateApplication",
+            &json!({
+                "ApplicationName": name,
+                "CurrentApplicationVersionId": 1,
+                "ApplicationConfigurationUpdate": {
+                    "ApplicationEncryptionConfigurationUpdate": update,
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UpdateApplication got {status} {answered}"
+        );
+        // The answer and the later read are one record, so both are held to the rule.
+        assert_eq!(
+            answered["ApplicationDetail"]["ApplicationConfigurationDescription"]
+                ["ApplicationEncryptionConfigurationDescription"],
+            expected,
+            "case {case:?}: expected the update to answer the encryption description {expected}"
+        );
+        assert_eq!(
+            describe(&router, &name).await["ApplicationConfigurationDescription"]
+                ["ApplicationEncryptionConfigurationDescription"],
+            expected,
+            "case {case:?}: expected the stored encryption description to be {expected}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The external destinations a SQL-based application writes to
 // ---------------------------------------------------------------------------

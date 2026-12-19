@@ -585,7 +585,10 @@ pub fn described_encryption(
 ) -> EncryptionConfigurationDescription {
     match configured {
         Some(encryption) => EncryptionConfigurationDescription {
-            key_id: encryption.key_id.clone(),
+            // A key id is reported only for a key the caller owns, the same rule every
+            // encryption description of this service reports one by
+            // ([`super::reported_key_id`]).
+            key_id: super::reported_key_id(&encryption.key_type, encryption.key_id.as_deref()),
             key_type: encryption.key_type.clone(),
         },
         None => EncryptionConfigurationDescription {
@@ -601,7 +604,12 @@ pub fn stored_encryption(
     configured: Option<&SnapshotEncryptionConfiguration>,
 ) -> SnapshotEncryptionConfiguration {
     configured
-        .cloned()
+        .map(|encryption| SnapshotEncryptionConfiguration {
+            // Stored as it will be REPORTED, so a read of the snapshot and a read of the
+            // operation that wrote it state the same key ([`super::reported_key_id`]).
+            key_id: super::reported_key_id(&encryption.key_type, encryption.key_id.as_deref()),
+            key_type: encryption.key_type.clone(),
+        })
         .unwrap_or_else(|| SnapshotEncryptionConfiguration {
             key_id: None,
             key_type: AWS_OWNED_KEY.to_string(),
