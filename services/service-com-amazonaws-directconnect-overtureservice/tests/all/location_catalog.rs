@@ -705,8 +705,8 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
 
 #[tokio::test]
 async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
-    // One Region's locations, spanning the ladder: none, two tiers, three and five,
-    // with a one-tier ladder in a second Region and a port-pair tier in a third — a
+    // One Region's locations, spanning the ladder: none, three tiers and five, with a
+    // one-tier ladder in a second Region and a port-pair tier in a third — a
     // location's modes are its own, not its Region's.
     let dx = Emulator::in_region("us-west-2");
     let (status, locations) = describe_locations(&dx).await;
@@ -728,9 +728,18 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
                 "FlatRateTier5",
             ],
         ),
+        // The recorded second Las Vegas building: a full five-tier ladder at a location
+        // that lands nothing but the two ports flat-rate transfer is sold on.
         (
-            "FlexHB1",
-            &["PayAsYouGo", "FlatRateTier1", "FlatRateTier2"],
+            "DBLV1",
+            &[
+                "PayAsYouGo",
+                "FlatRateTier1",
+                "FlatRateTier2",
+                "FlatRateTier3",
+                "FlatRateTier4",
+                "FlatRateTier5",
+            ],
         ),
         (
             "T5PDX",
@@ -1364,8 +1373,32 @@ async fn a_delivery_partner_is_published_only_where_it_delivers() {
         (
             "a partner the carrier hotel reaches and the metro site does not",
             "Megaport",
-            "FlexHB1",
+            "T5PDX",
             "TPS19",
+        ),
+        (
+            "a partner only the second Las Vegas building names",
+            "TDS",
+            "DBLV1",
+            "SNAP",
+        ),
+        (
+            "a second partner only that building names",
+            "Cogent",
+            "DBLV1",
+            "EqSe2-EQ",
+        ),
+        (
+            "a partner published under a spelling of its own, which no other row prints",
+            "zayo",
+            "DBLV1",
+            "SNAP",
+        ),
+        (
+            "a second such spelling, beside the row publishing the other one",
+            "CenturyLink / Lumen",
+            "DBLV1",
+            "ECPO1",
         ),
         (
             "the metro site's own operator, which only it names",
@@ -2171,20 +2204,22 @@ async fn a_flat_rate_mode_is_published_on_the_ports_that_mode_is_sold_on() {
     // on the location's own speeds.
     //
     // The rows differ along what the rule generalises over, the location's own
-    // port-speed set: one landing those ports and more, one landing them beside a
+    // port-speed set: one landing exactly those ports and nothing else, one landing
+    // them beside a
     // slower port, one landing LESS than them (nothing above 10G — the recorded metro
     // site, whose tiers name a port it does not land), the same shape in two other
-    // Regions, a location publishing a port-pair tier too, and one publishing no
+    // Regions, a location publishing a port-pair tier too (and a port faster than any
+    // its modes are sold on), and one publishing no
     // flat-rate mode at all.
     //
     // (case, Region, locationCode, the location's own speeds, how many flat-rate modes)
     let rows: &[(&str, &str, &str, &[&str], usize)] = &[
         (
-            "a location landing the flat-rate ports and a faster one",
+            "a location landing exactly the flat-rate ports and nothing else",
             "us-west-2",
-            "FlexHB1",
-            &["100G", "1G", "10G", "400G"],
-            2,
+            "DBLV1",
+            &["100G", "10G"],
+            5,
         ),
         (
             "a location landing the flat-rate ports and a slower one",
@@ -2283,12 +2318,13 @@ type IdentityRow<'a> = (usize, &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
 #[tokio::test]
 async fn each_published_location_is_answered_at_its_own_position_under_its_own_identity() {
     // Source: the recorded `DescribeLocations` response for `us-west-2`, whose first
-    // eight elements this emulator holds the published identity of, in the order it
+    // nine elements this emulator holds the published identity of, in the order it
     // publishes them. The rows span the two shapes a published location takes — a demarcation in a shared building (a code
     // suffixed with the colocation partner's, a name carrying the building AND that
     // partner's site) and a whole building (an unsuffixed code, the building alone, no
     // partner anywhere in either) — and the port-speed sets those rows land, with and
-    // without 400G and with and without a 100G port, with and without MACsec.
+    // without 400G, with and without a 100G port and with and without a 1G port, with
+    // and without MACsec.
     let rows: &[IdentityRow<'_>] = &[
         (
             0,
@@ -2353,6 +2389,17 @@ async fn each_published_location_is_answered_at_its_own_position_under_its_own_i
             "Serverfarm LAX1 El Segundo, CA",
             &["100G", "1G", "10G"],
             &[],
+        ),
+        // The ninth element: a second whole building of the Las Vegas metro, and the one
+        // row of this Region that lands no 1G port — a location's port speeds are its
+        // own subset of the dedicated speeds, so MACsec here narrows to both of the two
+        // ports it does land rather than to the three the rows above land.
+        (
+            8,
+            "DBLV1",
+            "DataBank LAS1",
+            &["100G", "10G"],
+            &["100G", "10G"],
         ),
     ];
 
@@ -2434,7 +2481,7 @@ async fn a_region_publishes_its_whole_list_of_locations_with_no_gap_and_no_shift
                 "PEH51",
                 "CSDE1",
                 "T5aLA",
-                "FlexHB1",
+                "DBLV1",
                 "T5PDX",
             ],
         ),
@@ -2563,6 +2610,21 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
         // The shortest roster the recording fixes: ONE delivery partner, which no other
         // row of this catalog names.
         ("T5aLA", &["Telecom Italia Sparkle"]),
+        // The roster that prints partners under their own strings: three names no other
+        // row publishes and three more that other rows publish under a different
+        // spelling, all of them in the catalog's one order.
+        (
+            "DBLV1",
+            &[
+                "TDS",
+                "Cogent",
+                "Verizon",
+                "zayo",
+                "Fusion",
+                "COX",
+                "CenturyLink / Lumen",
+            ],
+        ),
     ];
 
     let dx = Emulator::in_region("us-west-2");
@@ -2736,4 +2798,282 @@ async fn a_locations_roster_is_its_own_and_names_its_building_operator_where_it_
             "case {case:?}: expected {other} to publish a partner {one} does not, got {second:?} and {first:?}"
         );
     }
+}
+
+/// One row of the whole-element table: the position the Region publishes the location
+/// at and the `Location` it publishes there, member for member.
+type WholeElementRow<'a> = (usize, Value);
+
+#[tokio::test]
+async fn a_published_element_carries_its_own_identity_and_values_at_its_own_position() {
+    // The rule: at each position of a Region's list stands the location published
+    // there, and every value that location publishes — its code, its name, its port
+    // speeds, its MACsec speeds, the partner strings its roster holds and each
+    // flat-rate band — is the catalog's own data for THAT location, derived from no
+    // other row and from no other member. So position and content are asserted
+    // together: a row standing one position early carries the wrong element's values
+    // even where every member of it is well formed.
+    //
+    // Source: the recorded `DescribeLocations` response for `us-west-2`. The rows span
+    // the class the rule generalises over: a demarcation of a shared building landing
+    // 400G and publishing no flat-rate mode, a whole building publishing a full
+    // five-tier ladder on a single delivery partner and no MACsec at all, and a whole
+    // building landing neither 1G nor 400G, publishing MACsec on both ports it does
+    // land and a roster whose partner strings no other row of the catalog prints.
+    let rows: &[WholeElementRow<'_>] = &[
+        (
+            1,
+            json!({
+                "locationCode": "EqSe2-WBE",
+                "locationName": "Westin Building Exchange, Seattle, WA | Westin Building Exchange - SEA10 - Main FMMR, Seattle, WA",
+                "region": "us-west-2",
+                "availablePortSpeeds": ["100G", "1G", "10G", "400G"],
+                "availableProviders": [
+                    "Pureport",
+                    "Beanfield Metroconnect",
+                    "ePLDT",
+                    "Datapipe",
+                    "Telstra",
+                    "Colt",
+                    "Verizon",
+                    "Console Connect",
+                    "Internet2",
+                    "Transtelco",
+                    "Megaport",
+                    "GTT",
+                    "Layer42",
+                    "Allstream",
+                    "Equinix, Inc.",
+                    "Zayo Group",
+                    "Masergy",
+                    "CenturyLink",
+                    "AT&T",
+                    "IX Reach",
+                    "Comcast",
+                    "Sprint",
+                    "XO Communications",
+                    "HopOne",
+                    "RCN",
+                    "PacketFabric",
+                    "Telus",
+                    "Arelion",
+                    "China Mobile International",
+                    "Epsilon",
+                ],
+                "availableMacSecPortSpeeds": ["100G", "10G", "400G"],
+                "availableBillingModes": [
+                    {
+                        "billingMode": "PayAsYouGo",
+                        "availablePortSpeeds": ["100G", "1G", "10G", "400G"],
+                    },
+                ],
+            }),
+        ),
+        (
+            7,
+            json!({
+                "locationCode": "T5aLA",
+                "locationName": "Serverfarm LAX1 El Segundo, CA",
+                "region": "us-west-2",
+                "availablePortSpeeds": ["100G", "1G", "10G"],
+                "availableProviders": ["Telecom Italia Sparkle"],
+                "availableMacSecPortSpeeds": [],
+                "availableBillingModes": [
+                    {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["100G", "1G", "10G"]},
+                    {
+                        "billingMode": "FlatRateTier1",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": ["us-west-1"],
+                    },
+                    {
+                        "billingMode": "FlatRateTier2",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": ["us-east-2", "eu-west-1", "us-east-1", "us-west-2"],
+                    },
+                    {
+                        "billingMode": "FlatRateTier3",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "eu-north-1",
+                            "eu-west-3",
+                            "eu-central-1",
+                            "sa-east-1",
+                            "ap-northeast-3",
+                            "eu-west-2",
+                            "eu-south-1",
+                            "ap-northeast-1",
+                            "ap-southeast-1",
+                            "ca-central-1",
+                            "ca-west-1",
+                            "eu-south-2",
+                            "eu-central-2",
+                        ],
+                    },
+                    {
+                        "billingMode": "FlatRateTier4",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "ap-south-1",
+                            "af-south-1",
+                            "ap-east-1",
+                            "ap-south-2",
+                            "ap-northeast-2",
+                            "ap-southeast-4",
+                            "mx-central-1",
+                            "ap-southeast-2",
+                            "il-central-1",
+                        ],
+                    },
+                    {
+                        "billingMode": "FlatRateTier5",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "ap-southeast-6",
+                            "me-south-1",
+                            "ap-southeast-7",
+                            "ap-southeast-3",
+                            "me-central-1",
+                            "ap-southeast-5",
+                            "ap-east-2",
+                        ],
+                    },
+                ],
+            }),
+        ),
+        (
+            8,
+            json!({
+                "locationCode": "DBLV1",
+                "locationName": "DataBank LAS1",
+                "region": "us-west-2",
+                "availablePortSpeeds": ["100G", "10G"],
+                "availableProviders": [
+                    "TDS",
+                    "Cogent",
+                    "Verizon",
+                    "zayo",
+                    "Fusion",
+                    "COX",
+                    "CenturyLink / Lumen",
+                ],
+                "availableMacSecPortSpeeds": ["100G", "10G"],
+                "availableBillingModes": [
+                    {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["100G", "10G"]},
+                    {
+                        "billingMode": "FlatRateTier1",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": ["us-west-1"],
+                    },
+                    {
+                        "billingMode": "FlatRateTier2",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": ["us-east-2", "eu-west-1", "us-east-1", "us-west-2"],
+                    },
+                    {
+                        "billingMode": "FlatRateTier3",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "eu-north-1",
+                            "eu-west-3",
+                            "eu-central-1",
+                            "sa-east-1",
+                            "ap-northeast-3",
+                            "eu-west-2",
+                            "eu-south-1",
+                            "ap-northeast-1",
+                            "ap-southeast-1",
+                            "ca-central-1",
+                            "ca-west-1",
+                            "eu-south-2",
+                            "eu-central-2",
+                        ],
+                    },
+                    {
+                        "billingMode": "FlatRateTier4",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "ap-south-1",
+                            "af-south-1",
+                            "ap-east-1",
+                            "ap-south-2",
+                            "ap-northeast-2",
+                            "ap-southeast-4",
+                            "mx-central-1",
+                            "ap-southeast-2",
+                            "il-central-1",
+                        ],
+                    },
+                    {
+                        "billingMode": "FlatRateTier5",
+                        "availablePortSpeeds": ["10G", "100G"],
+                        "includedRegions": [
+                            "ap-southeast-6",
+                            "me-south-1",
+                            "ap-southeast-7",
+                            "ap-southeast-3",
+                            "me-central-1",
+                            "ap-southeast-5",
+                            "ap-east-2",
+                        ],
+                    },
+                ],
+            }),
+        ),
+    ];
+
+    let dx = Emulator::in_region("us-west-2");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+
+    for (position, expected) in rows {
+        let case = format!(
+            "{} at index {position}",
+            expected["locationCode"].as_str().unwrap_or_default()
+        );
+        let answered = locations.get(*position).cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            answered, *expected,
+            "case {case:?}: expected the published element, got {answered:?}"
+        );
+    }
+
+    // Two locations of one metro publish that metro's bands alike: the flat-rate ladder
+    // the two whole-building rows above carry names the same Regions tier for tier,
+    // while the port speeds, the MACsec speeds and the rosters beside it differ — a
+    // ladder is shared because the metro is, not because one row was copied.
+    let shared_bands = |position: usize| -> Value {
+        locations
+            .get(position)
+            .map(|location| location["availableBillingModes"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let southern_california = shared_bands(7);
+    let second_las_vegas = shared_bands(8);
+    let bands_of = |modes: &Value| -> Vec<Value> {
+        modes
+            .as_array()
+            .map(|modes| {
+                modes
+                    .iter()
+                    .filter(|mode| mode["billingMode"] != json!(USAGE_BILLING_MODE))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        bands_of(&southern_california),
+        bands_of(&second_las_vegas),
+        "case {:?}: expected one band set across the metros that share it, got {:?} and {:?}",
+        "the band set two metros share",
+        bands_of(&southern_california),
+        bands_of(&second_las_vegas)
+    );
+    assert_ne!(
+        locations.get(7).map(|location| location["availablePortSpeeds"].clone()),
+        locations.get(8).map(|location| location["availablePortSpeeds"].clone()),
+        "case {:?}: a shared ladder is not a shared port-speed set, got {:?}",
+        "the ports those two land",
+        locations.get(8).map(|location| location["availablePortSpeeds"].clone())
+    );
 }

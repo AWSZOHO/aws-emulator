@@ -52,9 +52,10 @@
 //! WHICH rows are recorded: the `us-west-2` elements this emulator has a recorded
 //! `DescribeLocations` response for — the Seattle carrier hotel's two demarcations, the
 //! Las Vegas building, the Hillsboro building, the TierPoint Seattle metro site, the
-//! Portland building, the Denver building and the Southern California building, with
+//! Portland building, the Denver building, the Southern California building and the
+//! second Las Vegas building, with
 //! their codes, names, speeds, partner rosters and (for every one of them but the two
-//! Seattle demarcations) five flat-rate tiers. The ORDER those eight rows stand in is
+//! Seattle demarcations) five flat-rate tiers. The ORDER those nine rows stand in is
 //! recorded too: they are the Region's published list from its first element on, which
 //! is why a row of that Region goes in
 //! at the position the recording publishes it at and not at the end — a row written
@@ -75,24 +76,25 @@
 //! the metro site and at the main meet-me room of the Portland building that the
 //! recorded TierPoint and whole-building rows now publish, a catalogued demarcation of
 //! that same Portland building, which the recording publishes for the WHOLE building
-//! and under no second identity, and the catalogued guess at a demarcation in a second
+//! and under no second identity, the catalogued guess at a demarcation in a second
 //! Seattle building, which stood where the recording publishes the Southern California
-//! one.
+//! one, and the catalogued guess at a second Hillsboro building, which stood where the
+//! recording publishes the second Las Vegas one.
 //!
-//! What this catalog is still SHORT of is the two locations the recorded response
-//! publishes after the Southern California building: those elements' own identities
-//! have not been disclosed to this emulator, so the two rows that stand at the end of
-//! this Region's list are CATALOGUED buildings of its metros, written under the same
-//! published shape, and the Region's last two elements still weigh against the
-//! recording. A later fixer holding those elements should replace those two rows with
-//! them, in the order the recording publishes them and keeping the Region's list ten
-//! long, rather than refine the guesses standing there.
+//! What this catalog is still SHORT of is the one location the recorded response
+//! publishes after the second Las Vegas building: that element's own identity has not
+//! been disclosed to this emulator, so the row that stands at the end of this Region's
+//! list is a CATALOGUED building of one of its metros, written under the same published
+//! shape, and the Region's last element still weighs against the recording. A later
+//! fixer holding that element should replace that row with it, keeping the Region's
+//! list ten long, rather than refine the guess standing there.
 //!
 //! The rows deliberately span the class: locations published for a whole building and
-//! for one partner's demarcation in it, port-speed sets with and without 100G and
+//! for one partner's demarcation in it, port-speed sets with and without 1G, 100G and
 //! 400G, locations with and without MACsec, partner rosters from a carrier hotel's
 //! thirty names down to a single name at one building, a roster naming a delivery
-//! partner no other row does, and locations publishing no flat-rate mode, one tier,
+//! partner no other row does, a roster printing a partner under a spelling of its own,
+//! and locations publishing no flat-rate mode, one tier,
 //! several and a full five-tier ladder, in several Regions — including two locations of
 //! one Region whose five-tier ladders are different, and a location whose full ladder
 //! is published on ports faster than any it lands.
@@ -201,6 +203,23 @@ const EDGE_CONNEX_HILLSBORO_PROVIDERS: ProviderPresence = &[
     "Cox Business",
     "XO Communications",
     "Arelion",
+];
+
+/// The delivery partners the second Las Vegas building publishes.
+///
+/// Recorded, and the roster that shows a location's partner strings are the ones THAT
+/// location is published with: it names `TDS`, `Cogent` and `Fusion`, which no other
+/// row does, and it prints three partners other rows publish under a different string
+/// — `zayo`, `COX` and `CenturyLink / Lumen` — so each of those is its own roster
+/// entry rather than a respelling of another row's name.
+const DATABANK_LAS1_PROVIDERS: ProviderPresence = &[
+    "TDS",
+    "Cogent",
+    "Verizon",
+    "zayo",
+    "Fusion",
+    "COX",
+    "CenturyLink / Lumen",
 ];
 
 /// The delivery partners the Denver building publishes.
@@ -320,10 +339,6 @@ const PACIFIC_NORTHWEST_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     PACIFIC_NORTHWEST_TIER_5,
 ];
 
-/// The first two tiers of the Pacific Northwest ladder.
-const PACIFIC_NORTHWEST_FIRST_TWO_TIERS: &[CatalogFlatRateMode] =
-    &[PACIFIC_NORTHWEST_TIER_1, PACIFIC_NORTHWEST_TIER_2];
-
 /// The first three tiers of the Pacific Northwest ladder.
 const PACIFIC_NORTHWEST_FIRST_THREE_TIERS: &[CatalogFlatRateMode] = &[
     PACIFIC_NORTHWEST_TIER_1,
@@ -335,8 +350,9 @@ const PACIFIC_NORTHWEST_FIRST_THREE_TIERS: &[CatalogFlatRateMode] = &[
 /// wide, and the Region it names is NOT the location's own, because the nearest data
 /// centres to such a metro are in the Region next door.
 ///
-/// Recorded alike from the Las Vegas building, from the Denver building and from the
-/// Southern California building, which is why ONE band set serves all three of those
+/// Recorded alike from the Las Vegas building, from the Denver building, from the
+/// Southern California building and from the second Las Vegas building, which is why
+/// ONE band set serves all of those
 /// metros: none of them is the metro the Region's own data centres are nearest to.
 /// Named for that nearest band rather than for one metro's geography, because the
 /// nearest band is what the metros sharing the set have in common — they are not one
@@ -408,13 +424,15 @@ const US_WEST_1_NEAREST_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
     ],
 };
 
-/// The whole ladder of that band set, which the recorded Las Vegas building and the
-/// recorded Southern California building publish and which the recorded Denver
+/// The whole ladder of that band set, which the recorded Las Vegas building, the
+/// recorded Southern California building and the recorded second Las Vegas building
+/// publish and which the recorded Denver
 /// building publishes the nearest band of.
 ///
 /// WHICH of its bands are recorded, per row that carries it: all five from the Las
 /// Vegas building and all five from the Southern California building, which name the
-/// same Regions tier for tier; from the Denver building only the nearest one, so that
+/// same Regions tier for tier, and the nearest two from the second Las Vegas building,
+/// which names those two alike; from the Denver building only the nearest one, so that
 /// row's farther bands are CATALOGUED. A later fixer holding another recording of one
 /// of those rows refines the band here only where every row above says the same, and
 /// otherwise writes that metro its own set.
@@ -814,30 +832,30 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
         flat_rate_modes: US_WEST_1_NEAREST_FLAT_RATE_LADDER,
     },
     CatalogLocation {
-        // Catalogued, and one of the TWO rows standing where the recording publishes
-        // locations this catalog does not hold the identity of: a second Hillsboro
-        // building, landing a 400G port. A later fixer holding a recording for the
-        // element at this position should replace this row with it rather than refine
-        // the guess standing here.
-        code: "FlexHB1",
-        name: "Flexential Hillsboro, Hillsboro, OR",
+        // Recorded: a second Las Vegas building, published for the WHOLE building under
+        // the operator's own code and the building alone, right after the Southern
+        // California building in this Region's published order. It is the row that
+        // shows a location need land no 1G port at all — it lands 10G and 100G only —
+        // and the row whose roster prints its partners under their own spellings.
+        code: "DBLV1",
+        name: "DataBank LAS1",
         region: "us-west-2",
-        port_speeds: &["1G", "10G", "100G", "400G"],
+        port_speeds: &["10G", "100G"],
+        // Recorded: MACsec on both of its ports, 100G and 10G.
         offers_mac_sec: true,
-        providers: &[
-            "Megaport",
-            "Zayo Group",
-            "CenturyLink",
-            "AT&T",
-            "PacketFabric",
-            "Telus",
-            "Arelion",
-        ],
-        flat_rate_modes: PACIFIC_NORTHWEST_FIRST_TWO_TIERS,
+        providers: DATABANK_LAS1_PROVIDERS,
+        // Recorded: the full five-tier ladder measured from the Las Vegas metro, whose
+        // nearest band is the Region next door — the band set the Las Vegas, Denver and
+        // Southern California buildings publish too, so this row carries that set
+        // rather than a fourth copy of it.
+        flat_rate_modes: US_WEST_1_NEAREST_FLAT_RATE_LADDER,
     },
     CatalogLocation {
-        // Catalogued, and the second of those two rows: a third building of that same
-        // metro, on that metro's bands.
+        // Catalogued, and the ONE row standing where the recording publishes a location
+        // this catalog does not hold the identity of: a third building of the Hillsboro
+        // metro, on that metro's bands. A later fixer holding a recording for the
+        // element at this position should replace this row with it rather than refine
+        // the guess standing here.
         code: "T5PDX",
         name: "T5@Portland, Hillsboro, OR",
         region: "us-west-2",

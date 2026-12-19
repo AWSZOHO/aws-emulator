@@ -263,7 +263,12 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 ///   `Comcast`, `Console Connect`, `Equinix, Inc.` — not the expanded company names
 ///   (`Colt Technology Services`, `GTT Communications`, `Comcast Business`,
 ///   `Console Connect by PCCW Global`), because the string a client reads here is the
-///   one it carries forward as `CreateConnection$providerName`.
+///   one it carries forward as `CreateConnection$providerName`. A partner one
+///   location's recorded roster prints under a different string from another's —
+///   another capitalisation (`zayo`, `COX`) or a merged brand written out
+///   (`CenturyLink / Lumen`) — is a roster entry of its OWN, because the catalog
+///   publishes that location the string it was recorded with and the string is the
+///   value the client carries forward.
 /// * the ORDER. A partner list comes back in the catalog's own order, which is
 ///   neither alphabetical nor lexicographic, so the roster is written in that order
 ///   and every location's list is rendered by narrowing it ([`published_providers`])
@@ -294,8 +299,13 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// so it stands immediately ahead of `Megaport` — the latest position that element
 /// allows. `Telecom Italia Sparkle` is the third: the recorded element that publishes
 /// it names it ALONE, so no recorded row prints any name after it and the latest
-/// position allowed is the end of the roster.
-pub const DIRECT_CONNECT_PROVIDERS: [&str; 37] = [
+/// position allowed is the end of the roster. The same rule places the names a
+/// recorded element introduces whose roster prints partners under their own
+/// spellings: `TDS` and `Cogent` come ahead of `Verizon` on the element that
+/// publishes them, so they stand immediately ahead of it, and `zayo`, `Fusion`,
+/// `COX` and `CenturyLink / Lumen` are printed after `Verizon` with no recorded
+/// name after them, so they stand at the end in the order that element prints them.
+pub const DIRECT_CONNECT_PROVIDERS: [&str; 43] = [
     "Pureport",
     "Beanfield Metroconnect",
     "ePLDT",
@@ -303,6 +313,8 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 37] = [
     "Telstra",
     "Colt",
     "Datapath.io GmbH",
+    "TDS",
+    "Cogent",
     "Verizon",
     "Console Connect",
     "Internet2",
@@ -333,6 +345,10 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 37] = [
     "China Mobile International",
     "Epsilon",
     "Telecom Italia Sparkle",
+    "zayo",
+    "Fusion",
+    "COX",
+    "CenturyLink / Lumen",
 ];
 
 /// A location's `availableProviders`: [`DIRECT_CONNECT_PROVIDERS`] narrowed to the
