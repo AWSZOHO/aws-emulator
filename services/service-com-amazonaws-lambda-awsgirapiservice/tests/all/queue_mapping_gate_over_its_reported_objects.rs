@@ -246,7 +246,11 @@ pub(crate) async fn reported_keys(
 /// What the reports in `bucket` say the handler was handed: how many objects carry each
 /// message BODY, read through Amazon S3's own `GetObject` so what is counted is what the
 /// handler really wrote.
-async fn reported_bodies(
+///
+/// `pub(crate)` because the sibling that drives the same cycle with NO read of the mapping
+/// ([`crate::queue_mapping_cycle_under_its_own_poller`]) reads the same reports, so the
+/// listing, the object reads and the counting live here rather than in a copy per suite.
+pub(crate) async fn reported_bodies(
     router: &MultiServiceRouter,
     case: &str,
     bucket: &str,
@@ -275,7 +279,9 @@ async fn reported_bodies(
 
 /// Read the bucket until every body in `wanted` has been reported, answering what the reports
 /// then say.
-async fn awaited_reports(
+///
+/// `pub(crate)` for the reason [`reported_bodies`] is.
+pub(crate) async fn awaited_reports(
     router: &MultiServiceRouter,
     case: &str,
     bucket: &str,
