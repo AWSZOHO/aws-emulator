@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return answer.map_err(Into::into);
         }
-        // 404 for an ARN the store does not hold, 400 for a request weighed against a
+        // 404 for an ARN the store does not hold, 409 for a request weighed against a
         // version of the record that is no longer the current one: the same two classes
         // every mutator of a subscription answers a precondition failure with, so the
         // choice between them is the one
@@ -223,9 +223,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|failure| {
                 failure.into_operation_error(
                     &arn,
-                    &if_match,
                     CancelSubscriptionChangeErrorModeled::ResourceNotFoundException,
-                    CancelSubscriptionChangeErrorModeled::ValidationException,
+                    CancelSubscriptionChangeErrorModeled::ConflictException,
                 )
             })?;
 
@@ -233,7 +232,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state this operation requires, which is the modelled business-rule refusal
         // (`ValidationException`, HTTP 400, "… the subscription might not be in the required
         // state for this operation") and not the conflict, which answers a request weighed
-        // against the record's current VERSION or against a change already in flight on it.
+        // against a version of the record that is no longer current or against a change
+        // already in flight on it.
         let Some(change) = record.scheduled_change.as_ref() else {
             return Err(CancelSubscriptionChangeErrorModeled::ValidationException(
                 ValidationException {

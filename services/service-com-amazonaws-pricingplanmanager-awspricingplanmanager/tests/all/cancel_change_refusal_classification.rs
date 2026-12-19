@@ -7,9 +7,9 @@
 //! operation requires is a business-rule validation failure — HTTP 400
 //! `ValidationException`, the error documented as "The request failed a business rule
 //! validation ... or the subscription might not be in the required state for this
-//! operation" — while HTTP 409 `ConflictException` is reserved for a request that carries
-//! the record's current version and is refused by the record's own state, a change already
-//! in flight on it. The two are not interchangeable: 409 is the signal a
+//! operation" — while HTTP 409 `ConflictException` answers what a caller cannot correct in
+//! its own request: a version of the record that is no longer the current one, or a change
+//! already in flight on it. The two are not interchangeable: 409 is the signal a
 //! client answers by re-reading the resource and retrying, which for a subscription that
 //! has no scheduled change at all never terminates.
 //!

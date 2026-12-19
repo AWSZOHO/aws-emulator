@@ -33,9 +33,9 @@
 //! assertions and the instant writer are the sibling suites' own, so this file adds no
 //! second copy of any of them: where a row needs the published form, it CALLS
 //! `check_published_subscription`/`check_published_summary`, and where it needs the wording
-//! of the outdated-tag refusal it CALLS the helper `precondition_failure_is_one_mapping`
-//! states that one sentence in, with the tag this suite's listing published. What is
-//! written here is only the composition those suites do not make.
+//! of the outdated-tag refusal it NAMES the one sentence
+//! `precondition_failure_is_one_mapping` states it in. What is written here is only the
+//! composition those suites do not make.
 
 use std::sync::Arc;
 
@@ -46,7 +46,7 @@ use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::{
     FIRST_REVISION, FREE_PLAN_TIER,
 };
 
-use super::precondition_failure_is_one_mapping::stale_tag_message;
+use super::precondition_failure_is_one_mapping::ETAG_MISMATCH_MESSAGE;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, move_change_instants,
     poll_until_active, web_acl,
@@ -355,26 +355,31 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
         )
         .await;
         assert_eq!(
-            stale.status, 400,
-            "case {label}: the token the write consumed must be refused 400, got {} {:?}",
+            stale.status, 409,
+            "case {label}: the token the write consumed must be refused 409, got {} {:?}",
             stale.status, stale.body
         );
         assert_eq!(
             stale.error_code.as_deref(),
-            Some("ValidationException"),
-            "case {label}: an outdated entity tag is a value the caller must correct, got \
+            Some("ConflictException"),
+            "case {label}: an outdated entity tag is the conflict the caller re-reads on, got \
              {:?}",
             stale.error_code
         );
-        // The whole sentence, not a substring: this service's tokens are small decimals, so
-        // a message merely CONTAINING the token proves nothing. The wording is the one
-        // `subscription_refusal_surface` pins for this refusal class; only the rejected tag
-        // varies, and here it is the one the listing published.
+        // The whole sentence, not a substring. The wording is the one
+        // `subscription_refusal_surface` pins for this refusal class, and the subscription
+        // whose current version the request lost to is what it names.
         assert_eq!(
             stale.message(label),
-            stale_tag_message(&listed_token),
-            "case {label}: the refusal must quote the tag it was given {listed_token:?}, got \
-             {:?}",
+            ETAG_MISMATCH_MESSAGE,
+            "case {label}: the refusal must state the version rule for the tag it was given \
+             {listed_token:?}, got {:?}",
+            stale.body
+        );
+        assert_eq!(
+            stale.opt_string("resourceId").as_deref(),
+            Some(arn.as_str()),
+            "case {label}: the conflict must name the subscription to re-read, got {:?}",
             stale.body
         );
 
