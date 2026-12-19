@@ -275,9 +275,8 @@ async fn every_source_reports_its_tileset_and_an_absolute_template() {
         // and terrain sources too and not only on the always-on ones.
         let path = format!("{path}&traffic=All&terrain=Terrain3D");
         let document = style_document(&emulator, &case, &path).await;
-        // Every reference is rooted at the address this emulator announces to
-        // the caller: here the address this process is served at, since the
-        // request addressed an AWS endpoint host.
+        // Every reference is rooted at the address this process is served at,
+        // whatever authority the request carried.
         let prefix = format!("{SERVED_AT}/v2/");
 
         let sources = document["sources"].as_object().unwrap_or_else(|| {

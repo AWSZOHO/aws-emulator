@@ -1513,29 +1513,29 @@ async fn a_published_layer_states_the_properties_its_role_needs() {
 }
 
 /// One row of [`the_sprite_base_addresses_the_endpoint_that_served_the_descriptor`]:
-/// the request's URI, its `Host`, the `x-forwarded-*` fields a front end put on
-/// it, and the root the answer's references must be rooted at.
+/// the request's URI, its `Host`, and the `x-forwarded-*` fields a front end
+/// put on it.
 type SpriteAddressingCase = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
-    String,
 );
 
 /// The sprite base the document advertises addresses the ENDPOINT THAT SERVED
-/// IT, and names it in the path form the model binds `GetSprites` at
+/// IT — the address this process is served at, whatever authority the request
+/// carried — and names it in the path form the model binds `GetSprites` at
 /// (`/v2/styles/{Style}/{ColorScheme}/{Variant}/sprites/{FileName}`, with
 /// `FileName` matching `^sprites(@2x)?\.(png|json)$`) — so a client that
 /// fetched the style can fetch its icons from the same place it fetched the
 /// style.
 ///
 /// The rows vary every authority signal a request can carry, because that is
-/// what decides the address announced: a caller that dialled an endpoint of the
-/// emulator's own is handed that very address, a caller that resolved a service
-/// hostname is handed the address this process is served at, and a caller
-/// behind a front end is handed the address that front end states it dialled.
-/// Each row's base is then FETCHED, with each file name the model admits, at
-/// the authority it names.
+/// what the announced address must NOT be read from: a caller that states a
+/// loopback address and port of its own, a caller that resolved a service
+/// hostname, and a caller behind a front end that states a host, a port and a
+/// protocol all read back the one address this emulator answers on. Each row's
+/// base is then FETCHED, with each file name the model admits, at the authority
+/// it names.
 #[tokio::test]
 async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
     let emulator = Emulator::new();
@@ -1544,20 +1544,13 @@ async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
             "/v2/styles/Standard/descriptor?color-scheme=Dark",
             "127.0.0.1:35699",
             &[],
-            "https://127.0.0.1:35699".to_string(),
         ),
         (
             "https://127.0.0.1:41955/v2/styles/Monochrome/descriptor?color-scheme=Light",
             "127.0.0.1:41955",
             &[],
-            "https://127.0.0.1:41955".to_string(),
         ),
-        (
-            "/v2/styles/Standard/descriptor?color-scheme=Light",
-            HOST,
-            &[],
-            SERVED_AT.to_string(),
-        ),
+        ("/v2/styles/Standard/descriptor?color-scheme=Light", HOST, &[]),
         (
             "/v2/styles/Hybrid/descriptor?color-scheme=Dark",
             HOST,
@@ -1566,11 +1559,10 @@ async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
                 ("x-forwarded-port", "8443"),
                 ("x-forwarded-proto", "http"),
             ],
-            "http://192.168.1.9:8443".to_string(),
         ),
     ];
 
-    for (uri, host, forwarded, root) in rows {
+    for (uri, host, forwarded) in rows {
         let case = format!("{uri} host={host} forwarded={forwarded:?}");
         let mut builder = http::Request::builder()
             .method(http::Method::GET)
@@ -1601,8 +1593,8 @@ async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
 
         // The base is rooted at the endpoint that answered this very request.
         assert!(
-            sprite.starts_with(&format!("{root}/v2/styles/")),
-            "case {case:?}: expected a sprite base under {root}, got {sprite}"
+            sprite.starts_with(&format!("{SERVED_AT}/v2/styles/")),
+            "case {case:?}: expected a sprite base under {SERVED_AT}, got {sprite}"
         );
         // ...in the path form the model binds the sprite routes at: the style,
         // the colour scheme and the variant, then the sheet the client appends

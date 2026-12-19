@@ -72,33 +72,38 @@ pub fn sprite_url_template(
     )
 }
 
-/// The root every reference a style document hands back is written under, for
-/// the request `parts` that asked for the document, on a process served at
-/// `served_base` (the base `OperationContext::endpoint` reports).
+/// The root every reference a style document hands back is written under, on a
+/// process served at `served_base` (the base `OperationContext::endpoint`
+/// reports).
 ///
-/// A reference in a published document is an address the CLIENT dials, so it
-/// has to lead back to this emulator — never to an authority the caller chose
-/// that is not this emulator's own, and never into a zone AWS serves, which
-/// would send a client out of the emulated environment with the credentials it
-/// is holding. The whole reading is
-/// [`addressing::announced_emulator_authority`], the one place this tree
-/// decides which address this emulator announces, so this service cannot drift
-/// from the others on it: the emulator's own endpoint this request reached (what
-/// a front end states the client dialled, else the `Host`/absolute-form URI
-/// where it names no service), else the address this process is served at, else
-/// the base an emulator served on no port reports.
+/// A reference in a published document is an address the CLIENT dials, and the
+/// document is CACHED, forwarded and re-read, so the authority it names is the
+/// one THIS PROCESS's own listener answers on
+/// ([`addressing::served_endpoint_authority`], read off the base this process
+/// reports for itself) — never one read off the request that asked for the
+/// document. A `Host` field, an absolute-form URI or a forwarded field is the
+/// caller's own statement about where it dialled: taking it would make one run
+/// announce as many authorities as its callers sent, and would send a client
+/// that follows the reference to whatever address the caller named, which need
+/// not be one this emulator answers on at all. The address this emulator serves
+/// at is a property of the PROCESS, so the reference leads back to the very
+/// listener that served the document.
 ///
-/// The scheme is the one a front end states the client dialled over, and
-/// otherwise `https`, which is what this emulator's own listener serves.
-pub fn reference_root(parts: &http::request::Parts, served_base: &str) -> String {
-    let authority = addressing::announced_emulator_authority(parts, served_base);
-    let scheme = addressing::forwarded_scheme(&parts.headers).unwrap_or(HTTPS_SCHEME);
-    format!("{scheme}://{authority}")
+/// A process served on no endpoint (an in-process call with no socket behind
+/// it) has no address of its own to publish, so the base it reports for itself
+/// is written whole — a host nothing resolves, which is the truth about such a
+/// deployment.
+///
+/// The scheme is the one every listener of this process presents
+/// ([`addressing::ANNOUNCED_SCHEME`]).
+pub fn reference_root(served_base: &str) -> String {
+    let authority = addressing::served_endpoint_authority(served_base).unwrap_or_else(|| {
+        addressing::url_authority(served_base)
+            .trim_end_matches('/')
+            .to_string()
+    });
+    format!("{}://{authority}", addressing::ANNOUNCED_SCHEME)
 }
-
-/// The scheme this emulator's own listener is reached over, which is what an
-/// address published for a caller that stated no other scheme is dialled over.
-const HTTPS_SCHEME: &str = "https";
 
 /// The `ETag` for a response body: a quoted 128-bit prefix of its SHA-256
 /// digest.
@@ -522,9 +527,9 @@ fn requested_features(options: &StyleOptions) -> Vec<&'static str> {
 /// the request's feature knobs.
 ///
 /// `endpoint` is the root every reference in the document is written under: the
-/// address this emulator announces to the caller that asked for it, read off
-/// the request by [`reference_root`]. It is never an authority the caller chose
-/// for its own sake — a reference in a published document is an address the
+/// address this emulator's own listener is served at, read off the base this
+/// process reports for itself by [`reference_root`]. It is never an authority
+/// the request stated — a reference in a published document is an address the
 /// client dials, so a client that caches the document, forwards it or hands it
 /// to another renderer keeps references that still lead back to this emulator.
 pub fn style_descriptor(
