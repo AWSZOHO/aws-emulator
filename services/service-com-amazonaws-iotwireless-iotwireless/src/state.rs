@@ -17,7 +17,8 @@ use crate::ops::types::{
     LoRaWANServiceProfile, LoRaWANSendDataToDevice, MessageDeliveryStatusEventConfiguration,
     Positioning, ProximityEventConfiguration, ResourceNotFoundException, SidewalkDevice,
     SidewalkEventNotificationConfigurations, SidewalkPositioning, SidewalkSendDataToDevice, Tag,
-    TraceContent, UpdateWirelessGatewayTaskCreate, ValidationException, WirelessMetadata,
+    TooManyTagsException, TraceContent, UpdateWirelessGatewayTaskCreate, ValidationException,
+    WirelessMetadata,
 };
 
 /// The session a multicast group or a FUOTA task schedules: the record, the lifecycle

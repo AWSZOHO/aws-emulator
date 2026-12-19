@@ -56,25 +56,25 @@ fn arn_not_found_message(resource_arn: &str) -> String {
 }
 
 /// The IAM role a destination and a FUOTA task name.
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/iotwireless-tags";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/iotwireless-tags";
 
 /// A key no create in this suite ever minted, in the uuid form this service's ids take.
 const UNMINTED_KEY: &str = "4b9f0a1c-6d2e-4f3a-8b7c-5e6d7f809a1b";
 
 /// One taggable resource kind: how one is created, and how its refusals read.
-struct Kind {
-    case: &'static str,
+pub(crate) struct Kind {
+    pub(crate) case: &'static str,
     /// The create's path.
-    uri: &'static str,
+    pub(crate) uri: &'static str,
     /// The kind as the resource segment of its ARN spells it.
-    resource_type: &'static str,
+    pub(crate) resource_type: &'static str,
     /// The create body, apart from `Tags`.
-    body: Value,
+    pub(crate) body: Value,
 }
 
 /// Every taggable kind, each created with a name unique to `suffix` so one router can hold
 /// a whole table of them, and devices registered against the destination `destination`.
-fn kinds(suffix: &str, destination: &str) -> Vec<Kind> {
+pub(crate) fn kinds(suffix: &str, destination: &str) -> Vec<Kind> {
     vec![
         Kind {
             case: "destination",
@@ -194,7 +194,7 @@ fn tag_cases() -> Vec<TagCase> {
 
 /// The `(Key, Value)` pairs a tag list carries, sorted, so a comparison is of the SET of
 /// tags rather than of one order a response happened to use.
-fn pairs(tags: &Value) -> Vec<(String, String)> {
+pub(crate) fn pairs(tags: &Value) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = tags
         .as_array()
         .cloned()
@@ -212,7 +212,10 @@ fn pairs(tags: &Value) -> Vec<(String, String)> {
 }
 
 /// Read a resource's tags: `GET /tags?resourceArn=<arn>`, the binding the model publishes.
-async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> (StatusCode, Value) {
+pub(crate) async fn list_tags(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+) -> (StatusCode, Value) {
     call(
         router,
         Method::GET,
@@ -223,7 +226,7 @@ async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> (StatusCo
 }
 
 /// Create one destination the wireless devices below register against.
-async fn seed_destination(router: &MultiServiceRouter, name: &str) {
+pub(crate) async fn seed_destination(router: &MultiServiceRouter, name: &str) {
     let (status, body) = call(
         router,
         Method::POST,
@@ -244,7 +247,7 @@ async fn seed_destination(router: &MultiServiceRouter, name: &str) {
 }
 
 /// The create body for `kind` carrying `tags`.
-fn body_with(kind: &Kind, tags: &Option<Value>) -> Value {
+pub(crate) fn body_with(kind: &Kind, tags: &Option<Value>) -> Value {
     let mut body = kind.body.clone();
     if let Some(tags) = tags {
         body["Tags"] = tags.clone();

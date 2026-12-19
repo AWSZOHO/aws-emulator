@@ -149,6 +149,49 @@ pub fn tagged_resource_not_found(
     }
 }
 
+/// The most tags one resource of this service can carry at once.
+///
+/// A resource's tags are both what a tag write may carry and what a tag read reports, and the
+/// model bounds that list — `TagList`, length 0..200 — on `TagResource`'s `Tags` and on
+/// `ListTagsForResource`'s `Tags` alike, so a resource that held more tags than this could
+/// neither be tagged in one call nor have its tags reported.
+/// Source: `smithy_query(query="shape", shape="TagList")`.
+pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+
+/// The sentence a tag write that would take a resource past [`MAX_TAGS_PER_RESOURCE`] is
+/// refused with, as the model words this error class.
+/// Source: `smithy_query(query="shape", shape="TooManyTagsException")`.
+pub const TOO_MANY_TAGS_MESSAGE: &str =
+    "The request was denied because the resource can't have any more tags.";
+
+/// The `TooManyTagsException` body for a tag write a resource has no room for: the fixed
+/// sentence of the class, and the resource that would exceed the limit named on
+/// `ResourceName` — the request's own `ResourceArn`, the only resource the call addressed.
+#[must_use]
+pub fn too_many_tags(resource_arn: &str) -> TooManyTagsException {
+    TooManyTagsException {
+        message: Some(TOO_MANY_TAGS_MESSAGE.to_string()),
+        resource_name: Some(resource_arn.to_string()),
+    }
+}
+
+/// Why a tag WRITE is refused: either the ARN reaches no stored resource, exactly as a tag
+/// read is refused, or the resource it reaches has no room for the tags asked for.
+#[derive(Debug)]
+pub enum RefusedTagWrite {
+    /// The `ResourceArn` reaches no stored resource of this service.
+    Unreachable(UnreachableTaggedResource),
+    /// The resource would carry more than [`MAX_TAGS_PER_RESOURCE`] tags.
+    /// `TooManyTagsException`, HTTP 400.
+    TooManyTags(TooManyTagsException),
+}
+
+impl From<UnreachableTaggedResource> for RefusedTagWrite {
+    fn from(unreachable: UnreachableTaggedResource) -> Self {
+        Self::Unreachable(unreachable)
+    }
+}
+
 impl ComAmazonawsIotwirelessIotwirelessState {
     /// The stored resource whose tags `resource_arn` names.
     ///
@@ -296,6 +339,77 @@ impl ComAmazonawsIotwirelessIotwirelessState {
         let resource = self.resolve_tagged_resource(resource_arn)?;
         // The resolution above found the record in this same borrow, so its tags are there.
         Ok(self.tags_of(&resource).unwrap_or_default())
+    }
+
+    /// The tags stored on `resource`, to write, or `None` for a resource this store no longer
+    /// holds — which a caller that resolved `resource` under the same lock never sees.
+    ///
+    /// The mutable twin of [`Self::tags_of`]: a tag write reaches the tags the resource's own
+    /// record carries, the very list its create recorded and its read reports, rather than a
+    /// second copy beside it.
+    pub fn tags_mut(&mut self, resource: &TaggedResource) -> Option<&mut Vec<Tag>> {
+        match resource {
+            TaggedResource::Destination(name) => {
+                self.destinations.get_mut(name).map(|r| &mut r.tags)
+            }
+            TaggedResource::WirelessDevice(id) => {
+                self.wireless_devices.get_mut(id).map(|r| &mut r.tags)
+            }
+            TaggedResource::WirelessGateway(id) => {
+                self.wireless_gateways.get_mut(id).map(|r| &mut r.tags)
+            }
+            TaggedResource::DeviceProfile(id) => {
+                self.device_profiles.get_mut(id).map(|r| &mut r.tags)
+            }
+            TaggedResource::ServiceProfile(id) => {
+                self.service_profiles.get_mut(id).map(|r| &mut r.tags)
+            }
+            TaggedResource::MulticastGroup(id) => {
+                self.multicast_groups.get_mut(id).map(|r| &mut r.tags)
+            }
+            TaggedResource::FuotaTask(id) => self.fuota_tasks.get_mut(id).map(|r| &mut r.tags),
+            TaggedResource::WirelessGatewayTaskDefinition(id) => self
+                .wireless_gateway_task_definitions
+                .get_mut(id)
+                .map(|r| &mut r.tags),
+            TaggedResource::NetworkAnalyzerConfiguration(name) => self
+                .network_analyzer_configurations
+                .get_mut(name)
+                .map(|r| &mut r.tags),
+        }
+    }
+
+    /// Add `requested` to the tags the resource `resource_arn` names carries, or the refusal
+    /// that write earns.
+    ///
+    /// What a tag WRITE does: a tag is a key-value pair held under its key, so a requested key
+    /// the resource already carries takes the requested value — where it already sits, since
+    /// re-valuing a tag neither adds one nor moves it — and a key it does not carry is added,
+    /// after the ones already held. A key the same request names twice is one tag, so the
+    /// last value given for it is the one recorded. The whole write is planned before any of
+    /// it is applied, so a resource with no room for it keeps exactly the tags it had.
+    pub fn tag_resource_arn(
+        &mut self,
+        resource_arn: &str,
+        requested: &[Tag],
+    ) -> Result<(), RefusedTagWrite> {
+        let resource = self.resolve_tagged_resource(resource_arn)?;
+        // The resolution above found the record under this same borrow of the store.
+        let Some(held) = self.tags_mut(&resource) else {
+            return Ok(());
+        };
+        let mut merged = held.clone();
+        for tag in requested {
+            match merged.iter_mut().find(|candidate| candidate.key == tag.key) {
+                Some(carried) => carried.value.clone_from(&tag.value),
+                None => merged.push(tag.clone()),
+            }
+        }
+        if merged.len() > MAX_TAGS_PER_RESOURCE {
+            return Err(RefusedTagWrite::TooManyTags(too_many_tags(resource_arn)));
+        }
+        *held = merged;
+        Ok(())
     }
 }
 
