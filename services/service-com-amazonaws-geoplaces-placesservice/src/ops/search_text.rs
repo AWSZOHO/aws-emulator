@@ -13,6 +13,20 @@
 //! applies where this request names no such member of its own, so the retained
 //! search area places the query only when the request names no area itself.
 //!
+//! Two things this request asks for that this catalog holds no data to answer
+//! with:
+//!
+//! * `TravelMode` "is used to improve the relevance of search results". The catalog
+//!   holds no road network, so no mode of mobility reaches a record the others do
+//!   not, and every mode answers the same places in the same order. A value outside
+//!   the enumeration is still refused rather than ignored, the way every other
+//!   enumerated member of this request is.
+//! * `AdditionalFeatures` values `Phonemes` and `CrossReferences` ask for data no
+//!   record holds (no transcription, no other data source's id), so those members
+//!   stay absent whether or not they are asked for; `Contact`, `Access` and
+//!   `TimeZone` report what the records hold
+//!   ([`crate::state::RequestedFeatures`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
