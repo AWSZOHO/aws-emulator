@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListModelMonitorConfigs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListModelMonitorConfigs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListModelMonitorConfigs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the model monitor configurations this account holds in the Region the request
+//! signed for that are attached to the target it names — "a SageMaker AI endpoint or an Amazon
+//! Bedrock model" — newest first. This operation declares NO error: a target nothing monitors
+//! has no configuration, so it reports the EMPTY list rather than a refusal. Reporting only:
+//! the single write it makes is materialising the status transitions and the deletions the
+//! clock already owed. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +147,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListModelMonitorConfigs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListModelMonitorConfigsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListModelMonitorConfigs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The two moves the clock already owed, materialised before the page is cut: the
+        // removals a delete started and came due, and each configuration's own
+        // `Creating` -> `Active` transition — the same ones `GetModelMonitorConfig`
+        // materialises, so a summary and the configuration's own reader never disagree.
+        let released = store.release_due_model_monitor_configs(now);
+        let mut settled: Vec<String> = Vec::new();
+        let mut matching: Vec<((i64, u32), String, ModelMonitorConfigSummary)> = Vec::new();
+        for ((config_region, _), config) in store.model_monitor_configs.iter_mut() {
+            if config_region != &region {
+                continue;
+            }
+            if config.settle_status(now) {
+                settled.push(config.arn.clone());
+            }
+            // "A target can have more than one configuration, so the response includes every
+            // configuration that is attached to the target that you specify": the target a
+            // configuration monitors is read off its `MonitoringSource`, and both the type and
+            // the name have to be the ones asked for.
+            let (target_type, target_name) = config.target();
+            if target_type != input.target_type || target_name != input.target_name {
+                continue;
+            }
+            let created_at = crate::state::timestamp(config.created_at);
+            matching.push((
+                crate::state::timestamp_key(created_at),
+                config.name.clone(),
+                ModelMonitorConfigSummary {
+                    model_monitor_config_arn: config.arn.clone(),
+                    model_monitor_config_name: config.name.clone(),
+                    status: config.status.clone(),
+                    target: ModelMonitorTarget {
+                        target_type: target_type.to_string(),
+                        target_name,
+                    },
+                    created_at,
+                },
+            ));
+        }
+        drop(store);
+
+        for arn in released.iter().chain(settled.iter()) {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+
+        // "SageMaker AI lists the configurations newest first", with the name as the
+        // tie-break, so two configurations created in the same instant keep one stable order
+        // and a `NextToken` resolved against a freshly computed result set lands on the same
+        // boundary.
+        matching.sort_by(|(left_created, left_name, _), (right_created, right_name, _)| {
+            right_created
+                .cmp(left_created)
+                .then_with(|| left_name.cmp(right_name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| {
+                        matching
+                            .iter()
+                            .position(|(_, config_name, _)| config_name == &name)
+                    })
+                    .ok_or_else(|| {
+                        // The crate's one wording for a token it cannot resolve, so every
+                        // paginated listing of this service refuses alike.
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: an absent or
+        // larger `MaxResults` still cannot make one call serialise every configuration of a
+        // target. The token below is emitted whenever anything is left, so a paginating client
+        // walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        // A token only where a further page exists, so a paginating client stops.
+        let next_token = page
+            .last()
+            .filter(|_| end < matching.len())
+            .map(|(_, name, _)| crate::state::encode_page_token(name));
+
+        Ok(ListModelMonitorConfigsOutput {
+            model_monitor_config_summaries: page
+                .iter()
+                .map(|(_, _, summary)| summary.clone())
+                .collect(),
+            next_token,
+        })
     }
 }

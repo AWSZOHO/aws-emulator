@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteModelMonitorConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteModelMonitorConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteModelMonitorConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the removal of the model monitor configuration the request addresses, by name or by
+//! ARN, or refuses an identifier naming no configuration with the modelled `ResourceNotFound`.
+//! "Deletion is asynchronous: the status of the configuration changes to `Deleting`, and
+//! SageMaker AI removes the configuration when deletion completes", so this stores the status
+//! and the instant the removal falls due
+//! ([`crate::state::MODEL_MONITOR_CONFIG_DELETED_AFTER`]) and answers the empty response; past
+//! that instant every reader resolves the identifier to nothing. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -142,18 +142,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteModelMonitorConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteModelMonitorConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteModelMonitorConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The removals the clock already completed, materialised before this one is resolved,
+        // so a second delete of a configuration whose removal is over is refused as not found
+        // rather than accepted again.
+        let released = store.release_due_model_monitor_configs(now);
+        let Some(config) =
+            store.model_monitor_config_mut(now, &region, &input.model_monitor_config_name_or_arn)
+        else {
+            drop(store);
+            for arn in &released {
+                crate::state::record_state_change(Self::NAME, arn, ctx);
+            }
+            // `ResourceNotFound` is the not-found failure this operation models — a delete of a
+            // configuration the account does not hold is refused rather than reported as done.
+            return Err(DeleteModelMonitorConfigErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: crate::state::model_monitor_config_not_found(
+                        &region,
+                        &input.model_monitor_config_name_or_arn,
+                    ),
+                },
+            )
+            .into());
+        };
+
+        // Asynchronous: the configuration enters `Deleting` now and is gone when the removal
+        // falls due. A delete of a configuration already being deleted moves nothing — the
+        // operation is modelled `@idempotent`, so the second call answers the same empty
+        // response and does not restart the window.
+        if config.release_due_at.is_none() {
+            config.status = crate::state::MODEL_MONITOR_CONFIG_STATUS_DELETING.to_string();
+            config.release_due_at =
+                Some(now + crate::state::MODEL_MONITOR_CONFIG_DELETED_AFTER);
+        }
+        let arn = config.arn.clone();
+        drop(store);
+
+        for released_arn in &released {
+            crate::state::record_state_change(Self::NAME, released_arn, ctx);
+        }
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteModelMonitorConfigOutput {})
     }
 }

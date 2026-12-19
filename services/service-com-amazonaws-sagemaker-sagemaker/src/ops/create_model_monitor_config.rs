@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateModelMonitorConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateModelMonitorConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateModelMonitorConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the model monitor configuration this request describes into
+//! [`crate::state::ComAmazonawsSagemakerSagemakerState::model_monitor_configs`] and answers
+//! the ARN it mints for it, or refuses a name this account already holds with the modelled
+//! `ResourceInUse` and a full store with `ResourceLimitExceeded`. The operation "is
+//! idempotent. If you retry the request with the same ClientToken, you get the result of the
+//! original request", so a retry presenting a token already spent answers the ARN that call
+//! minted and writes nothing. `GetModelMonitorConfig` replays what is stored here. This is
+//! the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +166,108 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateModelMonitorConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateModelMonitorConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateModelMonitorConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::MODEL_MONITOR_CONFIG_KIND,
+            &input.model_monitor_config_name,
+        );
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The removals a delete started and the clock has completed, materialised before this
+        // create decides anything: past that instant the configuration is gone, so the name it
+        // held is free and the record must not stand in the way of taking it again.
+        let released = store.release_due_model_monitor_configs(now);
+        // "If you retry a request with the same client token, you get the result of the
+        // original request and no error" (`ClientToken`'s own documentation), so a token
+        // already spent answers the ARN that call minted and adds no second record — checked
+        // FIRST, because a retry of a create is not a name collision.
+        if let Some(spent) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.model_monitor_config_by_client_token(&region, token))
+        {
+            let answered = spent.arn.clone();
+            drop(store);
+            for released_arn in &released {
+                crate::state::record_state_change(Self::NAME, released_arn, ctx);
+            }
+            return Ok(CreateModelMonitorConfigOutput {
+                model_monitor_config_arn: answered,
+            });
+        }
+        // The name identifies one configuration for this account in this Region, so a name
+        // already in use is refused rather than overwritten: otherwise the caller reads a 200
+        // for a configuration it did not create, and the one it did create is gone.
+        // `ResourceInUse` is the in-use failure this operation models.
+        if store
+            .model_monitor_configs
+            .contains_key(&(region.clone(), input.model_monitor_config_name.clone()))
+        {
+            return Err(CreateModelMonitorConfigErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(crate::state::RESOURCE_IN_USE_MESSAGE.to_string()),
+            })
+            .into());
+        }
+        // The store is bounded, so a caller varying `ModelMonitorConfigName` cannot grow it
+        // without end. `ResourceLimitExceeded` is the limit failure this operation models.
+        if !store.model_monitor_configs_below_quota() {
+            return Err(CreateModelMonitorConfigErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(format!(
+                        "The account-level service limit for model monitor configurations is {}, \
+                         with current utilization of {} and a request delta of 1.",
+                        crate::state::MODEL_MONITOR_CONFIG_QUOTA,
+                        store.model_monitor_configs.len()
+                    )),
+                },
+            )
+            .into());
+        }
+
+        store.model_monitor_configs.insert(
+            (region, input.model_monitor_config_name.clone()),
+            crate::state::ModelMonitorConfig {
+                name: input.model_monitor_config_name.clone(),
+                arn: arn.clone(),
+                monitoring_source: input.monitoring_source,
+                evaluation_config: input.evaluation_config,
+                schedule_config: input.schedule_config,
+                role_arn: input.role_arn,
+                // The tag set the configuration holds, resolved to the EMPTY list for a
+                // create that mentioned none, so the readers report what it holds rather
+                // than deciding again what an absent member meant.
+                tags: input.tags.unwrap_or_default(),
+                client_token: input.client_token,
+                // SageMaker stands the configuration up before it runs on its schedule, so
+                // the create reports it `Creating` and the clock owes `Active`
+                // `MODEL_MONITOR_CONFIG_ACTIVE_AFTER` later — stored as an instant and never
+                // slept on (`ModelMonitorConfig::settle_status`), so a caller reading
+                // straight after this call still observes the transient status.
+                status: crate::state::MODEL_MONITOR_CONFIG_STATUS_CREATING.to_string(),
+                status_reason: None,
+                version: crate::state::MODEL_MONITOR_CONFIG_FIRST_VERSION,
+                created_at: now,
+                updated_at: now,
+                active_due_at: now + crate::state::MODEL_MONITOR_CONFIG_ACTIVE_AFTER,
+                // Nothing has asked for this configuration's removal, and no update has
+                // presented an idempotency token yet.
+                release_due_at: None,
+                update_client_token: None,
+            },
+        );
+        drop(store);
+
+        for released_arn in &released {
+            crate::state::record_state_change(Self::NAME, released_arn, ctx);
+        }
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateModelMonitorConfigOutput {
+            model_monitor_config_arn: arn,
+        })
     }
 }

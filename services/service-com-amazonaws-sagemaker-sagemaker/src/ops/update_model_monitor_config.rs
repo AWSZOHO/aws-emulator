@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateModelMonitorConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateModelMonitorConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateModelMonitorConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the change this request describes to the model monitor configuration it addresses,
+//! by name or by ARN, or refuses an identifier naming no configuration with the modelled
+//! `ResourceNotFound`. "Parameters that you don't specify keep their current values", the
+//! version "increments each time you update the configuration", and `Enabled` pauses
+//! (`Inactive`) or resumes (`Active`) it — only "when its status is `Active` or `Inactive`.
+//! Otherwise, you get a `ConflictException`". The operation "is idempotent. If you retry the
+//! request with the same ClientToken, you get the result of the original request", so a retry
+//! presenting the token the last update spent answers that result and changes nothing.
+//! `GetModelMonitorConfig` replays what is stored here. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +176,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateModelMonitorConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateModelMonitorConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateModelMonitorConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(config) =
+            store.model_monitor_config_mut(now, &region, &input.model_monitor_config_name_or_arn)
+        else {
+            // `ResourceNotFound` is the not-found failure this operation models — an update of
+            // a configuration the account does not hold changes nothing and is refused.
+            return Err(UpdateModelMonitorConfigErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: crate::state::model_monitor_config_not_found(
+                        &region,
+                        &input.model_monitor_config_name_or_arn,
+                    ),
+                },
+            )
+            .into());
+        };
+
+        // The status move the clock already owed, materialised before the update decides
+        // anything: whether a pause or a resume is admissible depends on the status the
+        // configuration is ALREADY in, which the clock — not this call — put it in.
+        let settled = config.settle_status(now);
+
+        // "If you retry a request with the same client token, you get the result of the
+        // original request and no error": the token the last update spent answers that
+        // update's result and applies nothing again — checked FIRST, so a retry is never read
+        // as a second change.
+        if input.client_token.is_some() && config.update_client_token == input.client_token {
+            let answered = UpdateModelMonitorConfigOutput {
+                model_monitor_config_arn: config.arn.clone(),
+                version: Some(config.version),
+                status: Some(config.status.clone()),
+            };
+            let arn = config.arn.clone();
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Ok(answered);
+        }
+
+        // "You can enable or disable a configuration only when its status is Active or
+        // Inactive. Otherwise, you get a ConflictException."
+        if input.enabled.is_some() && !config.accepts_enabled_change() {
+            let status = config.status.clone();
+            let arn = config.arn.clone();
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(UpdateModelMonitorConfigErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::model_monitor_config_not_pausable(
+                        &arn, &status,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // "The settings that you specify replace the current" ones, and "if you omit this
+        // parameter, the current value doesn't change" — so an absent member is not a
+        // clearing of what the configuration holds.
+        if let Some(evaluation_config) = input.evaluation_config {
+            config.evaluation_config = Some(evaluation_config);
+        }
+        if let Some(schedule_config) = input.schedule_config {
+            config.schedule_config = schedule_config;
+        }
+        if let Some(role_arn) = input.role_arn {
+            config.role_arn = role_arn;
+        }
+        if let Some(enabled) = input.enabled {
+            config.status = if enabled {
+                crate::state::MODEL_MONITOR_CONFIG_STATUS_ACTIVE.to_string()
+            } else {
+                crate::state::MODEL_MONITOR_CONFIG_STATUS_INACTIVE.to_string()
+            };
+        }
+        // "The version increments each time you update the configuration, so you can trace
+        // results to the configuration that produced them", and `UpdatedAt` is "the date and
+        // time that the model monitor configuration was last updated" — this call is that
+        // update.
+        config.version += 1;
+        config.updated_at = now;
+        config.update_client_token = input.client_token;
+
+        let answered = UpdateModelMonitorConfigOutput {
+            model_monitor_config_arn: config.arn.clone(),
+            version: Some(config.version),
+            // "The status of the model monitor configuration after the update is applied".
+            status: Some(config.status.clone()),
+        };
+        let arn = config.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(answered)
     }
 }

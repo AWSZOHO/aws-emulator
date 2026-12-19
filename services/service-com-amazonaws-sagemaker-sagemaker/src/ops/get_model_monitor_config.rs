@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetModelMonitorConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetModelMonitorConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetModelMonitorConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replays the model monitor configuration `CreateModelMonitorConfig` stored under the
+//! `ModelMonitorConfigNameOrArn` this request addresses — by name or by ARN — or refuses an
+//! identifier naming no configuration with the modelled `ResourceNotFound`. Reporting only:
+//! the single write it makes is materialising the `Creating` -> `Active` transition the
+//! clock already owed ([`crate::state::ModelMonitorConfig::settle_status`]). This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +165,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetModelMonitorConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetModelMonitorConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetModelMonitorConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // `ModelMonitorConfigNameOrArn` is "the name or Amazon Resource Name (ARN) of the
+        // model monitor configuration", so both forms resolve to the one stored record.
+        let Some(config) =
+            store.model_monitor_config_mut(now, &region, &input.model_monitor_config_name_or_arn)
+        else {
+            // Never a 200 with empty fields: a caller cannot tell that from a configuration
+            // that exists and carries nothing. `ResourceNotFound` is the not-found failure
+            // this operation models, and it names the configuration the way the request did.
+            return Err(GetModelMonitorConfigErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: crate::state::model_monitor_config_not_found(
+                    &region,
+                    &input.model_monitor_config_name_or_arn,
+                ),
+            })
+            .into());
+        };
+
+        // The one write a reporting operation may make: the `Creating` -> `Active` move was
+        // due at the stored instant whether or not anybody called, so materialising it here
+        // leaves what a later caller sees unchanged.
+        let settled = config.settle_status(now);
+        let reported = config.clone();
+        drop(store);
+
+        if settled {
+            crate::state::record_state_change(Self::NAME, &reported.arn, ctx);
+        }
+
+        Ok(GetModelMonitorConfigOutput {
+            model_monitor_config_arn: reported.arn,
+            model_monitor_config_name: reported.name,
+            monitoring_source: reported.monitoring_source,
+            evaluation_config: reported.evaluation_config,
+            schedule_config: reported.schedule_config,
+            status: reported.status,
+            status_reason: reported.status_reason,
+            version: Some(reported.version),
+            role_arn: reported.role_arn,
+            created_at: crate::state::timestamp(reported.created_at),
+            updated_at: crate::state::timestamp(reported.updated_at),
+        })
     }
 }

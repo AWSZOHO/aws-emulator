@@ -1301,6 +1301,11 @@ pub use ai_workload_config::*;
 pub mod inference_experiment;
 pub use inference_experiment::*;
 
+/// The model-monitor slice (the configurations a model monitor runs on a schedule): see
+/// `state/model_monitor.rs`.
+pub mod model_monitor;
+pub use model_monitor::*;
+
 /// The compute-allocation slice: see `state/compute_quota.rs`.
 pub mod compute_quota;
 pub use compute_quota::*;
@@ -1774,6 +1779,7 @@ tag_accessors!(
     mlflow_apps,
     mlflow_tracking_servers,
     model_cards,
+    model_monitor_configs,
     model_package_groups,
     model_packages,
     models,
@@ -3212,6 +3218,13 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     /// Keyed by `AIWorkloadConfigName`. See [`AIWorkloadConfig`], at the end of this
     /// module with the rest of the AI-benchmarking workload-configuration slice.
     pub ai_workload_configs: BTreeMap<String, AIWorkloadConfig>,
+    /// Model monitor configurations, keyed by `(Region, ModelMonitorConfigName)` — a
+    /// configuration is a REGIONAL resource whose ARN carries the Region beside the name, so
+    /// a reader signing for another Region does not find it. Both forms of the
+    /// `ModelMonitorConfigNameOrArn` every operation of the family addresses one by resolve
+    /// through [`Self::model_monitor_config_key`]. See [`ModelMonitorConfig`], whose slice
+    /// lives in [`model_monitor`].
+    pub model_monitor_configs: BTreeMap<(String, String), ModelMonitorConfig>,
     /// Keyed by `AIBenchmarkJobName`. See [`AIBenchmarkJob`], at the end of this module
     /// with the rest of the AI-benchmarking slice.
     pub ai_benchmark_jobs: BTreeMap<String, AIBenchmarkJob>,
