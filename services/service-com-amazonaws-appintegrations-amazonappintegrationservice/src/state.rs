@@ -4,8 +4,10 @@
 //!
 //! Besides the state struct itself this module holds the few helpers the
 //! application, event-integration and data-integration handlers share — ARN
-//! construction, identifier resolution, the request's region, the not-found wording,
-//! the record-to-modelled-shape conversions and the list page size and cursor codec —
+//! construction, identifier resolution (the taggable-ARN one included, which the tag
+//! read and the tag writes both derive from), the request's region, the not-found
+//! wording, the record-to-modelled-shape conversions and the list page size and cursor
+//! codec —
 //! so the operation files agree on one implementation of each instead of carrying a
 //! copy apiece that can drift apart.
 
@@ -1251,55 +1253,93 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
         }
     }
 
+    /// Which stored record an arbitrary `resourceArn` addresses: the taggable store that
+    /// holds it and its key in that store, or `None` when this account holds no taggable
+    /// resource under that ARN.
+    ///
+    /// The ONE resolution both tag accessors derive from, so the tag read
+    /// ([`Self::tags_of`]) and the tag writes ([`Self::tags_of_mut`]) cannot address
+    /// different records: a tagging request carries a bare `Arn` bound to no resource, so
+    /// the taggable stores — the three resources whose create takes `Tags` — are walked in
+    /// turn and the ARN is matched against the stored one in FULL, exactly as
+    /// [`Self::data_integration_id`] matches a data integration's, so an ARN of another
+    /// account, Region, vendor or resource type names no resource here. A fourth taggable
+    /// record type, or any change to how an ARN is matched, is one edit here.
+    fn taggable_record(&self, arn: &str) -> Option<(TaggableStore, String)> {
+        let applications = self
+            .applications
+            .iter()
+            .map(|(key, record)| (TaggableStore::Applications, key, record.arn.as_str()));
+        let event_integrations = self
+            .event_integrations
+            .iter()
+            .map(|(key, record)| (TaggableStore::EventIntegrations, key, record.arn.as_str()));
+        let data_integrations = self
+            .data_integrations
+            .iter()
+            .map(|(key, record)| (TaggableStore::DataIntegrations, key, record.arn.as_str()));
+        applications
+            .chain(event_integrations)
+            .chain(data_integrations)
+            .find(|(_, _, stored)| *stored == arn)
+            .map(|(store, key, _)| (store, key.clone()))
+    }
+
     /// The stored tag set of the resource `arn` names, or `None` when this account holds
     /// no taggable resource under that ARN.
     ///
     /// A tag set is part of the record of the resource it belongs to — an application,
-    /// an event integration or a data integration, the three resources whose create
-    /// takes `Tags` — so the tagging operations and every `Get`/`List` that reports
-    /// `Tags` read the one copy. The ARN is matched against the stored one in FULL,
-    /// exactly as [`Self::data_integration_id`] matches a data integration's, so an ARN
-    /// of another account, Region, vendor or resource type names no resource here.
+    /// an event integration or a data integration — so the tagging operations and every
+    /// `Get`/`List` that reports `Tags` read the one copy. Which record that is comes
+    /// from [`Self::taggable_record`], the single resolution this and
+    /// [`Self::tags_of_mut`] share.
     pub fn tags_of(&self, arn: &str) -> Option<&BTreeMap<String, String>> {
-        if let Some(record) = self.applications.values().find(|record| record.arn == arn) {
-            return Some(&record.tags);
+        match self.taggable_record(arn)? {
+            (TaggableStore::Applications, key) => {
+                self.applications.get(&key).map(|record| &record.tags)
+            }
+            (TaggableStore::EventIntegrations, key) => {
+                self.event_integrations.get(&key).map(|record| &record.tags)
+            }
+            (TaggableStore::DataIntegrations, key) => {
+                self.data_integrations.get(&key).map(|record| &record.tags)
+            }
         }
-        if let Some(record) = self
-            .event_integrations
-            .values()
-            .find(|record| record.arn == arn)
-        {
-            return Some(&record.tags);
-        }
-        self.data_integrations
-            .values()
-            .find(|record| record.arn == arn)
-            .map(|record| &record.tags)
     }
 
     /// [`Self::tags_of`] for a caller that changes the set: the tag set `TagResource`
     /// merges into and `UntagResource` removes keys from, on the resource's own record,
     /// so a later read of that resource reports the change.
+    ///
+    /// It resolves the ARN through the same [`Self::taggable_record`] the read does, so
+    /// an ARN the tag writes accept is exactly one the tag read reports, and an ARN
+    /// either refuses is refused by both.
     pub fn tags_of_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
-        if let Some(record) = self
-            .applications
-            .values_mut()
-            .find(|record| record.arn == arn)
-        {
-            return Some(&mut record.tags);
+        match self.taggable_record(arn)? {
+            (TaggableStore::Applications, key) => self
+                .applications
+                .get_mut(&key)
+                .map(|record| &mut record.tags),
+            (TaggableStore::EventIntegrations, key) => self
+                .event_integrations
+                .get_mut(&key)
+                .map(|record| &mut record.tags),
+            (TaggableStore::DataIntegrations, key) => self
+                .data_integrations
+                .get_mut(&key)
+                .map(|record| &mut record.tags),
         }
-        if let Some(record) = self
-            .event_integrations
-            .values_mut()
-            .find(|record| record.arn == arn)
-        {
-            return Some(&mut record.tags);
-        }
-        self.data_integrations
-            .values_mut()
-            .find(|record| record.arn == arn)
-            .map(|record| &mut record.tags)
     }
+}
+
+/// One of the stores a taggable record lives in, as the taggable-ARN resolution reports
+/// it — the store half of "which record this ARN addresses", so a caller that resolved an
+/// ARN reaches the record itself without repeating the resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaggableStore {
+    Applications,
+    EventIntegrations,
+    DataIntegrations,
 }
 
 /// The region of the request being served: the third field of its SigV4

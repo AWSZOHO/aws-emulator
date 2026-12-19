@@ -1179,3 +1179,110 @@ async fn the_no_content_status_is_the_tagging_surfaces_own() {
         );
     }
 }
+
+/// One ARN form the tagging surface can be handed: what makes it differ from the ARN this
+/// service stored, the ARN itself, and whether it addresses the stored record.
+///
+/// The rows differ along what the resolution generalises over — the Region, the account,
+/// the service namespace, the resource type, and whether anything is appended to or
+/// removed from the end — because a tagging request carries a bare `Arn` and the stored
+/// ARN is matched in FULL. Every row stays ARN-shaped, so each one reaches the resolution
+/// instead of the input's `Arn` pattern.
+fn arn_forms(stored: &str) -> Vec<(&'static str, String, bool)> {
+    let (resource_type, identifier) = stored
+        .rsplit_once('/')
+        .expect("a stored ARN of this service carries a resource type and an identifier");
+    vec![
+        ("the ARN this service stored", stored.to_string(), true),
+        ("another Region", stored.replace(REGION, "eu-west-1"), false),
+        (
+            "another account",
+            stored.replace(ACCOUNT, "123456789012"),
+            false,
+        ),
+        (
+            "another service namespace",
+            stored.replacen("app-integrations", "appintegrations", 1),
+            false,
+        ),
+        (
+            // The association type of the same resource, carrying the same identifier.
+            "another resource type with the same identifier",
+            format!("{resource_type}-association/{identifier}"),
+            false,
+        ),
+        (
+            // The tagging surface resolves no trailing qualifier, unlike the
+            // `ArnOrUUID` the application operations take.
+            "a trailing qualifier",
+            format!("{stored}:1"),
+            false,
+        ),
+        ("one character appended", format!("{stored}x"), false),
+        (
+            "the last character removed",
+            stored[..stored.len() - 1].to_string(),
+            false,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn one_arn_resolves_one_record_for_both_the_tag_writes_and_the_tag_read() {
+    let emulator = Emulator::new();
+
+    // Which stored record an arbitrary `ResourceArn` addresses is ONE rule, so the two
+    // tag writes and the tag read answer the same ARN the same way: every row is sent to
+    // all three, over every taggable store of this service and every ARN form above.
+    let carried = expected_map(&[("owner".to_string(), "team-a".to_string())]);
+
+    for resource in taggable_resources(&emulator, 0).await {
+        for (form, candidate, addresses_the_record) in arn_forms(&resource.arn) {
+            let case = format!("{form}, on a {}", resource.kind);
+
+            let tagged = tag(
+                &emulator,
+                &candidate,
+                tags_body(&[("owner".to_string(), "team-a".to_string())]),
+            )
+            .await;
+            let listed = list_tags(&emulator, &candidate).await;
+            // A key the resource does not carry, so this untag removes nothing from a
+            // record it does resolve and the row's expectation stays the tag above.
+            let untagged = untag(&emulator, &candidate, &["never-written"]).await;
+
+            if addresses_the_record {
+                assert_no_content_success(&case, "TagResource", &tagged);
+                assert_no_content_success(&case, "UntagResource", &untagged);
+                let reported = tag_map(&case, &listed, "tags");
+                assert_eq!(
+                    reported, carried,
+                    "case {case:?}: expected the tag read to report the set the tag write \
+                     stored, {carried:?}, got {reported:?}"
+                );
+            } else {
+                for (operation, reply) in [
+                    ("TagResource", &tagged),
+                    ("UntagResource", &untagged),
+                    ("ListTagsForResource", &listed),
+                ] {
+                    assert_eq!(
+                        reply.status, NOT_FOUND_STATUS,
+                        "case {case:?}: expected {operation} to refuse an ARN that addresses \
+                         no stored record with HTTP {NOT_FOUND_STATUS}, got {} / {}",
+                        reply.status, reply.body
+                    );
+                }
+
+                // No path resolved that ARN, so no path wrote anything: the record it
+                // nearly names still carries exactly what the first row stored.
+                let reported = reported_tags(&emulator, &case, &resource).await;
+                assert_eq!(
+                    reported, carried,
+                    "case {case:?}: expected the refused calls to leave {carried:?} on the \
+                     resource itself, got {reported:?}"
+                );
+            }
+        }
+    }
+}
