@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The mgn inventory IMPORT flow driven from a client's FIRST calls, end to end over HTTP.
+//! The mgn inventory IMPORT flow driven from a client's own calls, end to end over HTTP.
 //!
 //! THE RULE UNDER TEST: `StartImport` is one of the operations whose model declares
-//! `UninitializedAccountException`, and this service holds an onboarding of the account it
-//! SERVES from the moment the store exists, so a client's very first `StartImport` is the
+//! `UninitializedAccountException`, and once `InitializeService` has recorded the onboarding of
+//! the account it acts on, the next `StartImport` is the
 //! import itself: the
 //! modelled 202 with the task that echoes the object it was pointed at, which settles
 //! `SUCCEEDED` and whose per-entity counts are the records the import placed, and the
@@ -17,8 +17,8 @@
 //! a `clientToken` and `tags` at all, and how many waves and applications the sheet places —
 //! the recorded one-row `mgn:wave:name,mgn:app:name,mgn:app:description` sheet being the
 //! first row. What this suite adds to `inventory_import.rs` is the PRECONDITION: every
-//! emulator here starts as a store nothing has called, so the flow is driven from a client's
-//! very first requests.
+//! emulator here is onboarded by the client's own first call, so the flow is driven from the
+//! requests that follow it.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and every record an import places
@@ -122,8 +122,8 @@ fn first_calls() -> Vec<FirstCall> {
     ]
 }
 
-/// RULE: the FIRST `StartImport` a client makes to a store nothing has called IS the import —
-/// the account this emulator serves needs no onboarding call ahead of it — answering
+/// RULE: the first `StartImport` a client makes after onboarding its account IS the import,
+/// answering
 /// the modelled 202, settling `SUCCEEDED` reporting the counts of what it placed, reporting no
 /// error for a sheet it placed whole, and the waves and applications it placed are the ones
 /// this service's own listings report.
@@ -137,22 +137,21 @@ async fn the_import_flow_runs_from_a_clients_first_calls() {
         placed,
     } in first_calls()
     {
-        // A store nothing has called: the import below is driven from a client's very first
-        // request, with no onboarding call ahead of it.
-        let emulator = Imports::fresh().await;
+        // The client's own onboarding call, and then the import it drives.
+        let emulator = Imports::new().await;
         emulator.stage(key, sheet).await;
 
         let (status, answer) = emulator.start(key, extra).await;
         assert_eq!(
             status, STARTED_STATUS,
-            "case {case:?}: the first request of a store nothing has called must start the \
+            "case {case:?}: the first request after the onboarding must start the \
              import, got {status} with {answer:?}"
         );
         assert_ne!(
             error_code(&answer),
             UNINITIALIZED,
-            "case {case:?}: the account this emulator serves must never be told to onboard \
-             itself, got {answer:?}"
+            "case {case:?}: an account whose onboarding is recorded must never be told to \
+             onboard itself, got {answer:?}"
         );
 
         let task = answer["importTask"].clone();

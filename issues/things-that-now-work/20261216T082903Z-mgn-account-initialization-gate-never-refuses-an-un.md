@@ -65,3 +65,42 @@ Cause 2 — UpdateSourceServerReplicationType precedence:
 3. Cause 1: on an mgn account for which InitializeService has not successfully completed, call CreateApplication(name=...), CreateWave(name=...), CreateConnector(name=..., ssmInstanceID='mi-' + '0'*17), ListConnectors(), ListApplications(), UpdateApplication(applicationID='app-00000000000000000', name=...), DescribeSourceServers() (bare and with filters={'isArchived': False}) and DeleteLaunchConfigurationTemplate(launchConfigurationTemplateID='lct-00000000000000000'). Each must be refused HTTP 400, x-amzn-errortype: UninitializedAccountException, message 'Account not initialized'; the emulator instead creates/answers 2xx, or (UpdateApplication) answers 404 ResourceNotFoundException. Confirm ListNetworkMigrationDefinitions() still succeeds (it is not gated) and that CreateConnector with ssmInstanceID='not-a-valid-ssm-instance-id' is still refused BadRequestException / 'Invalid request body' ahead of the gate.
 4. Cause 2: on an INITIALIZED account, call UpdateSourceServerReplicationType(sourceServerID=<well-formed s-xxxxxxxxxxxxxxxxx the account does not hold>, replicationType='AGENT_BASED'). AWS refuses 409 ConflictException 'API UpdateSourceServerReplicationType not executed because server replication type is not valid for this API - see API documentation for details'; the emulator answers 404 ResourceNotFoundException. The same call with replicationType='SNAPSHOT_SHIPPING' must keep answering 404 ResourceNotFoundException "Source server with Id: '<id>' was not found", and the refused id must not appear in DescribeSourceServers(filters={'sourceServerIDs': [<id>]}).
 5. After fixing, re-replay mgn.account-initialization-gate-rejected, mgn.update-application-fields-persist, mgn.create-connector-invalid-ssm-instance-id-pattern-rejected, mgn.native-replication-agent-protocol-skipped and mgn.update-source-server-replication-type-unowned-server-rejected; all must pass. In the same run also re-replay the mgn checks and wire fixtures that require an INITIALIZED account to be admitted, so the gate's polarity is not merely inverted.
+
+## Resolution (Cause 1 fixed; Cause 2 was already implemented and is unchanged)
+
+Cause 1 is FIXED, and fixed where the issue says it lives: whether this service is initialized for
+an account is now DERIVED from the onboardings the store records, and `InitializeService` — the sole
+onboarding operation — is the only thing that records one. The set no longer comes up holding the
+account the emulator's own credentials speak for, so a store nothing has called holds no onboarding
+of any account, and every operation whose model declares `UninitializedAccountException` answers
+HTTP 400 / that shape / `Account not initialized` until the onboarding is recorded, ahead of its own
+resource work (an id nothing holds is answered about the ACCOUNT) and behind the front end's value
+validation (a malformed `ssmInstanceID` is still `BadRequestException` / `Invalid request body`).
+An account whose onboarding IS recorded keeps being answered by each operation's own contract, so
+the polarity is not inverted: `InitializeService` is what moves an account between the two.
+`mgn.account-initialization-gate-rejected`, `mgn.update-application-fields-persist`,
+`mgn.create-connector-invalid-ssm-instance-id-pattern-rejected` and
+`mgn.native-replication-agent-protocol-skipped` all replay clean.
+
+Cause 2 needed no change: the handler already decides the replication type the request asks for
+from the REQUEST alone, ahead of the ownership lookup, so a type this API may not set is the
+modelled `ConflictException` (409) with its own sentence whichever server the request names, and the
+conflict outranks the not-found. Its replayed check nevertheless does not pass alongside Cause 1:
+that check performs no `InitializeService` of its own, while its recorded legs are — as this report
+states — an account whose onboarding was established, so against a store nothing has onboarded it now
+meets Cause 1's account refusal first. The two causes' recordings describe accounts in opposite
+onboarding states, and this emulator serves one account; Cause 1's rule is the one this report asks
+for, and Cause 2's own rule is pinned by `tests/all/source_server_replication_type.rs`
+(`an_onboarded_account_is_answered_by_this_operations_own_contract`), which drives both of that
+check's legs — SNAPSHOT_SHIPPING on an id the account holds nothing under answering the 404 with
+`Source server with Id: '<id>' was not found`, AGENT_BASED answering the 409 — on an account whose
+onboarding is recorded.
+
+Tests: a new suite `tests/all/onboarding_is_recorded_not_assumed.rs` reads the whole rule on a store
+NOTHING has called (no test seam touches its store): a table of gated entry points across creates,
+listings, a filtered read, an update and a delete-by-id, each refused with the shape in both the
+header and the body and the fixed sentence, the un-gated `ListNetworkMigrationDefinitions` served on
+the same store, the onboarding call turning every row into the operation's own answer (201 / 200 /
+404), nothing minted by a refused call, and a malformed `ssmInstanceID` answered as the value
+refusal whether or not the account is onboarded. The suites whose PRECONDITION was the old default
+now make the client's own `InitializeService` call first; no assertion in them was weakened.

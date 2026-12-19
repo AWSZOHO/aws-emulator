@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What the archival, inventory-error, source-server-action and name-unique entry points
-//! answer on a store NOTHING has called, end to end over HTTP.
+//! answer once the account is onboarded, end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: on the account this emulator serves — the account it stands in for,
-//! which is onboarded from the moment its store exists — an operation that ADDRESSES a
-//! resource by its typed id answers an id the account holds no such resource under with the
-//! modelled `ResourceNotFoundException` (HTTP 404, the sentence naming the kind and the id,
-//! `resourceId` the id the request asked for and `resourceType` that kind), and a create
-//! whose name identifies the resource within the account answers a name the account already
-//! holds with the modelled `ConflictException` (HTTP 409). Neither verdict waits for an
-//! onboarding call: the account precondition is answered ahead of them only for an account
-//! this service holds NO record of, which the second leg of every row below establishes.
+//! THE RULE UNDER TEST: on an account whose onboarding this service has recorded — the
+//! client's own `InitializeService` being the only call ahead of the request — an operation
+//! that ADDRESSES a resource by its typed id answers an id the account holds no such resource
+//! under with the modelled `ResourceNotFoundException` (HTTP 404, the sentence naming the kind
+//! and the id, `resourceId` the id the request asked for and `resourceType` that kind), and a
+//! create whose name identifies the resource within the account answers a name the account
+//! already holds with the modelled `ConflictException` (HTTP 409). The account precondition is
+//! answered ahead of both for an account this service holds NO record of, which the second leg
+//! of every row below establishes.
 //!
 //! The rows differ along what the rule generalises over: the resource KIND addressed
 //! (application, wave, export, import, source server), WHICH operation addresses it (two
@@ -25,8 +25,8 @@
 //! deserialize → handle → serialize path a client drives. The harness (`Mgn`, `error_code`)
 //! is the one `application_lifecycle.rs` defines, and the source-server seeding is
 //! `source_server_post_migration_actions.rs`'s; what the gate answers the whole gated
-//! surface is `served_account_is_onboarded_from_the_start.rs`, and the conflict wording on
-//! an onboarded store is `conflict_and_parameter_refusals.rs`.
+//! surface is `served_account_is_onboarded_from_the_start.rs`, and the conflict wording over
+//! its own rows is `conflict_and_parameter_refusals.rs`.
 
 use serde_json::{json, Value};
 
@@ -187,9 +187,9 @@ fn assert_error_shape(
 
 /// RULE: an id the account holds no such resource under is the modelled not-found refusal —
 /// naming the kind, quoting the id asked for and reporting both in `resourceId` and
-/// `resourceType` — on a store nothing has called, for every kind these operations address.
+/// `resourceType` — on an onboarded account, for every kind these operations address.
 #[tokio::test]
-async fn an_unheld_id_is_the_modeled_not_found_without_any_onboarding_call() {
+async fn an_unheld_id_is_the_modeled_not_found_on_an_onboarded_account() {
     for Addressed {
         case,
         operation,
@@ -198,15 +198,16 @@ async fn an_unheld_id_is_the_modeled_not_found_without_any_onboarding_call() {
         kind,
     } in addressed_rows()
     {
-        // A fresh emulator per row: the rule is about the FIRST call of a store nothing has
-        // called, so no earlier row's onboarding can be what carries this one.
+        // A fresh emulator per row, onboarded by the client's own first call: the rule is
+        // about the first call that FOLLOWS it, so no earlier row's state carries this one.
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, error_type, answer) = mgn.call_reporting_error_type(operation, &body).await;
         assert_eq!(
             (status, error_code(&answer)),
             (NOT_FOUND_STATUS, NOT_FOUND),
-            "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND} on a store nothing has \
-             called, got {status} with {answer:?}"
+            "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND} on an onboarded account, \
+             got {status} with {answer:?}"
         );
         assert_error_shape(case, operation, error_type.as_deref(), &answer, NOT_FOUND);
         let expected_message = format!("{kind} with Id: '{requested_id}' was not found");
@@ -261,14 +262,15 @@ async fn the_same_requests_are_the_account_refusal_once_no_record_is_held() {
 }
 
 /// RULE: an id the account DOES hold is served by the operation's own contract on the same
-/// store nothing has called — so the refusals above follow the lookup rather than refusing
-/// every id of their kind.
+/// onboarded account — so the refusals above follow the lookup rather than refusing every id
+/// of their kind.
 #[tokio::test]
-async fn an_id_the_account_holds_is_served_without_any_onboarding_call() {
+async fn an_id_the_account_holds_is_served_on_an_onboarded_account() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
 
     // An application and a wave the account holds come from this service's own creates,
-    // which are themselves gated calls answered on a store nothing has called.
+    // which are themselves gated calls, answered once the onboarding is recorded.
     let (status, application) = mgn
         .call("CreateApplication", &json!({"name": "billing-app"}))
         .await;
@@ -371,9 +373,9 @@ fn taken_application_names() -> Vec<Taken> {
 
 /// RULE: a create under a name the account already holds is the modelled conflict — for an
 /// application, the sentence quoting the name the request asked for with the application
-/// already holding it in `resourceId` — on a store nothing has called.
+/// already holding it in `resourceId`.
 #[tokio::test]
-async fn a_taken_application_name_is_the_modeled_conflict_without_any_onboarding_call() {
+async fn a_taken_application_name_is_the_modeled_conflict() {
     for Taken {
         case,
         held_name,
@@ -381,6 +383,7 @@ async fn a_taken_application_name_is_the_modeled_conflict_without_any_onboarding
     } in taken_application_names()
     {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, created) = mgn
             .call("CreateApplication", &json!({"name": held_name}))
             .await;
@@ -437,7 +440,7 @@ async fn a_taken_application_name_is_the_modeled_conflict_without_any_onboarding
 /// account exactly — and that refusal states the condition in its own fixed sentence and
 /// carries the `code` a client tells it from this service's other 409s by.
 #[tokio::test]
-async fn a_taken_connector_name_is_the_modeled_conflict_without_any_onboarding_call() {
+async fn a_taken_connector_name_is_the_modeled_conflict() {
     /// The sentence and the code this service words a duplicate connector name with: wholly
     /// fixed text, carrying no part of the request.
     const NAME_TAKEN_MESSAGE: &str = "Connector with the same name already exists.";
@@ -461,6 +464,7 @@ async fn a_taken_connector_name_is_the_modeled_conflict_without_any_onboarding_c
         ),
     ] {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, created) = mgn
             .call(
                 "CreateConnector",
@@ -509,8 +513,8 @@ async fn a_taken_connector_name_is_the_modeled_conflict_without_any_onboarding_c
 }
 
 /// RULE: both creates answer the account precondition for an account this service holds no
-/// record of, so the conflicts above are reached because the served account is onboarded —
-/// not because the gate is gone.
+/// record of, so the conflicts above are reached because the account's onboarding was
+/// recorded — not because the gate is gone.
 #[tokio::test]
 async fn the_creates_are_the_account_refusal_once_no_record_is_held() {
     for (case, operation, body) in [

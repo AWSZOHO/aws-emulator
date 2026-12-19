@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a mutation WRITES is what every later read of that resource reports, end to end over
-//! HTTP, driven from a client's very FIRST calls.
+//! HTTP, driven from a client's own calls.
 //!
 //! THE RULE UNDER TEST: a mutating operation of this service writes the members its request
 //! carries into the resource's stored record and leaves every member it omits as stored, so
@@ -12,9 +12,8 @@
 //! after an `UpdateWave`, and a `GetNetworkMigrationDefinition` after a partial
 //! `UpdateNetworkMigrationDefinition` that names one unrelated member.
 //!
-//! Every emulator here is a store nothing has called: the account this emulator SERVES is
-//! onboarded from the moment its store exists, so the flows below run from a client's first
-//! request with no onboarding call ahead of them, exactly as a client drives them. What the
+//! Every emulator here is onboarded by the client's own `InitializeService` and then driven
+//! through its operations, exactly as a client drives them. What the
 //! account gate refuses, and what withdrawing the record restores, is
 //! `served_account_is_onboarded_from_the_start.rs`.
 //!
@@ -122,8 +121,9 @@ async fn an_updated_connector_is_reported_by_the_listing_that_follows() {
         update,
     } in connector_cases()
     {
-        // A store nothing has called: the create below is the client's first request.
+        // The client's own onboarding call, and then the create it drives.
         let mgn = Mgn::new();
+        mgn.initialize().await;
 
         let (status, created) = mgn
             .call(
@@ -235,8 +235,9 @@ fn wave_update_cases() -> Vec<(&'static str, Value)> {
 #[tokio::test]
 async fn an_updated_wave_is_reported_by_the_unarchive_that_restores_it() {
     for (case, update) in wave_update_cases() {
-        // A store nothing has called: the create below is the client's first request.
+        // The client's own onboarding call, and then the create it drives.
         let mgn = Mgn::new();
+        mgn.initialize().await;
 
         let (status, created) = mgn
             .call(

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The mgn inventory EXPORT flow driven from a client's FIRST calls, end to end over HTTP.
+//! The mgn inventory EXPORT flow driven from a client's own calls, end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator SERVES — the account it stands in for — is
-//! onboarded from the moment its store exists, so every operation whose model declares
-//! `UninitializedAccountException` answers that account by its OWN contract on a store nothing
-//! has called. For `StartExport` that own contract is the modelled 202 with the task echoing the
+//! THE RULE UNDER TEST: once `InitializeService` has recorded the onboarding of the account a
+//! request acts on, every operation whose model declares
+//! `UninitializedAccountException` answers that account by its OWN contract. For `StartExport`
+//! that own contract is the modelled 202 with the task echoing the
 //! destination it was pointed at, which settles `SUCCEEDED` with the sheet in the object store;
 //! for the bulk control plane behind it, the creates and listings an export reads. A `s3Key`
 //! outside the model's own pattern is the front end's value refusal WHATEVER the account's
@@ -22,8 +22,8 @@
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and what an export delivered is read
 //! back out of the object store itself. What this suite adds to `inventory_export.rs` is the
-//! PRECONDITION: every emulator here starts as a store nothing has called, with no onboarding
-//! call ahead of the export. The harness (`Imports`) is the one `inventory_import.rs` defines.
+//! PRECONDITION: every emulator here is onboarded by the client's own first call, with nothing
+//! else ahead of the export. The harness (`Imports`) is the one `inventory_import.rs` defines.
 
 use serde_json::{json, Value};
 
@@ -122,8 +122,8 @@ fn first_exports() -> Vec<FirstExport> {
     ]
 }
 
-/// RULE: the FIRST `StartExport` a client makes to a store nothing has called IS the export —
-/// the account this emulator serves needs no onboarding call ahead of it — answering the
+/// RULE: the first `StartExport` a client makes after onboarding its account IS the export,
+/// answering the
 /// modelled 202 with a task that echoes the destination, settling `SUCCEEDED`, reporting the
 /// counts of the records it carried, and leaving in the object store a sheet that opens with
 /// the import template's header and carries the account's own records.
@@ -139,9 +139,8 @@ async fn the_export_flow_runs_from_a_clients_first_call() {
         carries,
     } in first_exports()
     {
-        // A store nothing has called: the export below is driven from a client's very first
-        // requests, with no onboarding call ahead of them.
-        let emulator = Imports::fresh().await;
+        // The client's own onboarding call, and then the export it drives.
+        let emulator = Imports::new().await;
         if let Some(sheet) = seed {
             emulator.stage(SEED_KEY, sheet).await;
             let placed = emulator.started(case, SEED_KEY, json!({})).await;
@@ -155,14 +154,14 @@ async fn the_export_flow_runs_from_a_clients_first_call() {
         let (status, answer) = start_export(&emulator, &key, extra).await;
         assert_eq!(
             status, STARTED_STATUS,
-            "case {case:?}: the first request of a store nothing has called must start the \
+            "case {case:?}: the first request after the onboarding must start the \
              export, got {status} with {answer:?}"
         );
         assert_ne!(
             error_code(&answer),
             UNINITIALIZED,
-            "case {case:?}: the account this emulator serves must never be told to onboard \
-             itself, got {answer:?}"
+            "case {case:?}: an account whose onboarding is recorded must never be told to \
+             onboard itself, got {answer:?}"
         );
 
         let task = answer["exportTask"].clone();
@@ -253,10 +252,10 @@ async fn a_key_outside_the_modelled_pattern_is_refused_whatever_the_accounts_rec
     // (the precondition, whether the account's record is taken out) — the gate's two states,
     // read by the same requests.
     for (precondition, withdrawn) in [
-        ("a store nothing has called", false),
+        ("the account the client onboarded", false),
         ("the account's record taken out", true),
     ] {
-        let emulator = Imports::fresh().await;
+        let emulator = Imports::new().await;
         if withdrawn {
             emulator.withdraw_initialization();
         }
@@ -317,7 +316,7 @@ async fn a_key_outside_the_modelled_pattern_is_refused_whatever_the_accounts_rec
         } else {
             assert_eq!(
                 status, STARTED_STATUS,
-                "case {case:?} ({precondition}): the account this emulator serves must be served \
+                "case {case:?} ({precondition}): an onboarded account must be served \
                  its own contract, got {status} with {answer:?}"
             );
         }

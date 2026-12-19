@@ -20,9 +20,8 @@
 //!   holds — is the modelled `ResourceNotFoundException` (404) and writes nothing: the
 //!   refused id never materialises as a source server. An account this service holds no
 //!   onboarding of is the modelled `UninitializedAccountException` (400), refused ahead of
-//!   both; the ONE account this emulator serves is onboarded from the moment the store
-//!   exists, so a client's very first call to it is answered by this operation's own
-//!   contract.
+//!   both; once `InitializeService` has recorded the onboarding, the call is answered by
+//!   this operation's own contract.
 //!
 //! Nothing in this service registers a source server (in AWS the replication agent does,
 //! and that protocol is not part of this API), so the servers are seeded straight into
@@ -455,14 +454,15 @@ async fn an_unheld_source_server_is_refused_and_records_nothing() {
     );
 }
 
-/// RULE: the ONE account this emulator serves is onboarded from the moment the store exists,
-/// so a client's very first call is answered by this operation's own contract: for a
+/// RULE: once the account's onboarding is recorded, the call is answered by this operation's
+/// own contract: for a
 /// well-formed id the account holds no server under, the not-found refusal for the type this
 /// API sets and the conflict for a type it does not, with no source server left behind.
 #[tokio::test]
-async fn the_served_account_is_answered_from_its_very_first_call() {
-    // A store nothing has called: no `InitializeService` runs in this test.
+async fn an_onboarded_account_is_answered_by_this_operations_own_contract() {
+    // The client's own onboarding call is the only one ahead of the calls below.
     let mgn = Mgn::new();
+    mgn.initialize().await;
     let unheld = "s-0a1b2c3d4e5f6g7h8".to_string();
 
     let (status, answer) = mgn
@@ -474,7 +474,7 @@ async fn the_served_account_is_answered_from_its_very_first_call() {
     assert_eq!(
         (status, error_code(&answer)),
         (404, "ResourceNotFoundException"),
-        "the first call of a store nothing has called must be answered by this operation's own \
+        "an onboarded account must be answered by this operation's own \
          contract, got {status} with {answer:?}"
     );
     assert_eq!(

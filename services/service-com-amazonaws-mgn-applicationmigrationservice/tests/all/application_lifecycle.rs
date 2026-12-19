@@ -288,9 +288,9 @@ pub(crate) fn error_code(body: &Value) -> &str {
 /// if something recorded it, so the account gate's refusal is reachable for the account this
 /// emulator serves.
 ///
-/// A store comes up holding an onboarding of the emulator account (see the service's
-/// `InitializedAccounts`), so this takes that record out, as it takes out one an earlier
-/// `InitializeService` left — it is the ONE place that seam lives, so the three harnesses of
+/// A store comes up holding no onboarding at all (see the service's `InitializedAccounts`), so
+/// this takes out a record an earlier `InitializeService` left and answers for a store nothing
+/// has called too — it is the ONE place that seam lives, so the three harnesses of
 /// this test target (`Mgn` here, `account_initialization::Emulator`,
 /// `request_authorization::Emulator`) establish it alike, and a row that reaches it after an
 /// `InitializeService` is left in the same position as one that never called it.

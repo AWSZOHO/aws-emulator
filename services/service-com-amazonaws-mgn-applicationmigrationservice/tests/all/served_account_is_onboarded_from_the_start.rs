@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the account-gated surface answers the account this emulator SERVES, end to end over
-//! HTTP.
+//! What the account-gated surface answers an account whose onboarding this service has
+//! RECORDED, end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves — the account it stands in for — is
-//! onboarded from the moment its store exists, so on a store nothing has called, every
-//! operation whose model declares `UninitializedAccountException` answers that account by the
+//! THE RULE UNDER TEST: once `InitializeService` has recorded the onboarding of the account a
+//! request acts on, every operation whose model declares `UninitializedAccountException`
+//! answers that account by the
 //! operation's OWN contract: a create mints its record, a listing answers its items list, and an
 //! operation that ADDRESSES a resource by its typed id answers an id the account holds no such
 //! resource under with this service's `ResourceNotFoundException` (HTTP 404, the sentence naming
@@ -202,34 +202,34 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
     ]
 }
 
-/// RULE: on a store nothing has called, every gated entry point answers the account this
-/// emulator serves by the operation's OWN contract — the account the emulator stands in for is
-/// onboarded from the moment the store exists — while an account with no record is refused with
-/// the modelled account exception, and the `InitializeService` call a client makes records one
-/// again.
+/// RULE: once the onboarding is recorded, every gated entry point answers the account the
+/// request acts on by the operation's OWN contract, while an account with no record is refused
+/// with the modelled account exception, and the `InitializeService` call a client makes records
+/// one again.
 #[tokio::test]
-async fn every_gated_entry_point_serves_the_served_account_from_the_start() {
+async fn every_gated_entry_point_serves_an_onboarded_account() {
     // The account the request names explicitly, and the account it leaves to the signature:
     // both are the account this emulator serves, so both read the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
-            // A fresh emulator per row: the rule is about the FIRST gated call of a store
-            // nothing has called.
+            // A fresh emulator per row, onboarded by the client's own first call: the rule is
+            // about the first gated call that FOLLOWS that onboarding.
             let mgn = Mgn::new();
+            mgn.initialize().await;
             let (status, error_type, answer) = mgn
                 .call_reporting_error_type(call.operation, &call.body)
                 .await;
             assert_eq!(
                 status, call.status,
-                "case {:?} (accountID {account:?}): expected {} on a store nothing has called, \
+                "case {:?} (accountID {account:?}): expected {} on an onboarded account, \
                  got {status} with {answer:?}",
                 call.case, call.status
             );
             assert_ne!(
                 error_code(&answer),
                 UNINITIALIZED,
-                "case {:?} (accountID {account:?}): the account this emulator serves must never \
-                 be told to onboard itself, got {answer:?}",
+                "case {:?} (accountID {account:?}): an account whose onboarding is recorded must \
+                 never be told to onboard itself, got {answer:?}",
                 call.case
             );
             match call.code {
@@ -301,16 +301,17 @@ async fn every_gated_entry_point_serves_the_served_account_from_the_start() {
 /// refusal for an account this service holds no record of.
 ///
 /// The id class and the seeding are the sibling `import_not_found_refusal.rs`'s, which reads the
-/// same lookup over its own rows: what this suite adds is the pair of preconditions, a store
-/// nothing has called and the same store with the account's record taken out.
+/// same lookup over its own rows: what this suite adds is the pair of preconditions, an account
+/// whose onboarding is recorded and the same store with that record taken out.
 #[tokio::test]
 async fn list_import_errors_resolves_the_import_id_for_the_served_account() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
     seed_one_import(&mgn);
 
     // The import the account holds is one this service's own listing reports, so the served row
     // below names an existing resource rather than something only this suite believes in — and
-    // that listing is itself a gated read, answered on a store nothing has called.
+    // that listing is itself a gated read, answered once the onboarding is recorded.
     let (status, listed) = mgn.call("ListImports", &json!({})).await;
     let held: Vec<&str> = listed["items"]
         .as_array()

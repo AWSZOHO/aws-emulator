@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the account-gated ENTRY POINTS of the migration plan answer a client's very FIRST
-//! request, end to end over HTTP — the whole record, not just its status line.
+//! What the account-gated ENTRY POINTS of the migration plan answer the first request that
+//! FOLLOWS the client's onboarding call, end to end over HTTP — the whole record, not just its
+//! status line.
 //!
 //! THE RULE UNDER TEST: an operation whose model declares `UninitializedAccountException`
-//! refuses a request only while the account it acts on has no onboarding recorded; the account
-//! this emulator serves holds one from the moment its store exists, so on a store nothing has
-//! called every such operation answers its own modelled contract in full — `CreateApplication`
+//! refuses a request only while the account it acts on has no onboarding recorded; once
+//! `InitializeService` has recorded one, every such operation answers its own modelled contract
+//! in full — `CreateApplication`
 //! the minted `Application` with 201, `CreateWave` the minted `Wave` with 201,
 //! `DescribeSourceServers` a 200 page whose `items` is the empty list when the account holds no
 //! source server, and `StartExport` / `StartImport` a 202 carrying the task they started.
@@ -17,11 +18,12 @@
 //! size, a destination owner) and whether the request names the account it acts on or leaves it
 //! to the signature.
 //!
-//! What this suite adds to its siblings: they assert the gate's STATUS line on a first call
-//! (`served_account_is_onboarded_from_the_start.rs`) or the full record only AFTER an
-//! onboarding call (`application_lifecycle.rs`, `wave_and_connector_lifecycle.rs`,
-//! `inventory_export.rs`), and `StartExport` had no first-call row at all. Here the
-//! precondition is a store nothing has called and the assertion is every member of the record.
+//! What this suite adds to its siblings: they assert the gate's STATUS line
+//! (`served_account_is_onboarded_from_the_start.rs`) or the full record after a whole flow
+//! (`application_lifecycle.rs`, `wave_and_connector_lifecycle.rs`,
+//! `inventory_export.rs`), and `StartExport` had no such row at all. Here the
+//! precondition is an account the client has just onboarded and the assertion is every member
+//! of the record.
 //! The REFUSAL side of the same gate — the account whose record was taken back out, and the
 //! linked account this emulator presents no credentials for — stays where it lives:
 //! `served_account_is_onboarded_from_the_start.rs`, `account_gate_needs_onboarding.rs`,
@@ -37,8 +39,8 @@ use serde_json::{json, Value};
 use crate::application_lifecycle::{error_code, EMULATOR_ACCOUNT, REGION};
 use crate::inventory_import::{Imports, BUCKET, RUNNING_STATUSES};
 
-/// The refusal that must NEVER answer the account this emulator serves on a store nothing has
-/// called (`smithy_query(query="operation",operation="CreateApplication")`:
+/// The refusal that must NEVER answer an account whose onboarding this service has recorded
+/// (`smithy_query(query="operation",operation="CreateApplication")`:
 /// `UninitializedAccountException`, `httpError` 400).
 const UNINITIALIZED: &str = "UninitializedAccountException";
 
@@ -99,13 +101,13 @@ fn expected_tags(request: &Value) -> Value {
     request.get("tags").cloned().unwrap_or_else(|| json!({}))
 }
 
-/// Assert that `answer` is not this service's account refusal: the account this emulator serves
-/// must never be told to onboard itself.
+/// Assert that `answer` is not this service's account refusal: an account whose onboarding is
+/// recorded must never be told to onboard itself.
 fn assert_not_refused(case: &str, operation: &str, status: u16, answer: &Value) {
     assert_ne!(
         error_code(answer),
         UNINITIALIZED,
-        "case {case:?}: {operation} must never tell the account this emulator serves to onboard \
+        "case {case:?}: {operation} must never tell an onboarded account to onboard \
          itself, got {status} with {answer:?}"
     );
 }
@@ -152,8 +154,8 @@ fn create_forms(name_stem: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE: the FIRST `CreateApplication` of a store nothing has called IS the create — the account
-/// this emulator serves needs no onboarding call ahead of it — answering the modelled 201 with
+/// RULE: the first `CreateApplication` that FOLLOWS the client's onboarding call IS the create,
+/// answering the modelled 201 with
 /// the whole minted record: an `applicationID` of the modelled shape, the ARN naming this
 /// region, the account and that id, the name, description and tags the request carried, the
 /// aggregated status of an application nothing has started migrating, and the two instants the
@@ -161,8 +163,8 @@ fn create_forms(name_stem: &str) -> Vec<(&'static str, Value)> {
 #[tokio::test]
 async fn create_application_answers_the_whole_application_on_a_first_call() {
     for (case, request) in create_forms("billing") {
-        // A store nothing has called: no onboarding request precedes the create.
-        let emulator = Imports::fresh().await;
+        // An account the client has just onboarded: the create is the first call after it.
+        let emulator = Imports::new().await;
 
         let (status, created) = emulator.call("CreateApplication", &request).await;
         assert_not_refused(case, "CreateApplication", status, &created);
@@ -244,7 +246,7 @@ async fn create_application_answers_the_whole_application_on_a_first_call() {
     }
 }
 
-/// RULE: the FIRST `CreateWave` of a store nothing has called IS the create, answering the
+/// RULE: the first `CreateWave` that follows the onboarding call IS the create, answering the
 /// modelled 201 with the whole minted record: a `waveID` of the modelled shape, the ARN naming
 /// this region, the account and that id, the name, description and tags the request carried, the
 /// aggregated status of a wave holding no application yet, and the two instants the create
@@ -252,7 +254,7 @@ async fn create_application_answers_the_whole_application_on_a_first_call() {
 #[tokio::test]
 async fn create_wave_answers_the_whole_wave_on_a_first_call() {
     for (case, request) in create_forms("cutover") {
-        let emulator = Imports::fresh().await;
+        let emulator = Imports::new().await;
 
         let (status, created) = emulator.call("CreateWave", &request).await;
         assert_not_refused(case, "CreateWave", status, &created);
@@ -357,14 +359,14 @@ fn describe_source_server_forms() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE: the FIRST `DescribeSourceServers` of a store nothing has called is the READ — an
+/// RULE: the first `DescribeSourceServers` that follows the onboarding call is the READ — an
 /// account that holds no source server is a successful empty page, not a refusal — so it
 /// answers the modelled 200 with `items` present and empty and no `nextToken` for a paginator
 /// to follow.
 #[tokio::test]
 async fn describe_source_servers_answers_an_empty_page_on_a_first_call() {
     for (case, request) in describe_source_server_forms() {
-        let emulator = Imports::fresh().await;
+        let emulator = Imports::new().await;
 
         let (status, page) = emulator.call("DescribeSourceServers", &request).await;
         assert_not_refused(case, "DescribeSourceServers", status, &page);
@@ -412,7 +414,7 @@ fn export_forms() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// RULE: the FIRST `StartExport` of a store nothing has called starts the export, answering the
+/// RULE: the first `StartExport` that follows the onboarding call starts the export, answering the
 /// modelled 202 with the whole task: an `exportID` of the modelled shape, the ARN naming this
 /// region, the account and that id, the destination the request named, the owner it named or —
 /// naming none — the account the export runs for, a running status with no end instant and no
@@ -420,9 +422,10 @@ fn export_forms() -> Vec<(&'static str, &'static str, Value)> {
 #[tokio::test]
 async fn start_export_answers_the_whole_task_on_a_first_call() {
     for (case, key, extra) in export_forms() {
-        // A store nothing has called, with the destination bucket held by the object store
+        // An account the client has just onboarded, with the destination bucket held by the
+        // object store
         // mounted beside this service.
-        let emulator = Imports::fresh().await;
+        let emulator = Imports::new().await;
 
         let mut request = json!({"s3Bucket": BUCKET, "s3Key": key});
         if let Some(members) = extra.as_object() {
@@ -521,7 +524,7 @@ fn import_forms() -> Vec<(&'static str, &'static str, &'static str, Value)> {
     ]
 }
 
-/// RULE: the FIRST `StartImport` of a store nothing has called starts the import, answering the
+/// RULE: the first `StartImport` that follows the onboarding call starts the import, answering the
 /// modelled 202 with the whole task: an `importID` of the modelled shape, the ARN naming this
 /// region, the account and that id, the object it was pointed at, a running status with no end
 /// instant and no progress yet, the summary container, and the tags the request carried.
@@ -531,7 +534,7 @@ fn import_forms() -> Vec<(&'static str, &'static str, &'static str, Value)> {
 #[tokio::test]
 async fn start_import_answers_the_whole_task_on_a_first_call() {
     for (case, key, sheet, extra) in import_forms() {
-        let emulator = Imports::fresh().await;
+        let emulator = Imports::new().await;
         emulator.stage(key, sheet).await;
 
         let (status, answer) = emulator.start(key, extra.clone()).await;
