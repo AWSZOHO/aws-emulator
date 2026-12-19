@@ -15,8 +15,8 @@
 //! The mapping is by PILLAR: every lens AWS publishes is organized into the six pillars of
 //! the Well-Architected Framework ([`super::official_lenses::WELL_ARCHITECTED_PILLARS`]),
 //! and a business priority is a priority about one of them — reducing cost is the cost
-//! optimization pillar, and an obligation the workload is subject to is the security
-//! pillar. A review is therefore prioritized to the questions the pillars its profile's
+//! optimization pillar, and keeping a workload available is the reliability pillar. A review
+//! is therefore prioritized to the questions the pillars its profile's
 //! selections name ask, which is a part of the review rather than all of it: the remaining
 //! pillars' questions stay in the review and are reported as non-prioritized.
 //!
@@ -29,12 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The pillars one selected profile-template choice prioritizes a review to, by the
 /// `ChoiceId` that choice is published under ([`super::PROFILE_TEMPLATE_QUESTIONS`]).
 ///
-/// Only the selections that say what a review is FOR appear here: the business priority the
-/// profile is built around, and the regulatory obligations its workloads are subject to,
-/// which weigh on the security pillar whichever obligation it is. The remaining template
-/// questions describe the organization and where its workloads are in their lifecycle —
-/// they say who is reviewing, not which best practices the review raises first — so they
-/// prioritize no pillar of their own.
+/// Only the selections that say what a review is FOR appear here: the business value the
+/// profile is built around, and the operational outcomes it names for its workloads. The
+/// remaining selections describe the organization and where its workloads are in their
+/// lifecycle — they say who is reviewing, not which best practices the review raises first
+/// — so they prioritize no pillar of their own.
 ///
 /// A test pins that every `ChoiceId` here is one the published template offers and every
 /// `PillarId` one the framework publishes, so a revision of either catalog cannot leave a
@@ -46,15 +45,12 @@ pub const PRIORITIZED_PILLARS_BY_CHOICE: &[(&str, &[&str])] = &[
     ("speed-to-market", &["operationalExcellence"]),
     ("performance-at-scale", &["performance"]),
     ("environmental-impact", &["sustainability"]),
-    ("pci-dss", &["security"]),
-    ("hipaa", &["security"]),
-    ("gdpr", &["security"]),
-    ("fedramp", &["security"]),
-    ("soc-2", &["security"]),
-    ("iso-27001", &["security"]),
-    ("nist-800-53", &["security"]),
-    ("hitrust", &["security"]),
-    ("ccpa", &["security"]),
+    // The operational outcomes the lifecycle question offers beside the points of the
+    // lifecycle: each names the pillar whose best practices a review has to raise first for
+    // it.
+    ("priority-availability", &["reliability"]),
+    ("priority-monitoring-observability", &["operationalExcellence"]),
+    ("priority-ops-incident-response", &["operationalExcellence"]),
 ];
 
 /// The pillars the answers `answered` records prioritize: the union of the pillars each

@@ -23,9 +23,20 @@
 //! A profile "records your business priorities" so that a review can be prioritized
 //! against them, which is what the modelled `Profile`/`ProfileTemplate` pair expresses;
 //! the QUESTIONS that template asks are template CONTENT, which neither the Smithy model
-//! nor the service docs publish in a machine-readable form, so the ids, titles,
-//! descriptions and choices below are this emulator's own, exactly as the lens question
-//! sets in [`super::official_lenses`] are. Every value sits inside the bounds the modelled
+//! nor the service docs publish in a machine-readable form.
+//!
+//! The published QUESTION and CHOICE IDS are the ones the service publishes, because they
+//! are the API's vocabulary: `ProfileQuestionUpdate$QuestionId` and `$SelectedChoiceIds`
+//! name them, so a client built against the published template sends exactly these and an id
+//! of this emulator's own would refuse a request the service accepts. The ORDER of the rows
+//! is published too — a profile reports its answers in it
+//! ([`super::ProfileRecord::profile_questions`]) — as is the text of the questions this
+//! emulator carries the published wording of: the organization's cloud-adoption phase, its
+//! AWS Cloud Adoption Framework choices and the wording of the question about the business
+//! value the workloads represent. A question's remaining text (its description, and the
+//! titles and descriptions of the choices whose published prose this emulator does not
+//! carry) is this emulator's own, exactly as the lens question sets in
+//! [`super::official_lenses`] are. Every value sits inside the bounds the modelled
 //! shapes publish — `ProfileTemplate$TemplateName` is a `ProfileName`
 //! (`@length(3, 100)`), `ProfileTemplateQuestion$QuestionId` `@length(1, 128)`,
 //! `$QuestionTitle` `@length(1, 512)`, `$QuestionDescription` `@length(1, 1024)`,
@@ -94,6 +105,17 @@ pub struct ProfileTemplateQuestionEntry {
     /// `$MaxSelectedChoices`: the most choices an answer to this question selects — `1`
     /// for a question that asks for exactly one of its choices.
     pub max_selected_choices: i32,
+    /// Whether a created profile has to ANSWER this question
+    /// ([`super::answerable_template_questions`]).
+    ///
+    /// A profile is built from this template and the service refuses a create that leaves
+    /// one of the questions it has to answer unanswered, naming those questions
+    /// ([`super::unanswered_questions_exception`]) — but not every published question is one
+    /// of them: a question a profile may start out saying nothing about, and answer in a
+    /// later revision, is left out of that set. So the requirement is this row's own datum
+    /// rather than a reading of [`Self::min_selected_choices`], which bounds a selection of
+    /// this question when one is made.
+    pub answer_required: bool,
 }
 
 impl ProfileTemplateQuestionEntry {
@@ -143,16 +165,74 @@ impl ProfileTemplateQuestionEntry {
 }
 
 /// The questions the published profile template asks, in the template's own order: the
-/// business priorities a review is weighed against first, then what the organization and
-/// its workloads are, then the obligations those workloads are subject to.
+/// phase of cloud adoption the organization is in first, then the business value its
+/// workloads represent, then what the organization and its workloads are, and last where
+/// those workloads sit and what their review is prioritized for.
 ///
-/// The ids and the text are this emulator's own (see this module's docs); every value sits
+/// The ids, the order and the published wording this emulator carries are the service's own
+/// (see this module's docs); every value sits
 /// inside the bounds the modelled shapes publish, which a test pins.
 pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
     ProfileTemplateQuestionEntry {
+        // The published question the template opens with: the phase of cloud adoption the
+        // ORGANIZATION around the workloads is in, which is why its id is not in the
+        // `profile-` family the questions about the workloads themselves carry.
+        question_id: "org-cloud-adoption-phase",
+        title: "What is the current cloud adoption phase for the organization architecting \
+                or operating the workloads in this profile?",
+        description: "Consider your organization's experience and education about cloud best \
+                      practices. The AWS Cloud Adoption Framework (AWS CAF) provides \
+                      additional details to help you better determine your current phase of \
+                      adoption. (Select the best option.)",
+        // The phases the AWS Cloud Adoption Framework publishes, in the order it presents
+        // them, each under the `ChoiceId` the template publishes it as.
+        choices: &[
+            ProfileTemplateChoiceEntry {
+                choice_id: "adoption-envision",
+                title: "Envision Adoption Phase",
+                description: "The Envision phase focuses on demonstrating how the cloud will \
+                              help accelerate your business outcomes.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "adoption-align",
+                title: "Align Adoption Phase",
+                description: "The Align phase focuses on identifying capability gaps across \
+                              the AWS CAF perspectives, identifying cross-organizational \
+                              dependencies, and surfacing stakeholder concerns and \
+                              challenges.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "adoption-launch",
+                title: "Launch Adoption Phase",
+                description: "The Launch phase focuses on delivering pilot initiatives in \
+                              production and on demonstrating incremental business value.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "adoption-scale",
+                title: "Scale Adoption Phase",
+                description: "The Scale phase focuses on expanding production pilots and \
+                              business value to the desired scale, and on sustaining the \
+                              business benefits the cloud investment was made for.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "adoption-optimize",
+                title: "Post-Adoption Optimization Phase",
+                description: "The organization already operates in the cloud and is \
+                              optimizing the workloads it has migrated or built there.",
+            },
+        ],
+        // The question asks for the phase the organization is in, so exactly one of the
+        // phases answers it.
+        min_selected_choices: 1,
+        max_selected_choices: 1,
+        // One of the questions the service names when it refuses a create that leaves a
+        // question of the template unanswered.
+        answer_required: true,
+    },
+    ProfileTemplateQuestionEntry {
         question_id: "profile-business-priorities",
-        title: "Which of the following is the most important business priority for the \
-                workloads this profile is used to review?",
+        title: "What is the business value that workloads in this profile represent for your \
+                team, organization, or company?",
         description: "The priority selected here is what a review weighs most heavily, so \
                       answer it for the business rather than for one workload.",
         choices: &[
@@ -194,10 +274,10 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
             },
         ],
         // The question asks which priority matters MOST, so exactly one of the choices it
-        // offers answers it — the same bound the service these recordings pin publishes for
-        // the first question of its template.
+        // offers answers it.
         min_selected_choices: 1,
         max_selected_choices: 1,
+        answer_required: true,
     },
     ProfileTemplateQuestionEntry {
         question_id: "profile-industry-type",
@@ -236,6 +316,7 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         ],
         min_selected_choices: 1,
         max_selected_choices: 1,
+        answer_required: true,
     },
     ProfileTemplateQuestionEntry {
         question_id: "profile-industry",
@@ -292,12 +373,15 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         ],
         min_selected_choices: 1,
         max_selected_choices: 1,
+        answer_required: true,
     },
     ProfileTemplateQuestionEntry {
         question_id: "profile-workload-lifecycle",
-        title: "Where in their lifecycle are the workloads this profile is used to review?",
-        description: "How far a workload has got decides which best practices are worth acting \
-                      on now, so exactly one of these describes it.",
+        title: "Which of the following describe the workloads this profile is used to \
+                review, and the operational outcomes they are reviewed for?",
+        description: "A profile covers a set of workloads, which may sit at more than one \
+                      point in their lifecycle and be reviewed for more than one operational \
+                      outcome, so select every choice that describes them.",
         choices: &[
             ProfileTemplateChoiceEntry {
                 choice_id: "planning",
@@ -325,74 +409,40 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 title: "Being retired",
                 description: "The workload is being wound down and its traffic moved elsewhere.",
             },
+            // Beside the points of the lifecycle, this question offers the operational
+            // outcomes a review of those workloads is prioritized for, under the `priority-`
+            // ids the template publishes them as.
+            ProfileTemplateChoiceEntry {
+                choice_id: "priority-availability",
+                title: "Availability",
+                description: "The workloads are reviewed first for staying available to the \
+                              people who depend on them.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "priority-monitoring-observability",
+                title: "Monitoring and observability",
+                description: "The workloads are reviewed first for what their operators can \
+                              see of them while they run.",
+            },
+            ProfileTemplateChoiceEntry {
+                choice_id: "priority-ops-incident-response",
+                title: "Incident response",
+                description: "The workloads are reviewed first for how an incident in them is \
+                              detected and answered.",
+            },
         ],
+        // A set of workloads spans points of its lifecycle and outcomes at once — a fleet
+        // part way through a release is in development AND in pre-production — so an answer
+        // selects as many of this question's choices as describe it. The bound AWS publishes
+        // for the question is not among the data this catalog carries, so the row admits any
+        // subset of the choices it offers rather than a smaller number written here: that way
+        // no selection the published template admits is refused.
         min_selected_choices: 1,
-        max_selected_choices: 1,
-    },
-    ProfileTemplateQuestionEntry {
-        question_id: "profile-regulatory-requirements",
-        title: "Which regulatory or compliance requirements apply to the workloads this profile \
-                is used to review?",
-        description: "Each requirement selected here is one a review has to account for; a \
-                      workload subject to none selects nothing.",
-        choices: &[
-            ProfileTemplateChoiceEntry {
-                choice_id: "pci-dss",
-                title: "Payment Card Industry Data Security Standard",
-                description: "The workload stores, processes or transmits payment card data.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "hipaa",
-                title: "Health Insurance Portability and Accountability Act",
-                description: "The workload handles protected health information.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "gdpr",
-                title: "General Data Protection Regulation",
-                description: "The workload processes the personal data of people in the \
-                              European Union.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "fedramp",
-                title: "Federal Risk and Authorization Management Program",
-                description: "The workload is operated for a United States federal agency.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "soc-2",
-                title: "System and Organization Controls 2",
-                description: "The workload is reported on against the trust-services criteria.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "iso-27001",
-                title: "ISO/IEC 27001",
-                description: "The workload is part of a certified information-security \
-                              management system.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "nist-800-53",
-                title: "NIST SP 800-53",
-                description: "The workload implements the security and privacy controls that \
-                              publication catalogs.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "hitrust",
-                title: "HITRUST Common Security Framework",
-                description: "The workload is certified against the HITRUST control framework.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "ccpa",
-                title: "California Consumer Privacy Act",
-                description: "The workload processes the personal information of California \
-                              residents.",
-            },
-        ],
-        // A workload subject to no requirement at all answers by selecting none of them, and
-        // the question asks for the requirements that weigh on the review rather than for
-        // every one the workload is subject to — so it offers more requirements than the most
-        // it takes, and a request that selects more than that is refused naming this bound
-        // ([`super::recorded_profile_questions`]).
-        min_selected_choices: 0,
-        max_selected_choices: 6,
+        max_selected_choices: 8,
+        // NOT one of the questions a create has to answer: a profile may be created saying
+        // nothing about where its workloads sit, and answer this question in a later
+        // revision (see [`ProfileTemplateQuestionEntry::answer_required`]).
+        answer_required: false,
     },
 ];
 

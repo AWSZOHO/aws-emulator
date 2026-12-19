@@ -59,7 +59,7 @@ const FRAMEWORK_LENS_NAME: &str = "AWS Well-Architected Framework";
 /// A lens alias AWS publishes that this emulator's AWS-official lens catalog carries no
 /// content for, so it asks no questions here (the catalog itself is pinned by
 /// `super::official_lens_catalog`).
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// A well-formed `WorkloadId` (32 lowercase hex) that no workload carries.
 const ABSENT_HEX_ID: &str = "00000000000000000000000000000000";

@@ -43,7 +43,7 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 
 /// A lens alias AWS publishes that this emulator's official-lens catalog carries no content
 /// for, so it has no version a review of it could be at.
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// `PUT /workloads/{WorkloadId}/lensReviews/{LensAlias}/upgrade`, the wire form of
 /// `UpgradeLensReview`: both labels are non-greedy, so each travels percent-encoded in one

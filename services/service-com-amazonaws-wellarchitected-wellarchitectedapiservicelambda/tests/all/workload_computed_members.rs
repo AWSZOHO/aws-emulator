@@ -37,7 +37,7 @@ const FRAMEWORK_PILLAR_QUESTIONS: [(&str, usize); 6] = [
 /// A lens alias AWS publishes that this emulator's AWS-official lens catalog carries no
 /// content for, so it asks no questions here and adds nothing to a roll-up. The catalog
 /// itself — every lens it DOES carry — is pinned by `super::official_lens_catalog`.
-const UNCARRIED_LENS: &str = "mergersandacquisitions";
+const UNCARRIED_LENS: &str = "games";
 
 /// The pillar order a workload is reviewed in when it names none, by `PillarId`
 /// (`smithy_query(query="shape", shape="PillarId")`).

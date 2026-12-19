@@ -61,7 +61,7 @@ const OFFICIAL_LENSES: [&str; 15] = [
     "financialservices",
     "games",
     "genai",
-    "healthcareindustry",
+    "healthcare",
     "iot",
     "machinelearning",
     "mergersandacquisitions",

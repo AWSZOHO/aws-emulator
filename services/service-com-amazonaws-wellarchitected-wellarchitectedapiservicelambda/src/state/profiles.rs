@@ -123,18 +123,19 @@ pub const SELECTED_CHOICE_ID_SUBJECT: &str = "selectedChoiceId";
 /// The ids of the questions the published profile template asks an answer of, in the
 /// template's own order: the questions a created profile has to answer.
 ///
-/// A profile is built FROM that template, so every question it asks for a choice of
-/// ([`ProfileTemplateQuestionEntry::min_selected_choices`] above zero) is a question a
-/// profile has to carry an answer to. A question that asks for no choice at all
-/// (`MinSelectedChoices` `0`) is answered by selecting none of them, so a request that
-/// leaves one out has answered it.
+/// A profile is built FROM that template, and the published template states per question
+/// whether a profile has to answer it ([`ProfileTemplateQuestionEntry::answer_required`]):
+/// the service names exactly those questions when it refuses a create that leaves one of
+/// them unanswered. A question the template does not ask an answer of — one a profile may
+/// answer in a later revision, and one answered by selecting none of its choices
+/// (`MinSelectedChoices` `0`) — is answered by a request that leaves it out.
 ///
 /// Read off [`PROFILE_TEMPLATE_QUESTIONS`] rather than restated, so a revision of the
 /// template is a revision of what a profile has to answer.
 pub fn answerable_template_questions() -> Vec<&'static str> {
     PROFILE_TEMPLATE_QUESTIONS
         .iter()
-        .filter(|question| question.min_selected_choices > 0)
+        .filter(|question| question.answer_required && question.min_selected_choices > 0)
         .map(|question| question.question_id)
         .collect()
 }

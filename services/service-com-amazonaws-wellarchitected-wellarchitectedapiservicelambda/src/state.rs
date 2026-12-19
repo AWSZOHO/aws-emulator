@@ -3883,7 +3883,7 @@ pub const AWS_OFFICIAL_LENS_ALIASES: &[&str] = &[
     "games",
     "genai",
     "government",
-    "healthcareindustry",
+    "healthcare",
     "iot",
     "machinelearning",
     "mergersandacquisitions",

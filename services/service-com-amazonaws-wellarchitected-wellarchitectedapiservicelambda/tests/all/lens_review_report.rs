@@ -65,7 +65,7 @@ const SAP_LENS_VERSION: &str = "2025-01-15";
 /// A lens alias AWS publishes that this emulator's AWS-official catalog carries no content
 /// for, so it is organized into no pillars and asks nothing here: a review of it reports no
 /// lens name and no version, and the report has to say so rather than invent either.
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// The shape of the custom lens document one row imports: `(PillarId, questions, choices
 /// per question)`, as `super::custom_lens_import::lens_document` builds a document from.

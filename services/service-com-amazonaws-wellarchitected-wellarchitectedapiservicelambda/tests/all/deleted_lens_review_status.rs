@@ -75,7 +75,7 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 /// An AWS-official lens alias the published catalog names but this emulator ships no
 /// question content for — the lens a review can exist against with nothing in the catalog
 /// to be at. `super::official_lens_catalog` pins that such a review answers 200.
-const UNCARRIED_OFFICIAL_LENS: &str = "mergersandacquisitions";
+const UNCARRIED_OFFICIAL_LENS: &str = "games";
 
 /// One row of the table: the lens the review is against, the versions published before and
 /// after the review was created, and which content the delete takes.

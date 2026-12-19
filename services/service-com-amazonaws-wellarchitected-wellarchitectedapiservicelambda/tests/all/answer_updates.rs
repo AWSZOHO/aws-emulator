@@ -36,7 +36,7 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 
 /// A lens alias AWS publishes that the workloads under test do not review, so it names
 /// no lens review of theirs to answer in.
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// The Region the shared harness signs its requests for, which is the Region the ARNs in
 /// a response are built in.

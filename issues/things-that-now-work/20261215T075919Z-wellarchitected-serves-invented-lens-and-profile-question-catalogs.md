@@ -23,6 +23,42 @@ Issue-Commit: 6fd242a21e11566adafd0a6fab4ec4cf686cb211
 
 > _Note: this issue was identified against the code base at commit `6fd242a21e11566adafd0a6fab4ec4cf686cb211`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+Both seeded catalogs now state the PUBLISHED data they are catalogs of.
+
+* Cause 1 (the lens library): the library AWS publishes today is the one served — the Games
+  Industry Lens, which AWS publishes no summary for, is no longer a row (its alias stays one a
+  workload may be reviewed against), the Mergers and Acquisitions Lens AWS does publish is a row,
+  the Healthcare Industry Lens is named by the alias its recorded `LensArn` ends in
+  (`healthcare`), the Government and Healthcare rows report the day AWS publishes each at
+  (`2024-03-26`, `2024-06-27`) instead of this catalog's content revision, and the library is
+  served in AWS's own order (by published lens name, so the framework lens leads and the SaaS Lens
+  precedes the Serverless Lens) rather than in alias order.
+* Causes 2-4 (the profile questionnaire): the published first question
+  (`org-cloud-adoption-phase`, with the `adoption-envision` … `adoption-optimize` choices and
+  `Min`/`Max` 1) is published, the questions are served in the published order the service's own
+  "All questions must be answered" refusal names them in, the second published question carries
+  its published title, the lifecycle question offers the published operational-outcome choices
+  (`priority-availability`, `priority-monitoring-observability`,
+  `priority-ops-incident-response`) and admits a selection of more than one, and the sixth
+  question AWS publishes no counterpart for is gone. Whether a create must answer a question is
+  per-row published data now, which is why a create that leaves the lifecycle question unanswered
+  is accepted.
+
+RESIDUE, for whoever picks these keys up next — neither reachable from here, because a wire replay
+withholds recorded values and no report quotes them:
+
+1. `$.LensSummaries[7]`..`[15]` still differ on `Description` and on `CreatedAt`/`UpdatedAt`. The
+   published descriptions of those rows (Government, Healthcare Industry, IoT, Machine Learning,
+   Mergers and Acquisitions, Migration, SAP, SaaS, Serverless) and the instants AWS publishes and
+   revises them at are not disclosed, so those rows keep the catalog's short-form description —
+   labelled per row as a placeholder — and the day-start fallback the module documents.
+2. `GetProfile`'s remaining question text: the published `QuestionDescription` of each question and
+   the `ChoiceTitle`/`ChoiceDescription` of the choices beyond the cloud-adoption phases are not
+   disclosed either. The adoption question's choice descriptions carry the published opening
+   sentence of each AWS Cloud Adoption Framework phase; the recorded descriptions continue past it.
+
 ## Operation
 GetProfile
 

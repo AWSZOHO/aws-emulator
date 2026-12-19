@@ -687,13 +687,13 @@ async fn a_lens_or_version_with_no_content_to_compare_is_not_found() {
         // is compared above.)
         (
             "official-lens-without-content",
-            "mergersandacquisitions".to_string(),
+            "games".to_string(),
             None,
             None,
         ),
         (
             "official-arn-without-content",
-            "arn:aws:wellarchitected:us-west-2::lens/mergersandacquisitions".to_string(),
+            "arn:aws:wellarchitected:us-west-2::lens/games".to_string(),
             None,
             None,
         ),

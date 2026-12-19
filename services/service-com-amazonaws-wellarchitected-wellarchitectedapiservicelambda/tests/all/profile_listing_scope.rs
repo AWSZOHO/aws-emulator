@@ -35,24 +35,25 @@ use super::workload_harness::{
     minimal_profile, Client,
 };
 
-/// The ids of the questions the published profile template asks for a choice of
-/// (`MinSelectedChoices` above zero), in the template's own order — the questions a create
-/// has to answer. Read off `state::PROFILE_TEMPLATE_QUESTIONS`, the table
-/// `GetProfileTemplate` serves and the only place a client discovers one.
+/// The ids of the questions the published profile template asks an answer of, in the
+/// template's own order — the questions a create has to answer. Read off
+/// `state::PROFILE_TEMPLATE_QUESTIONS`, the table `GetProfileTemplate` serves and the only
+/// place a client discovers one.
 fn required_question_ids() -> Vec<&'static str> {
     state::PROFILE_TEMPLATE_QUESTIONS
         .iter()
-        .filter(|question| question.min_selected_choices > 0)
+        .filter(|question| question.answer_required && question.min_selected_choices > 0)
         .map(|question| question.question_id)
         .collect()
 }
 
-/// The ids of the questions that same table asks for NO choice of, which a create has
-/// answered by selecting none of them.
+/// The ids of the questions that same table does NOT ask an answer of: a question answered
+/// by selecting none of its choices, and a question about the organization around the
+/// profile's workloads rather than about the workloads themselves.
 fn optional_question_ids() -> Vec<&'static str> {
     state::PROFILE_TEMPLATE_QUESTIONS
         .iter()
-        .filter(|question| question.min_selected_choices == 0)
+        .filter(|question| !question.answer_required || question.min_selected_choices == 0)
         .map(|question| question.question_id)
         .collect()
 }

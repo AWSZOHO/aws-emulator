@@ -55,7 +55,7 @@ const FRAMEWORK_LENS_ARN: &str = "arn:aws:wellarchitected:us-east-1::lens/wellar
 /// A lens alias AWS publishes that this emulator's AWS-official lens catalog carries no
 /// content for, so it asks no questions here (the catalog itself is pinned by
 /// `super::official_lens_catalog`).
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// The page a request that omits `MaxResults` gets: the modelled maximum, so the lens's
 /// 57 questions do not fit in one page.

@@ -96,7 +96,7 @@ fn unreviewed_lens_names() -> Vec<(&'static str, String)> {
         ),
         (
             "published-lens-without-content",
-            "mergersandacquisitions".to_string(),
+            "games".to_string(),
         ),
         ("name-of-no-lens-at-all", "not-a-lens".to_string()),
         (

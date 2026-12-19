@@ -150,21 +150,24 @@ async fn a_profiles_selections_decide_which_questions_the_review_prioritizes() {
         },
         // Two selections naming the SAME pillar prioritize it once.
         PriorityCase {
-            case: "security-priority-and-obligations",
+            case: "speed-priority-and-observability-outcome",
             selections: &[
-                ("profile-business-priorities", &["security-and-compliance"]),
-                ("profile-regulatory-requirements", &["pci-dss", "hipaa"]),
+                ("profile-business-priorities", &["speed-to-market"]),
+                (
+                    "profile-workload-lifecycle",
+                    &["priority-monitoring-observability"],
+                ),
             ],
-            pillars: &["security"],
+            pillars: &["operationalExcellence"],
         },
         // …and two naming different pillars prioritize both.
         PriorityCase {
-            case: "cost-priority-and-obligations",
+            case: "cost-priority-and-availability-outcome",
             selections: &[
                 ("profile-business-priorities", &["cost-reduction"]),
-                ("profile-regulatory-requirements", &["gdpr"]),
+                ("profile-workload-lifecycle", &["priority-availability"]),
             ],
-            pillars: &["costOptimization", "security"],
+            pillars: &["costOptimization", "reliability"],
         },
     ];
 

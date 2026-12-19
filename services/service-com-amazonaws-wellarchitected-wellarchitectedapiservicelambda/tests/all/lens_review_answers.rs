@@ -47,7 +47,7 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 /// content for, so its review asks no questions here. The catalog itself — every lens it
 /// DOES carry, each reviewable with its own question set — is pinned by
 /// `super::official_lens_catalog`.
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// A well-formed `WorkloadId` (32 lowercase hex) that no workload carries.
 const ABSENT_HEX_ID: &str = "00000000000000000000000000000000";

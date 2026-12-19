@@ -52,7 +52,7 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 
 /// A lens alias AWS publishes that this emulator's official-lens catalog carries no
 /// content for, so it has no version a review of it could be at.
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// A lens alias AWS publishes whose content this emulator DOES ship, beside the framework
 /// lens.

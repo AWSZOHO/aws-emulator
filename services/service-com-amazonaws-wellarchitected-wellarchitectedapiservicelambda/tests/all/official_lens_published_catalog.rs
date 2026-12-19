@@ -179,11 +179,12 @@ const PUBLISHED_LENSES: &[PublishedLens] = &[
 /// AWS-official summaries in: the `LensAlias` each lens is named by and the `LensName` AWS
 /// publishes for it, the row's offset in the library being its index here.
 ///
-/// SOURCE: the AWS-official library as AWS serves it, which leads with the framework lens
-/// and places the Generative AI lens ahead of the Games Industry lens, with the Government
-/// Lens between the two (so the order is not the aliases' own). The rows AWS's position for
-/// is not disclosed follow the last one it is, in alias order; a lens this emulator carries
-/// no content for is not published at all, so it is absent here as it is from the library.
+/// SOURCE: the AWS-official library as AWS serves it, which serves the lenses by the NAME
+/// AWS publishes each under — so the framework lens leads it, the Government Lens is
+/// followed by the Healthcare Industry Lens and then the IoT Lens, and the SaaS Lens
+/// precedes the Serverless Lens (which is not the order the aliases sort in). A lens AWS
+/// publishes no summary for is absent from the library, as is a lens this emulator carries
+/// no content for.
 ///
 /// (LensAlias, LensName)
 pub(crate) const PUBLISHED_CATALOG_ORDER: &[(&str, &str)] = &[
@@ -195,14 +196,14 @@ pub(crate) const PUBLISHED_CATALOG_ORDER: &[(&str, &str)] = &[
     ("financialservices", "Financial Services Industry Lens"),
     ("genai", "Generative AI Lens"),
     ("government", "Government Lens"),
-    ("games", "Games Industry Lens"),
-    ("healthcareindustry", "Healthcare Industry Lens"),
+    ("healthcare", "Healthcare Industry Lens"),
     ("iot", "IoT Lens"),
     ("machinelearning", "Machine Learning Lens"),
+    ("mergersandacquisitions", "Mergers and Acquisitions Lens"),
     ("migration", "Migration Lens"),
     ("sap", "SAP Lens"),
-    ("serverless", "Serverless Lens"),
     ("softwareasaservice", "SaaS Lens"),
+    ("serverless", "Serverless Lens"),
 ];
 
 /// The page sizes rule 2 walks the library at: one lens per page, two, a page shorter than
@@ -424,11 +425,12 @@ async fn the_library_is_served_in_the_published_catalog_order_at_every_page_size
             .iter()
             .position(|(row, _)| *row == alias)
     };
-    let (genai, games) = (position("genai"), position("games"));
+    let (saas, serverless) = (position("softwareasaservice"), position("serverless"));
     assert!(
-        genai.zip(games).is_some_and(|(before, after)| before < after),
-        "case \"published-order\": the Generative AI lens precedes the Games Industry lens, \
-         got {genai:?} and {games:?}"
+        saas.zip(serverless)
+            .is_some_and(|(before, after)| before < after),
+        "case \"published-order\": the SaaS lens precedes the Serverless lens, \
+         got {saas:?} and {serverless:?}"
     );
 }
 
@@ -473,7 +475,7 @@ fn the_catalog_key_orders_the_official_lenses_by_their_published_position() {
     // A published alias this catalog carries no content for sorts after every row it does
     // carry, and a custom lens after every official one: the key stays a total order, so a
     // cursor cannot skip or repeat a lens.
-    let uncarried = "mergersandacquisitions";
+    let uncarried = "games";
     assert_eq!(
         state::official_lens_position(uncarried),
         None,

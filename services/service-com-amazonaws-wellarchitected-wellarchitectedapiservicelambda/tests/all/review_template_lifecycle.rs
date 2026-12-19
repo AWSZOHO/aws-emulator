@@ -130,13 +130,13 @@ async fn a_created_review_template_round_trips_through_get() {
         // pinned by `super::official_lens_catalog`.
         (
             "uncarried-lens-only",
-            json!({ "Lenses": ["mergersandacquisitions"] }),
+            json!({ "Lenses": ["games"] }),
             FRAMEWORK_LENS_QUESTIONS,
             None,
         ),
         (
             "framework-and-uncarried-lens",
-            json!({ "Lenses": ["wellarchitected", "mergersandacquisitions"] }),
+            json!({ "Lenses": ["wellarchitected", "games"] }),
             FRAMEWORK_LENS_QUESTIONS,
             None,
         ),

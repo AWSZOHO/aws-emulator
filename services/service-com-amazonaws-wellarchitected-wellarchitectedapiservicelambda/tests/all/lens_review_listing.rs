@@ -63,7 +63,7 @@ const OTHER_LENSES: [&str; 9] = [
     "dataanalytics",
     "devops",
     "financialservices",
-    "games",
+    "mergersandacquisitions",
     "iot",
     "machinelearning",
     "sap",

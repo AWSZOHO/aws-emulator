@@ -371,8 +371,8 @@ async fn applying_and_unapplying_lenses_moves_the_templates_lens_set() {
             // A template created with the framework lens beside a lens this emulator ships
             // no content for still revises: lens CONTENT is not what the lens set is.
             case: "unapply-a-lens-with-no-shipped-content",
-            applied: &[FRAMEWORK_LENS, "mergersandacquisitions"],
-            body: json!({ "LensesToDisassociate": ["mergersandacquisitions"] }),
+            applied: &[FRAMEWORK_LENS, "games"],
+            body: json!({ "LensesToDisassociate": ["games"] }),
             expected: vec![FRAMEWORK_LENS.to_string()],
         },
     ];

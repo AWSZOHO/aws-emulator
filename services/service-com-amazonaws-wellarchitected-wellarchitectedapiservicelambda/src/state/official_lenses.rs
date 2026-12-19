@@ -72,9 +72,15 @@
 //! `CreatedAt` ([`OfficialLens::created_at`], [`OfficialLens::updated_at`]).
 //!
 //! The ORDER of the rows is published data of the catalog in the same way: AWS serves its
-//! lens library in an order of its own, which `ListLenses` pages over as the table states
-//! it ([`super::lens_catalog_key`]) rather than recomputing it from the aliases — the
-//! Generative AI lens precedes the Games Industry lens, which alias order does not.
+//! lens library by the NAME it publishes each lens under, which `ListLenses` pages over as
+//! the table states it ([`super::lens_catalog_key`]) rather than recomputing it from the
+//! aliases — the framework lens leads the library although its alias sorts last, and the
+//! SaaS Lens precedes the Serverless Lens although `softwareasaservice` follows
+//! `serverless`.
+//!
+//! WHICH lenses the library holds is published data too: it holds the lenses AWS publishes
+//! today, so a lens AWS no longer publishes a summary for is not a row here, even while its
+//! alias stays one a workload may be reviewed against.
 //!
 //! The creation and last-revision INSTANTS are per-row data too
 //! ([`OfficialLens::published_at`], [`OfficialLens::revised_at`]) rather than a reading of
@@ -630,13 +636,13 @@ pub fn official_lens_position(lens: &str) -> Option<usize> {
 /// [`AUTHORED_CONTENT_REVISION`], the revision of this emulator's question set for it.
 ///
 /// The ORDER of the rows is the order AWS's lens catalog publishes the library in, which is
-/// the order `ListLenses` serves it in ([`super::lens_catalog_key`]): the framework lens
-/// leads it — it is the lens every workload is reviewed against by default — and the
-/// specialised lenses follow as AWS serves them, which is not the order their aliases sort
-/// in (the Generative AI lens precedes the Government Lens, which precedes the Games
-/// Industry lens). A row's PLACE in the library is published data of its own, independent of
-/// whether this catalog holds that lens's published version or instants; a row whose place
-/// this catalog does not know follows the last row it does, in alias order.
+/// the order `ListLenses` serves it in ([`super::lens_catalog_key`]): the library is served
+/// by the NAME AWS publishes each lens under, which puts the framework lens — the lens every
+/// workload is reviewed against by default — first and is NOT the order the aliases sort in
+/// (the SaaS Lens precedes the Serverless Lens where `softwareasaservice` follows
+/// `serverless`, and the framework lens leads where `wellarchitected` sorts last). A row's
+/// PLACE in the library is published data of its own, independent of whether this catalog
+/// holds that lens's published version or instants.
 pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
     FRAMEWORK_LENS,
     OfficialLens {
@@ -759,7 +765,9 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
     OfficialLens {
         alias: "government",
         name: "Government Lens",
-        version: AUTHORED_CONTENT_REVISION,
+        // The day AWS publishes the Government lens at — the lens's own published version,
+        // not this catalog's content revision.
+        version: "2024-03-26",
         first_published: None,
         // The instants AWS's lens catalog publishes for this lens are not among the data
         // this catalog carries for it, so its row reports the day its version names.
@@ -776,22 +784,12 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         questions: GOVERNMENT_LENS_QUESTIONS,
     },
     OfficialLens {
-        alias: "games",
-        name: "Games Industry Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Games Industry workload",
-        content_release: None,
-        questions: GAMES_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "healthcareindustry",
+        // The alias AWS names the Healthcare Industry lens by, which is the last segment of
+        // the lens ARN its summary reports.
+        alias: "healthcare",
         name: "Healthcare Industry Lens",
-        version: AUTHORED_CONTENT_REVISION,
+        // The day AWS publishes the Healthcare Industry lens at.
+        version: "2024-06-27",
         first_published: None,
         // The instants AWS's lens catalog publishes for this lens are not among the data
         // this catalog carries for it, so its row reports the day its version names.
@@ -828,6 +826,22 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         questions: MACHINE_LEARNING_LENS_QUESTIONS,
     },
     OfficialLens {
+        alias: "mergersandacquisitions",
+        name: "Mergers and Acquisitions Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        // NO published description is held for this lens, so the row stands in the catalog's
+        // short form over the subject its name names ([`CATALOG_DESCRIPTION_PREFIX`]) rather
+        // than prose written here. A PLACEHOLDER, not AWS's text.
+        description: "Best practices for Mergers and Acquisitions workload",
+        content_release: None,
+        questions: MERGERS_AND_ACQUISITIONS_LENS_QUESTIONS,
+    },
+    OfficialLens {
         alias: "migration",
         name: "Migration Lens",
         version: AUTHORED_CONTENT_REVISION,
@@ -854,6 +868,19 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         questions: SAP_LENS_QUESTIONS,
     },
     OfficialLens {
+        alias: "softwareasaservice",
+        name: "SaaS Lens",
+        version: AUTHORED_CONTENT_REVISION,
+        first_published: None,
+        // The instants AWS's lens catalog publishes for this lens are not among the data
+        // this catalog carries for it, so its row reports the day its version names.
+        published_at: None,
+        revised_at: None,
+        description: "Best practices for SaaS workload",
+        content_release: None,
+        questions: SAAS_LENS_QUESTIONS,
+    },
+    OfficialLens {
         alias: "serverless",
         name: "Serverless Lens",
         // The day AWS publishes the Serverless lens at.
@@ -868,19 +895,6 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // document here, so there is no content release to address one under.
         content_release: None,
         questions: SERVERLESS_LENS_QUESTIONS,
-    },
-    OfficialLens {
-        alias: "softwareasaservice",
-        name: "SaaS Lens",
-        version: AUTHORED_CONTENT_REVISION,
-        first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for SaaS workload",
-        content_release: None,
-        questions: SAAS_LENS_QUESTIONS,
     },
 ];
 
@@ -1477,55 +1491,51 @@ const DEVOPS_LENS_QUESTIONS: &[FrameworkQuestion] = &[
     ]),
 ];
 
-/// The Games Industry Lens's question set: the lens's published focus areas, as this
-/// emulator's content (see this module's docs), in pillar order.
-const GAMES_LENS_QUESTIONS: &[FrameworkQuestion] = &[
-    authored_question!("operationalExcellence", "games-ops-01", "How do you operate a live game service?", &[
-        "Monitor the player experience rather than only the servers",
-        "Run a live-operations calendar of content and events",
-        "Rehearse the response to a launch-day incident",
-        "Communicate service status to players",
+/// The Mergers and Acquisitions Lens's question set: the lens's published focus areas — the
+/// due diligence a transaction rests on, the separation or integration of the two estates,
+/// the obligations that travel with the acquired data and the cost the transaction is
+/// measured by — as this emulator's content (see this module's docs), in pillar order.
+const MERGERS_AND_ACQUISITIONS_LENS_QUESTIONS: &[FrameworkQuestion] = &[
+    authored_question!("operationalExcellence", "mergers-ops-01", "How do you assess the estate you are acquiring or divesting?", &[
+        "Inventory the workloads, accounts and contracts in scope",
+        "Record who operates each workload today",
+        "Identify the dependencies that cross the transaction boundary",
+        "Agree the end state each workload is being moved to",
     ]),
-    authored_question!("security", "games-sec-01", "How do you protect player accounts and their data?", &[
-        "Authenticate players through an identity provider",
-        "Protect player personal data and age-gated information",
-        "Detect and act on account takeover",
-        "Audit administrative access to player data",
+    authored_question!("operationalExcellence", "mergers-ops-02", "How do you run the separation or integration itself?", &[
+        "Sequence the estate into waves with their own cut-over criteria",
+        "Keep one runbook per workload being moved",
+        "Keep both organizations' operations teams informed of each wave",
+        "Review each wave before the next one starts",
     ]),
-    authored_question!("security", "games-sec-02", "How do you protect your game from cheating and abuse?", &[
-        "Treat the client as untrusted and validate on the server",
-        "Detect anomalous play and automate the response",
-        "Rate-limit and authenticate the game's APIs",
-        "Protect game content and build artifacts from leaking",
+    authored_question!("security", "mergers-sec-01", "How do you govern identity and access across the two estates?", &[
+        "Separate the identity providers of the two organizations",
+        "Grant cross-estate access for the transition only, and time-bound",
+        "Re-establish least privilege in the end state",
+        "Audit the access the transition granted",
     ]),
-    authored_question!("reliability", "games-rel-01", "How do you run game servers and matchmaking reliably?", &[
-        "Place sessions close to the players in them",
-        "Drain a game server without dropping its sessions",
-        "Keep matchmaking working as the player population changes",
-        "Contain a failure to a subset of sessions",
+    authored_question!("security", "mergers-sec-02", "How do you protect the data the transaction moves?", &[
+        "Classify the data the transaction transfers",
+        "Carry the obligations the data is subject to into the end state",
+        "Encrypt data in transit between the estates and control the keys",
+        "Prove what was transferred, and what was left behind",
     ]),
-    authored_question!("reliability", "games-rel-02", "How do you protect player progression?", &[
-        "Make progression writes idempotent",
-        "Back up player data and test its recovery",
-        "Reconcile entitlements and purchases against an authoritative record",
-        "Keep a path back from a bad content release",
+    authored_question!("reliability", "mergers-rel-01", "How do you keep the workloads available while they move?", &[
+        "Rehearse each cut-over before the production run",
+        "Keep a documented rollback path per wave",
+        "Verify backup and recovery in the end state",
+        "Monitor the moved workload against its pre-move baseline",
     ]),
-    authored_question!("performance", "games-perf-01", "How do you meet the latency a game needs?", &[
-        "Measure latency at the percentiles players notice",
-        "Choose Regions and edge locations from the player map",
-        "Size capacity for a launch or an event",
-        "Tune the network protocol to the game's tick rate",
+    authored_question!("performance", "mergers-perf-01", "How do you right-size the combined estate?", &[
+        "Size from measured utilization rather than from the source inventory",
+        "Remove the capacity a decommissioned estate leaves behind",
+        "Re-measure once the combined workloads have stabilized",
     ]),
-    authored_question!("costOptimization", "games-cost-01", "How do you control the cost of a game at scale?", &[
-        "Scale session capacity with the player population",
-        "Use interruptible capacity for tolerant workloads",
-        "Attribute cost to the title and the feature",
-        "Retire the infrastructure of a sunset title",
-    ]),
-    authored_question!("sustainability", "games-sus-01", "How do you reduce the footprint of your game workloads?", &[
-        "Raise the utilization of session capacity",
-        "Ship smaller updates to players",
-        "Expire telemetry and replays nobody uses",
+    authored_question!("costOptimization", "mergers-cost-01", "How do you manage the cost the transaction is measured by?", &[
+        "Build a cost case per wave of the transaction",
+        "Attribute the cost of each estate separately until separation completes",
+        "Retire duplicated licences, support contracts and infrastructure",
+        "Apply pricing commitments once the combined usage stabilizes",
     ]),
 ];
 

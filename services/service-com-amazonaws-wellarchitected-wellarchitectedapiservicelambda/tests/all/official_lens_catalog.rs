@@ -44,9 +44,8 @@ use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state
 /// (`smithy_query(query="doc", shape="LensAlias")`), and the Well-Architected lens catalog
 /// AWS publishes for the rest
 /// (<https://docs.aws.amazon.com/wellarchitected/latest/userguide/lenses.html>), whose
-/// aliases this crate also carries as `state::AWS_OFFICIAL_LENS_ALIASES`. The
-/// `healthcareindustry` and `games` rows are entries the issues that asked for this
-/// catalog did not cite; the framework row's 57 is the framework's own published numbering
+/// aliases this crate also carries as `state::AWS_OFFICIAL_LENS_ALIASES`. The framework
+/// row's 57 is the framework's own published numbering
 /// (OPS 11, SEC 11, REL 13, PERF 5, COST 11, SUS 6).
 const PUBLISHED_OFFICIAL_LENSES: &[(&str, &str, usize)] = &[
     ("wellarchitected", "AWS Well-Architected Framework", 57),
@@ -55,12 +54,12 @@ const PUBLISHED_OFFICIAL_LENSES: &[(&str, &str, usize)] = &[
     ("dataanalytics", "Data Analytics Lens", 7),
     ("devops", "DevOps Lens", 8),
     ("financialservices", "Financial Services Industry Lens", 7),
-    ("games", "Games Industry Lens", 8),
     ("genai", "Generative AI Lens", 8),
     ("government", "Government Lens", 8),
-    ("healthcareindustry", "Healthcare Industry Lens", 7),
+    ("healthcare", "Healthcare Industry Lens", 7),
     ("iot", "IoT Lens", 8),
     ("machinelearning", "Machine Learning Lens", 7),
+    ("mergersandacquisitions", "Mergers and Acquisitions Lens", 7),
     ("migration", "Migration Lens", 6),
     ("sap", "SAP Lens", 7),
     ("serverless", "Serverless Lens", 9),
@@ -73,7 +72,7 @@ const PUBLISHED_OFFICIAL_LENSES: &[(&str, &str, usize)] = &[
 /// still a published alias, so it can be APPLIED to a workload
 /// (`state::is_published_official_lens`), which is what makes it the negative row of the
 /// tables below.
-const UNCARRIED_OFFICIAL_ALIAS: &str = "mergersandacquisitions";
+const UNCARRIED_OFFICIAL_ALIAS: &str = "games";
 
 /// The `PillarId`/`PillarName` pairs the Well-Architected Framework publishes, in the
 /// order it presents them — every AWS-official lens is organized into these pillars.
@@ -664,7 +663,7 @@ async fn an_official_alias_the_catalog_does_not_carry_has_no_content() {
         &client,
         &format!(
             "LensStatus=ALL&LensName={}",
-            encode_path_segment("Mergers and Acquisitions Lens")
+            encode_path_segment("Games Industry Lens")
         ),
     )
     .await;

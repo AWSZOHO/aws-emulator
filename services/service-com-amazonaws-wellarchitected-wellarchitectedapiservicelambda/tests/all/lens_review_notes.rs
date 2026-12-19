@@ -61,7 +61,7 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 /// A lens alias AWS publishes that this emulator's AWS-official lens catalog carries no
 /// content for, so it is organized into no pillars and asks nothing here (the catalog
 /// itself is pinned by `super::official_lens_catalog`).
-const UNSHIPPED_LENS: &str = "mergersandacquisitions";
+const UNSHIPPED_LENS: &str = "games";
 
 /// The Region the shared harness signs its requests for, which is the Region an
 /// AWS-official lens's `LensArn` is reported in.
