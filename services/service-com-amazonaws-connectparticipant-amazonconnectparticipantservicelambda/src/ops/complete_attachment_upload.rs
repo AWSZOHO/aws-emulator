@@ -14,6 +14,10 @@
 //! completes. Either way the request names a parameter this service cannot act on, and it
 //! is refused with the modelled `ValidationException`.
 //!
+//! The item the attachment joins the conversation as is delivered like any other: pushed to
+//! every socket of this chat subscribed to the chat topic, and published to every Amazon SNS
+//! topic its contact was armed with (`crate::state::chat_streaming`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -279,48 +283,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The write, under the lock the hop above was not allowed to hold: what the store
         // holds for this chat is read as it is NOW, so the checks the first pass made are made
         // AGAIN here. Deciding them only once would let two confirmations racing on one
-        // attachment both settle it.
-        let mut state = store.lock();
-        // The chat as it is NOW: the attachment joins the conversation, so the item limit is
-        // read again, before anything is settled. A session the clock has retired in the
-        // meantime no longer serves this caller at all.
-        let Some(has_room) = state
-            .sessions
-            .get(&contact_id)
-            .map(crate::state::ChatSession::has_room)
-        else {
-            return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
-                },
-            )
-            .into());
+        // attachment both settle it. The lock is released by the block's END, so the
+        // publication below holds none of it.
+        let streamed = {
+            let mut state = store.lock();
+            // The chat as it is NOW: the attachment joins the conversation, so the item limit is
+            // read again, before anything is settled. A session the clock has retired in the
+            // meantime no longer serves this caller at all.
+            let Some(has_room) = state
+                .sessions
+                .get(&contact_id)
+                .map(crate::state::ChatSession::has_room)
+            else {
+                return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    },
+                )
+                .into());
+            };
+            if !has_room {
+                return Err(transcript_full());
+            }
+            let Some(attachment) = state.attachment_of_contact_mut(&attachment_id, &contact_id)
+            else {
+                return Err(invalid_parameters());
+            };
+            if attachment.is_settled() {
+                return Err(invalid_parameters());
+            }
+            attachment.status = status.to_string();
+            // What the appended item owes this chat's streaming endpoints, filled in below once
+            // the item exists.
+            let mut streamed = None;
+            // The settled attachment joins the conversation whatever verdict it carries:
+            // `GetTranscript` "Retrieves a transcript of the session, including details about any
+            // attachments", which it reports as the `Attachments` of an `ATTACHMENT` item — the
+            // status included, which is how a client is told a file the scanner turned away is not
+            // one to offer.
+            if let Some(appended) = state
+                .sessions
+                .get_mut(&contact_id)
+                .map(|session| session.append_attachment(attachment_id.clone(), content_type, now))
+            {
+                // The chat is DELIVERED its items: the attachment's own item is pushed to every
+                // socket of this chat subscribed to the chat topic, exactly as a message is.
+                state.publish_chat_item(&contact_id, &appended);
+                streamed = state.streamed_chat_item(&contact_id, &appended);
+            }
+            state.record_attachment_idempotency(key, attachment_id);
+            streamed
         };
-        if !has_room {
-            return Err(transcript_full());
+        // An item of a chat armed with real-time message streaming is published to each of its
+        // streaming endpoints, exactly as a message is — with no lock of this store held,
+        // because publishing is a call into another service.
+        if let Some(streamed) = streamed {
+            streamed.publish(ctx.callback()).await;
         }
-        let Some(attachment) = state.attachment_of_contact_mut(&attachment_id, &contact_id) else {
-            return Err(invalid_parameters());
-        };
-        if attachment.is_settled() {
-            return Err(invalid_parameters());
-        }
-        attachment.status = status.to_string();
-        // The settled attachment joins the conversation whatever verdict it carries:
-        // `GetTranscript` "Retrieves a transcript of the session, including details about any
-        // attachments", which it reports as the `Attachments` of an `ATTACHMENT` item — the
-        // status included, which is how a client is told a file the scanner turned away is not
-        // one to offer.
-        if let Some(appended) = state
-            .sessions
-            .get_mut(&contact_id)
-            .map(|session| session.append_attachment(attachment_id.clone(), content_type, now))
-        {
-            // The chat is DELIVERED its items: the attachment's own item is pushed to every
-            // socket of this chat subscribed to the chat topic, exactly as a message is.
-            state.publish_chat_item(&contact_id, &appended);
-        }
-        state.record_attachment_idempotency(key, attachment_id);
 
         // `CompleteAttachmentUploadResponse` carries no members: the confirmation is the
         // whole answer.

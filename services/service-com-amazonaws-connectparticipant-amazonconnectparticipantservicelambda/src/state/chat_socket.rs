@@ -329,16 +329,36 @@ impl ChatSockets {
 /// its content is written in, and the item itself as that content.
 ///
 /// The content is a JSON DOCUMENT CARRIED AS TEXT, which is what `contentType`
-/// ([`CHAT_FRAME_CONTENT_TYPE`]) states it is and what a chat client parses it as; its
-/// members are the ones a transcript `Item` reports for the same item, so what a client is
-/// delivered and what it would read back from the transcript describe one chat item. The
-/// attachments are resolved from the store for the same reason the transcript resolves them:
-/// an attachment's name, type and status live on the attachment and not on the item.
-///
-/// `initial_contact_id` is the chat session's, the only member of the frame that is not the
-/// item's own.
+/// ([`CHAT_FRAME_CONTENT_TYPE`]) states it is and what a chat client parses it as; it is the
+/// one document this service writes for a chat item ([`chat_item_document`]).
 #[must_use]
 pub fn chat_item_frame(
+    initial_contact_id: &str,
+    item: &TranscriptItem,
+    attachments: &[&Attachment],
+) -> String {
+    ::serde_json::json!({
+        "topic": CHAT_TOPIC,
+        "contentType": CHAT_FRAME_CONTENT_TYPE,
+        "content": chat_item_document(initial_contact_id, item, attachments),
+    })
+    .to_string()
+}
+
+/// The JSON document ONE transcript `item` is reported as, wherever this service hands a chat
+/// item to a reader of the conversation.
+///
+/// Its members are the ones a transcript `Item` reports for the same item, so what a client is
+/// delivered over the socket, what a streaming endpoint of the contact is published
+/// (`crate::state::chat_streaming`) and what a reader would get back from the transcript all
+/// describe one chat item. The attachments are resolved from the store for the same reason the
+/// transcript resolves them: an attachment's name, type and status live on the attachment and
+/// not on the item.
+///
+/// `initial_contact_id` is the chat session's, the only member of the document that is not the
+/// item's own.
+#[must_use]
+pub fn chat_item_document(
     initial_contact_id: &str,
     item: &TranscriptItem,
     attachments: &[&Attachment],
@@ -378,12 +398,7 @@ pub fn chat_item_frame(
                 .into(),
         );
     }
-    ::serde_json::json!({
-        "topic": CHAT_TOPIC,
-        "contentType": CHAT_FRAME_CONTENT_TYPE,
-        "content": ::serde_json::Value::Object(content).to_string(),
-    })
-    .to_string()
+    ::serde_json::Value::Object(content).to_string()
 }
 
 /// The frame a subscription is acknowledged with: the topics the socket is subscribed to

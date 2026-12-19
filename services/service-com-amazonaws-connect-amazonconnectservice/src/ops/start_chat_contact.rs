@@ -20,9 +20,10 @@
 //! * A persistent chat continues the session its `SourceContactId` names: the new
 //!   contact keeps that session's initial contact, reports it as
 //!   `ContinuedFromContactId` and is rehydrated with its transcript.
-//! * `ChatStreamingConfiguration` is recorded with a `StreamingId`; publishing the
-//!   stream to an SNS topic is `StartContactStreaming`'s own gap, so nothing is
-//!   published and no success is reported for it beyond the recorded configuration.
+//! * `ChatStreamingConfiguration` arms the chat with real-time message streaming and is
+//!   answered with its `StreamingId`: every item appended to that chat is published to the
+//!   Amazon SNS topic it names (`crate::state::chat_streaming`), and `StartContactStreaming`
+//!   is what arms the same chat with another.
 //!
 //! ## Shape of an operation
 //!
@@ -471,7 +472,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|configuration| crate::state::ChatStreaming {
                     id: streaming_id,
                     streaming_endpoint_arn: configuration.streaming_endpoint_arn.clone(),
-                }),
+                    region: crate::state::streaming_endpoint_region(
+                        &configuration.streaming_endpoint_arn,
+                        &crate::state::request_region(ctx.parts()),
+                    ),
+                    // The chat's own `ClientToken` replays the whole start, so this streaming
+                    // is not separately replayable: only a `StartContactStreaming` of its own
+                    // records one.
+                    client_token: None,
+                })
+                .into_iter()
+                .collect(),
             client_token: client_token.map(str::to_string),
             started_at: now,
             last_updated_at: now,
@@ -646,7 +657,10 @@ fn answer(
         continued_from_contact_id: record.continued_from_contact_id.clone(),
         connection_credentials: None,
         websocket: None,
-        streaming_id: record.streaming.as_ref().map(|streaming| streaming.id.clone()),
+        streaming_id: record
+            .streaming
+            .first()
+            .map(|streaming| streaming.id.clone()),
     };
     let live = record.is_active(now)
         && sessions

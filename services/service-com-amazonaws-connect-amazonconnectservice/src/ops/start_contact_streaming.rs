@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartContactStreaming
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartContactStreaming`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartContactStreaming::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Arms one chat contact of one instance with real-time message streaming: the standard Amazon
+//! SNS topic every item appended to that chat is published to, and the `StreamingId` the stream
+//! is named by from then on.
+//!
+//! RULE: this operation RESOLVES the contact its members name — answering this service's fixed
+//! 404 `ResourceNotFoundException` for an instance this account does not hold and for a contact
+//! that instance does not hold — reads `StreamingEndpointArn` as the standard Amazon SNS topic
+//! the member documents (`crate::state::standard_sns_topic`), and RECORDS the streaming on that
+//! contact, publishing it onto the chat session the Connect Participant Service serves, because
+//! the calls that append a chat item are THAT service's. A contact already holding
+//! `crate::state::STREAMING_ENDPOINTS_PER_CONTACT_QUOTA` streams is refused with the modelled
+//! `LimitExceededException` (HTTP 429) and armed with nothing, while the streams it holds keep
+//! delivering; `StopContactStreaming` ends one and frees its place.
+//!
+//! `ClientToken` is the request's idempotency token, so a repeat of one start answers the
+//! `StreamingId` that call minted rather than arming the contact a second time.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +169,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartContactStreaming` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartContactStreamingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartContactStreaming"))
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        // `StreamingEndpointArn` is "the Amazon Resource Name (ARN) of the standard Amazon SNS
+        // topic", so a value naming anything else names no endpoint a chat item can be
+        // published to: the parameter is not one this service accepts, whatever the account
+        // holds. Checked before anything is minted or stored, so a refused request arms
+        // nothing.
+        let endpoint_arn = input
+            .chat_streaming_configuration
+            .streaming_endpoint_arn
+            .clone();
+        if crate::state::standard_sns_topic(&endpoint_arn).is_none() {
+            return Err(StartContactStreamingErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter(crate::state::STREAMING_ENDPOINT_ARN_PARAMETER),
+            )
+            .into());
+        }
+
+        let Some(contacts) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable("the Amazon Connect store"));
+        };
+        let Some(chats) = crate::state::chat_session_state(&*self.engine) else {
+            return Err(store_unavailable("the chat-session store"));
+        };
+        // LOCK ORDER: this service's store first, the chat-session store second — the order
+        // `crate::state::chat_session_state` documents. Both are held for the whole write, so
+        // the contact and what the service serving its items is handed land together.
+        let mut store = contacts.lock();
+        let mut sessions = chats.lock();
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused start leaves its id unused.
+        let streaming_id = store.mint_resource_id();
+
+        // The instance is resolved on its own first: a request naming an instance this account
+        // does not hold names no contact that could exist, and is answered in the one sentence
+        // this service states for a resource it never held — the sentence a contact read and
+        // `StopContact` state for the same two members.
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(StartContactStreamingErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+        let Some(contact) = instance.chat_contacts.get_mut(&input.contact_id) else {
+            return Err(StartContactStreamingErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+
+        // A repeat of a request answers what that request already minted: `ClientToken` is "a
+        // unique, case-sensitive identifier that you provide to ensure the idempotency of the
+        // request", so the second call arms nothing and reports the first call's `StreamingId`.
+        let client_token = Some(input.client_token.as_str()).filter(|token| !token.is_empty());
+        if let Some(started) =
+            client_token.and_then(|token| contact.streaming_started_with_token(token))
+        {
+            return Ok(StartContactStreamingOutput {
+                streaming_id: started.id.clone(),
+            });
+        }
+        // A contact streams to the endpoints it holds and to no more: one past that bound is
+        // refused with the error this operation documents for an exceeded limit, and the
+        // endpoints already armed are left exactly as they are.
+        if !contact.has_streaming_room() {
+            return Err(StartContactStreamingErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(LIMIT_EXCEEDED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        contact.start_streaming(crate::state::ChatStreaming {
+            id: streaming_id.clone(),
+            region: crate::state::streaming_endpoint_region(&endpoint_arn, &region),
+            streaming_endpoint_arn: endpoint_arn,
+            client_token: client_token.map(str::to_string),
+        });
+        // The contact itself changed, so what a contact read reports as its last update moves
+        // with it.
+        contact.last_updated_at = now;
+        crate::state::publish_chat_streaming(contact, &mut sessions);
+
+        Ok(StartContactStreamingOutput { streaming_id })
     }
 }
+
+/// This operation's modelled server error for a store the engine does not carry: answered rather
+/// than standing a private store up, which would arm a chat no later caller can see.
+fn store_unavailable(store: &str) -> StartContactStreamingError {
+    StartContactStreamingErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some(format!("{store} is unavailable")),
+    })
+    .into()
+}
+
+/// The sentence this operation's `LimitExceededException` (HTTP 429) carries: the sentence the
+/// error shape itself documents for the class
+/// (`smithy_query(query="shape",shape="LimitExceededException")` -> doc "The allowed limit for
+/// the resource has been exceeded.").
+///
+/// Entirely fixed text, with no variable part: it names neither the contact nor the bound nor
+/// the endpoint the caller asked for, so nothing the request carried is reflected back.
+const LIMIT_EXCEEDED_MESSAGE: &str = "The allowed limit for the resource has been exceeded.";

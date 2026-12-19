@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopContactStreaming
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopContactStreaming`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopContactStreaming::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Ends ONE real-time message streaming of one chat contact: the stream the `StreamingId`
+//! names stops publishing, and the contact's remaining streams carry on.
+//!
+//! RULE: this operation RESOLVES the contact its members name and the streaming that contact
+//! holds under the `StreamingId` — answering this service's fixed 404
+//! `ResourceNotFoundException` for an instance this account does not hold, a contact that
+//! instance does not hold and a streaming that contact is not armed with — and WITHDRAWS it,
+//! publishing what the contact still streams to onto the chat session the Connect Participant
+//! Service serves, because the calls that append a chat item are THAT service's. Ending a
+//! stream frees its place under the per-contact bound, so "to restart message streaming on that
+//! contact, call the StartContactStreaming API" holds however often a contact is armed and
+//! disarmed.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +150,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopContactStreaming` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopContactStreamingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopContactStreaming"))
+        // The contact is resolved from this service's own store and nothing about the
+        // request's metadata is read.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        let Some(contacts) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable("the Amazon Connect store"));
+        };
+        let Some(chats) = crate::state::chat_session_state(&*self.engine) else {
+            return Err(store_unavailable("the chat-session store"));
+        };
+        // LOCK ORDER: this service's store first, the chat-session store second — the order
+        // `crate::state::chat_session_state` documents. Both are held for the whole write, so
+        // the contact and what the service serving its items is handed land together.
+        let mut store = contacts.lock();
+        let mut sessions = chats.lock();
+
+        // The instance first, then the contact of it, each answered in the one sentence this
+        // service states for a resource it never held — the rule
+        // `crate::ops::start_contact_streaming` states for the same two members.
+        let Some(instance) = store.instances.get_mut(&input.instance_id) else {
+            return Err(StopContactStreamingErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+        let Some(contact) = instance.chat_contacts.get_mut(&input.contact_id) else {
+            return Err(StopContactStreamingErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        };
+        // A `StreamingId` this contact is not armed with names no streaming to end: the
+        // identifier resolves to nothing, whatever another contact of the account holds.
+        if !contact.stop_streaming(&input.streaming_id) {
+            return Err(StopContactStreamingErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+        // The contact itself changed, so what a contact read reports as its last update moves
+        // with it.
+        contact.last_updated_at = now;
+        crate::state::publish_chat_streaming(contact, &mut sessions);
+
+        Ok(StopContactStreamingOutput {})
     }
+}
+
+/// This operation's modelled server error for a store the engine does not carry: answered rather
+/// than standing a private store up, which would end a stream no later caller can see.
+fn store_unavailable(store: &str) -> StopContactStreamingError {
+    StopContactStreamingErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some(format!("{store} is unavailable")),
+    })
+    .into()
 }

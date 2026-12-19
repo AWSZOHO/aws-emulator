@@ -773,7 +773,7 @@ fn seeded_chat(id: &str, running: bool, now: SystemTime) -> ChatContactRecord {
         disconnect_on_customer_exit: Vec::new(),
         participant_response_mode: None,
         supported_messaging_content_types: vec!["text/plain".to_string()],
-        streaming: None,
+        streaming: Vec::new(),
         client_token: None,
         started_at: now - window,
         ends_at: if running { now + window } else { now - window },

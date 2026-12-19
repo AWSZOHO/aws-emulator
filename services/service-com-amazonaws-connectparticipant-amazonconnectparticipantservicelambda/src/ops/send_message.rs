@@ -25,7 +25,8 @@
 //!
 //! The appended item is also PUSHED to every socket of this chat subscribed to the chat
 //! topic (`crate::state::chat_socket`), because a chat client is delivered the conversation
-//! rather than polling it.
+//! rather than polling it, and PUBLISHED to every Amazon SNS topic its contact was armed with
+//! (`crate::state::chat_streaming`), which is what real-time message streaming of a chat is.
 //!
 //! ## Shape of an operation
 //!
@@ -295,43 +296,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             message_processing_status: Some(status),
         });
 
-        let mut state = store.lock();
-        let denial = state.connection_token_denial(&input.connection_token);
-        let Some(session) = state.session_for_connection_token_mut(&input.connection_token, now)
-        else {
-            return Err(SendMessageErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: denial.to_string(),
-                },
-            )
-            .into());
+        let (id, absolute_time, streamed) = {
+            let mut state = store.lock();
+            let denial = state.connection_token_denial(&input.connection_token);
+            let Some(session) =
+                state.session_for_connection_token_mut(&input.connection_token, now)
+            else {
+                return Err(SendMessageErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: denial.to_string(),
+                    },
+                )
+                .into());
+            };
+            if !session.has_room() {
+                return Err(SendMessageErrorModeled::ThrottlingException(
+                    ThrottlingException {
+                        message: format!(
+                            "this chat's transcript holds its {} item limit",
+                            crate::state::MAX_TRANSCRIPT_ITEMS
+                        ),
+                    },
+                )
+                .into());
+            }
+            let contact_id = session.contact_id.clone();
+            let (id, absolute_time) = session.append(
+                crate::state::CHAT_ITEM_TYPE_MESSAGE,
+                Some(input.content.clone()),
+                input.content_type.clone(),
+                key,
+                now,
+            );
+            if let Some(status) = &status {
+                session.mark_processing_status(&id, status);
+            }
+            // The chat is DELIVERED its items: every socket of this chat subscribed to the chat
+            // topic is pushed the item that was just appended, which is how a chat client sees a
+            // message without reading the transcript back.
+            state.publish_chat_item(&contact_id, &id);
+            // And an item of a chat whose contact was armed with real-time message streaming is
+            // published to each of its streaming endpoints. What this item owes them is lifted
+            // out from under the lock, which the block END releases, because publishing is a
+            // call into another service and no lock of this store is held across one.
+            let streamed = state.streamed_chat_item(&contact_id, &id);
+            (id, absolute_time, streamed)
         };
-        if !session.has_room() {
-            return Err(SendMessageErrorModeled::ThrottlingException(
-                ThrottlingException {
-                    message: format!(
-                        "this chat's transcript holds its {} item limit",
-                        crate::state::MAX_TRANSCRIPT_ITEMS
-                    ),
-                },
-            )
-            .into());
+        if let Some(streamed) = streamed {
+            streamed.publish(ctx.callback()).await;
         }
-        let contact_id = session.contact_id.clone();
-        let (id, absolute_time) = session.append(
-            crate::state::CHAT_ITEM_TYPE_MESSAGE,
-            Some(input.content.clone()),
-            input.content_type.clone(),
-            key,
-            now,
-        );
-        if let Some(status) = &status {
-            session.mark_processing_status(&id, status);
-        }
-        // The chat is DELIVERED its items: every socket of this chat subscribed to the chat
-        // topic is pushed the item that was just appended, which is how a chat client sees a
-        // message without reading the transcript back.
-        state.publish_chat_item(&contact_id, &id);
         Ok(SendMessageOutput {
             id: Some(id),
             absolute_time: Some(absolute_time),

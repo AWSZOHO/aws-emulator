@@ -503,7 +503,7 @@ fn seeded_chat(id: &str, started_at: SystemTime, ends_at: SystemTime) -> ChatCon
         disconnect_on_customer_exit: Vec::new(),
         participant_response_mode: None,
         supported_messaging_content_types: vec!["text/plain".to_string()],
-        streaming: None,
+        streaming: Vec::new(),
         client_token: None,
         started_at,
         last_updated_at: started_at,

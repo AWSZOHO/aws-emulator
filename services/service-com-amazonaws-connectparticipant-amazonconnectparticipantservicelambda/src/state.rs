@@ -34,6 +34,9 @@ pub use authentication::*;
 mod chat_socket;
 pub use chat_socket::*;
 
+mod chat_streaming;
+pub use chat_streaming::*;
+
 mod message_processing;
 pub use message_processing::*;
 
@@ -373,9 +376,16 @@ pub struct ChatSession {
     /// Whether the caller asked to be marked as connected (`ConnectParticipant`).
     ///
     /// Recorded because it is what the real service uses to mark a customer participant
-    /// as connected for message streaming; no operation in this slice reads it, and
-    /// message streaming is its own gap.
+    /// as connected for message streaming; no operation in this slice reads it.
     pub connect_participant: bool,
+    /// The Amazon SNS topics every item appended to this chat is published to, in the order
+    /// the chat was armed with them.
+    ///
+    /// Real-time message streaming is started and stopped where the CONTACT is — the Amazon
+    /// Connect service's `StartContactStreaming` and `StopContactStreaming` — and no input
+    /// THIS service models names a topic, so that component writes this field and the
+    /// operations that append an item only read it (`crate::state::chat_streaming`).
+    pub streaming: Vec<ChatStream>,
     /// The transcript, oldest item first.
     pub transcript: Vec<TranscriptItem>,
     /// Idempotency: [`idempotency_key`] -> the id of the item it created. Gains an entry
@@ -432,6 +442,10 @@ impl ChatSession {
             display_name,
             connected: true,
             connect_participant: false,
+            // A chat streams its items only where the component that owns the contact armed
+            // it with a topic, so a session a start registers streams to none until that is
+            // written.
+            streaming: Vec::new(),
             transcript: Vec::new(),
             idempotency: HashMap::new(),
             events: HashMap::new(),

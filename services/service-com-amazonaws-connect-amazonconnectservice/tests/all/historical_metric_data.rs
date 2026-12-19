@@ -226,7 +226,7 @@ fn seeded_chat(id: &str, started: u64, ends: u64, subtype: Option<&str>) -> Chat
         disconnect_on_customer_exit: Vec::new(),
         participant_response_mode: None,
         supported_messaging_content_types: vec!["text/plain".to_string()],
-        streaming: None,
+        streaming: Vec::new(),
         client_token: None,
         started_at: instant(started),
         ends_at: instant(ends),

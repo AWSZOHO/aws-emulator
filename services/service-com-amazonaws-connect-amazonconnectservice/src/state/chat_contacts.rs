@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_connectparticipant_amazonconnectparticipantservicelambda as participant;
 
-use super::{ComAmazonawsConnectAmazonconnectserviceState, InstanceRecord};
+use super::{ComAmazonawsConnectAmazonconnectserviceState, ChatStreaming, InstanceRecord};
 use crate::ops::types::{Contact, SegmentAttributeValue};
 
 /// How long a chat lasts when the request names no `ChatDurationInMinutes`.
@@ -118,9 +118,11 @@ pub struct ChatContactRecord {
     pub participant_response_mode: Option<String>,
     /// The `SupportedMessagingContentTypes` this chat was started with.
     pub supported_messaging_content_types: Vec<String>,
-    /// `StreamingId` and the SNS topic it publishes to, recorded when the request
-    /// carried a `ChatStreamingConfiguration`.
-    pub streaming: Option<ChatStreaming>,
+    /// The real-time message streaming this contact is armed with: the `StreamingId` and the
+    /// SNS topic each one publishes to, recorded when the chat was started with a
+    /// `ChatStreamingConfiguration` and when a `StartContactStreaming` armed it with one
+    /// ([`super::chat_streaming`]).
+    pub streaming: Vec<ChatStreaming>,
     /// The `ClientToken` this chat was started with, so a repeat of that request reports
     /// this contact instead of starting a second one.
     pub client_token: Option<String>,
@@ -162,16 +164,6 @@ pub struct ContactStop {
     /// as its `DisconnectReason`. A stop that named none leaves it unset rather than
     /// standing a code in for it.
     pub reason: Option<String>,
-}
-
-/// The real-time message streaming a chat was started with.
-#[derive(Debug, Clone)]
-pub struct ChatStreaming {
-    /// `StreamingId`: what `StopContactStreaming` names this streaming by.
-    pub id: String,
-    /// `ChatStreamingConfiguration$StreamingEndpointArn`: the standard Amazon SNS topic
-    /// the stream publishes to.
-    pub streaming_endpoint_arn: String,
 }
 
 impl ChatContactRecord {
@@ -436,6 +428,9 @@ pub fn chat_session_for(
         supported_messaging_content_types: record.supported_messaging_content_types.clone(),
         attached_file_limits: chat_attached_file_limits(instance),
         file_scanner: super::chat_file_scanner_for(instance),
+        // The endpoints a chat started with a streaming configuration streams its items to;
+        // `StartContactStreaming` publishes the same list whenever it arms another.
+        streaming: super::chat_streams_of(record),
         ..participant::state::ChatSession::started(
             record.id.clone(),
             record.participant_id.clone(),
