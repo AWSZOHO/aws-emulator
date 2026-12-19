@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the routes of the DISTRIBUTION configuration family that report a
-//! configuration they could not resolve by NAMING ITS KIND — its own read, the routes that
-//! MUTATE one and its tagging writes — against the ARN-only sentence the sibling
-//! INFRASTRUCTURE configuration's read carries.
+//! configuration they could not resolve by NAMING ITS KIND — the routes that
+//! MUTATE one and its tagging writes — against the ARN-only sentence the family's own read and
+//! the sibling INFRASTRUCTURE configuration's read carry.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -13,11 +13,11 @@
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
 //! message text), and WHICH sentence that refusal carries follows the ROUTE the call took: a
-//! distribution configuration a route of its own family — its read, a route that MUTATES one, a
-//! tagging write on one — or a reference another resource's request carried could not resolve
+//! distribution configuration a route that MUTATES one, a
+//! tagging write on one, or a reference another resource's request carried could not resolve
 //! is reported as the required resource it is, naming the kind its ARN identifies, "The
-//! following required resource '<Kind>' cannot be found: '<arn>'." — while the sibling
-//! INFRASTRUCTURE configuration's own read quotes the ARN it was asked for
+//! following required resource '<Kind>' cannot be found: '<arn>'." — while a configuration's own
+//! read, either family's, quotes the ARN it was asked for
 //! by itself, "The resource ARN '<arn>' was not found.", which the contrast test pins.
 //!
 //! The rows span what the rule generalises over: which route of the family performs the lookup,
@@ -53,7 +53,8 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the sibling INFRASTRUCTURE configuration's own read carries: the ARN alone.
+/// The sentence a configuration's own read carries — this family's and the sibling
+/// INFRASTRUCTURE configuration's: the ARN alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -251,8 +252,8 @@ fn kind_naming_routes(arn: &str) -> Vec<(String, &'static str, String, Option<Va
     ]
 }
 
-/// RULE: every route of the distribution-configuration family — its own read, the routes that
-/// mutate one and its tagging writes — names the kind of an ARN it cannot resolve, whatever the
+/// RULE: every route of the distribution-configuration family that MUTATES one or writes its
+/// tags names the kind of an ARN it cannot resolve, whatever the
 /// reason the ARN resolves to nothing and whatever form the ARN takes.
 #[tokio::test]
 async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve() {
@@ -331,10 +332,10 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             );
         }
 
-        // The family's OWN read of the same ARN names the kind too: every route that
-        // resolves a distribution configuration reports one it could not resolve as the
-        // required resource it is.
+        // The family's OWN read of the same ARN quotes that ARN alone: its whole subject is the
+        // one ARN it was given, so it names no kind.
         let case = format!("GetDistributionConfiguration on {row}");
+        let read_expected = arn_sentence(arn);
         let read_message = assert_reports_missing(
             &router,
             &case,
@@ -342,12 +343,12 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             "GET",
             &distribution_read(arn),
             None,
-            &expected,
+            &read_expected,
         )
         .await;
         assert_eq!(
-            read_message, expected,
-            "case {case:?}: expected the kind-naming sentence {expected:?}, got \
+            read_message, read_expected,
+            "case {case:?}: expected the ARN-only sentence {read_expected:?}, got \
              {read_message:?}"
         );
     }

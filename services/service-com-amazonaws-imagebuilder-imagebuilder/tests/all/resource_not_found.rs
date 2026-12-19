@@ -13,11 +13,12 @@
 //! (`ResourceNotFoundException`, HTTP 404), and WHICH SENTENCE it carries follows the
 //! ROUTE the call took:
 //!
-//! * the INFRASTRUCTURE configuration's own read and its own delete — the routes whose
+//! * a CONFIGURATION's own read — either family's — and the INFRASTRUCTURE family's own
+//!   delete — the routes whose
 //!   whole subject is that configuration's own ARN — report the ARN the request carried,
 //!   quoted: "The resource ARN '<arn>' was not found.", which names no kind.
-//! * everywhere else — the components, recipes, pipelines, images, workflows, EVERY route
-//!   of the DISTRIBUTION configuration family (its own read included, beside its delete,
+//! * everywhere else — the components, recipes, pipelines, images, workflows, the routes
+//!   of the DISTRIBUTION configuration family that resolve one as a reference (its delete,
 //!   its update, a policy write and a tagging write) and a
 //!   configuration a request only referenced — the required
 //!   resource it is:
@@ -507,15 +508,15 @@ fn lookups_of(case: &str, region: &'static str, resource_type: &'static str, arn
             );
         }
         "DistributionConfiguration" => {
-            // Every route that resolves a distribution configuration — its own READ
-            // included — reports one it cannot resolve as the required resource it is,
-            // naming the kind its ARN identifies.
+            // The family's own READ, whose whole subject is the one ARN it was given, quotes
+            // that ARN alone; the routes that resolve the configuration as a reference their
+            // request held name the kind its ARN identifies.
             push(
                 "GetDistributionConfiguration",
                 "GET",
                 format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 None,
-                MissingReport::RequiredResource,
+                MissingReport::ConfigurationArn,
             );
             push(
                 "DeleteDistributionConfiguration",

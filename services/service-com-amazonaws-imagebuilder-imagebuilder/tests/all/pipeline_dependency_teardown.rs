@@ -211,15 +211,15 @@ fn resource_dependency_message(arn: &str) -> String {
     )
 }
 
-/// The missing-resource sentence the INFRASTRUCTURE configuration's own read carries: the
-/// ARN the request named, quoted — that family's read and its own delete word a missing
-/// configuration this way.
+/// The missing-resource sentence a CONFIGURATION's own read carries — either family's: the
+/// ARN the request named, quoted — which the infrastructure family's own delete words the same
+/// way.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The missing-resource sentence that names the kind the ARN identifies — what every lookup of
-/// a recipe carries, and what every route of the distribution configuration family carries.
+/// a recipe carries, and what the distribution configuration's own delete carries.
 fn required_resource_message(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
@@ -242,8 +242,8 @@ struct Dependent {
     /// What a READ answers once it is gone.
     missing: String,
     /// What a repeat of the DELETE answers once it is gone, which the infrastructure
-    /// configuration words as its read does while the distribution configuration names the
-    /// kind its ARN identifies.
+    /// configuration words as its read does while the distribution configuration's delete names
+    /// the kind its ARN identifies.
     missing_on_delete: String,
 }
 
@@ -502,7 +502,7 @@ async fn a_pipeline_protects_every_resource_it_references_until_it_is_gone() {
                 read: "/GetDistributionConfiguration?distributionConfigurationArn=",
                 echoed: "distributionConfigurationArn",
                 dependency: resource_dependency_message(&distribution),
-                missing: required_resource_message("DistributionConfiguration", &distribution),
+                missing: configuration_not_found_message(&distribution),
                 missing_on_delete: required_resource_message(
                     "DistributionConfiguration",
                     &distribution,

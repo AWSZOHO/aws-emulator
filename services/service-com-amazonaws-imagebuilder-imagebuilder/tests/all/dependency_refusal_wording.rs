@@ -228,9 +228,9 @@ fn required_resource_message(resource_type: &str, arn: &str) -> String {
     format!("The following required resource '{resource_type}' cannot be found: '{arn}'.")
 }
 
-/// The not-found report the INFRASTRUCTURE configuration's own read carries, and that
-/// family's own delete with it, quoting the ARN the request named: the routes of this
-/// service that word a missing resource this way.
+/// The not-found report a CONFIGURATION's own read carries — either family's — and the
+/// INFRASTRUCTURE family's own delete with it, quoting the ARN the request named: the routes of
+/// this service that word a missing resource this way.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -653,10 +653,9 @@ struct Row {
     dependency: String,
     /// The report a READ answers once it is gone.
     missing: String,
-    /// The report a REPEAT DELETE answers once it is gone, which is the read's own sentence
-    /// for every kind but the distribution configuration, whose read quotes the ARN while its
-    /// delete names the kind its ARN
-    /// identifies where its read quotes the ARN alone.
+    /// The report a REPEAT DELETE answers once it is gone, which is the read's own sentence for
+    /// every kind whose read names the kind, while the DISTRIBUTION configuration's delete names
+    /// the kind its ARN identifies where its own read quotes that ARN alone.
     missing_on_delete: String,
 }
 
@@ -814,10 +813,7 @@ async fn a_dependency_refusal_quotes_only_the_arn_the_request_asked_to_delete() 
                     echoed: "distributionConfigurationArn",
                     delete_referrer: "/DeleteImagePipeline?imagePipelineArn=",
                     dependency: dependency_message(&distribution),
-                    missing: required_resource_message(
-                        "DistributionConfiguration",
-                        &distribution,
-                    ),
+                    missing: configuration_not_found_message(&distribution),
                     missing_on_delete: required_resource_message(
                         "DistributionConfiguration",
                         &distribution,

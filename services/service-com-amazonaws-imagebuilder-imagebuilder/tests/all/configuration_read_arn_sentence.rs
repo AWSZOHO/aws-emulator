@@ -10,11 +10,12 @@
 //! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE the
 //! call took, under the error this service models for a resource it does not
 //! hold (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
-//! configuration's own read and its own delete report the ARN they could not resolve, quoted
-//! and by itself: "The resource ARN '<arn>' was not found.", while every other lookup — every
-//! route of the DISTRIBUTION configuration family (its read, its update, its delete), an update
-//! of an
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A CONFIGURATION's own
+//! read — either family's, each taking one ARN and resolving nothing else — and the
+//! infrastructure family's own delete report the ARN they could not resolve, quoted and by
+//! itself: "The resource ARN '<arn>' was not found.", while every lookup that resolves the
+//! resource as a REFERENCE held by another subject — a distribution configuration's update or
+//! delete, an update of an
 //! infrastructure configuration, a tagging write, a reference a create resolves, and the reads
 //! of the versioned families — is reported in the kind-naming sentence "The following required
 //! resource '<Kind>' cannot be found: '<arn>'."
@@ -50,12 +51,6 @@ fn arn_sentence(arn: &str) -> String {
 /// The sentence every other lookup of this service reports a missing resource in.
 fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
-}
-
-/// The sentence the DISTRIBUTION configuration's own read carries: the kind its ARN identifies,
-/// then the ARN, as every route that resolves a distribution configuration reports one.
-fn distribution_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -221,7 +216,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    missing: distribution_sentence,
+    missing: arn_sentence,
 };
 
 const INFRASTRUCTURE: Family = Family {

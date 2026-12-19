@@ -14,15 +14,15 @@
 //! no text, `smithy_query(query="shape",shape="ResourceNotFoundException")`), and WHICH of this
 //! service's two not-found sentences the refusal carries is a fact of the ROUTE the call took,
 //! not of the request's shape nor of why the ARN resolves to
-//! nothing. Every route of the distribution-configuration family — its own read, its update,
-//! its delete and a tagging write on it — reports the configuration as the required resource it
-//! is,
+//! nothing. The distribution configuration's own READ, whose whole subject is the one ARN it is
+//! given, quotes that ARN by itself — "The resource ARN '<arn>' was not found." — as the sibling
+//! INFRASTRUCTURE configuration's read and delete do, while the routes that MUTATE a
+//! distribution configuration — its update, its delete and a tagging write on it — report it as
+//! the required resource their request held a reference to,
 //! naming the kind its ARN identifies: "The following required resource
 //! 'DistributionConfiguration' cannot be found: '<arn>'.", whose only variable part is the ARN
-//! as the request carried it. The sibling INFRASTRUCTURE configuration's own read and its own
-//! delete quote
-//! that ARN by itself, "The resource ARN '<arn>' was not found.", which the boundary test pins
-//! beside the kind-naming reads of the other families.
+//! as the request carried it. The boundary test pins both sentences beside the kind-naming
+//! reads of the other families.
 //!
 //! The rows span what the rule generalises over: why the ARN resolves to nothing (nothing ever
 //! created it, it was created and deleted, it was created, updated and then deleted, it was
@@ -287,9 +287,9 @@ fn family_routes(arn: &str) -> Vec<(&'static str, &'static str, String, Option<V
     ]
 }
 
-/// RULE: every route of the distribution-configuration family — its own read, its update,
-/// its delete and the tagging writes — reports an ARN the calling Region resolves nothing under
-/// by naming the kind that ARN identifies:
+/// RULE: every route that MUTATES a distribution configuration — its update, its delete and the
+/// tagging writes — reports an ARN the calling Region resolves nothing under by naming the kind
+/// that ARN identifies, while the family's own READ quotes that ARN alone:
 /// whatever the reason it resolves to nothing and whatever form the
 /// ARN takes, and the ARN is each sentence's only variable part.
 #[tokio::test]
@@ -395,10 +395,12 @@ async fn every_distribution_configuration_route_names_the_kind_of_an_arn_it_cann
             );
         }
 
-        // The family's own READ of the same ARN names the kind too: every route that
-        // resolves a distribution configuration reports one it could not resolve as the
-        // required resource it is.
+        // The family's own READ of the same ARN quotes that ARN alone: its whole subject is
+        // the one ARN it was given, so it names no kind — the sentence the sibling
+        // infrastructure configuration's read carries too.
         let case = format!("GetDistributionConfiguration on {row}");
+        let read_expected = arn_sentence(arn);
+        let read_fixed_text = arn_sentence("<arn>");
         let read_message = assert_reports_missing(
             &router,
             &case,
@@ -406,13 +408,13 @@ async fn every_distribution_configuration_route_names_the_kind_of_an_arn_it_cann
             "GET",
             &distribution_read(arn),
             None,
-            &expected,
+            &read_expected,
         )
         .await;
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
         assert_eq!(
-            skeleton, fixed_text,
-            "case {case:?}: expected the fixed text {fixed_text:?}, got {skeleton:?}"
+            skeleton, read_fixed_text,
+            "case {case:?}: expected the fixed text {read_fixed_text:?}, got {skeleton:?}"
         );
     }
 
@@ -427,7 +429,7 @@ async fn every_distribution_configuration_route_names_the_kind_of_an_arn_it_cann
     )
     .await;
     let (_, _, repeated) = &rows[0];
-    let expected = kind_sentence("DistributionConfiguration", repeated);
+    let expected = arn_sentence(repeated);
     assert_reports_missing(
         &router,
         "the same dead ARN read through the family's own read",
@@ -458,11 +460,11 @@ struct KindNamingRoute {
 }
 
 /// RULE's boundary: the sentence follows the ROUTE, so the routes that quote
-/// the ARN alone are the INFRASTRUCTURE configuration's own read and its own delete — an
-/// update, a tagging write, the distribution configuration's own read and delete and the reads
-/// of the versioned families all name the kind their ARN identifies.
+/// the ARN alone are the two configuration READS and the INFRASTRUCTURE configuration's own
+/// delete — an update, a tagging write, the distribution configuration's own delete and the
+/// reads of the versioned families all name the kind their ARN identifies.
 #[tokio::test]
-async fn the_infrastructure_read_and_delete_quote_the_arn_alone() {
+async fn the_configuration_reads_and_the_infrastructure_delete_quote_the_arn_alone() {
     let router = emulator();
 
     let infrastructure =
@@ -491,6 +493,13 @@ async fn the_infrastructure_read_and_delete_quote_the_arn_alone() {
             None,
             infrastructure.as_str(),
         ),
+        (
+            "the read of a distribution configuration nothing created",
+            "GET",
+            distribution_read(&distribution),
+            None,
+            distribution.as_str(),
+        ),
     ];
 
     for (case, method, uri, body, arn) in &arn_only {
@@ -512,14 +521,6 @@ async fn the_infrastructure_read_and_delete_quote_the_arn_alone() {
         format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:component/absent-component/1.0.0/1");
     let pipeline = format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:image-pipeline/absent-pipeline");
     let kind_naming: Vec<KindNamingRoute> = vec![
-        KindNamingRoute {
-            case: "the read of a distribution configuration nothing created",
-            method: "GET",
-            uri: distribution_read(&distribution),
-            body: None,
-            kind: "DistributionConfiguration",
-            arn: distribution.clone(),
-        },
         KindNamingRoute {
             case: "the delete of a distribution configuration nothing created",
             method: "DELETE",

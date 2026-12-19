@@ -6,15 +6,16 @@
 //! serialization and the handlers — so what is asserted is what a signed AWS SDK request
 //! observes.
 //!
-//! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of its
-//! FAMILY. The INFRASTRUCTURE configuration's read
-//! (`smithy_query(query="operation",operation="GetInfrastructureConfiguration")`, taking one
-//! required `@httpQuery` ARN as its whole subject)
+//! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of that
+//! ROUTE: a read whose whole subject is the one ARN it is given — either configuration family's
+//! (`smithy_query(query="operation",operation="GetInfrastructureConfiguration,GetDistributionConfiguration")`,
+//! each taking one required `@httpQuery` ARN and resolving nothing else) —
 //! reports an ARN the calling Region resolves nothing for with the error this service models
 //! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), quoting the ARN the
-//! request carried and naming no kind — "The resource ARN '<arn>' was not found." — while every
-//! route that resolves a DISTRIBUTION configuration, its own read included, reports it as the
+//! request carried and naming no kind — "The resource ARN '<arn>' was not found." — while a
+//! route that resolves a configuration as a REFERENCE held by another subject, a mutation of
+//! one or a tagging write on it among them, reports it as the
 //! required resource it is, naming the kind its ARN identifies, "The following required
 //! resource '<Kind>' cannot be found: '<arn>'."
 //!
@@ -206,10 +207,10 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every route
-/// that resolves a distribution configuration does.
+/// The DISTRIBUTION configuration's own read quotes the ARN alone too: its whole subject is the
+/// one ARN it was given, as the sibling family's read is.
 fn distribution_read_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 const DISTRIBUTION: Family = Family {
@@ -254,8 +255,8 @@ async fn create(router: &MultiServiceRouter, family: Family, region: &str, name:
     text(&case, &answer, family.minted)
 }
 
-/// RULE: each configuration family's own read reports an ARN it could not resolve in the
-/// sentence recorded for that family.
+/// RULE: each configuration family's own read reports an ARN it could not resolve by quoting
+/// that ARN alone, the sentence recorded for a read whose whole subject it is.
 #[tokio::test]
 async fn a_configuration_read_reports_an_unresolvable_arn_in_its_familys_sentence() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
@@ -357,8 +358,8 @@ async fn a_configuration_read_reports_an_unresolvable_arn_in_its_familys_sentenc
 }
 
 /// RULE's boundary: the SAME absent ARN sent through a call that MUTATES a distribution
-/// configuration names the kind that ARN identifies too, so the family answers one sentence on
-/// every route that resolves one of its configurations.
+/// configuration names the kind that ARN identifies, so the sentence follows the route and not
+/// the resource type.
 #[tokio::test]
 async fn a_call_that_mutates_a_configuration_names_the_kind_its_arn_identifies() {
     let router = emulator();
