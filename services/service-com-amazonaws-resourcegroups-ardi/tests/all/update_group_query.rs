@@ -456,6 +456,11 @@ async fn a_group_that_holds_neither_gains_the_query() {
 
 /// An identifier that names no stored group of the request's region is
 /// `NotFoundException` (404).
+///
+/// Every identifier here is one the member it is sent in accounts for end to end — the
+/// deprecated `GroupName` member publishes no ARN branch, so only `Group` carries an ARN —
+/// since an identifier a member's modelled expression does not account for is refused before
+/// any lookup (the sibling `whole_value_pattern_refusals` suite's rule).
 #[tokio::test]
 async fn an_identifier_that_names_no_stored_group_is_not_found() {
     let emulator = Emulator::new();
@@ -465,26 +470,33 @@ async fn an_identifier_that_names_no_stored_group_is_not_found() {
             &json!({ "Name": "present", "ResourceQuery": query(("TAG_FILTERS_1_0", "{}")) }),
         )
         .await;
-    let cases = [
-        ("a name nothing was created under", "absent".to_string()),
+    // (label, identifier, the members whose modelled expression admits it)
+    let cases: [(&str, String, &[&str]); 4] = [
+        (
+            "a name nothing was created under",
+            "absent".to_string(),
+            &["Group", "GroupName"],
+        ),
         (
             "an ARN for the right name in another region",
             group_arn("eu-west-1", "present"),
+            &["Group"],
         ),
         (
             "an ARN for the right name in another account",
             "arn:aws:resource-groups:us-east-1:111111111111:group/present".to_string(),
+            &["Group"],
         ),
         (
-            "an ARN of another service",
-            format!("arn:aws:ec2:us-east-1:{ACCOUNT}:group/present"),
+            "a qualified name naming no group",
+            "present/01jabcdefghijklmnopqrstuvw".to_string(),
+            &["Group", "GroupName"],
         ),
-        ("a name-shaped identifier with a colon", "a:b".to_string()),
     ];
-    for (label, identifier) in cases {
-        for member in ["Group", "GroupName"] {
+    for (label, identifier, members) in cases {
+        for member in members {
             let body = json!({
-                member: identifier,
+                (*member): identifier,
                 "ResourceQuery": query(("TAG_FILTERS_1_0", r#"{"TagFilters":[]}"#)),
             });
             let (status, answered) = emulator.call("/update-group-query", &body).await;

@@ -194,6 +194,12 @@ struct ForeignCall {
     /// that names no stored group is a resource that does not exist and not a
     /// malformed request.
     refusal: (u16, &'static str),
+    /// Whether the member this call addresses the group in publishes an ARN branch in its
+    /// modelled expression. The deprecated `GroupName` member does not (its pattern admits a
+    /// name and a qualified name only), so an ARN sent in it does not account for that
+    /// expression end to end and is refused before any group is resolved — which is a
+    /// different rule from this one (the `whole_value_pattern_refusals` suite's).
+    takes_an_arn: bool,
 }
 
 /// Every operation that addresses one group, with the refusal each models.
@@ -203,22 +209,26 @@ fn foreign_calls() -> Vec<ForeignCall> {
             path: "/get-group",
             body: |id| json!({ "Group": id }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
         ForeignCall {
             path: "/get-group",
             // The deprecated member resolves the same way as `Group`.
             body: |id| json!({ "GroupName": id }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: false,
         },
         ForeignCall {
             path: "/get-group-query",
             body: |id| json!({ "Group": id }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
         ForeignCall {
             path: "/update-group",
             body: |id| json!({ "Group": id, "Description": "Changed from elsewhere" }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
         ForeignCall {
             path: "/group-resources",
@@ -229,22 +239,26 @@ fn foreign_calls() -> Vec<ForeignCall> {
                 })
             },
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
         ForeignCall {
             path: "/list-group-resources",
             body: |id| json!({ "Group": id }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
         ForeignCall {
             path: "/list-grouping-statuses",
             body: |id| json!({ "Group": id }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
         // Last, because a delete that WERE served would take the group with it.
         ForeignCall {
             path: "/delete-group",
             body: |id| json!({ "Group": id }),
             refusal: (404, "NotFoundException"),
+            takes_an_arn: true,
         },
     ]
 }
@@ -301,13 +315,23 @@ async fn no_operation_resolves_a_group_of_another_region() {
         ] {
             for call in foreign_calls() {
                 let body = (call.body)(&identifier);
+                // An ARN in a member whose expression publishes no ARN branch does not
+                // account for that expression end to end, so it is refused before any group
+                // is resolved — another rule (the `whole_value_pattern_refusals` suite's),
+                // asserted here so the table stays exhaustive over every foreign call.
+                let refusal = if call.takes_an_arn
+                    || identifier.as_str().is_none_or(|id| !id.starts_with("arn:"))
+                {
+                    call.refusal
+                } else {
+                    (400, "BadRequestException")
+                };
                 let (status, answered) = emulator.call_in(region, call.path, &body).await;
                 assert_eq!(
                     (status, error_code(&answered)),
-                    call.refusal,
-                    "case {identifier} from {region} on {}: expected {:?}, got {status} {answered}",
+                    refusal,
+                    "case {identifier} from {region} on {}: expected {refusal:?}, got {status} {answered}",
                     call.path,
-                    call.refusal,
                 );
             }
         }

@@ -559,7 +559,11 @@ async fn an_identifier_that_names_no_stored_group_is_not_found() {
     emulator.ok("/groups", &json!({ "Name": "present" })).await;
     let member = json!(["arn:aws:ec2:us-east-1:000000000000:instance/i-0123456789abcdef0"]);
 
-    // (label, identifier) — each is substituted into every reader below.
+    // (label, identifier) — each is substituted into every reader below. Every one of them
+    // is a WELL-FORMED identifier: one the member's modelled expression accounts for end to
+    // end, so what it names is resolved from the store and answered from there. An
+    // identifier that expression does not account for is refused before any lookup, which
+    // is a different answer and the sibling `whole_value_pattern_refusals` suite's rule.
     let identifiers = [
         ("a name nothing answers to", json!("absent")),
         (
@@ -575,16 +579,12 @@ async fn an_identifier_that_names_no_stored_group_is_not_found() {
             json!(format!("arn:aws:resource-groups:eu-west-1:{ACCOUNT}:group/present")),
         ),
         (
-            "an ARN naming a stored group under another service",
-            json!(format!("arn:aws:ec2:us-east-1:{ACCOUNT}:group/present")),
+            "a name whose every character the expression admits",
+            json!("present.absent-1_0"),
         ),
         (
-            "a malformed identifier that merely contains the group segment",
-            json!("anything:group/present"),
-        ),
-        (
-            "an ARN-looking identifier whose account is not twelve digits",
-            json!("arn:aws:resource-groups:us-east-1:00000000000:group/present"),
+            "a qualified name naming no group",
+            json!("present/01jabcdefghijklmnopqrstuvw"),
         ),
     ];
     for (label, identifier) in identifiers {

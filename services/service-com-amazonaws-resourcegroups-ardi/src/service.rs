@@ -52,6 +52,7 @@ use std::sync::Arc;
 mod error_message_member;
 mod stated_error_bodies;
 mod tag_map_clauses;
+mod whole_value_patterns;
 
 /// The `com-amazonaws-resourcegroups-ardi` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -113,45 +114,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // Resource Groups words a request that violates the model's own rules — an
-        // absent required member, a value outside a declared length, pattern or
-        // range — as `BadRequestException`: "The request includes one or more
-        // parameters that violate validation rules." (the model's own documentation
-        // of that error). The framework's default code here is
-        // `ValidationException`, which this service never returns, so the code is
-        // replaced.
-        //
-        // The MESSAGE is the shared AWS wording of the constraint envelope — the
-        // framework's own envelope, member paths and requirements, with the renderings
-        // AWS differs from the framework in: a `@pattern` requirement is quoted as the
-        // expression the SERVICE validates against ([`as_this_service_names_it`]) and
-        // without the whole-value anchors the model wraps it in, a clause about a value
-        // this service does not quote states no value at all ([`states_no_value`]), and a
-        // constraint one of a tag MAP's VALUES broke is stated once at the map member over
-        // that value shape's whole declared set ([`tag_map_clauses`]). Nothing about the
-        // envelope, the paths or the other requirements is spelled here, so this service
-        // cannot drift from the others stating the same sentence.
+        // Every constraint refusal of this service is worded in ONE place
+        // ([`constraint_refusal`]), whichever layer found the violations: this seam, for the
+        // ones the framework's own boundary walk reports, and
+        // [`whole_value_patterns`], for a request whose values break an expression that walk
+        // declares and applies differently from this service.
         //
         // An authentication refusal keeps the framework's wording: the emulator, not
         // this service, decides how a caller is refused.
         match refusal {
-            Refusal::Invalid(violations) => {
-                let stated = Refusal::Invalid(
-                    violations.iter().map(as_this_service_names_it).collect(),
-                );
-                Some(Refused {
-                    code: BAD_REQUEST_EXCEPTION.to_string(),
-                    message:
-                        ::service_common::validation_message::aws_validation_refusal_over_collections_withholding_violations(
-                            &stated,
-                            ::service_common::validation::unanchored,
-                            states_no_value,
-                            tag_map_clauses::tag_map_value_clause,
-                        )
-                        .map(|stated| stated.message)
-                        .unwrap_or_else(|| BAD_REQUEST_MESSAGE.to_string()),
-                })
-            }
+            Refusal::Invalid(violations) => Some(constraint_refusal(violations)),
             _ => None,
         }
     }
@@ -197,6 +169,63 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 }
 
+/// How this service words a request that violates the model's own rules — an absent
+/// required member, or a value outside a declared length, pattern or range.
+///
+/// The CODE is `BadRequestException`: "The request includes one or more parameters that
+/// violate validation rules." (the model's own documentation of that error). The framework's
+/// default code here is `ValidationException`, which this service never returns, so the code
+/// is replaced.
+///
+/// The MESSAGE is the shared AWS wording of the constraint envelope — the framework's own
+/// envelope, member paths and requirements, with the renderings AWS differs from the
+/// framework in:
+///
+/// * a `@pattern` requirement is quoted as the expression the SERVICE validates against
+///   ([`as_this_service_names_it`]), without the whole-value anchors the model wraps it in
+///   and with a top-level alternation left grouped, so the quoted expression still describes
+///   the whole value this service matches against it;
+/// * NO clause quotes the value the request carried ([`states_no_value`]);
+/// * a constraint one of a tag MAP's VALUES broke is stated once at the map member over that
+///   value shape's whole declared set ([`tag_map_clauses`]);
+/// * the clauses about ONE member state its EXPRESSION requirement before the bounds on it —
+///   the order this service's refusals state two clauses about one value in — with the
+///   members themselves left where the walk that found them reported them
+///   (`service_common::validation_message::in_pattern_first_order`), where the framework's
+///   own walk emits a bound it checks first.
+///
+/// Nothing about the envelope, the paths or the other requirements is spelled here, so this
+/// service cannot drift from the others stating the same sentence. It is the ONE wording of
+/// a constraint refusal of this service, called from the service seam above for the
+/// violations the framework's boundary walk reports and from [`whole_value_patterns`] for a
+/// request that breaks an expression that walk applies differently — so a clause about one
+/// member reads the same whichever layer found it, and a request breaking both classes is
+/// one counted refusal.
+///
+/// It takes the violations rather than the refusal, so every caller has to have one of
+/// those in hand: a refusal that is not a constraint refusal has no wording here at all, and
+/// a layer that collected violations cannot end up with no refusal to answer with.
+fn constraint_refusal(violations: &[Violation]) -> Refused {
+    let stated = Refusal::Invalid(
+        ::service_common::validation_message::in_pattern_first_order(violations)
+            .into_iter()
+            .map(as_this_service_names_it)
+            .collect(),
+    );
+    Refused {
+        code: BAD_REQUEST_EXCEPTION.to_string(),
+        message:
+            ::service_common::validation_message::aws_validation_refusal_over_collections_withholding_violations(
+                &stated,
+                ::service_common::validation::unanchored_grouping_alternation,
+                states_no_value,
+                tag_map_clauses::tag_map_value_clause,
+            )
+            .map(|stated| stated.message)
+            .unwrap_or_else(|| BAD_REQUEST_MESSAGE.to_string()),
+    }
+}
+
 /// The MODELLED error this service answers a request that violates its input shape with:
 /// `BadRequestException`, documented as "The request includes one or more parameters that
 /// violate validation rules." — exactly this refusal class, and the code every operation of
@@ -208,24 +237,24 @@ const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 const BAD_REQUEST_MESSAGE: &str =
     "The request includes one or more parameters that violate validation rules.";
 
-/// Whether the clause for `violation` states no value — true for a `@pattern` requirement,
-/// where this service's refusals report the expression the member's value had to match and
-/// not the value that missed it, true for a member the request did not carry at all, where
-/// the clause has no submitted value to quote, and false for every other constraint class,
-/// whose clauses do quote the value the request carried.
+/// Whether the clause for `violation` states no value: ALWAYS, for every constraint class
+/// and every member.
 ///
-/// It is asked about the VIOLATION rather than about a member path because the answer is a
-/// property of the constraint CLASS rather than of one member: the same member quotes its
-/// value for a `@range` or `@length` requirement and withholds it for a `@pattern` one
-/// (`service_common::validation_message::aws_validation_refusal_withholding_violations`).
-/// An ABSENT member is the same decision read off the request rather than off the value:
-/// there is no value at that path, so the clause opens `Value at '<member>' …` and not with
-/// the `null` token the framework writes in a value's place.
-fn states_no_value(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::Pattern(_) | ViolationKind::MissingRequiredMember
-    )
+/// This service's refusals report what a value had to satisfy and never the value that
+/// missed it: a clause opens `Value at '<member>' …` whichever requirement it is about — the
+/// expression a value had to match, the bound a number or a length had to respect, or the
+/// presence a member the request did not carry had to have — where the framework's own
+/// rendering splices the submitted value in after `Value ` (and the `null` token in its place
+/// for an absent member).
+///
+/// It is asked about the VIOLATION rather than about a member path because withholding is a
+/// property of this service's whole constraint envelope rather than of one member or one
+/// class; the question is kept because that is the shape of the shared wording's seam
+/// (`service_common::validation_message::aws_validation_refusal_over_collections_withholding_violations`),
+/// which a service whose recordings quote no value anywhere answers `true` for every
+/// violation.
+fn states_no_value(_: &Violation) -> bool {
+    true
 }
 
 /// The error code a request this endpoint cannot place on one of its operations is refused

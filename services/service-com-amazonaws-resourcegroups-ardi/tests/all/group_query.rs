@@ -203,6 +203,11 @@ async fn a_stored_query_is_reported_for_every_identifier_form() {
 /// An identifier that names no stored group is `NotFoundException` (404) —
 /// including an ARN whose group name exists locally but whose region or account
 /// does not match the stored ARN.
+///
+/// Every identifier here is one the member it is sent in accounts for end to end — the
+/// deprecated `GroupName` member publishes no ARN branch — since one a member's modelled
+/// expression does not account for is refused before any lookup (the sibling
+/// `whole_value_pattern_refusals` suite's rule).
 #[tokio::test]
 async fn an_identifier_that_names_no_stored_group_is_not_found() {
     let emulator = Emulator::new();
@@ -215,27 +220,32 @@ async fn an_identifier_that_names_no_stored_group_is_not_found() {
             }),
         )
         .await;
-    let cases = [
-        ("a name nothing was created under", "absent".to_string()),
+    // (label, identifier, the members whose modelled expression admits it)
+    let cases: [(&str, String, &[&str]); 4] = [
+        (
+            "a name nothing was created under",
+            "absent".to_string(),
+            &["Group", "GroupName"],
+        ),
         (
             "an ARN for the right name in another region",
             group_arn("eu-west-1", "present"),
+            &["Group"],
         ),
         (
             "an ARN for the right name in another account",
             "arn:aws:resource-groups:us-east-1:111111111111:group/present".to_string(),
+            &["Group"],
         ),
         (
-            "an ARN of another service",
-            format!("arn:aws:ec2:us-east-1:{ACCOUNT}:group/present"),
+            "a qualified name naming no group",
+            "present/01jabcdefghijklmnopqrstuvw".to_string(),
+            &["Group", "GroupName"],
         ),
-        ("a name-shaped identifier with a colon", "a:b".to_string()),
     ];
-    for (label, identifier) in cases {
-        for body in [
-            json!({ "Group": identifier }),
-            json!({ "GroupName": identifier }),
-        ] {
+    for (label, identifier, members) in cases {
+        for member in members {
+            let body = json!({ (*member): identifier });
             let (status, answered) = emulator.call("/get-group-query", &body).await;
             assert_eq!(
                 (status, error_code(&answered)),

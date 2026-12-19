@@ -354,10 +354,10 @@ async fn every_listing_refuses_a_max_results_outside_the_modelled_range() {
                 .to_string();
             assert!(
                 message.to_lowercase().contains("maxresults")
-                    && message.contains(&value.to_string())
-                    && message.contains(&bound.to_string()),
-                "case {case:?}: the refusal must name MaxResults, the value and the \
-                 bound {bound}, got {message:?}",
+                    && message.contains(&bound.to_string())
+                    && !message.contains(&format!("Value '{value}'")),
+                "case {case:?}: the refusal must name MaxResults and the bound {bound}, and \
+                 must not quote the value, got {message:?}",
             );
         }
     }

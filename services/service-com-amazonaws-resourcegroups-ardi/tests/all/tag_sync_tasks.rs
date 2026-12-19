@@ -454,8 +454,13 @@ async fn tasks_on_one_group_get_distinct_arns_under_one_application_segment() {
     }
 }
 
-/// A `Group` that names no stored group is `NotFoundException` (404) — including an ARN/// whose group name exists locally but whose region, account or service does not match
-/// the stored ARN.
+/// A `Group` that names no stored group is `NotFoundException` (404) — including an ARN
+/// whose group name exists locally but whose region or account does not match the stored
+/// ARN.
+///
+/// Every identifier here is WELL-FORMED: one the member's modelled expression accounts for
+/// end to end, so it is resolved from the store. One that expression does not account for is
+/// refused before any lookup (the sibling `whole_value_pattern_refusals` suite's rule).
 #[tokio::test]
 async fn a_group_that_is_not_stored_is_not_found() {
     let emulator = Emulator::new();
@@ -471,8 +476,8 @@ async fn a_group_that_is_not_stored_is_not_found() {
             "arn:aws:resource-groups:us-east-1:111111111111:group/present".to_string(),
         ),
         (
-            "an ARN of another service",
-            format!("arn:aws:ec2:us-east-1:{ACCOUNT}:group/present"),
+            "an ARN for a name nothing was created under",
+            group_arn("us-east-1", "absent"),
         ),
     ];
     for (label, identifier) in identifiers {

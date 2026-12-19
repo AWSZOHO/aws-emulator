@@ -20,9 +20,9 @@
 //!   constraint envelope: `N validation error(s) detected:` over one clause per violation,
 //!   each naming the member path as the API spells it and the requirement the value failed
 //!   — where a `@pattern` requirement quotes the expression the SERVICE validates against,
-//!   without the whole-value anchors the model writes it with, and states no submitted
-//!   value, an ABSENT member states no value either (there is none at that path), and
-//!   every other class quotes the value the request carried.
+//!   without the whole-value anchors the model writes it with and with a top-level
+//!   alternation left grouped, and NO clause of any class quotes the value the request
+//!   carried (nor the `null` token the framework writes for an absent member).
 //!
 //! A boundary refusal is the one error class whose body the framework renders from a
 //! synthetic shape of its own, so this is where that body is judged to be this service's.
@@ -45,8 +45,13 @@ const TAG_SYNC_TASK_ARN: &str = "arn:aws(-[a-z]+)*:resource-groups(-(test|beta|g
 /// this model a clause can be about, so the segment spelling above is a property of the
 /// expression rather than of one shape.
 ///
+/// Its branches are a top-level ALTERNATION the model wrote inside its `^`…`$` pair, so the
+/// quoted expression keeps them GROUPED: dropping the pair alone would state an expression
+/// each of whose branches may match anywhere, which is not the whole-value requirement this
+/// service holds a value to.
+///
 /// Source: `smithy_query(query="shape",shape="GroupStringV2")`.
-const GROUP_STRING_V2: &str = "[a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26}|arn:aws(-[a-z]+)*:resource-groups(-(test|beta|gamma))?:[a-z]{2,4}(-[a-z]+)+-\\d{1}:[0-9]{12}:group/([a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26})";
+const GROUP_STRING_V2: &str = "([a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26}|arn:aws(-[a-z]+)*:resource-groups(-(test|beta|gamma))?:[a-z]{2,4}(-[a-z]+)+-\\d{1}:[0-9]{12}:group/([a-zA-Z0-9_\\.-]{1,300}|[a-zA-Z0-9_\\.-]{1,150}/[a-z0-9]{26}))";
 
 /// The modelled `NextToken` expression, quoted the same way — an expression carrying
 /// neither ARN segment, so it is quoted as the model declares it, minus its anchors.
@@ -99,20 +104,31 @@ fn pattern_clause(member: &str, expression: &str) -> String {
     )
 }
 
-/// The clause a `@range` minimum is stated in: the member, the bound, and the value the
-/// request carried.
-fn minimum_clause(value: &str, member: &str, bound: &str) -> String {
+/// The clause a `@range` minimum is stated in: the member and the bound, and no submitted
+/// value — this service's clauses report what a value had to satisfy and never the value
+/// that missed it.
+fn minimum_clause(member: &str, bound: &str) -> String {
     format!(
-        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have \
+        "Value at '{member}' failed to satisfy constraint: Member must have \
          value greater than or equal to {bound}"
     )
 }
 
 /// The clause a `@range` maximum is stated in.
-fn maximum_clause(value: &str, member: &str, bound: &str) -> String {
+fn maximum_clause(member: &str, bound: &str) -> String {
     format!(
-        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have \
+        "Value at '{member}' failed to satisfy constraint: Member must have \
          value less than or equal to {bound}"
+    )
+}
+
+/// The clause a `@length` maximum is stated in: the same shape of clause as a `@range`
+/// bound's, over the length wording, and no submitted value — so an over-long value cannot
+/// grow the error body it is refused with.
+fn length_maximum_clause(member: &str, bound: &str) -> String {
+    format!(
+        "Value at '{member}' failed to satisfy constraint: Member must have \
+         length less than or equal to {bound}"
     )
 }
 
@@ -216,19 +232,71 @@ fn rows() -> Vec<Row> {
         }),
         message: one_error(&pattern_clause("roleArn", ROLE_ARN)),
     });
-    // The other classes, whose clauses DO quote the value the request carried: the
-    // modelled `MaxResults` range at both of its published bounds.
+    // The other classes, stated the same way: the modelled `MaxResults` range at both of
+    // its published bounds, and a `@length` maximum, over values of several sizes — a
+    // clause names the bound and never the value, so the error body does not grow with the
+    // input.
     rows.push(Row {
         case: "ListGroupingStatuses below the MaxResults range".to_string(),
         path: "/list-grouping-statuses",
         body: json!({ "Group": "some-group", "MaxResults": 0 }),
-        message: one_error(&minimum_clause("0", "maxResults", "1")),
+        message: one_error(&minimum_clause("maxResults", "1")),
     });
     rows.push(Row {
         case: "ListGroupingStatuses past the MaxResults range".to_string(),
         path: "/list-grouping-statuses",
         body: json!({ "Group": "some-group", "MaxResults": 51 }),
-        message: one_error(&maximum_clause("51", "maxResults", "50")),
+        message: one_error(&maximum_clause("maxResults", "50")),
+    });
+    // The modelled `Criticality` range (1..10 — `smithy_query(query="shape",
+    // shape="Criticality")`), at both bounds and one step past each, on the two operations
+    // that declare it.
+    for (operation, path) in [
+        ("CreateGroup", "/groups"),
+        ("UpdateGroup", "/update-group"),
+    ] {
+        for value in [0, -1] {
+            rows.push(Row {
+                case: format!("{operation} below the Criticality range at {value}"),
+                path,
+                body: json!({ "Name": "a-group", "Group": "a-group", "Criticality": value }),
+                message: one_error(&minimum_clause("criticality", "1")),
+            });
+        }
+        for value in [11, 4096] {
+            rows.push(Row {
+                case: format!("{operation} past the Criticality range at {value}"),
+                path,
+                body: json!({ "Name": "a-group", "Group": "a-group", "Criticality": value }),
+                message: one_error(&maximum_clause("criticality", "10")),
+            });
+        }
+    }
+    // The `@length` class, over the modelled `Owner` maximum (0..300 —
+    // `smithy_query(query="shape",shape="Owner")`) at one past it and far past it, on the
+    // two operations that declare the member, and over the modelled `Description` maximum
+    // (0..1024) — so the clause is judged over the class and not over one member.
+    for (operation, path, member, at) in [
+        ("CreateGroup", "/groups", "Owner", "owner"),
+        ("UpdateGroup", "/update-group", "Owner", "owner"),
+        ("CreateGroup", "/groups", "DisplayName", "displayName"),
+    ] {
+        for over in [1usize, 700] {
+            let mut body = json!({ "Name": "a-group", "Group": "a-group" });
+            body[member] = json!("o".repeat(300 + over));
+            rows.push(Row {
+                case: format!("{operation} with a {member} of {} characters", 300 + over),
+                path,
+                body,
+                message: one_error(&length_maximum_clause(at, "300")),
+            });
+        }
+    }
+    rows.push(Row {
+        case: "CreateGroup with a Description past its length".to_string(),
+        path: "/groups",
+        body: json!({ "Name": "a-group", "Description": "d".repeat(1025) }),
+        message: one_error(&length_maximum_clause("description", "1024")),
     });
     rows
 }
@@ -295,7 +363,7 @@ async fn a_refusal_over_several_violations_counts_and_joins_its_clauses() {
         "expected the envelope to count both violations, got {stated:?}",
     );
     for clause in [
-        minimum_clause("0", "maxResults", "1"),
+        minimum_clause("maxResults", "1"),
         pattern_clause("nextToken", NEXT_TOKEN),
     ] {
         assert!(
