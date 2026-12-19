@@ -603,14 +603,20 @@ async fn a_batch_with_one_record_that_does_not_fit_the_columns_ingests_none_of_i
 
 /// The columns an event-stream record states in its OWN MEMBERS — the user, the session,
 /// the kind of event, its instant, the entity it is about, its value, the recommendation it
-/// answered, the impression it was shown in and the attribution source it carries — are
-/// filled from those members, so a schema declaring them required asks a `properties` map
-/// for none of them: a record carrying no `properties` at all is ingested.
+/// answered, the impression it was shown in, the attribution source it carries and the
+/// event's own id — are filled from those members, so a schema declaring EVERY one of them
+/// required asks a `properties` map for none of them: a record carrying no `properties` at
+/// all is ingested, under the event id the call settled on — the caller's own, or the
+/// generated one a record that sent none is stamped with.
 #[tokio::test]
 async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properties_map() {
     // Every column a schema can declare that one of the two records' members fills,
     // declared required (a bare Avro type name admits no null) — including the ones the
     // other stream's record has no member for, which is why each stream gets its own list.
+    // The members are those of the record's own shape beside `properties`, plus the ones
+    // the call carries for it (`smithy_query(query="shape", shape="Event")` /
+    // `shape="ActionInteraction"`, and `shape="PutEventsRequest"` for the user and the
+    // session of the whole call).
     let member_columns: [(Stream, &[&str]); 2] = [
         (
             Stream::ItemInteractions,
@@ -624,6 +630,7 @@ async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properti
                 "RECOMMENDATION_ID",
                 "IMPRESSION",
                 "EVENT_ATTRIBUTION_SOURCE",
+                "EVENT_ID",
             ],
         ),
         (
@@ -636,6 +643,7 @@ async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properti
                 "ACTION_ID",
                 "RECOMMENDATION_ID",
                 "IMPRESSION",
+                "EVENT_ID",
             ],
         ),
     ];
@@ -650,28 +658,33 @@ async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properti
             "namespace":"com.amazonaws.personalize.schema","fields":[{}],"version":"1.0"}}"#,
             fields.join(",")
         );
-        let case = format!("{} against {columns:?}", stream.route());
-        let emulator = Emulator::new();
-        emulator.seed_dataset(stream.dataset_arn(), Some(&schema));
-        emulator.seed_tracker(Some(GROUP));
+        for sends_the_event_id in [false, true] {
+            let case = format!(
+                "{} against {columns:?}, record sending the event id: {sends_the_event_id}",
+                stream.route()
+            );
+            let emulator = Emulator::new();
+            emulator.seed_dataset(stream.dataset_arn(), Some(&schema));
+            emulator.seed_tracker(Some(GROUP));
 
-        let reply = emulator
-            .post(stream.route(), &stream.body(vec![stream.record(None)]))
-            .await;
-        assert_eq!(
-            (reply.status, reply.body.as_str()),
-            (200, ""),
-            "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
-            reply.status,
-            reply.error_type,
-            reply.body
-        );
-        assert_eq!(
-            emulator.stored_properties(stream).len(),
-            1,
-            "case {case:?}: the record is ingested, got {:?}",
-            emulator.stored_properties(stream)
-        );
+            let reply = emulator
+                .post(
+                    stream.route(),
+                    &stream.body(vec![record_stating_the_event_id(stream, sends_the_event_id)]),
+                )
+                .await;
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (200, ""),
+                "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+                reply.status,
+                reply.error_type,
+                reply.body
+            );
+            // One record is ingested, under the id the call settled on: the helper reads the
+            // stream the push went to, so it states the count as well as the id.
+            assert_ingested_under_the_settled_event_id(&emulator, stream, sends_the_event_id, &case);
+        }
     }
 }
 
@@ -1132,6 +1145,49 @@ const EVENT_ID_LENGTH: std::ops::RangeInclusive<usize> = 1..=256;
 /// field name ([`crate::state::names_same_field`]).
 const EVENT_ID_COLUMNS: [&str; 2] = ["EVENT_ID", "eventId"];
 
+/// One record of `stream`, stating the event's own id in the member the model carries it in
+/// when `sends` and leaving that member out otherwise — the two ways a caller leaves the
+/// event-id column of its dataset to be filled.
+fn record_stating_the_event_id(stream: Stream, sends: bool) -> Value {
+    let mut record = stream.record(None);
+    if sends {
+        record
+            .as_object_mut()
+            .expect("the record is a JSON object")
+            .insert("eventId".to_string(), json!(SENT_EVENT_ID));
+    }
+    record
+}
+
+/// The id the one ingested record of `stream` is held under: the caller's own when the
+/// record `sends` one, otherwise a generated id the member admits (`Event$eventId` /
+/// `ActionInteraction$eventId`, length 1..256) and which is therefore not the sent one.
+fn assert_ingested_under_the_settled_event_id(
+    emulator: &Emulator,
+    stream: Stream,
+    sends: bool,
+    case: &str,
+) {
+    let stored = emulator.stored_event_ids(stream);
+    if sends {
+        assert_eq!(
+            stored,
+            vec![SENT_EVENT_ID.to_string()],
+            "case {case:?}: the record is ingested under the id it sent, got {stored:?}"
+        );
+    } else {
+        assert_eq!(
+            stored.len(),
+            1,
+            "case {case:?}: the record is ingested, got {stored:?}"
+        );
+        assert!(
+            EVENT_ID_LENGTH.contains(&stored[0].len()) && stored[0] != SENT_EVENT_ID,
+            "case {case:?}: expected a generated event id the member admits, got {stored:?}"
+        );
+    }
+}
+
 /// Either stream's record states the event's id in a member of its own, so a column of its
 /// dataset named after that member is filled from the record and asked of no `properties`
 /// map, in whichever spelling the schema declares it — and whether or not the caller sent
@@ -1159,14 +1215,12 @@ async fn the_event_id_column_is_asked_of_no_properties_map() {
                 );
                 emulator.seed_tracker(Some(GROUP));
 
-                let mut record = stream.record(None);
-                if sends {
-                    record
-                        .as_object_mut()
-                        .expect("the record is a JSON object")
-                        .insert("eventId".to_string(), json!(SENT_EVENT_ID));
-                }
-                let reply = emulator.post(stream.route(), &stream.body(vec![record])).await;
+                let reply = emulator
+                    .post(
+                        stream.route(),
+                        &stream.body(vec![record_stating_the_event_id(stream, sends)]),
+                    )
+                    .await;
 
                 assert_eq!(
                     (reply.status, reply.body.as_str()),
@@ -1176,26 +1230,7 @@ async fn the_event_id_column_is_asked_of_no_properties_map() {
                     reply.error_type,
                     reply.body
                 );
-                let stored = emulator.stored_event_ids(stream);
-                if sends {
-                    assert_eq!(
-                        stored,
-                        vec![SENT_EVENT_ID.to_string()],
-                        "case {case:?}: the record is ingested under the id it sent, got \
-                         {stored:?}"
-                    );
-                } else {
-                    assert_eq!(
-                        stored.len(),
-                        1,
-                        "case {case:?}: the record is ingested, got {stored:?}"
-                    );
-                    assert!(
-                        EVENT_ID_LENGTH.contains(&stored[0].len()) && stored[0] != SENT_EVENT_ID,
-                        "case {case:?}: expected a generated event id the member admits, got \
-                         {stored:?}"
-                    );
-                }
+                assert_ingested_under_the_settled_event_id(&emulator, stream, sends, &case);
             }
         }
     }
