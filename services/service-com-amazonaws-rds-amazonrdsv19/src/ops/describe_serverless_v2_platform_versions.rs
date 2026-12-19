@@ -11,6 +11,9 @@
 //! exists for every caller, and it reads the same before and after one — so this handler
 //! reads no store and writes nothing.
 //!
+//! The entries of one engine are reported NEWEST platform version first, the order a release
+//! catalogue is read in ([`catalogue`]).
+//!
 //! The platform is the service-managed infrastructure Aurora Serverless v2 capacity runs
 //! on, which is why `DBCluster$ServerlessV2PlatformVersion` reports "the version of the
 //! Aurora Serverless V2 platform used by the DB cluster" rather than anything a request
@@ -238,9 +241,9 @@ const DEFAULT_MAX_RECORDS: usize = 20;
 /// and ORDERED: `paginate` resumes at the first key past it, so paging walks one total
 /// order and a page boundary cannot drift between calls. The catalogue POSITION of an entry
 /// is both, and it keeps this report in the catalogue's own order — grouped by engine,
-/// ascending by platform version — rather than in the lexicographic order of version
-/// strings, under which `10` would be reported before the EARLIER `2`. Zero-padded so that
-/// lexicographic key order is numeric position order.
+/// NEWEST platform version first ([`catalogue`]) — rather than in the lexicographic order of
+/// version strings, under which `10` would be reported before the EARLIER `2`. Zero-padded so
+/// that lexicographic key order is numeric position order.
 fn page_key(index: usize) -> String {
     format!("{index:06}")
 }
@@ -356,8 +359,15 @@ impl PlatformVersion {
 /// member publishes them ("Valid Values: aurora-mysql, aurora-postgresql").
 const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
 
-/// The platform versions this service publishes, grouped by engine and ascending by
-/// version — the order this report serves them in, and the order its `Marker` walks.
+/// The platform versions this service publishes, grouped by engine and NEWEST version first —
+/// the order this report serves them in, and the order its `Marker` walks.
+///
+/// The report is a CATALOGUE OF RELEASES rather than a list of caller records, and a caller
+/// reads it to learn which platform version to adopt next, so the newest release of a
+/// platform is the first row of that platform's entries and the oldest is the last. The table
+/// below is written in release order ([`PLATFORM_GENERATIONS`], where each row's capability is
+/// read against the row before it), so the walk over it is reversed here rather than the table
+/// being written backwards.
 ///
 /// The platform sits under the database engine rather than inside it, so every engine that
 /// runs Aurora Serverless v2 publishes the same platform versions
@@ -366,7 +376,7 @@ fn catalogue() -> Vec<PlatformVersion> {
     SERVERLESS_V2_ENGINES
         .iter()
         .flat_map(|engine| {
-            PLATFORM_GENERATIONS.iter().map(
+            PLATFORM_GENERATIONS.iter().rev().map(
                 move |(version, min_capacity, max_capacity, in_use)| PlatformVersion {
                     engine,
                     version,

@@ -129,19 +129,20 @@ pub(crate) fn published_source(name: &str) -> &'static str {
 ///
 /// Source: recorded behaviour of the MySQL families' published defaults — the 5.7-line list
 /// carries no entry for the server's on-disk temporary-table choice, for the address the
-/// server listens on, for the roles the later line activates on login, or for the switch that
-/// writes a nontransactional update straight to the binary log, while the 8.0-line
-/// list carries all four and names no engine version for any of them; the 5.7-line CLUSTER
-/// list likewise carries neither of the two temporary-object entries the 8.0-line list
-/// carries. `pub(crate)` for the
-/// sibling suites that compare two lines of one engine.
-pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 6] = [
+/// server listens on, for the roles the later line activates on login, for the switch that
+/// writes a nontransactional update straight to the binary log, or for the seconds-based
+/// binary-log expiry, while the 8.0-line list carries all five and names no engine version
+/// for any of them; the 5.7-line CLUSTER list likewise carries neither of the two
+/// temporary-object entries the 8.0-line list carries. `pub(crate)` for the sibling suites
+/// that compare two lines of one engine.
+pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 7] = [
     "activate_all_roles_on_login",
     "aurora_tmpdir_upgrade",
     "aurora_tmptable_enable_per_table_limit",
     "big_tables",
     "bind_address",
     "binlog_direct_non_transactional_updates",
+    "binlog_expire_logs_seconds",
 ];
 
 /// The parameters the engine bounds by NOTHING it publishes, and which therefore report no

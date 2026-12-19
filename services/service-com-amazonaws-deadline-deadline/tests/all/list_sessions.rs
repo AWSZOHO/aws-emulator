@@ -361,7 +361,10 @@ fn listed<'a>(case: &str, items: &'a [Value], session_id: &str) -> &'a Value {
 /// Compared as instants rather than as text: the modelled `@timestampFormat("date-time")`
 /// string carries sub-second precision, so ordering is a question for the date-time parser
 /// every SDK reads these members with (`date_time_wire_form` owns the form itself).
-fn instant_of(case: &str, item: &Value, member: &str) -> f64 {
+///
+/// `pub(crate)` because the sibling listing suites assert the same ordering over the same
+/// members: one reading of a reported instant for all of them, not one per suite.
+pub(crate) fn instant_of(case: &str, item: &Value, member: &str) -> f64 {
     let text = string_at(item, member);
     DateTime::from_str(&text, Format::DateTime)
         .unwrap_or_else(|error| {

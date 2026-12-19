@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
 use crate::get_session_action::template;
+use crate::list_sessions::instant_of;
 use crate::worker::started_worker;
 
 /// Modeled `@range` bounds of `MaxResults`, the target of `maxResults` (`range 1..100`,
@@ -375,16 +376,23 @@ async fn a_listing_reports_every_session_scheduled_onto_that_worker_only() {
         );
 
         // The listing is in one order, oldest session first: every row starts no earlier
-        // than the row before it.
-        let started: Vec<String> = items
+        // than the row before it. Compared as INSTANTS rather than as text, because the
+        // modelled `@timestampFormat("date-time")` string carries sub-second precision only
+        // where there is any — so `…:54Z` and `…:54.002Z` order the one way as instants and
+        // the other way as strings (`date_time_wire_form` owns the form itself).
+        let started: Vec<f64> = items
             .iter()
-            .map(|item| string_at(item, "startedAt"))
+            .map(|item| instant_of(row, item, "startedAt"))
             .collect();
         let mut ordered = started.clone();
-        ordered.sort();
+        ordered.sort_by(f64::total_cmp);
         assert_eq!(
             started, ordered,
-            "case {row:?}: expected the sessions oldest first, got {started:?}"
+            "case {row:?}: expected the sessions oldest first, got {:?}",
+            items
+                .iter()
+                .map(|item| string_at(item, "startedAt"))
+                .collect::<Vec<String>>()
         );
 
         for handed in handed {

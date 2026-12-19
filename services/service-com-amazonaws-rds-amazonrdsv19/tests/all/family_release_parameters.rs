@@ -125,11 +125,14 @@ const ROWS: &[Row] = &[
         carried: true,
     },
     Row {
+        // The published list of a 5.7-line family carries no entry for the seconds-based
+        // binary-log expiry, so the bound is the published catalog's and the entry names no
+        // introducing release of its own.
         case: "the same engine's earlier line",
         level: Level::Instance,
         family: "aurora-mysql5.7",
         parameter: "binlog_expire_logs_seconds",
-        introduced_in: Some("8.0.1"),
+        introduced_in: None,
         carried: false,
     },
     Row {
@@ -137,7 +140,7 @@ const ROWS: &[Row] = &[
         level: Level::Instance,
         family: "mariadb10.11",
         parameter: "binlog_expire_logs_seconds",
-        introduced_in: Some("8.0.1"),
+        introduced_in: None,
         carried: true,
     },
     Row {

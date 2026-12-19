@@ -36,6 +36,9 @@
 
 use serde_json::{json, Value};
 
+// The sentence Amazon Bedrock answers for a name another prompt router already holds is read
+// from the suite that owns that wording rather than restated here.
+use crate::prompt_router_name_collision_is_a_conflict::already_exists;
 use crate::support::{emulator, label, Emulator};
 
 /// Foundation-model ARNs `PromptRouterTargetModel$modelArn` admits
@@ -70,7 +73,7 @@ enum Expected {
 /// One refused create: the fault (or faults) it carries, and the sentence that fault belongs
 /// to.
 struct Row {
-    /// The fault, as the assertions name it.
+    /// The fault, or the combination of faults, as the assertions name it.
     case: &'static str,
     /// Whether the create asks for the name the holder already has.
     held_name: bool,
@@ -96,16 +99,6 @@ fn create_body(name: &str, quality_difference: f64, carries_a_model: bool) -> Va
         "fallbackModel": { "modelArn": MODEL_ARNS[1] },
         "routingCriteria": { "responseQualityDifference": quality_difference },
     })
-}
-
-/// The sentence Amazon Bedrock answers for a name another prompt router already holds. The
-/// fixed text is `Failed to create the resource because the prompt router with name ` and
-/// ` already exists.`; the one variable part is the name THE REQUEST asked for.
-fn already_exists(prompt_router_name: &str) -> String {
-    format!(
-        "Failed to create the resource because the prompt router with name \
-         {prompt_router_name} already exists."
-    )
 }
 
 async fn create(emu: &Emulator, body: Value) -> crate::support::Reply {

@@ -15,7 +15,7 @@
 //!    whole-number version, a status of `enabled` or `disabled`, a capacity window whose
 //!    floor is 0 or half an ACU and whose ceiling is one of the two the model publishes,
 //!    and a description naming the version. Each engine publishes the same platform
-//!    versions, ascending, with a window that never narrows as the version rises, and
+//!    versions, NEWEST first, with a window that never narrows as the version rises, and
 //!    exactly one of them is the default.
 //! 2. `Engine`, `ServerlessV2PlatformVersion`, `DefaultOnly` and `IncludeAll` NARROW that
 //!    report, and the table spans each of them alone, together, and four
@@ -262,7 +262,7 @@ async fn every_entry_is_a_platform_version_of_an_engine_that_runs_serverless_v2(
         }
     }
 
-    // Per engine: exactly one default, versions ascending, and a capacity window that never
+    // Per engine: exactly one default, versions NEWEST first, and a capacity window that never
     // narrows as the version rises — a later platform version carries at least the capacity
     // of an earlier one.
     for engine in SERVERLESS_V2_ENGINES {
@@ -289,16 +289,17 @@ async fn every_entry_is_a_platform_version_of_an_engine_that_runs_serverless_v2(
             .iter()
             .filter_map(|entry| entry.version.parse::<u32>().ok())
             .collect();
-        let mut ascending = numbers.clone();
-        ascending.sort_unstable();
-        ascending.dedup();
+        let mut descending = numbers.clone();
+        descending.sort_unstable();
+        descending.dedup();
+        descending.reverse();
         assert_eq!(
-            numbers, ascending,
+            numbers, descending,
             "case {engine:?}: the report serves an engine's platform versions once each, \
-             ascending, got {numbers:?}"
+             newest first, got {numbers:?}"
         );
         for pair in versions.windows(2) {
-            let [earlier, later] = pair else { continue };
+            let [later, earlier] = pair else { continue };
             let case = format!("{engine} {} after {}", later.version, earlier.version);
             assert!(
                 later.max_capacity >= earlier.max_capacity
@@ -782,4 +783,98 @@ async fn the_report_is_a_read_and_answers_the_same_twice() {
         members(&second),
         "case \"two reads\": a report must not change what a later caller sees"
     );
+}
+
+/// The report serves each engine's platform versions NEWEST first, and that order is a
+/// property of the REPORT rather than of one request: it holds whichever engine is asked
+/// for, whether or not the versions no longer in use are included, and across a paged walk.
+///
+/// A client reads this report to learn which platform version to adopt next, so the newest
+/// release of a platform is the first row of that platform's entries; the cases below differ
+/// along what the rule generalises over — the engine asked for, whether retired versions are
+/// in the report, and the page size the report is read through.
+#[tokio::test]
+async fn each_engines_platform_versions_are_served_newest_first() {
+    let router = emulator();
+
+    /// One reading of the report: the case it stands for, the engine asked for (`None` for
+    /// every engine), whether retired versions are asked for, and the page size the report is
+    /// walked with (`MaxRecords` admits "Minimum 1, maximum 200").
+    struct Reading {
+        case: &'static str,
+        engine: Option<&'static str>,
+        include_all: bool,
+        page_size: usize,
+    }
+
+    let readings = [
+        Reading {
+            case: "every engine, the versions in use, in one page",
+            engine: None,
+            include_all: false,
+            page_size: 200,
+        },
+        Reading {
+            case: "every engine, retired versions included, in one page",
+            engine: None,
+            include_all: true,
+            page_size: 200,
+        },
+        Reading {
+            case: "one engine, retired versions included, one entry per page",
+            engine: Some(SERVERLESS_V2_ENGINES[1]),
+            include_all: true,
+            page_size: 1,
+        },
+        Reading {
+            case: "the other engine, the versions in use, two entries per page",
+            engine: Some(SERVERLESS_V2_ENGINES[0]),
+            include_all: false,
+            page_size: 2,
+        },
+    ];
+
+    for reading in readings {
+        let mut extra: Vec<(&str, String)> = Vec::new();
+        if let Some(engine) = reading.engine {
+            extra.push(("Engine", engine.to_string()));
+        }
+        if reading.include_all {
+            extra.push(("IncludeAll", "true".to_string()));
+        }
+        let entries = walk(&router, reading.case, reading.page_size, &extra).await;
+        assert!(
+            !entries.is_empty(),
+            "case {:?}: the report publishes platform versions, got none",
+            reading.case
+        );
+
+        for engine in SERVERLESS_V2_ENGINES {
+            let numbers: Vec<u32> = entries
+                .iter()
+                .filter(|entry| entry.engine == engine)
+                .map(|entry| {
+                    entry.version.parse::<u32>().unwrap_or_else(|_| {
+                        panic!(
+                            "case {:?}: a platform version is a whole number, got {:?}",
+                            reading.case, entry.version
+                        )
+                    })
+                })
+                .collect();
+            if numbers.is_empty() {
+                continue;
+            }
+            let mut newest_first = numbers.clone();
+            newest_first.sort_unstable();
+            newest_first.dedup();
+            newest_first.reverse();
+            assert_eq!(
+                numbers, newest_first,
+                "case {:?}: {engine}'s platform versions are served newest first, once each, \
+                 got {numbers:?}",
+                reading.case
+            );
+        }
+    }
 }

@@ -662,7 +662,9 @@ const REMOVED_PARAMETERS: &[(ParameterVocabulary, &str, &str)] = &[
 /// switch that writes a nontransactional update straight to the binary log, while the 8.0
 /// line's list carries all four (and names no engine version for any of them) — and whose
 /// CLUSTER-level 5.7 list likewise carries neither of the two temporary-object entries the 8.0
-/// line's list carries.
+/// line's list carries. The seconds-based binary-log expiry is bounded the same way: the 8.0
+/// line's list carries it and the earlier lines' lists do not, while the entry itself names no
+/// engine release.
 const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
     (ParameterVocabulary::MysqlCompatible, "activate_all_roles_on_login", "8.0"),
     (ParameterVocabulary::MysqlCompatible, "aurora_tmpdir_upgrade", "8.0"),
@@ -676,6 +678,11 @@ const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
     (
         ParameterVocabulary::MysqlCompatible,
         "binlog_direct_non_transactional_updates",
+        "8.0",
+    ),
+    (
+        ParameterVocabulary::MysqlCompatible,
+        "binlog_expire_logs_seconds",
         "8.0",
     ),
 ];
@@ -1151,8 +1158,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "Controls what happens when the server cannot write to the binary log.",
     ),
     parameter(
-        // Introduced in the 8.0 release line; the seconds-based expiry replaced the
-        // days-based `expire_logs_days` there.
+        // The seconds-based binary-log expiry, which replaced the days-based
+        // `expire_logs_days`. The published list of the 8.0-line families carries the entry
+        // and the earlier lines' lists do not, so the bound is the published catalog's
+        // ([`CATALOG_PUBLISHED_FROM`]) and the entry names no engine release of its own.
         "binlog_expire_logs_seconds",
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
@@ -1162,8 +1171,15 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         // asks for is set through the engine's own stored procedure rather than through the
         // parameter group — so the published entry does not let a caller modify it.
         false,
-        "8.0.1",
-        "The number of seconds after which the server purges a binary log file.",
+        "",
+        // The published text of this entry, which is the engine's own documentation of the
+        // pair of expiry settings rather than a one-line summary: the list carries the
+        // sentence the engine publishes, so the report carries it word for word.
+        "If non-zero, binary logs will be purged after expire_logs_days days; If this option \
+         alone is set on the command line or in a configuration file, it overrides the \
+         default value for binlog-expire-logs-seconds. If both options are set to nonzero \
+         values, binlog-expire-logs-seconds takes priority. Possible purges happen at \
+         startup and at binary log rotation.",
     ),
     parameter(
         "binlog_format",

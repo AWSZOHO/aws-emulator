@@ -53,7 +53,11 @@ const MODEL_ARNS: &[&str] = &[
 /// The sentence Amazon Bedrock answers for a name another prompt router already holds. The
 /// fixed text is `Failed to create the resource because the prompt router with name ` and
 /// ` already exists.`; the one variable part is the name THE REQUEST asked for.
-fn already_exists(prompt_router_name: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that reads WHICH of a create's faults the one
+/// sentence reports ([`crate::prompt_router_create_refusal_classes`]) compares against this
+/// same wording: one statement of it, not one per suite.
+pub(crate) fn already_exists(prompt_router_name: &str) -> String {
     format!(
         "Failed to create the resource because the prompt router with name \
          {prompt_router_name} already exists."

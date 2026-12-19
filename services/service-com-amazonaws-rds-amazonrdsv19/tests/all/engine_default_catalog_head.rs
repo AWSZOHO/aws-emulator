@@ -77,10 +77,7 @@ enum Line {
 /// The parameters the engine introduced in its 8.0 release line that fall inside the first
 /// page, each with the release that introduced it: the rows an 8.0-line family publishes and
 /// a 5.7-line family does not.
-const INTRODUCED_IN_8_0: [(&str, &str); 2] = [
-    ("binlog_expire_logs_seconds", "8.0.1"),
-    ("binlog_row_metadata", "8.0.1"),
-];
+const INTRODUCED_IN_8_0: [(&str, &str); 1] = [("binlog_row_metadata", "8.0.1")];
 
 /// The parameters a published family list carries only from the engine's 8.0 release line,
 /// each with the line its own entry starts at: the rows an 8.0-line family publishes and a
@@ -90,13 +87,15 @@ const INTRODUCED_IN_8_0: [(&str, &str); 2] = [
 ///
 /// Source: the published defaults of these families — the 5.7-line list carries no entry for
 /// the server's on-disk temporary-table choice, for the address the server listens on, for the
-/// roles the later line activates on login, or for the switch that writes a nontransactional
-/// update straight to the binary log, while the 8.0-line list carries all four.
-const PUBLISHED_FROM_8_0: [(&str, &str); 4] = [
+/// roles the later line activates on login, for the switch that writes a nontransactional
+/// update straight to the binary log, or for the seconds-based binary-log expiry, while the
+/// 8.0-line list carries all five.
+const PUBLISHED_FROM_8_0: [(&str, &str); 5] = [
     ("activate_all_roles_on_login", "8.0"),
     ("big_tables", "8.0"),
     ("bind_address", "8.0"),
     ("binlog_direct_non_transactional_updates", "8.0"),
+    ("binlog_expire_logs_seconds", "8.0"),
 ];
 
 /// The parameters the engine DROPPED in its 8.4 release line, each with the release that
@@ -222,7 +221,7 @@ type Declared = (
 /// catalog carries: a parameter the managed engine does not let a caller modify, an
 /// enumerated domain and a numeric range, a parameter the engine autosizes and so publishes
 /// no default for, and both apply types.
-const DECLARED: [Declared; 9] = [
+const DECLARED: [Declared; 10] = [
     (
         "allow-suspicious-udfs",
         APPLY_TYPE_STATIC,
@@ -286,6 +285,17 @@ const DECLARED: [Declared; 9] = [
         "boolean",
         Some("0,1"),
         Some("0"),
+        false,
+    ),
+    (
+        // The seconds-based binary-log expiry: an integer bounded by a published range, which
+        // the managed service does not let a caller modify, and which the published lists of
+        // the 8.0 line carry while the earlier lines' do not ([`PUBLISHED_FROM_8_0`]).
+        "binlog_expire_logs_seconds",
+        APPLY_TYPE_DYNAMIC,
+        "integer",
+        Some("0-4294967295"),
+        Some("2592000"),
         false,
     ),
     (

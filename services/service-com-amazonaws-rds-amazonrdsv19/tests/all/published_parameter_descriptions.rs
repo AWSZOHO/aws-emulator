@@ -119,6 +119,21 @@ const PUBLISHED_TEXT: &[PublishedText] = &[
                       authenticated successfully.",
     },
     PublishedText {
+        // The published list carries the engine's OWN documentation of the expiry pair here —
+        // several sentences, a semicolon and the engine's hyphenated spelling of the variable
+        // names — rather than a one-line summary of it, so the report carries all of it.
+        case: "a MySQL entry whose published text is the engine's own multi-sentence \
+               documentation",
+        name: "binlog_expire_logs_seconds",
+        families: &["mysql8.0", "mariadb10.11", "aurora-mysql8.0"],
+        description: "If non-zero, binary logs will be purged after expire_logs_days days; \
+                      If this option alone is set on the command line or in a configuration \
+                      file, it overrides the default value for binlog-expire-logs-seconds. \
+                      If both options are set to nonzero values, binlog-expire-logs-seconds \
+                      takes priority. Possible purges happen at startup and at binary log \
+                      rotation.",
+    },
+    PublishedText {
         case: "a PostgreSQL sentence that opens with the unit the setting is measured in",
         name: "log_min_duration_statement",
         families: &["postgres16", "aurora-postgresql15"],

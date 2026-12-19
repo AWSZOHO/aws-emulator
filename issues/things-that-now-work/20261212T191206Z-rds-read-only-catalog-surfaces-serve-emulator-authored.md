@@ -103,3 +103,27 @@ rds-db-parameter-group-lifecycle#task#4 DescribeEngineDefaultParameters 200->200
 
 ## Steps to Reproduce
 Replay the wire corpus against the emulator and compare these catalog reads element by element with the recorded responses: rds-catalog-describe-db-major-engine-versions#task#1 (DescribeDBMajorEngineVersions); rds-catalog-describe-orderable-db-instance-options-db-c6gd-12xlarge-db-r5d-4xlarge#task#17, #task#82, #task#91 and rds-catalog-describe-orderable-db-instance-options-db-r5d-8xlarge-db-x2iedn-xlarge (DescribeOrderableDBInstanceOptions); rds-catalog-describe-serverless-v2-platform-versions#task#1; rds-option-group-mutation-envelopes#task#4 (DescribeOptionGroupOptions); rds-db-parameter-group-immediate-parameters-modified-reset-by-name-and-all-read-back-by-source#task#7 (DescribeDBParameters); rds-db-parameter-group-lifecycle#task#4 (DescribeEngineDefaultParameters).
+
+## Resolution
+
+Not every cause of this bundle is served. What this report was filed for and what remains open:
+
+* Cause 8 (DescribeEngineDefaultParameters) — FIXED. `binlog_expire_logs_seconds` now carries the
+  text its published entry carries and reports no `MinimumEngineVersion`; the bound that keeps it
+  out of the 5.7-line families moved to the published-catalog table, which is not reported on the
+  wire. The fixture `rds-db-parameter-group-lifecycle` passes.
+* Cause 5 (DescribeServerlessV2PlatformVersions) — the ORDER is fixed: each engine's platform
+  versions are served newest release first. Its `Engine` narrowing, its `IsDefault` and its
+  `MinCapacity` were already correct. Its per-version description is still the emulator's own:
+  only one version's published wording is recoverable from this report, and carrying that one
+  sentence alone would be a value right for one row and silent about the rule.
+* Causes 1, 2, 3, 4, 6 and 7 — STILL OPEN. Each is the membership, the order or the literal text
+  of a catalog AWS publishes and the model does not state. For
+  `DescribeOrderableDBInstanceOptions` (2, 3, 4) the recorded element additionally carries
+  `SupportsOptimizedReads`, `SupportsOptimizedWrites` and `RequiresCustomProcessorFeatures`, which
+  this service's own model does not declare at all, so that element cannot be reproduced on the
+  wire as recorded; the per-class capability facts those causes name are already read per class.
+  For `DescribeDBMajorEngineVersions` (1) and `DescribeOptionGroupOptions` (6) the divergence is
+  which rows are published and in what order, which this report states is recorded behaviour only.
+  For `DescribeDBParameters` (7) the entry needs the engine's whole collation enumeration as AWS
+  publishes it.
