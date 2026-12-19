@@ -9,8 +9,9 @@
 //! repository holds and the job's script location holds the code it holds, while the job is
 //! left carrying the repository coordinates the synchronization ran against (each one the
 //! call named, over the ones the job was already configured with) and the commit it read at.
-//! A repository that holds no artifact for the job holds nothing to synchronize from, so
-//! nothing is applied and the call is refused.
+//! A repository that holds no artifact for the job holds nothing to synchronize from, so the
+//! call applies nothing and still answers the job it synchronized; a call this service cannot
+//! serve at all is refused.
 //!
 //! CodeCommit is mounted beside Glue on the SAME engine, as the assembled emulator mounts
 //! them, because the repository is that service's resource: the artifacts this suite commits
@@ -34,31 +35,31 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::wire::{call, emulator_on, error_code, error_message, ok, s3_client, REGION};
 
 /// The role the jobs in this suite are created with.
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/sim2real-glue-job-role";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/sim2real-glue-job-role";
 
 /// The bucket every job's script location names.
-const BUCKET: &str = "glue-source-control-suite";
+pub(crate) const BUCKET: &str = "glue-source-control-suite";
 
 /// The repository the artifacts are committed to.
-const REPOSITORY: &str = "glue-jobs";
+pub(crate) const REPOSITORY: &str = "glue-jobs";
 
 /// The branch they are committed on.
-const BRANCH: &str = "main";
+pub(crate) const BRANCH: &str = "main";
 
 /// The provider that hosts the repository: `SourceControlProvider`'s own value for
 /// CodeCommit (`smithy_query shape=SourceControlProvider`).
-const PROVIDER: &str = "AWS_CODE_COMMIT";
+pub(crate) const PROVIDER: &str = "AWS_CODE_COMMIT";
 
 /// The description a job is CREATED with, which a synchronization from the repository
 /// replaces: a read that still reports it is a pull that applied nothing.
-const DESCRIPTION_IN_GLUE: &str = "the definition Glue held before the pull";
+pub(crate) const DESCRIPTION_IN_GLUE: &str = "the definition Glue held before the pull";
 
 /// The code a job's script location holds before the pull, for the same reason.
-const SCRIPT_IN_GLUE: &str = "print('the code Glue held before the pull')\n";
+pub(crate) const SCRIPT_IN_GLUE: &str = "print('the code Glue held before the pull')\n";
 
 /// An emulator with Glue, CodeCommit and Amazon S3 mounted on one shared engine, with request
 /// authentication off (this suite sends no real signature).
-fn emulator_with_repositories() -> MultiServiceRouter {
+pub(crate) fn emulator_with_repositories() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = emulator_on(Arc::clone(&engine));
     router.register_service(
@@ -75,7 +76,7 @@ fn emulator_with_repositories() -> MultiServiceRouter {
 /// A CodeCommit client over this emulator's own in-process callback — the same seam the
 /// synchronization reads the repository through, so what this suite commits is what the pull
 /// reads.
-fn code_commit(router: &MultiServiceRouter) -> aws_sdk_codecommit::Client {
+pub(crate) fn code_commit(router: &MultiServiceRouter) -> aws_sdk_codecommit::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
     let config = aws_sdk_codecommit::Config::builder()
         .behavior_version(aws_sdk_codecommit::config::BehaviorVersion::latest())
@@ -94,7 +95,7 @@ fn code_commit(router: &MultiServiceRouter) -> aws_sdk_codecommit::Client {
 }
 
 /// Create the suite's repository and the bucket the job scripts live in.
-async fn given_repository_and_bucket(router: &MultiServiceRouter) {
+pub(crate) async fn given_repository_and_bucket(router: &MultiServiceRouter) {
     code_commit(router)
         .create_repository()
         .repository_name(REPOSITORY)
@@ -113,7 +114,7 @@ async fn given_repository_and_bucket(router: &MultiServiceRouter) {
 ///
 /// `parent` is the branch tip the commit follows, which CodeCommit requires once the branch
 /// has one.
-async fn commit_file(
+pub(crate) async fn commit_file(
     router: &MultiServiceRouter,
     path: &str,
     content: &[u8],
@@ -134,7 +135,7 @@ async fn commit_file(
 
 /// The body of the object at an `s3://bucket/key` location, or `None` when the store serves
 /// no such object.
-async fn object_at(router: &MultiServiceRouter, location: &str) -> Option<String> {
+pub(crate) async fn object_at(router: &MultiServiceRouter, location: &str) -> Option<String> {
     let rest = location.strip_prefix("s3://")?;
     let (bucket, key) = rest.split_once('/')?;
     let object = s3_client(router)
@@ -150,7 +151,7 @@ async fn object_at(router: &MultiServiceRouter, location: &str) -> Option<String
 
 /// Create one job whose definition and script are the ones Glue held BEFORE a pull, and whose
 /// `SourceControlDetails` are `configured`.
-async fn given_job(
+pub(crate) async fn given_job(
     router: &MultiServiceRouter,
     name: &str,
     script_location: &str,
@@ -570,17 +571,6 @@ async fn a_pull_with_nothing_to_read_applies_nothing() {
             messages::JOB_NOT_FOUND.to_string(),
         ),
         (
-            "the repository holds no artifact for the job",
-            vec![("/another-job.json".to_string(), b"{}".to_vec())],
-            json!({
-                "JobName": job,
-                "Provider": PROVIDER,
-                "RepositoryName": REPOSITORY,
-            }),
-            "EntityNotFoundException",
-            messages::repository_holds_no_job_artifact(REPOSITORY, job),
-        ),
-        (
             "the artifact is no job definition",
             vec![(
                 format!("/{job}.json"),
@@ -594,17 +584,23 @@ async fn a_pull_with_nothing_to_read_applies_nothing() {
             "InvalidInputException",
             messages::job_artifact_is_no_definition(job),
         ),
+        // A call that names no repository at all, carrying the token it would reach one with:
+        // what it is refused for is the coordinate it left out.
         (
             "the call names no repository and the job carries none",
             vec![(format!("/{job}.json"), b"{}".to_vec())],
-            json!({ "JobName": job }),
+            json!({ "JobName": job, "AuthToken": "a-personal-access-token" }),
             "InvalidInputException",
             messages::synchronization_names_no_repository("Provider"),
         ),
         (
             "the call names no provider for the repository it names",
             vec![(format!("/{job}.json"), b"{}".to_vec())],
-            json!({ "JobName": job, "RepositoryName": REPOSITORY }),
+            json!({
+                "JobName": job,
+                "RepositoryName": REPOSITORY,
+                "AuthToken": "a-personal-access-token",
+            }),
             "InvalidInputException",
             messages::synchronization_names_no_repository("Provider"),
         ),
@@ -616,21 +612,36 @@ async fn a_pull_with_nothing_to_read_applies_nothing() {
         (
             "a provider hosted elsewhere",
             vec![(format!("/{job}.json"), b"{}".to_vec())],
-            json!({ "JobName": job, "Provider": "GITHUB", "RepositoryName": REPOSITORY }),
+            json!({
+                "JobName": job,
+                "Provider": "GITHUB",
+                "RepositoryName": REPOSITORY,
+                "AuthToken": "a-personal-access-token",
+            }),
             "InvalidInputException",
             messages::repository_was_not_reached("GITHUB"),
         ),
         (
             "another provider hosted elsewhere",
             vec![(format!("/{job}.json"), b"{}".to_vec())],
-            json!({ "JobName": job, "Provider": "GITLAB", "RepositoryName": REPOSITORY }),
+            json!({
+                "JobName": job,
+                "Provider": "GITLAB",
+                "RepositoryName": REPOSITORY,
+                "AuthToken": "a-personal-access-token",
+            }),
             "InvalidInputException",
             messages::repository_was_not_reached("GITLAB"),
         ),
         (
             "the third provider hosted elsewhere",
             vec![(format!("/{job}.json"), b"{}".to_vec())],
-            json!({ "JobName": job, "Provider": "BITBUCKET", "RepositoryName": REPOSITORY }),
+            json!({
+                "JobName": job,
+                "Provider": "BITBUCKET",
+                "RepositoryName": REPOSITORY,
+                "AuthToken": "a-personal-access-token",
+            }),
             "InvalidInputException",
             messages::repository_was_not_reached("BITBUCKET"),
         ),
@@ -670,6 +681,77 @@ async fn a_pull_with_nothing_to_read_applies_nothing() {
         assert!(
             stored.as_deref() == Some(SCRIPT_IN_GLUE),
             "case {case}: a refused pull must leave the code alone, got {stored:?}"
+        );
+    }
+}
+
+/// A pull against a repository that holds no artifact for the job has nothing to synchronize
+/// from: it applies nothing, leaves the definition and the code exactly as they were, and still
+/// answers the job it synchronized, carrying the coordinates it ran against.
+///
+/// The rows differ along what the repository holds: nothing at all, another job's artifacts,
+/// and the job's own document outside the folder the call points at.
+#[tokio::test]
+async fn a_pull_with_no_artifact_for_the_job_applies_nothing_and_succeeds() {
+    let job = "nothing-to-synchronize";
+    let script_location = format!("s3://{BUCKET}/{job}.py");
+
+    let cases: Vec<(&str, Vec<RepositoryFile>, Value)> = vec![
+        (
+            "an empty repository",
+            vec![],
+            json!({ "JobName": job, "Provider": PROVIDER, "RepositoryName": REPOSITORY }),
+        ),
+        (
+            "another job's artifacts",
+            vec![
+                ("/another-job.json".to_string(), b"{\"Description\":\"another job\"}".to_vec()),
+                ("/another-job.py".to_string(), b"print('another job')\n".to_vec()),
+            ],
+            json!({ "JobName": job, "Provider": PROVIDER, "RepositoryName": REPOSITORY }),
+        ),
+        (
+            "the job's document outside the folder the call points at",
+            vec![(format!("/{job}.json"), b"{\"Description\":\"at the root\"}".to_vec())],
+            json!({
+                "JobName": job,
+                "Provider": PROVIDER,
+                "RepositoryName": REPOSITORY,
+                "Folder": "etl",
+            }),
+        ),
+    ];
+
+    for (case, files, request) in cases {
+        let router = emulator_with_repositories();
+        given_repository_and_bucket(&router).await;
+        given_job(&router, job, &script_location, None).await;
+        let mut parent = None;
+        for (path, content) in &files {
+            parent = Some(commit_file(&router, path, content, parent).await);
+        }
+
+        let answered = ok(&router, "UpdateJobFromSourceControl", &request).await;
+        assert!(
+            answered["JobName"].as_str() == Some(job),
+            "case {case}: the pull must answer the job's name, got {answered}"
+        );
+
+        let read = ok(&router, "GetJob", &json!({ "JobName": job })).await;
+        assert!(
+            read["Job"]["Description"].as_str() == Some(DESCRIPTION_IN_GLUE),
+            "case {case}: a pull with nothing to read must leave the definition alone, got {read}"
+        );
+        let stored = object_at(&router, &script_location).await;
+        assert!(
+            stored.as_deref() == Some(SCRIPT_IN_GLUE),
+            "case {case}: a pull with nothing to read must leave the code alone, got {stored:?}"
+        );
+        let details = &read["Job"]["SourceControlDetails"];
+        assert!(
+            details["Provider"].as_str() == Some(PROVIDER)
+                && details["Repository"].as_str() == Some(REPOSITORY),
+            "case {case}: expected the coordinates the pull ran against, got {details}"
         );
     }
 }

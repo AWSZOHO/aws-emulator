@@ -1874,6 +1874,16 @@ pub fn synchronization_names_no_job() -> String {
     members_must_not_be_null(&[SYNCHRONIZED_JOB_NAME_MEMBER])
 }
 
+/// A synchronization between a job and the remote repository holding its artifacts
+/// (`UpdateJobFromSourceControl`, `UpdateSourceControlFromJob`) that names no authorization
+/// token to reach that repository with.
+///
+/// RECORDED: 400 with the operation's modelled `InvalidInputException`, carrying this sentence
+/// — wholly fixed text for the condition, with nothing read off the request or the store in it,
+/// quoting the member a value was owed for the way the service quotes it.
+pub const SYNCHRONIZATION_NAMES_NO_AUTH_TOKEN: &str =
+    "`Auth token` must be provided in order to run synchronize operation";
+
 /// A synchronization between a job and a remote repository that, once the coordinates it
 /// names are laid over the ones the job already carried, still names no repository to
 /// synchronize against: no provider holding the artifacts, or no repository holding them.
@@ -1888,19 +1898,20 @@ pub fn synchronization_names_no_repository(member: &str) -> String {
     job_definition_member_null(member)
 }
 
-/// A synchronization that reads a job's definition out of a remote repository
-/// (`UpdateJobFromSourceControl`) where that repository holds no artifact for the job: no
-/// repository of that name, no such commit or branch in it, or no document under the job's own
-/// name anywhere in the folder the configuration points at.
+/// A synchronization of a job TO the repository holding its artifacts
+/// (`UpdateSourceControlFromJob`) where that repository would not take the commit: there is no
+/// repository of that name, or it refused the write.
 ///
 /// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `EntityNotFoundException`, the class of "a specified entity does not exist" — and the
-/// sentence names the two things the lookup was made of, the repository and the job, following
-/// the service's nearest recorded analogue for a named miss of one resource
-/// ([`database_not_found`], "Database <name> not found."). A later fixer with a recording of
-/// this refusal should tighten the wording to it.
-pub fn repository_holds_no_job_artifact(repository: &str, job_name: &str) -> String {
-    format!("Repository {repository} holds no artifact for job {job_name}.")
+/// `InvalidInputException`, the class a caller catches for a value the SERVICE judged, since
+/// what was judged is the repository the coordinates named — and the sentence names that
+/// repository, with `detail` carrying what the repository answered.
+pub fn job_artifacts_not_committed(repository: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("The job artifacts could not be committed to repository {repository}.")
+    } else {
+        format!("The job artifacts could not be committed to repository {repository}: {detail}")
+    }
 }
 
 /// A synchronization pointed at a repository hosted OUTSIDE this service, which opens no

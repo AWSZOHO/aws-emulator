@@ -8,7 +8,10 @@
 //! `SourceControlDetails`, with its `LastModifiedOn` moved to the instant of the
 //! synchronization. A coordinate the call leaves out keeps what the job's own configuration
 //! already named, so a job configured with a repository once is synchronized again by naming
-//! nothing but the job.
+//! nothing but the job. A repository holding no artifact for the job holds nothing to apply, so
+//! such a synchronization leaves the definition where it was and still answers the job it ran
+//! for; the token the synchronization authenticates to the repository with is judged before the
+//! job is resolved (`crate::state::synchronization_needs_auth_token`).
 //!
 //! ## Shape of an operation
 //!
@@ -224,18 +227,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // coordinates this call leaves out are that configuration's, so WHERE the artifacts
         // are read from is known only once the two are laid over one another. The guard is
         // released again before the repository is read, because that read awaits.
-        let (configured, stored_script_location) = {
+        //
+        // A job exists only in the Region it was created in, so a synchronization addressed to
+        // another Region's endpoint names no job and carries no configuration of one.
+        let (configured, stored_script_location, job_exists) = {
             let store = state.lock();
-            // A job exists only in the Region it was created in, so a synchronization
-            // addressed to another Region's endpoint names no job.
-            let Some(entry) = store.job(&region, job_name) else {
-                return Err(job_not_found());
-            };
-            (
-                entry.source_control_details.clone(),
-                entry.command.script_location.clone(),
-            )
+            match store.job(&region, job_name) {
+                Some(entry) => (
+                    entry.source_control_details.clone(),
+                    entry.command.script_location.clone(),
+                    true,
+                ),
+                None => (None, None, false),
+            }
         };
+
+        // The token the synchronization reaches the repository with is a value the SERVICE
+        // judges, and it judges it BEFORE the job the call addresses is resolved: a request
+        // owing one is refused for the token whether or not that job exists
+        // (`crate::state::synchronization_needs_auth_token`).
+        if input.auth_token.as_deref().is_none_or(str::is_empty)
+            && crate::state::synchronization_needs_auth_token(
+                input.provider.as_deref(),
+                configured
+                    .as_ref()
+                    .and_then(|configured| configured.provider.as_deref()),
+            )
+        {
+            return Err(invalid_input(
+                crate::state::messages::SYNCHRONIZATION_NAMES_NO_AUTH_TOKEN.to_string(),
+            ));
+        }
+        if !job_exists {
+            return Err(job_not_found());
+        }
 
         // A synchronization runs against a repository, so the configuration it leaves the job
         // on has to name one: the provider that holds the artifacts and the repository itself,
@@ -262,10 +287,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // repository's own HEAD (`crate::state::read_job_artifact`). The `LastCommitId` the
         // job already carries is not a read coordinate — it records where the job was last
         // brought up to date to, so reading at it would pin every later synchronization to the
-        // commit the first one read. A repository holding no artifact for the job holds
-        // nothing to synchronize from, so there is no definition to apply and the call names an
-        // entity that does not exist.
-        let artifact = match crate::state::read_job_artifact(
+        // commit the first one read.
+        let read = crate::state::read_job_artifact(
             ctx,
             &region,
             &effective,
@@ -273,41 +296,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_name,
             stored_script_location.as_deref(),
         )
-        .await
-        {
-            Ok(artifact) => artifact,
-            Err(crate::state::ArtifactFault::NotHostedHere) => {
-                // Nothing was read and nothing was looked at: the repository is hosted outside
-                // this service, which opens no connection to anything outside itself — the
-                // same report a call that could only be served by reaching a data source
-                // outside it answers with
-                // (`crate::state::messages::connection_did_not_reach_the_source`).
-                return Err(invalid_input(
-                    crate::state::messages::repository_was_not_reached(
-                        effective.provider.as_deref().unwrap_or_default(),
-                    ),
-                ));
-            }
-            Err(crate::state::ArtifactFault::Missing) => {
-                return Err(
-                    UpdateJobFromSourceControlErrorModeled::EntityNotFoundException(
-                        EntityNotFoundException {
-                            message: Some(
-                                crate::state::messages::repository_holds_no_job_artifact(
-                                    effective.repository.as_deref().unwrap_or_default(),
-                                    job_name,
-                                ),
-                            ),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
-            }
+        .await;
+        let artifact = match read {
+            Ok(artifact) => Some(artifact),
             Err(crate::state::ArtifactFault::NotADefinition) => {
+                // The repository DOES hold the job's document and it defines no job, so the
+                // call points at an artifact this service cannot read rather than at a
+                // repository with nothing in it for the job.
                 return Err(invalid_input(
                     crate::state::messages::job_artifact_is_no_definition(job_name),
                 ));
+            }
+            Err(fault) => {
+                // Nothing came out of the repository itself. What a PUSH of this job placed at
+                // these same coordinates is the artifacts this service holds for them
+                // (`crate::state::PushedJobArtifact`), so a job pushed to a repository this
+                // emulator does not host pulls back from it.
+                let held = {
+                    let store = state.lock();
+                    store
+                        .pushed_job_artifact(&region, &effective, job_name)
+                        .and_then(crate::state::PushedJobArtifact::as_artifact)
+                };
+                match (held, fault) {
+                    (Some(artifact), _) => Some(artifact),
+                    // A repository hosted outside this emulator was reached by nothing in this
+                    // process and no push placed anything for it, so nothing is known about
+                    // what it holds — the same report a call that could only be served by
+                    // reaching a source outside this service answers with
+                    // (`crate::state::messages::connection_did_not_reach_the_source`).
+                    (None, crate::state::ArtifactFault::NotHostedHere) => {
+                        return Err(invalid_input(
+                            crate::state::messages::repository_was_not_reached(
+                                effective.provider.as_deref().unwrap_or_default(),
+                            ),
+                        ));
+                    }
+                    // The repository holds no artifact for this job: there is nothing to
+                    // synchronize from, which is not a failure of the call — the job keeps the
+                    // definition it had and is left carrying the coordinates this
+                    // synchronization ran against.
+                    (None, _) => None,
+                }
             }
         };
 
@@ -317,34 +347,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // written BEFORE the definition is, so a synchronization that could not place the code
         // leaves the job on the definition it already had rather than on one whose script is
         // somebody else's.
-        let script_location = artifact.script_location_over(stored_script_location.as_deref());
-        if let (Some(script), Some(location)) = (artifact.script.as_ref(), script_location.as_ref())
-        {
-            if let Err(fault) =
-                crate::state::write_job_script(ctx, &region, location, &script.source).await
+        if let Some(artifact) = artifact.as_ref() {
+            let script_location = artifact.script_location_over(stored_script_location.as_deref());
+            if let (Some(script), Some(location)) =
+                (artifact.script.as_ref(), script_location.as_ref())
             {
-                let (detail, denied) = match fault {
-                    crate::state::ScriptNotWritten::Denied => (String::new(), true),
-                    crate::state::ScriptNotWritten::Unwritable(detail) => (detail, false),
-                };
-                let message = crate::state::messages::job_script_not_written(location, &detail);
-                return Err(if denied {
-                    UpdateJobFromSourceControlErrorModeled::AccessDeniedException(
-                        AccessDeniedException {
-                            message: Some(message),
-                        },
-                    )
-                    .into()
-                } else {
-                    invalid_input(message)
-                });
+                if let Err(fault) =
+                    crate::state::write_job_script(ctx, &region, location, &script.source).await
+                {
+                    let (detail, denied) = match fault {
+                        crate::state::ScriptNotWritten::Denied => (String::new(), true),
+                        crate::state::ScriptNotWritten::Unwritable(detail) => (detail, false),
+                    };
+                    let message =
+                        crate::state::messages::job_script_not_written(location, &detail);
+                    return Err(if denied {
+                        UpdateJobFromSourceControlErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(message),
+                            },
+                        )
+                        .into()
+                    } else {
+                        invalid_input(message)
+                    });
+                }
             }
         }
 
         // The commit the artifact was read at is the commit the job is now up to date with, so
-        // a call that named none records the one the repository answered with.
+        // a call that named none records the one the repository answered with — and a
+        // synchronization that read no artifact at all leaves the commit the job already
+        // carried, since it was brought up to date with nothing newer.
         let synchronized = SourceControlDetails {
-            last_commit_id: named.last_commit_id.clone().or(artifact.commit_id.clone()),
+            last_commit_id: named.last_commit_id.clone().or_else(|| {
+                artifact
+                    .as_ref()
+                    .and_then(|artifact| artifact.commit_id.clone())
+            }),
             ..named
         };
 
@@ -354,14 +394,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(entry) = store.job_mut(&region, job_name) else {
             return Err(job_not_found());
         };
-        artifact.apply_to(entry);
+        if let Some(artifact) = artifact.as_ref() {
+            artifact.apply_to(entry);
+        }
         entry.synchronize_source_control(&synchronized, ::std::time::SystemTime::now());
         ::tracing::info!(
             operation = "UpdateJobFromSourceControl",
             job = %job_name,
             provider = effective.provider.as_deref().unwrap_or_default(),
             repository = effective.repository.as_deref().unwrap_or_default(),
-            artifact = %artifact.path,
+            artifact = artifact.as_ref().map(|artifact| artifact.path.as_str()),
             "synchronized a Glue job definition from its source control repository"
         );
 

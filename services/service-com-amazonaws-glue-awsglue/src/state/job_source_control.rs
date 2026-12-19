@@ -28,9 +28,31 @@ use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 /// the one a synchronization can read a job's artifacts out of.
 pub const AWS_CODE_COMMIT_PROVIDER: &str = "AWS_CODE_COMMIT";
 
+/// Whether a synchronization has to carry the authorization token it reaches the repository
+/// with, decided on the provider the synchronization would run against: the one the request
+/// names (`named`), over the one the job's own configuration already named (`configured`),
+/// since "a coordinate the call leaves out keeps what the job's own configuration already
+/// named".
+///
+/// A synchronization authenticates to the repository as the caller: for every provider that
+/// authenticates with a token — one held in Secrets Manager or a personal access token, which is
+/// what `SourceControlAuthStrategy` offers — the request has to carry that token, and the
+/// service refuses a synchronization naming none
+/// ([`super::messages::SYNCHRONIZATION_NAMES_NO_AUTH_TOKEN`]). The one exception is the provider
+/// whose repositories are this cloud's own ([`AWS_CODE_COMMIT_PROVIDER`]): they are reached with
+/// the caller's own credentials, which every request already carries, so no token is owed for
+/// one.
+///
+/// The question is answered BEFORE the job the call addresses is resolved, and a job that does
+/// not exist names no provider — so a request naming neither a provider nor a token is refused
+/// for the TOKEN rather than for the job.
+pub fn synchronization_needs_auth_token(named: Option<&str>, configured: Option<&str>) -> bool {
+    named.or(configured) != Some(AWS_CODE_COMMIT_PROVIDER)
+}
+
 /// The document the repository holds one job's definition in, named after the job
 /// (`<job name>.json`).
-fn artifact_file_name(job_name: &str) -> String {
+pub(super) fn artifact_file_name(job_name: &str) -> String {
     format!("{job_name}.json")
 }
 
@@ -517,7 +539,7 @@ const SCRIPT_EXTENSIONS: &[&str] = &[".py", ".scala"];
 /// The folder in the repository a synchronization starts looking in: the one the
 /// configuration names ("an optional folder in the remote repository"), else the repository's
 /// root.
-fn folder_path(details: &SourceControlDetails) -> String {
+pub(super) fn folder_path(details: &SourceControlDetails) -> String {
     let folder = details
         .folder
         .as_deref()
@@ -644,7 +666,7 @@ pub async fn write_job_script(
 /// callback's transport routes on IN PROCESS: no socket is opened, no name is resolved and
 /// nothing leaves this process. The Region is read as a Region LABEL first, so no
 /// caller-supplied text reaches an endpoint authority.
-fn code_commit(
+pub(super) fn code_commit(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_codecommit::Client> {

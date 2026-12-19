@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSourceControlFromJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSourceControlFromJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSourceControlFromJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Synchronizes one stored job definition TO the remote repository that holds its artifacts:
+//! the call names the job and, optionally, the repository coordinates to synchronize against,
+//! the definition this service holds for that job is committed to the repository as the job's
+//! own artifacts, and the job is left carrying those coordinates as its `SourceControlDetails`
+//! with the commit the push wrote as its `LastCommitId`. A coordinate the call leaves out keeps
+//! what the job's own configuration already named, so a job configured with a repository once is
+//! pushed again by naming nothing but the job.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +176,213 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSourceControlFromJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSourceControlFromJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // "The name of the Glue job to be synchronized to or from the remote repository":
+        // nothing else in the request names a job, so the layer in FRONT of this service
+        // requires the member even though the model marks it optional, exactly as it does for
+        // the synchronization in the other direction
+        // (`crate::ops::update_job_from_source_control`). A request carrying no value for it is
+        // refused by that layer — its own 400 `ValidationException` over the member it was
+        // given none of — and not by this operation's own `InvalidInputException`, which is the
+        // class a caller catches for a value the SERVICE judged.
+        let Some(job_name) = input.job_name.as_deref() else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::messages::synchronization_names_no_job(),
+            ));
+        };
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // An unreachable store is an internal mounting fault, reported through this
+            // operation's own server error, the same way `UpdateJob` reports it.
+            return Err(
+                UpdateSourceControlFromJobErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue job store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The coordinates THIS call names, each one as the job's own configuration spells it
+        // (`SourceControlDetails`), exactly as the synchronization in the other direction reads
+        // them (`crate::ops::update_job_from_source_control`).
+        let named = SourceControlDetails {
+            provider: input.provider.clone(),
+            repository: input.repository_name.clone(),
+            owner: input.repository_owner.clone(),
+            branch: input.branch_name.clone(),
+            folder: input.folder.clone(),
+            last_commit_id: input.commit_id.clone(),
+            auth_strategy: input.auth_strategy.clone(),
+            auth_token: input.auth_token.clone(),
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        // "This operation takes the job artifacts from the Glue internal stores": the document
+        // the push commits is the definition this service holds for the job
+        // (`crate::state::job_artifact_document`), read under the guard, which is released
+        // again before the repository is written, because that write awaits.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSourceControlFromJob"))
+        // A job exists only in the Region it was created in, so a synchronization addressed to
+        // another Region's endpoint names no job and carries no definition to commit.
+        let (configured, document, stored_script_location) = {
+            let store = state.lock();
+            match store.job(&region, job_name) {
+                Some(entry) => (
+                    entry.source_control_details.clone(),
+                    Some(crate::state::job_artifact_document(entry)),
+                    entry.command.script_location.clone(),
+                ),
+                None => (None, None, None),
+            }
+        };
+
+        // The token the synchronization reaches the repository with is a value the SERVICE
+        // judges, and it judges it BEFORE the job the call addresses is resolved: a request
+        // owing one is refused for the token whether or not that job exists
+        // (`crate::state::synchronization_needs_auth_token`).
+        if input.auth_token.as_deref().is_none_or(str::is_empty)
+            && crate::state::synchronization_needs_auth_token(
+                input.provider.as_deref(),
+                configured
+                    .as_ref()
+                    .and_then(|configured| configured.provider.as_deref()),
+            )
+        {
+            return Err(invalid_input(
+                crate::state::messages::SYNCHRONIZATION_NAMES_NO_AUTH_TOKEN.to_string(),
+            ));
+        }
+        let Some(document) = document else {
+            return Err(job_not_found());
+        };
+
+        // A synchronization runs against a repository, so the configuration it leaves the job
+        // on has to name one: the provider that holds the artifacts and the repository itself,
+        // from this call or from the configuration the job already carried.
+        let effective = crate::state::source_control_details_over(configured.as_ref(), &named);
+        for (member, value) in [
+            (SOURCE_CONTROL_PROVIDER_MEMBER, effective.provider.as_deref()),
+            (
+                SOURCE_CONTROL_REPOSITORY_MEMBER,
+                effective.repository.as_deref(),
+            ),
+        ] {
+            if value.is_none_or(str::is_empty) {
+                return Err(invalid_input(
+                    crate::state::messages::synchronization_names_no_repository(member),
+                ));
+            }
+        }
+
+        // The artifacts are the definition AND the code it runs, so the code the job runs is
+        // read out of the object its `ScriptLocation` names and committed beside the document
+        // — the file a synchronization FROM the repository reads back as the job's code.
+        let script = crate::state::read_job_script_artifact(
+            ctx,
+            &region,
+            &effective,
+            job_name,
+            stored_script_location.as_deref(),
+        )
+        .await;
+
+        // "makes a commit to the remote repository that is configured on the job": a repository
+        // this emulator hosts takes that commit through its own service, and one hosted outside
+        // it is reached by nothing in this process, so what the push was asked to commit to one
+        // is held here instead and read back by a synchronization from the same coordinates
+        // (`crate::state::PushedJobArtifact`).
+        let committed = crate::state::commit_job_artifacts(
+            ctx,
+            &region,
+            &effective,
+            job_name,
+            &document,
+            script.as_ref(),
+        )
+        .await;
+        let commit_id = match committed {
+            Ok(commit_id) => commit_id,
+            Err(crate::state::ArtifactsNotCommitted::Refused(detail)) => {
+                // The repository IS one this emulator hosts and it would not take the commit,
+                // so the artifacts are where they were and the job is left as it was.
+                return Err(invalid_input(
+                    crate::state::messages::job_artifacts_not_committed(
+                        effective.repository.as_deref().unwrap_or_default(),
+                        &detail,
+                    ),
+                ));
+            }
+            Err(crate::state::ArtifactsNotCommitted::NotHostedHere) => {
+                let held = crate::state::pushed_job_artifact(
+                    &effective,
+                    job_name,
+                    document.clone(),
+                    script.clone(),
+                );
+                let commit_id = held.commit_id.clone();
+                state
+                    .lock()
+                    .record_pushed_job_artifact(&region, &effective, job_name, held);
+                commit_id
+            }
+        };
+
+        let mut store = state.lock();
+        // Read again under the guard that writes: the job could have been deleted while the
+        // repository was being written, and a deleted job is no job to synchronize.
+        let Some(entry) = store.job_mut(&region, job_name) else {
+            return Err(job_not_found());
+        };
+        // The commit the push wrote is the commit the job is now up to date with.
+        entry.synchronize_source_control(
+            &SourceControlDetails {
+                last_commit_id: Some(commit_id.clone()),
+                ..named
+            },
+            ::std::time::SystemTime::now(),
+        );
+        ::tracing::info!(
+            operation = "UpdateSourceControlFromJob",
+            job = %job_name,
+            provider = effective.provider.as_deref().unwrap_or_default(),
+            repository = effective.repository.as_deref().unwrap_or_default(),
+            commit = %commit_id,
+            "synchronized a Glue job definition to its source control repository"
+        );
+
+        Ok(UpdateSourceControlFromJobOutput {
+            // "The name of the Glue job."
+            job_name: Some(job_name.to_string()),
+        })
     }
+}
+
+/// The member of the request that names the provider holding a job's artifacts, as the
+/// model spells it (`UpdateSourceControlFromJobRequest$Provider`).
+const SOURCE_CONTROL_PROVIDER_MEMBER: &str = "Provider";
+
+/// The member of the request that names the repository holding a job's artifacts, as the
+/// model spells it (`UpdateSourceControlFromJobRequest$RepositoryName`).
+const SOURCE_CONTROL_REPOSITORY_MEMBER: &str = "RepositoryName";
+
+/// The miss every lookup of a job DEFINITION reports
+/// ([`crate::state::messages::JOB_NOT_FOUND`]), as this operation's modelled
+/// `EntityNotFoundException`.
+fn job_not_found() -> UpdateSourceControlFromJobError {
+    UpdateSourceControlFromJobErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::messages::JOB_NOT_FOUND.to_string()),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a request it cannot serve: "The input provided was
+/// not valid."
+fn invalid_input(message: String) -> UpdateSourceControlFromJobError {
+    UpdateSourceControlFromJobErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }

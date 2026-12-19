@@ -308,6 +308,7 @@ mod job_run_events;
 mod job_run_logs;
 mod job_script;
 mod job_source_control;
+mod job_source_control_push;
 mod jobs;
 mod lookups;
 mod materialized_views;
@@ -387,6 +388,7 @@ pub use job_run_events::*;
 pub use job_run_logs::*;
 pub use job_script::*;
 pub use job_source_control::*;
+pub use job_source_control_push::*;
 pub use jobs::*;
 pub use lookups::*;
 pub use materialized_views::*;
@@ -1275,6 +1277,19 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// through that endpoint, and the same name is free in every other Region. The inner
     /// key is the name exactly as sent — the model documents no case fold for `Job$Name`.
     pub jobs: HashMap<String, HashMap<String, JobEntry>>,
+    /// The artifacts a PUSH placed for a job in a remote repository this emulator cannot
+    /// commit to, keyed by the coordinates that name where they sit
+    /// ([`JobArtifactLocation`]).
+    ///
+    /// "This operation takes the job artifacts from the Glue internal stores and makes a commit
+    /// to the remote repository that is configured on the job" (`UpdateSourceControlFromJob`):
+    /// a repository this emulator HOSTS takes that commit through its own service and holds the
+    /// artifacts itself, so nothing is kept here for it. A repository hosted outside this
+    /// emulator is reached by nothing in this process, so what a push was asked to commit to one
+    /// is held here — the only record of it this process can have — and a synchronization FROM
+    /// those same coordinates reads it back ([`PushedJobArtifact`]). Bounded by
+    /// [`MAX_PUSHED_JOB_ARTIFACTS`].
+    pub pushed_job_artifacts: BTreeMap<JobArtifactLocation, PushedJobArtifact>,
     /// The runs of the job definitions a delete removed, keyed by the REGION the job was
     /// created in and then by its name, in name order.
     ///
