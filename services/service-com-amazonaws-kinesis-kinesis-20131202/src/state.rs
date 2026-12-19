@@ -72,6 +72,7 @@ mod region_opt_in;
 mod reported_instants;
 mod reserved_tag_keys;
 mod service_execution_role;
+mod shard_id_form;
 mod shard_reading;
 mod shard_rate;
 mod stream_filter;
@@ -101,6 +102,7 @@ pub use region_opt_in::*;
 pub use reported_instants::*;
 pub use reserved_tag_keys::*;
 pub use service_execution_role::*;
+pub use shard_id_form::*;
 pub use shard_reading::*;
 pub use shard_rate::*;
 pub use stream_filter::*;
@@ -3967,10 +3969,16 @@ pub fn names_the_service_key(key_id: &str) -> bool {
             && key_id.split(':').next_back() == Some(KINESIS_SERVICE_KEY_ALIAS))
 }
 
-/// The id of the `index`th shard of a stream: `shardId-` and the index in twelve digits,
-/// inside the `ShardId` pattern `^[a-zA-Z0-9_.-]+$`.
+/// The id of the `index`th shard of a stream: [`SHARD_ID_PREFIX`] and the index in
+/// [`SHARD_ID_INDEX_DIGITS`] digits, inside the `ShardId` pattern `^[a-zA-Z0-9_.-]+$`.
+///
+/// The ONE form this service mints a shard id in, which is also the form a request's own shard
+/// id is read against ([`names_a_minted_shard_id`]).
 pub fn shard_id(index: u32) -> String {
-    format!("shardId-{index:012}")
+    format!(
+        "{SHARD_ID_PREFIX}{index:0width$}",
+        width = SHARD_ID_INDEX_DIGITS
+    )
 }
 
 /// The hash key range each of `shard_count` shards covers, lowest first.
@@ -4248,13 +4256,14 @@ pub fn put_records_data_path(position: usize) -> String {
 /// asked for, the NAME of the stream the request resolved (whichever identifier addressed it),
 /// and the account the caller speaks for.
 ///
-/// The RECORDED sentence for that search, on the pull reader that hands out an iterator into a
-/// shard (`GetShardIterator`) and on the push reader that establishes a subscription to one
-/// (`SubscribeToShard`) alike: both resolve the stream first and then look its shard up, so
-/// both state the same thing about the same search. [`shard_not_found_message`] words the
-/// conditions that are NOT that search — a shard a resharding operation cannot work on, and a
-/// shard that goes away under a reader already reading it, where the stream or the consumer
-/// may be what went away with it.
+/// The RECORDED sentence for that search: the pull reader that hands out an iterator into a
+/// shard (`GetShardIterator`) states it for every shard id its resolved stream's map does not
+/// carry, and the push reader that establishes a subscription to one (`SubscribeToShard`)
+/// states it for a shard id written in no form this service mints
+/// ([`push_reader_shard_not_found_message`] is where the push reader chooses).
+/// [`shard_not_found_message`] words the conditions that are NOT that search — a shard a
+/// resharding operation cannot work on, a shard that goes away under a reader already reading
+/// it, and the push reader's own refusal of a shard id of the minted form.
 pub fn could_not_find_shard_message(shard_id: &str, stream_name: &str) -> String {
     format!(
         "Could not find shard {shard_id} in stream {stream_name} under account {}.",
@@ -4269,13 +4278,14 @@ pub fn could_not_find_shard_message(shard_id: &str, stream_name: &str) -> String
 /// ONE sentence for the whole class: a request asked for one shard, so the refusal is worded
 /// at the SHARD rather than at the stream, whether the stream this account and region hold
 /// nothing for is the reason the shard is not there, or the stream IS held and its shard map
-/// carries no such entry — a shard id of no shape this service mints, one of another
-/// stream's map, or one a reshard closed and removed. Nothing about the shard can be stated
-/// beyond the identifiers the request carried either way. The push reader
-/// (`SubscribeToShard`) states it in band for a shard that goes away under a subscription
-/// already reading it, where its stream or its consumer may be what went away with it; the
-/// SEARCH of a resolved stream's shard map — which both readers make before they start — has
-/// its own sentence ([`could_not_find_shard_message`]).
+/// carries no such entry — one of another stream's map, or one a reshard closed and removed.
+/// Nothing about the shard can be stated beyond the identifiers the request carried either
+/// way. The push reader (`SubscribeToShard`) states it in band for a shard that goes away
+/// under a subscription already reading it, where its stream or its consumer may be what went
+/// away with it, and up front for a shard id written in the form this service mints that the
+/// consumer's own stream does not carry ([`push_reader_shard_not_found_message`]); the SEARCH
+/// of a resolved stream's shard map for an id of no such form — and the pull reader's search
+/// whatever form it takes — has its own sentence ([`could_not_find_shard_message`]).
 ///
 /// Built FROM the request and the emulator's own account: the shard id at fault, and the
 /// stream NAME, which an identifier that is a `StreamARN` carries in its resource segment

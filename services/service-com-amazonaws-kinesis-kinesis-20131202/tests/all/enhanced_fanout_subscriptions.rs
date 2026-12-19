@@ -58,7 +58,8 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use crate::stream_tags::{
-    error_code, error_message, poll_until, poll_until_active, stream_arn, Emulator, REGION,
+    error_code, error_message, minted_shard_form, poll_until, poll_until_active, stream_arn,
+    Emulator, REGION,
 };
 
 /// The media type an event-stream body carries.
@@ -78,6 +79,10 @@ const FIRST_SHARD: &str = "shardId-000000000000";
 
 /// A shard id no stream of these cases holds.
 const ABSENT_SHARD: &str = "shardId-000000000099";
+
+/// A shard id written in NO form this service mints a shard id in, well inside the modelled
+/// `ShardId` pattern `^[a-zA-Z0-9_.-]+$`: the other input class of an unknown shard.
+const UNMINTED_SHARD: &str = "shard-9";
 
 /// The middle of the hash key space, inside the modelled `HashKey` pattern
 /// (`^(0|([1-9]\d{0,38}))$`): what the split case cuts a shard at.
@@ -492,8 +497,19 @@ async fn a_subscription_naming_a_resource_that_is_not_there_is_refused() {
                 "ShardId": ABSENT_SHARD,
                 "StartingPosition": { "Type": "TRIM_HORIZON" },
             }),
+            // Written in the form this service mints shard ids in, so the refusal is stated
+            // at the shard.
+            format!("Shard {ABSENT_SHARD} in stream {stream} under account {account} does not exist"),
+        ),
+        (
+            "a shard id of no form this service mints",
+            json!({
+                "ConsumerARN": consumer_arn,
+                "ShardId": UNMINTED_SHARD,
+                "StartingPosition": { "Type": "TRIM_HORIZON" },
+            }),
             format!(
-                "Could not find shard {ABSENT_SHARD} in stream {stream} under account \
+                "Could not find shard {UNMINTED_SHARD} in stream {stream} under account \
                  {account}."
             ),
         ),
@@ -505,7 +521,7 @@ async fn a_subscription_naming_a_resource_that_is_not_there_is_refused() {
                 "StartingPosition": { "Type": "TRIM_HORIZON" },
             }),
             format!(
-                "Could not find shard {other_shard} in stream {stream} under account {account}."
+                "Shard {other_shard} in stream {stream} under account {account} does not exist"
             ),
         ),
     ];
@@ -1139,11 +1155,13 @@ async fn described_consumer(
 /// A `ConsumerARN` is its stream's ARN extended, so the `ShardId` of a subscription is
 /// resolved inside THAT stream and no other: a shard id another stream's map carries is, to
 /// the consumer's stream, a shard its map does not carry, and is refused with the modelled
-/// `ResourceNotFoundException` (HTTP 400) stating `Could not find shard <shardId> in stream
-/// <streamName> under account <accountId>.` — the sentence this service words the SEARCH of a
-/// resolved stream's shard map with — naming the stream the `ConsumerARN` resolves to,
-/// whichever position the request named, and leaving the consumer, its ability to subscribe
-/// and both streams' records exactly as they were.
+/// `ResourceNotFoundException` (HTTP 400) stating `Shard <shardId> in stream <streamName>
+/// under account <accountId> does not exist` — the sentence this service states at the shard,
+/// for a shard id written in the form it mints shard ids in — while a shard id written in no
+/// such form is stated as the SEARCH of the resolved map that came up empty, `Could not find
+/// shard <shardId> in stream <streamName> under account <accountId>.`. Either sentence names
+/// the stream the `ConsumerARN` resolves to, whichever position the request named, and leaves
+/// the consumer, its ability to subscribe and both streams' records exactly as they were.
 ///
 /// The rows differ along which shard id is asked for (one the other stream's map carries, the
 /// last of that wider map, one of the shape this service mints that neither map carries, and
@@ -1231,11 +1249,13 @@ async fn a_shard_of_another_stream_is_refused_and_changes_nothing() {
             "case {case:?}: expected ResourceNotFoundException, got {code} with {message:?}"
         );
         // Written out here rather than borrowed from the crate, so the wording itself is what
-        // this case pins: the SEARCH of the shard map of the stream the ConsumerARN resolves
-        // to, naming that stream and never the stream whose map carries the shard.
-        let sentence = format!(
-            "Could not find shard {shard} in stream {own} under account {account}."
-        );
+        // this case pins: the sentence the FORM of the shard id selects, naming the stream the
+        // ConsumerARN resolves to and never the stream whose map carries the shard.
+        let sentence = if minted_shard_form(&shard) {
+            format!("Shard {shard} in stream {own} under account {account} does not exist")
+        } else {
+            format!("Could not find shard {shard} in stream {own} under account {account}.")
+        };
         assert_eq!(
             message, sentence,
             "case {case:?}: expected the refusal to state {sentence:?}, got {message:?}"

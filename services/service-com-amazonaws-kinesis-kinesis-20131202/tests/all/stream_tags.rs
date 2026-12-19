@@ -383,6 +383,15 @@ pub(crate) fn stream_arn(region: &str, name: &str) -> String {
     )
 }
 
+/// Whether `shard` is written in the form this service MINTS a shard id in — the literal
+/// `shardId-` and the shard's index in twelve decimal digits — spelled out here rather than
+/// borrowed from the crate, so a case that turns on that input class pins the class itself.
+pub(crate) fn minted_shard_form(shard: &str) -> bool {
+    shard
+        .strip_prefix("shardId-")
+        .is_some_and(|index| index.len() == 12 && index.chars().all(|digit| digit.is_ascii_digit()))
+}
+
 /// The ARN the channel `region` holds under `name` is addressed by, read off the STORED
 /// record.///
 /// A channel's `ChannelARN` names it by the `ChannelId` the create minted for it, not by the
