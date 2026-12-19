@@ -20,6 +20,19 @@
 //! CodePipeline", and its shell commands are declared on the rule rather than in its
 //! configuration, so that entry publishes no configuration property at all.
 //!
+//! # Which rows are the catalog's own words
+//!
+//! Two kinds of text live in the table below, and a later reader should not have to guess
+//! which is which:
+//!
+//! * the entries whose detail the published catalog is observed to report — the
+//!   `LambdaInvoke` and `CodeBuild` rules, the two that run another service's resource —
+//!   carry that text verbatim, property descriptions and URL templates alike;
+//! * every other entry's descriptions are this file's own wording of what the rule's
+//!   reference entry documents for that parameter. They state the same facts, but they are
+//!   a paraphrase rather than a quotation, so a row of that kind is the place to correct
+//!   first when a provider's published wording turns out to differ.
+//!
 //! # What every entry of this catalog states
 //!
 //! `RuleOwner` declares the single value `AWS` and the service publishes no operation
@@ -40,8 +53,31 @@
 //! rather than which `RuleConfigurationPropertyType` a console is to render it as, and a
 //! type stated here would be this emulator's guess at the rendering rather than the
 //! service's own.
+//!
+//! # The deep links an entry publishes, and why they are published AS STORED
+//!
+//! A rule whose verdict comes from another service's resource acts on a resource with a
+//! console page, and `RuleTypeSettings` is where that page is published:
+//! `entityUrlTemplate` is "[t]he URL returned to the CodePipeline console that provides a
+//! deep link to the resources of the external system" and `executionUrlTemplate` the link
+//! to that system's own view of the work the rule ran. Both are TEMPLATES: `{Config:<name>}`
+//! names one of the rule's own configuration values (the reference
+//! `CreateCustomActionTypeInput$configurationProperties` documents), `{Console}` the console
+//! the link opens in and `{Region}` the Region that console is read in.
+//!
+//! The rule-type listing publishes those templates exactly as this table stores them — every
+//! substitution point included — because `ListRuleTypes` reports a CATALOG rather than a link
+//! into one rule: the reader of the catalog has no rule to resolve `{Config:<name>}` against,
+//! and the service publishes the whole template for it to resolve rather than a half-resolved
+//! string. An entry publishes the link its provider publishes, never one composed here: a
+//! rule the service evaluates from its own state, and one whose reference page states no
+//! console page for what it reads, carry no template at all — so an entry here may publish
+//! fewer links than the service's own catalog does, which is the honest answer while the
+//! provider's page is unknown.
 
-use crate::ops::types::{ActionTypeId, RuleConfigurationProperty, RuleType, RuleTypeId};
+use crate::ops::types::{
+    ActionTypeId, RuleConfigurationProperty, RuleType, RuleTypeId, RuleTypeSettings,
+};
 
 use super::*;
 
@@ -113,6 +149,14 @@ pub struct BuiltInRuleType {
     /// (`RuleDeclaration$inputArtifacts`, "the input artifacts fields for the rule, such
     /// as specifying an input file for the rule").
     pub input_artifacts: (i32, i32),
+    /// `RuleTypeSettings$entityUrlTemplate`: the deep link to the resource the rule reads,
+    /// with `{Config:<property>}` naming the value the rule's own configuration gives that
+    /// property and `{Console}` / `{Region}` the console the link opens in and the Region it
+    /// is read in. Published as stored; see this module's note.
+    pub entity_url_template: Option<&'static str>,
+    /// `RuleTypeSettings$executionUrlTemplate`: the link to the external system's own view
+    /// of the work one evaluation of this rule ran, written the same way.
+    pub execution_url_template: Option<&'static str>,
     /// The rule's documented configuration parameters, in the order its reference entry
     /// lists them, bounded by `RuleConfigurationPropertyList`'s `@length(max: 10)`.
     pub configuration_properties: &'static [BuiltInRuleConfigurationProperty],
@@ -139,13 +183,33 @@ impl BuiltInRuleType {
         true
     }
 
+    /// The deep links this entry publishes, or `None` when its provider publishes none at
+    /// all — in which case the member is absent rather than an empty structure, which would
+    /// claim links this service does not publish.
+    ///
+    /// `revisionUrlTemplate` and `thirdPartyConfigurationUrl` are filled by no entry: a rule
+    /// consumes no revision of its own and every published rule is owned by `AWS`
+    /// ([`RULE_OWNER_AWS`]), so there is no partner sign-up page to name.
+    ///
+    /// The templates are reported as this table stores them, substitution points and all
+    /// (see this module's note on why).
+    fn settings(&self) -> Option<RuleTypeSettings> {
+        let published = |template: Option<&'static str>| template.map(str::to_string);
+        let settings = RuleTypeSettings {
+            third_party_configuration_url: None,
+            entity_url_template: published(self.entity_url_template),
+            execution_url_template: published(self.execution_url_template),
+            revision_url_template: None,
+        };
+        [&settings.entity_url_template, &settings.execution_url_template]
+            .iter()
+            .any(|url| url.is_some())
+            .then_some(settings)
+    }
+
     /// This rule type as `ListRuleTypes` reports it.
     ///
-    /// `settings` is absent: `RuleTypeSettings` carries the URL templates a console
-    /// follows to the resource a rule acts on and the sign-up page of a third-party
-    /// integration, and the rule reference publishes neither for a rule the service runs
-    /// itself, so an empty structure here would claim a console link this service does
-    /// not publish. `ruleConfigurationProperties` is reported even when the rule
+    /// `ruleConfigurationProperties` is reported even when the rule
     /// documents no parameter, because a client reads the parameters it must fill in off
     /// that list and an absent member is not a list it can read as "none" — the same
     /// reason the member is modelled `@length(min: 0)` rather than as one that may be
@@ -153,7 +217,7 @@ impl BuiltInRuleType {
     pub fn to_rule_type(&self) -> RuleType {
         RuleType {
             id: self.id(),
-            settings: None,
+            settings: self.settings(),
             rule_configuration_properties: Some(
                 self.configuration_properties
                     .iter()
@@ -176,8 +240,8 @@ impl BuiltInRuleType {
     }
 }
 
-/// Declare one catalog entry that reads no artifact, so an entry below states only what
-/// it has.
+/// Declare one catalog entry that reads no artifact and publishes no deep link, so an
+/// entry below states only what it has.
 const fn entry(
     provider: &'static str,
     configuration_properties: &'static [BuiltInRuleConfigurationProperty],
@@ -185,6 +249,8 @@ const fn entry(
     BuiltInRuleType {
         provider,
         input_artifacts: (0, 0),
+        entity_url_template: None,
+        execution_url_template: None,
         configuration_properties,
     }
 }
@@ -192,9 +258,10 @@ const fn entry(
 /// The most input artifacts a rule that READS the caller's artifacts may declare.
 ///
 /// `ArtifactDetails$maximumCount` is modelled `@range(min: 0, max: 5)`, so five is the
-/// largest count a `RuleType` can even publish; the two rules below that read artifacts
-/// are published at that bound rather than at a lower one this emulator would be
-/// inventing.
+/// largest count a `RuleType` can even publish; the rules below that read artifacts are
+/// published at that bound rather than at a lower one this emulator would be inventing.
+/// Their MINIMUM is each rule's own: a rule that runs a build over the stage's artifacts
+/// needs one, while a rule that may be given artifacts and may not starts at none.
 const MAX_RULE_INPUT_ARTIFACTS: i32 = 5;
 
 /// The rule types this service publishes — the ones no caller created, and (because
@@ -203,33 +270,92 @@ const MAX_RULE_INPUT_ARTIFACTS: i32 = 5;
 /// them.
 ///
 /// See this module's note for where every member of every entry comes from. The order is
-/// the catalog's own, which a listing reports as this table holds it.
-pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 5] = [
-    entry(
-        "CloudWatchAlarm",
-        &[
-            required_property(
-                "AlarmName",
-                "The name of the CloudWatch alarm the rule reads the state of",
-            ),
-            optional_property(
-                "WaitTime",
-                "How long, in minutes, the rule waits for the alarm before it reports its state",
-            ),
-            optional_property(
-                "TreatMissingData",
-                "How the rule treats an alarm that reports no data for the wait",
-            ),
-        ],
-    ),
+/// the CATALOG's own, which a listing reports as this table holds it, and it is not one
+/// derived from the ids: `ListRuleTypes` has no sort member and neither the model nor the
+/// rule reference states a sequence, while the published catalog is observed to lead with
+/// the two rules that run another service's resource — `LambdaInvoke`, then `CodeBuild` —
+/// which no ordering of the providers produces. Those two therefore lead this table, and
+/// the rules the pipeline plane decides itself follow in the order the rule reference lists
+/// them, which is this file's own arrangement for the positions no page states.
+pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 6] = [
+    BuiltInRuleType {
+        // The Lambda rule hands the artifacts it is given to the function it invokes, so
+        // it is one of the entries that READ artifacts. Its pages are the function's own
+        // console page and that function's log group in CloudWatch Logs — the same two
+        // pages the Lambda ACTION entries publish, named once
+        // (`super::built_in_catalog::LAMBDA_FUNCTION_PAGE`) so the two catalogs cannot
+        // drift apart on where one function and its logs live.
+        input_artifacts: (0, MAX_RULE_INPUT_ARTIFACTS),
+        entity_url_template: Some(super::built_in_catalog::LAMBDA_FUNCTION_PAGE),
+        execution_url_template: Some(super::built_in_catalog::LAMBDA_FUNCTION_LOG_GROUP_PAGE),
+        ..entry(
+            "LambdaInvoke",
+            &[
+                required_property("FunctionName", "The AWS Lambda function to invoke"),
+                optional_property(
+                    "UserParameters",
+                    "Extra parameters for the AWS Lambda function",
+                ),
+            ],
+        )
+    },
+    BuiltInRuleType {
+        // The CodeBuild rule runs a build project over the artifacts the stage carries, so
+        // it is the one entry that REQUIRES an input artifact. Its pages are the build
+        // project's own and that project's build history — the same two pages the
+        // CodeBuild ACTION entries publish, named once
+        // (`super::built_in_catalog::CODEBUILD_PROJECT_PAGE`) so the two catalogs cannot
+        // drift apart on where one project lives.
+        input_artifacts: (1, MAX_RULE_INPUT_ARTIFACTS),
+        entity_url_template: Some(super::built_in_catalog::CODEBUILD_PROJECT_PAGE),
+        execution_url_template: Some(super::built_in_catalog::CODEBUILD_PROJECT_HISTORY_PAGE),
+        ..entry(
+            "CodeBuild",
+            &[
+                required_property("ProjectName", "Project Name"),
+                optional_property("EnvironmentVariables", "Environment Variables"),
+            ],
+        )
+    },
+    BuiltInRuleType {
+        // The alarm whose state the rule reads is a CloudWatch resource with a console
+        // page of its own — the CloudWatch console addresses one alarm as
+        // `#alarmsV2:alarm/<name>` — so this entry publishes that page, with the alarm
+        // taken from the rule's own `AlarmName` configuration. Its run is the alarm's own
+        // history on that same page, so there is no second page to publish for it.
+        entity_url_template: Some(
+            "{Console}/cloudwatch/home?region={Region}#alarmsV2:alarm/{Config:AlarmName}",
+        ),
+        ..entry(
+            "CloudWatchAlarm",
+            &[
+                required_property(
+                    "AlarmName",
+                    "The name of the CloudWatch alarm the rule reads the state of",
+                ),
+                optional_property(
+                    "WaitTime",
+                    "How long, in minutes, the rule waits for the alarm before it reports its state",
+                ),
+                optional_property(
+                    "TreatMissingData",
+                    "How the rule treats an alarm that reports no data for the wait",
+                ),
+            ],
+        )
+    },
     BuiltInRuleType {
         // The commands rule runs shell commands against the artifact it is given, so it
-        // is one of the two entries that READ artifacts, and the commands themselves are
-        // declared on the rule (`RuleDeclaration$commands`) rather than configured.
+        // is one of the entries that READ artifacts, and the commands themselves are
+        // declared on the rule (`RuleDeclaration$commands`) rather than configured. The
+        // compute that runs them is the service's own, so there is no resource of another
+        // system to deep-link to.
         input_artifacts: (0, MAX_RULE_INPUT_ARTIFACTS),
         ..entry("Commands", &[])
     },
     entry(
+        // The window is a cron expression the pipeline plane reads itself: no resource of
+        // another system, so no deep link.
         "DeploymentWindow",
         &[
             required_property(
@@ -242,21 +368,6 @@ pub const BUILT_IN_RULE_TYPES: [BuiltInRuleType; 5] = [
             ),
         ],
     ),
-    BuiltInRuleType {
-        // The Lambda rule hands the artifacts it is given to the function it invokes,
-        // which is the other entry that reads them.
-        input_artifacts: (0, MAX_RULE_INPUT_ARTIFACTS),
-        ..entry(
-            "LambdaInvoke",
-            &[
-                required_property("FunctionName", "The AWS Lambda function the rule invokes"),
-                optional_property(
-                    "UserParameters",
-                    "Extra parameters for the AWS Lambda function",
-                ),
-            ],
-        )
-    },
     entry(
         // The provider the condition plane evaluates itself, with the three configuration
         // keys that plane reads (`super::rules`): what this table publishes a client must

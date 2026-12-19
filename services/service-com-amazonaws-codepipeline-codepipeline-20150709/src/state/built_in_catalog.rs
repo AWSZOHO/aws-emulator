@@ -388,14 +388,9 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
     BuiltInActionType {
         // The console page for the action's resource is the function's own, and the
         // execution entity of a Lambda invoke is the function's log group in CloudWatch
-        // Logs — the group name is the function's, URL-encoded into the console's log-group
-        // fragment, which is why its slashes are written `%252F`.
-        entity_url_template: Some(
-            "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
-        ),
-        execution_url_template: Some(
-            "{Console}/cloudwatch/home?region={Region}#logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
-        ),
+        // Logs.
+        entity_url_template: Some(LAMBDA_FUNCTION_PAGE),
+        execution_url_template: Some(LAMBDA_FUNCTION_LOG_GROUP_PAGE),
         configuration_properties: &[
             key_property("FunctionName", "The AWS Lambda function to invoke", true, false),
             key_property(
@@ -411,12 +406,8 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
         // The Lambda DEPLOY action, which moves a function's alias onto the version the
         // caller published: the resource it acts on and the run it makes are the same
         // page, the function's own, because the deployment IS a change to that function.
-        entity_url_template: Some(
-            "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
-        ),
-        execution_url_template: Some(
-            "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
-        ),
+        entity_url_template: Some(LAMBDA_FUNCTION_PAGE),
+        execution_url_template: Some(LAMBDA_FUNCTION_PAGE),
         configuration_properties: &[
             key_property(
                 "FunctionName",
@@ -508,12 +499,8 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
     },
     // ---- Build ----------------------------------------------------------------------
     BuiltInActionType {
-        entity_url_template: Some(
-            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}?region={Region}",
-        ),
-        execution_url_template: Some(
-            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}/history?region={Region}",
-        ),
+        entity_url_template: Some(CODEBUILD_PROJECT_PAGE),
+        execution_url_template: Some(CODEBUILD_PROJECT_HISTORY_PAGE),
         configuration_properties: CODEBUILD_PROPERTIES,
         ..entry("Build", "AWS", "CodeBuild", "1", (1, 5), (0, 5))
     },
@@ -1083,12 +1070,8 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
     },
     // ---- Test -----------------------------------------------------------------------
     BuiltInActionType {
-        entity_url_template: Some(
-            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}?region={Region}",
-        ),
-        execution_url_template: Some(
-            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}/history?region={Region}",
-        ),
+        entity_url_template: Some(CODEBUILD_PROJECT_PAGE),
+        execution_url_template: Some(CODEBUILD_PROJECT_HISTORY_PAGE),
         configuration_properties: CODEBUILD_PROPERTIES,
         ..entry("Test", "AWS", "CodeBuild", "1", (1, 5), (0, 5))
     },
@@ -1150,6 +1133,36 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
 /// `Deploy/ThirdParty/AlexaSkillsKit` entry; see that entry for why those are one page.
 const ALEXA_SKILL_CONSOLE_TEMPLATE: &str =
     "https://developer.amazon.com/alexa/console/ask/build/custom/{Config:SkillId}/development";
+
+/// The console page of ONE Lambda function: the function named by the
+/// `{Config:FunctionName}` reference, in the console of the Region the read is served for.
+///
+/// Published as the resource page by every entry that acts on a function — the Lambda
+/// invoke and deploy actions, and the `LambdaInvoke` RULE the rule-type catalog beside this
+/// one publishes (`super::rule_type_catalog`) — so where one function lives is stated once.
+pub(crate) const LAMBDA_FUNCTION_PAGE: &str =
+    "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}";
+
+/// The CloudWatch Logs page of that function's log group, which is where the run an invoke
+/// of it made is read: the group name is the function's, URL-encoded into the console's
+/// log-group fragment, which is why its slashes are written `%252F`.
+pub(crate) const LAMBDA_FUNCTION_LOG_GROUP_PAGE: &str =
+    "{Console}/cloudwatch/home?region={Region}#logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}";
+
+/// The console page of ONE CodeBuild build project: the project named by the
+/// `{Config:ProjectName}` reference, in the console of the Region the read is served for.
+///
+/// Published as the resource page by every entry that runs a build project — the two
+/// categories the CodeBuild action is published in, and the CodeBuild RULE the rule-type
+/// catalog beside this one publishes (`super::rule_type_catalog`) — so where one project
+/// lives is stated once.
+pub(crate) const CODEBUILD_PROJECT_PAGE: &str =
+    "{Console}/codesuite/codebuild/projects/{Config:ProjectName}?region={Region}";
+
+/// The build HISTORY page of that same project: the runs the project has made, which is
+/// the external system's own view of the work an action or a rule of it ran.
+pub(crate) const CODEBUILD_PROJECT_HISTORY_PAGE: &str =
+    "{Console}/codesuite/codebuild/projects/{Config:ProjectName}/history?region={Region}";
 
 /// The CodeBuild action's configuration parameters, shared by the two categories it is
 /// published in (`Build` and `Test`): one provider, one documented parameter list.

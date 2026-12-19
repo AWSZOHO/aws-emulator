@@ -49,11 +49,16 @@ struct PublishedRule {
 
 /// The table: one row per published rule type, differing in how many parameters the rule
 /// requires (none, one, two) and how many it leaves optional.
-const PUBLISHED_RULES: [PublishedRule; 5] = [
+const PUBLISHED_RULES: [PublishedRule; 6] = [
     PublishedRule {
         provider: "CloudWatchAlarm",
         required: &["AlarmName"],
         optional: &["WaitTime", "TreatMissingData"],
+    },
+    PublishedRule {
+        provider: "CodeBuild",
+        required: &["ProjectName"],
+        optional: &["EnvironmentVariables"],
     },
     PublishedRule {
         provider: "Commands",
@@ -552,9 +557,9 @@ async fn a_rule_naming_an_unpublished_rule_type_is_refused() {
             "ActionType (Category: 'Rule', Provider: 'VariableCheck', Owner: 'AWS', Version: '9')",
         ),
         (
-            "an action type's provider",
-            json!({"category": "Rule", "owner": "AWS", "provider": "CodeBuild", "version": "1"}),
-            "ActionType (Category: 'Rule', Provider: 'CodeBuild', Owner: 'AWS', Version: '1')",
+            "an action type's provider that publishes no rule",
+            json!({"category": "Rule", "owner": "AWS", "provider": "CodeDeploy", "version": "1"}),
+            "ActionType (Category: 'Rule', Provider: 'CodeDeploy', Owner: 'AWS', Version: '1')",
         ),
     ];
     for (case, rule_type_id, identity) in unpublished {
