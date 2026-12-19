@@ -89,6 +89,21 @@ pub fn alias_does_not_exist(alias_name: &str) -> String {
     format!("Alias [{alias_name}] does not exist")
 }
 
+impl StoredStack {
+    /// The alias IN FORCE on this stack — the name a caller may address it by — or `None`
+    /// where no name reaches it that way.
+    ///
+    /// The one answer every read of a stack's record reports its `AliasName` from, so a read
+    /// and the lookup that resolves an alias cannot disagree about which name reaches the
+    /// stack. An alias addresses a LIVE stack ([`Store::stack_with_alias`] asks the same
+    /// question), so the alias of a stack whose deletion completed is in force no more than
+    /// its own name is — and that stack is exactly the one a listing still reports, having
+    /// kept it for the documented retention window.
+    pub fn alias_in_force(&self) -> Option<String> {
+        self.alias.clone().filter(|_| self.is_live())
+    }
+}
+
 impl Store {
     /// The live stack of `region` that carries `alias_name`, or `None` for an alias this
     /// Region holds none of.

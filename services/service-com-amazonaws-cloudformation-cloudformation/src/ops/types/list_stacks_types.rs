@@ -40,6 +40,7 @@ pub struct StackSummary {
     pub root_id: Option<String>,
     pub drift_information: Option<StackDriftInformationSummary>,
     pub last_operations: Option<Vec<OperationEntry>>,
+    pub alias_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudformation#StackDriftInformationSummary")]

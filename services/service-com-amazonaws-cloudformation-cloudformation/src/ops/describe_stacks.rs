@@ -157,10 +157,11 @@ fn stack_view(nesting: &crate::state::Nesting, stored: &StoredStack) -> Stack {
         detailed_status: None,
         last_operations: crate::state::last_operation_views(&stored.last_operations()),
         // "The alias assigned to the stack, if one has been set": the alternative name
-        // `SetAlias` put on this stack, absent for a stack no alias was set on
-        // ([`crate::state::aliases`]). It is the same value a caller may address the stack
-        // by, so this read and the lookup cannot disagree about which name reaches it.
-        alias_name: stored.alias.clone(),
+        // `SetAlias` put on this stack, absent for a stack no alias was set on and for one
+        // whose deletion completed ([`crate::state::StoredStack::alias_in_force`]). It is the
+        // same value a caller may address the stack by, so this read and the lookup cannot
+        // disagree about which name reaches it.
+        alias_name: stored.alias_in_force(),
     }
 }
 

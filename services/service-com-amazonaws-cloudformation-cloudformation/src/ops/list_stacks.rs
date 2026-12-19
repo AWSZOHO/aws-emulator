@@ -78,7 +78,13 @@ use crate::state::StoredStack;
 /// `StackSummary` reports alongside `Stack`; `DriftInformation` is the
 /// result of the last drift detection that ran against the stack — the same stored result
 /// `DescribeStacks` reports, in the SUMMARY spelling of the same two members, so the two
-/// reads of one stack cannot disagree about it.
+/// reads of one stack cannot disagree about it. `AliasName` is read off that same record for
+/// the same reason: it is "the alias that you assign to the stack, if any", which "you can use
+/// in place of the stack name in any CloudFormation API call that accepts the `StackName`
+/// parameter" — the alias IN FORCE on the stack
+/// ([`crate::state::StoredStack::alias_in_force`]), so a stack no alias was set on reports
+/// none, and neither does a DELETED stack, whose alias addresses it no more than its own name
+/// does and which is the one a listing still reports.
 fn stack_summary(
     nesting: &crate::state::Nesting,
     stored: &StoredStack,
@@ -96,6 +102,7 @@ fn stack_summary(
         root_id: nesting.root_id_of(stored),
         drift_information: crate::state::stack_drift_information_summary(stored),
         last_operations: crate::state::last_operation_views(&stored.last_operations()),
+        alias_name: stored.alias_in_force(),
     }
 }
 
