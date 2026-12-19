@@ -3,18 +3,20 @@
 //! End-to-end HTTP tests for the `forms` a SUBSCRIBED asset listing reports.
 //!
 //! The rule under test, asserted over a TABLE of published entities rather than one
-//! request: every operation that reports a subscribed listing reports, as the modelled
-//! `Forms` string, the service's own descriptive form for the published entity — one JSON
-//! object keyed by that form's name, whose content states how the entity is named and, when
-//! it has one, how it is described — whatever metadata forms the producer attached to the
-//! entity. The producer's own form input is the CATALOG's record of the publication and is
-//! what a read of the listing reports, which the cases here assert beside it so the two
-//! surfaces cannot be confused for one another.
+//! request: every operation that reports a subscribed asset listing reports, as the modelled
+//! `Forms` string, the form output of the PUBLISHED LISTING REVISION the subscribed listing
+//! references — one JSON object keyed by the name each form it holds is addressed by: the
+//! service's own descriptive form for the published entity (how it is named and, where it has
+//! one, how it is described) beside every metadata form that revision captured, each carrying
+//! its own content exactly as the catalog's read of the same revision reports it. So a
+//! consumer that keys its lookup by a published form name finds that key on the subscription
+//! surface too, and the catalog read is asserted beside each case to pin which part of the
+//! document the two surfaces share.
 //!
-//! Every assertion is made on the HTTP answer alone: the subscription-request create and
-//! its reader, the accept that grants a pending ask, and the subscription reads the grant
-//! is visible through. A handler answering from the asset's stored `formsInput` instead of
-//! from this projection fails here.
+//! Every assertion is made on the HTTP answer alone: the subscription-request create and its
+//! reader, the accept that grants a pending ask, and the list, the read and the cancel the
+//! granted subscription is reported through. A handler that drops the published revision's
+//! own forms, or that rebuilds the document from the producer's entity record, fails here.
 
 use crate::harness::{attribute_project_to, Emulator};
 use serde_json::{json, Value};
@@ -22,14 +24,45 @@ use service_com_amazonaws_datazone_datazone::state::{
     SUBSCRIPTION_REQUEST_STATUS_ACCEPTED, SUBSCRIPTION_REQUEST_STATUS_PENDING,
 };
 
-/// The form name the service reports its own descriptive form under, read from the
-/// service's own constant so a drift between it and the value on the wire fails here.
-const SERVICE_FORM_NAME: &str =
-    service_com_amazonaws_datazone_datazone::state::SUBSCRIBED_LISTING_FORM_NAME;
-
 /// `ListingName`'s modelled length bound (smithy_query shape="ListingName"), which is what
 /// clips the name a listing records for a longer-named entity.
 const LISTING_NAME_MAX_LEN: usize = 64;
+
+/// The form name the service reports its own descriptive form under, read from the service's
+/// own constant so a drift between it and the value on the wire fails here.
+const SERVICE_FORM_NAME: &str =
+    service_com_amazonaws_datazone_datazone::state::SUBSCRIBED_LISTING_FORM_NAME;
+
+/// The document a subscribed listing's `forms` string must parse to for an entity named
+/// `name`, described by `description` (empty when it has none), whose published revision
+/// captured the forms `published_forms` — the very document the CATALOG read of that revision
+/// reports, or `None` where the entity carries no form at all.
+///
+/// Shared with [`crate::subscription_requests`], so the two suites cannot assert two
+/// different projections of one published revision.
+pub(crate) fn subscribed_forms_document(
+    name: &str,
+    description: &str,
+    published_forms: Option<&Value>,
+) -> Value {
+    let mut content = serde_json::Map::new();
+    content.insert("name".to_string(), json!(name));
+    if !description.is_empty() {
+        content.insert("description".to_string(), json!(description));
+    }
+    let mut document = serde_json::Map::new();
+    document.insert(SERVICE_FORM_NAME.to_string(), Value::Object(content));
+    if let Some(Value::Object(forms)) = published_forms {
+        for (form_name, form_content) in forms {
+            // The service's own form is part of the published record, so a producer form
+            // carrying that same name does not displace it.
+            if form_name != SERVICE_FORM_NAME {
+                document.insert(form_name.clone(), form_content.clone());
+            }
+        }
+    }
+    Value::Object(document)
+}
 
 /// A DataZone user profile id of the form the model admits (smithy_query
 /// shape="UserProfileId"), and NOT the one this emulator authenticates the caller as, so a
@@ -37,39 +70,27 @@ const LISTING_NAME_MAX_LEN: usize = 64;
 /// awaits a decision.
 const ANOTHER_OWNER: &str = "a21c5b80-2d3e-4f11-8ab7-0c1d2e3f4a5c";
 
-/// The document a subscribed listing's `forms` string must parse to for an entity named
-/// `name` and described by `description` (empty when it has none).
-///
-/// Shared with [`crate::subscription_requests`], so the two suites cannot assert two
-/// different projections of one published entity.
-pub(crate) fn service_form_document(name: &str, description: &str) -> Value {
-    let mut content = serde_json::Map::new();
-    content.insert("name".to_string(), json!(name));
-    if !description.is_empty() {
-        content.insert("description".to_string(), json!(description));
-    }
-    json!({ SERVICE_FORM_NAME: Value::Object(content) })
-}
-
-/// One published entity and what the rule says a subscribed listing reports for it.
+/// One published entity and what the rule says every reader of its subscribed listing
+/// reports for it.
 struct FormsCase {
     label: &'static str,
     /// The `CreateAsset` body, minus `owningProjectIdentifier` (filled by the fixture).
     asset: Value,
     /// The name the LISTING records for it — the entity's own, clipped to the listing's
-    /// modelled bound.
+    /// modelled bound — which is what the service's own form states about it.
     expect_name: String,
     /// The description the listing records, empty when the entity has none.
     expect_description: String,
-    /// The document a read of the LISTING must report under `item.assetListing.forms`:
-    /// the producer's own form input, keyed by form name. Absent when the entity carries
-    /// no form at all.
+    /// The document a read of the LISTING must report under `item.assetListing.forms`: the
+    /// forms the published revision captured, keyed by form name. Absent when the entity
+    /// carries no form at all.
     expect_catalog_forms: Option<Value>,
 }
 
 /// The rows differ along what the rule generalises over: whether the published entity
-/// carries no form, one form or several, whether a form's content is JSON or not, whether
-/// the entity is described, and whether its name fits the listing's own bound.
+/// carries no form, one form or several, whether a form's content is JSON or not, whether a
+/// form carries the service's own form name, whether the entity is described, and whether its
+/// name fits the listing's own bound.
 fn forms_cases() -> Vec<FormsCase> {
     let long_name = "quarterly-orders-fact-table-".repeat(4);
     vec![
@@ -122,6 +143,22 @@ fn forms_cases() -> Vec<FormsCase> {
             expect_name: long_name.chars().take(LISTING_NAME_MAX_LEN).collect(),
             expect_description: String::new(),
             expect_catalog_forms: Some(json!({ "NoContent": Value::Null })),
+        },
+        FormsCase {
+            label: "an entity carrying a form named after the service's own form",
+            asset: json!({
+                "name": "collision-asset",
+                "description": "a producer form claims the service's form name",
+                "formsInput": [{
+                    "formName": SERVICE_FORM_NAME,
+                    "content": "{\"name\":\"a name the producer wrote\"}",
+                }],
+            }),
+            expect_name: "collision-asset".to_string(),
+            expect_description: "a producer form claims the service's form name".to_string(),
+            expect_catalog_forms: Some(json!({
+                SERVICE_FORM_NAME: { "name": "a name the producer wrote" },
+            })),
         },
     ]
 }
@@ -186,17 +223,14 @@ async fn publish(
     (asset_id, published.s("listingId"))
 }
 
-/// The `forms` string of the subscribed listing at `path` within `body`, parsed back from
-/// the modelled `Forms` string, or `Value::Null` when the member is absent — so an
-/// assertion message says "absent" rather than failing to parse.
-fn subscribed_forms(body: &Value, pointer: &str) -> Value {
-    body.pointer(pointer)
-        .and_then(Value::as_str)
-        .map(|forms| {
-            serde_json::from_str::<Value>(forms)
-                .unwrap_or_else(|_| panic!("the forms member is a JSON document, got {forms:?}"))
-        })
-        .unwrap_or(Value::Null)
+/// The document the `Forms` string at `pointer` within `body` parses to, or `None` when the
+/// member is absent — so a case asserts the member's absence rather than some empty stand-in
+/// for it.
+pub(crate) fn forms_at(body: &Value, pointer: &str) -> Option<Value> {
+    body.pointer(pointer).and_then(Value::as_str).map(|forms| {
+        serde_json::from_str::<Value>(forms)
+            .unwrap_or_else(|_| panic!("the forms member is a JSON document, got {forms:?}"))
+    })
 }
 
 /// Ask for access to `listing` on behalf of `principal`, answering the create's response.
@@ -221,7 +255,7 @@ async fn ask(dz: &Emulator, domain: &str, listing: &str, principal: &str) -> Val
 }
 
 #[tokio::test]
-async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_entity() {
+async fn a_subscribed_listing_reports_the_published_revisions_form_output() {
     let dz = Emulator::new();
     let domain = dz.available_domain("subscribed-listing-forms").await;
     let producer = dz.project(&domain, "producer").await;
@@ -231,7 +265,11 @@ async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_en
         asset_type(&dz, &domain, &producer, &type_name).await;
         let (asset_id, listing) =
             publish(&dz, &domain, &producer, &type_name, case.asset.clone()).await;
-        let expected = service_form_document(&case.expect_name, &case.expect_description);
+        let expected = Some(subscribed_forms_document(
+            &case.expect_name,
+            &case.expect_description,
+            case.expect_catalog_forms.as_ref(),
+        ));
 
         // The ask itself: the caller owns the producing project, so it resolves when it is
         // made and the access it asks for is granted with it.
@@ -243,10 +281,18 @@ async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_en
             case.label
         );
         assert_eq!(
-            subscribed_forms(&created, "/subscribedListings/0/item/assetListing/forms"),
+            created
+                .pointer("/subscribedListings/0/name")
+                .and_then(Value::as_str),
+            Some(case.expect_name.as_str()),
+            "case {:?}: the ask records the published entity, got {created:?}",
+            case.label
+        );
+        assert_eq!(
+            forms_at(&created, "/subscribedListings/0/item/assetListing/forms"),
             expected,
-            "case {:?}: the create reports the service's descriptive form for the published \
-             entity, got {created:?}",
+            "case {:?}: the create reports the published revision's form output, got \
+             {created:?}",
             case.label
         );
 
@@ -269,7 +315,7 @@ async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_en
             case.label, read.status, read.body
         );
         assert_eq!(
-            subscribed_forms(&read.body, "/subscribedListings/0/item/assetListing/forms"),
+            forms_at(&read.body, "/subscribedListings/0/item/assetListing/forms"),
             expected,
             "case {:?}: the reader reports the same forms the create did, got {:?}",
             case.label,
@@ -277,7 +323,7 @@ async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_en
         );
 
         // The access the resolved ask granted is read through the subscription surface,
-        // which reports that same document.
+        // which reports that same document — listed, read by id, and given up.
         let listed = dz
             .call("GET", &format!("/v2/domains/{domain}/subscriptions"), None)
             .await;
@@ -310,15 +356,65 @@ async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_en
             listed.body
         );
         assert_eq!(
-            subscribed_forms(&held[0], "/subscribedListing/item/assetListing/forms"),
+            forms_at(&held[0], "/subscribedListing/item/assetListing/forms"),
             expected,
-            "case {:?}: the subscription reports the same forms, got {:?}",
+            "case {:?}: the listed subscription reports the same forms, got {:?}",
             case.label,
             held[0]
         );
+        let subscription = held[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("a listed subscription reports an id")
+            .to_string();
 
-        // And the CATALOG's own read of the same listing still reports the producer's form
-        // input: the two surfaces report different documents, which is what the rule says.
+        let subscription_read = dz
+            .call(
+                "GET",
+                &format!("/v2/domains/{domain}/subscriptions/{subscription}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            subscription_read.status, 200,
+            "case {:?}: reading the subscription: expected 200, got {} {:?}",
+            case.label, subscription_read.status, subscription_read.body
+        );
+        assert_eq!(
+            forms_at(
+                &subscription_read.body,
+                "/subscribedListing/item/assetListing/forms"
+            ),
+            expected,
+            "case {:?}: the subscription read reports the published revision's form output, got \
+             {:?}",
+            case.label,
+            subscription_read.body
+        );
+
+        let cancelled = dz
+            .call(
+                "PUT",
+                &format!("/v2/domains/{domain}/subscriptions/{subscription}/cancel"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            cancelled.status, 200,
+            "case {:?}: cancelling the subscription: expected 200, got {} {:?}",
+            case.label, cancelled.status, cancelled.body
+        );
+        assert_eq!(
+            forms_at(&cancelled.body, "/subscribedListing/item/assetListing/forms"),
+            expected,
+            "case {:?}: the cancel reports the published revision's form output, got {:?}",
+            case.label,
+            cancelled.body
+        );
+
+        // And the CATALOG's own read of the same listing reports the forms that revision
+        // captured: the part of the document the two surfaces share, each form keyed and
+        // rendered the same way.
         let catalog = dz
             .call("GET", &format!("/v2/domains/{domain}/listings/{listing}"), None)
             .await;
@@ -327,17 +423,13 @@ async fn a_subscribed_listing_reports_the_services_own_form_for_the_published_en
             "case {:?}: reading the listing: expected 200, got {} {:?}",
             case.label, catalog.status, catalog.body
         );
-        let catalog_forms = catalog
-            .body
-            .pointer("/item/assetListing/forms")
-            .and_then(Value::as_str)
-            .map(|forms| {
-                serde_json::from_str::<Value>(forms).expect("the listing's forms are a document")
-            });
         assert_eq!(
-            catalog_forms, case.expect_catalog_forms,
-            "case {:?}: the catalog read reports the published entity's own forms, got {:?}",
-            case.label, catalog.body
+            forms_at(&catalog.body, "/item/assetListing/forms"),
+            case.expect_catalog_forms,
+            "case {:?}: the catalog read reports the forms the published revision captured, \
+             got {:?}",
+            case.label,
+            catalog.body
         );
         assert_eq!(
             catalog
@@ -366,7 +458,11 @@ async fn accepting_a_pending_ask_reports_the_same_forms_the_create_reported() {
         // The producing project belongs to somebody else, so the ask awaits a decision and
         // there is an accept to take.
         attribute_project_to(&engine, &domain, &producer, ANOTHER_OWNER);
-        let expected = service_form_document(&case.expect_name, &case.expect_description);
+        let expected = Some(subscribed_forms_document(
+            &case.expect_name,
+            &case.expect_description,
+            case.expect_catalog_forms.as_ref(),
+        ));
 
         let created = ask(&dz, &domain, &listing, &consumer).await;
         assert_eq!(
@@ -395,7 +491,7 @@ async fn accepting_a_pending_ask_reports_the_same_forms_the_create_reported() {
             case.label, accepted.status, accepted.body
         );
         assert_eq!(
-            subscribed_forms(
+            forms_at(
                 &accepted.body,
                 "/subscribedListings/0/item/assetListing/forms"
             ),

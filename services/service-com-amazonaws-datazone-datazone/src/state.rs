@@ -1330,6 +1330,17 @@ pub fn listing_forms(forms: &[StoredForm]) -> Option<String> {
     if forms.is_empty() {
         return None;
     }
+    serde_json::to_string(&serde_json::Value::Object(listing_forms_map(forms))).ok()
+}
+
+/// The entries a form list contributes to a `Forms` document: one per form, keyed by the
+/// `formName` it is addressed by on its entity and carrying that form's content by the rule
+/// [`listing_forms`] states.
+///
+/// Shared with the SUBSCRIPTION surface ([`subscribed_listing_forms`]), which reports the
+/// same forms of the same published revision beside the service's own form for the entity, so
+/// one stored form renders the same way wherever it is reported.
+pub fn listing_forms_map(forms: &[StoredForm]) -> serde_json::Map<String, serde_json::Value> {
     let mut rendered = serde_json::Map::new();
     for form in forms {
         let value = match form.content.as_deref() {
@@ -1339,7 +1350,7 @@ pub fn listing_forms(forms: &[StoredForm]) -> Option<String> {
         };
         rendered.insert(form.form_name.clone(), value);
     }
-    serde_json::to_string(&serde_json::Value::Object(rendered)).ok()
+    rendered
 }
 
 /// One stored metadata form as the modelled `FormOutput`, shared by every operation that

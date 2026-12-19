@@ -477,10 +477,12 @@ pub(super) fn subscribed_listing(
 /// [`super::listing_item`] reports, so the two readers cannot disagree about a published
 /// entity's terms.
 ///
-/// The `forms` are the subscription surface's own view of the published entity, as
-/// [`subscribed_listing_forms`] renders them — NOT the metadata form input the producer
-/// attached to the asset, which the catalog read of the same listing
-/// (`GetListing`/`SearchListings`, [`super::listing_item`]) is what reports.
+/// The `forms` are the published revision's own form output as [`subscribed_listing_forms`]
+/// renders it: the service's own descriptive form for the published entity beside every
+/// metadata form that revision captured, keyed by form name — the producer forms being the
+/// very ones the catalog's read of the same revision reports ([`super::listing_item`],
+/// rendered by [`super::listing_forms`]), so a consumer keying its lookup by a published form
+/// name finds that key on either surface.
 fn subscribed_listing_item(
     domain: &Domain,
     asset_scopes: &[AcceptedAssetScope],
@@ -530,28 +532,34 @@ pub const SUBSCRIBED_LISTING_FORM_NAME: &str = "DZ_Internal_Basic_Form";
 const SUBSCRIBED_LISTING_FORM_NAME_ATTRIBUTE: &str = "name";
 const SUBSCRIBED_LISTING_FORM_DESCRIPTION_ATTRIBUTE: &str = "description";
 
-/// The modelled `Forms` string a SUBSCRIBED asset listing reports.
+/// The modelled `Forms` string a SUBSCRIBED asset listing reports: the form output of the
+/// published listing REVISION the subscribed listing references.
 ///
-/// `forms` is documented only as "The forms attached to the published asset for which the
+/// `forms` is documented as "The forms attached to the published asset for which the
 /// subscription grant is created" (smithy_query shape="SubscribedAssetListing") and `Forms`
-/// is a plain string (smithy_query shape="Forms"), so WHICH forms a subscription reports is
-/// recorded behaviour: a subscribed listing reports the service's own descriptive form for
-/// the published entity — one JSON object keyed by that form's name
-/// ([`SUBSCRIBED_LISTING_FORM_NAME`]) whose content states how the entity is named and, when
-/// it has one, how it is described — and NOT the metadata forms the producer attached to the
-/// entity. Those are the catalog's own record of the publication and are what a read of the
-/// LISTING reports ([`super::listing_item`], rendered by [`super::listing_forms`]); the
-/// consumer-facing subscription view does not restate the producer's form input.
+/// is a plain string (smithy_query shape="Forms"), so the document inside it is recorded
+/// behaviour: ONE JSON object carrying every form the published revision holds, keyed by the
+/// name each is addressed by —
 ///
-/// Reported for every subscribed asset listing, whatever the published entity carries: the
-/// SERVICE generates the form, so an entity with no metadata form of its own is described by
-/// it just the same — a consumer parsing `forms` finds the same document either way rather
-/// than nothing at all.
+/// * the service's own descriptive form for the published entity
+///   ([`SUBSCRIBED_LISTING_FORM_NAME`]), whose content states how the entity is named and,
+///   where it has one, how it is described. The SERVICE generates this form, so a published
+///   entity carrying no metadata form of its own is still described by it and a consumer
+///   parsing `forms` finds a document either way; and
+/// * every metadata form the revision captured, keyed by its `formName` and carrying that
+///   form's content by the rule [`super::listing_forms`] states — the forms the catalog's own
+///   read of the same revision reports ([`super::listing_item`]), so a consumer that keys its
+///   lookup by a published form name finds that key on either surface rather than only in the
+///   catalog.
 ///
-/// The one renderer every reader of a subscribed listing uses (the subscription-request
-/// operations through [`subscription_request_view`] and the subscription operations through
-/// [`super::subscription_view`]), so no two of them can report one published entity's forms
-/// differently.
+/// Read off the listing REVISION the subscribed listing references and nothing else, so what
+/// a subscription reports is the catalog's record of the published entity as it was when that
+/// revision was recorded, never the producer's entity record as it stands now.
+///
+/// The one renderer every reader of a subscribed listing goes through (the
+/// subscription-request operations through [`subscription_request_view`] and the
+/// subscription operations through [`super::subscription_view`]), so no two of them can
+/// report one published revision's forms differently.
 #[must_use]
 pub fn subscribed_listing_forms(revision: &super::ListingRevision) -> String {
     let mut content = serde_json::Map::new();
@@ -576,7 +584,17 @@ pub fn subscribed_listing_forms(revision: &super::ListingRevision) -> String {
         SUBSCRIBED_LISTING_FORM_NAME.to_string(),
         serde_json::Value::Object(content),
     );
-    // An object of strings always renders, so the fallback is unreachable; it keeps a
+    // The forms the published revision captured, rendered exactly as the catalog's own read
+    // of that revision renders them ([`super::listing_forms_map`]), so one stored form reads
+    // the same on either surface. Where a producer form carries the service's own form name,
+    // the service's form keeps the key: the two cannot both be reported under one name, and
+    // the entity the subscription is ON is what the consumer-facing view is for. Nothing in
+    // the model or in a recorded read settles that collision, so it is this emulator's
+    // choice; the producer's form is still reported, under that name, by the catalog read.
+    for (form_name, content) in super::listing_forms_map(&revision.forms) {
+        forms.entry(form_name).or_insert(content);
+    }
+    // An object of forms always renders, so the fallback is unreachable; it keeps a
     // serialisation fault out of a response rather than panicking on one.
     serde_json::to_string(&serde_json::Value::Object(forms)).unwrap_or_default()
 }
