@@ -185,9 +185,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let record = store.context_store_associations.get(&key).ok_or_else(|| {
             GetContextStoreAssociationErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_ASSOCIATION_KIND,
-                    &key,
+                crate::state::context_store_association_not_found(
+                    &input.context_store_id,
+                    &input.transit_gateway_arn,
                 ),
             )
         })?;

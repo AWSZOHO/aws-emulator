@@ -879,12 +879,20 @@ async fn an_associated_gateway_brings_its_peering_attachment_into_the_stores_con
         (
             error_code(&gone),
             gone["ResourceType"].as_str(),
-            gone["ResourceId"].as_str()
+            gone["ResourceId"].as_str(),
+            gone["Message"].as_str()
         ),
         (
             "ResourceNotFoundException",
             Some(CONTEXT_STORE_ASSOCIATION_KIND),
-            Some(format!("{}/{observed}", fixture.store).as_str())
+            Some(format!("{}/{observed}", fixture.store).as_str()),
+            Some(
+                format!(
+                    "Association {} to {observed} was deleted or does not exist.",
+                    fixture.store
+                )
+                .as_str()
+            )
         ),
         "the refusal must name the pair as the missing resource, got {gone}"
     );
@@ -1119,8 +1127,8 @@ async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_b
         "a refused associate must have stored nothing, got {status} with {gone}"
     );
 
-    // A registered gateway is associated once; the same request repeated has nothing left to
-    // create and answers the stored association.
+    // A registered gateway is associated once; the same request repeated names a pair this
+    // service already holds, so it has nothing left to create and is refused.
     let shared = gateway_arn(8);
     peer(&emulator, "shared", &fixture, &shared).await;
     let (status, first) = associate(
@@ -1140,13 +1148,19 @@ async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_b
     )
     .await;
     assert_eq!(
-        status, 200,
-        "a repeated associate: expected 200, got {status} with {repeated}"
+        (status, error_code(&repeated), repeated["Message"].as_str()),
+        (
+            400,
+            "ValidationException",
+            Some(format!("Association {} to {shared} already exists.", fixture.store).as_str())
+        ),
+        "a repeated associate must be refused naming the association that already exists, got {status} with {repeated}"
     );
     assert_eq!(
-        repeated["ContextStoreAssociation"]["CreatedAt"],
+        get_association(&emulator, &fixture.store, &shared).await.1
+            ["ContextStoreAssociation"]["CreatedAt"],
         first["ContextStoreAssociation"]["CreatedAt"],
-        "a repeated associate must answer the association the first call stored, got {repeated}"
+        "the refused repeat must leave the association the first call stored exactly as it was"
     );
 
     // "A transit gateway … can't be associated with more than one context store": a second
@@ -1183,16 +1197,16 @@ async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_b
     );
 
     // "You must disassociate all transit gateways from the context store before you can
-    // delete it."
+    // delete it." — and the refusal names the gateway the caller has to disassociate.
     let (status, refused) = delete(&emulator, &fixture.store).await;
     assert_eq!(
-        status, 400,
-        "a delete with an association held: expected 400, got {status} with {refused}"
-    );
-    assert_eq!(
-        error_code(&refused),
-        "ValidationException",
-        "the dependency refusal is a validation failure, got {refused}"
+        (status, error_code(&refused), refused["Message"].as_str()),
+        (
+            400,
+            "ValidationException",
+            Some(format!("Context Store has undeleted associations: {shared}.").as_str())
+        ),
+        "a delete with an association held must name it, got {status} with {refused}"
     );
     assert_eq!(
         store_of("still stored", &get(&emulator, &fixture.store).await.1)["ContextStoreId"]
@@ -1219,6 +1233,246 @@ async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_b
     assert_eq!(
         status, 200,
         "the delete once nothing is associated: expected 200, got {status} with {body}"
+    );
+}
+
+/// Every refusal of this slice that is ABOUT one association names the pair it is about — the
+/// store the association is addressed through and the transit gateway tied to it — and a
+/// delete blocked by associations names the gateways the caller has to disassociate.
+///
+/// The rows span what the rule generalises over: which store the association belongs to, which
+/// gateway, and how many gateways a blocked delete has to name.
+#[tokio::test]
+async fn a_refusal_about_a_context_store_association_names_the_store_and_the_gateways() {
+    let emulator = Emulator::new();
+    let fixture = fixture(&emulator, "association-wording").await;
+
+    // A second store in the same global network, so the store id the refusals name varies.
+    let (status, created) = create(&emulator, &fixture.network, json!({})).await;
+    assert_eq!(
+        status, 200,
+        "the second store: expected 200, got {status} with {created}"
+    );
+    let other = id_of("the second store", &created);
+    await_available(&emulator, "the second store", &other).await;
+
+    // Three gateways observed by the first store and one by the second: a gateway can be
+    // associated with one store only, so each row needs its own.
+    let many: Vec<String> = (1..=3).map(gateway_arn).collect();
+    let lone = gateway_arn(4);
+    for arn in many.iter().chain(std::iter::once(&lone)) {
+        peer(&emulator, arn, &fixture, arn).await;
+    }
+    for (store, arn) in many
+        .iter()
+        .map(|arn| (&fixture.store, arn))
+        .chain(std::iter::once((&other, &lone)))
+    {
+        let (status, body) = associate(&emulator, store, json!({ "TransitGatewayArn": arn })).await;
+        assert_eq!(
+            status, 200,
+            "case {arn:?}: AssociateContextStore expected 200, got {status} with {body}"
+        );
+    }
+
+    // A repeat of any of those associates names the pair it would have created.
+    for (store, arn) in many
+        .iter()
+        .map(|arn| (&fixture.store, arn))
+        .chain(std::iter::once((&other, &lone)))
+    {
+        let (status, refused) =
+            associate(&emulator, store, json!({ "TransitGatewayArn": arn })).await;
+        assert_eq!(
+            (status, error_code(&refused), refused["Message"].as_str()),
+            (
+                400,
+                "ValidationException",
+                Some(format!("Association {store} to {arn} already exists.").as_str())
+            ),
+            "case {arn:?}: a repeat associate must name the association, got {status} with {refused}"
+        );
+    }
+
+    // A delete blocked by associations lists every gateway still tied to the store: three for
+    // the first store, one for the second.
+    for (store, held) in [(&fixture.store, many.clone()), (&other, vec![lone.clone()])] {
+        let (status, refused) = delete(&emulator, store).await;
+        assert_eq!(
+            (status, error_code(&refused), refused["Message"].as_str()),
+            (
+                400,
+                "ValidationException",
+                Some(
+                    format!(
+                        "Context Store has undeleted associations: {}.",
+                        held.join(", ")
+                    )
+                    .as_str()
+                )
+            ),
+            "case {store:?}: the blocked delete must name the {} gateway(s) held, got {status} with {refused}",
+            held.len()
+        );
+    }
+
+    // A pair that holds no association is the missing resource, whichever way it holds none:
+    // one never made, one made against the OTHER store, and one that was disassociated.
+    poll_until("the first association settles", || async {
+        get_association(&emulator, &fixture.store, &many[0])
+            .await
+            .1["ContextStoreAssociation"]["State"]
+            .as_str()
+            == Some(ASSOCIATION_STATE_ASSOCIATED)
+    })
+    .await;
+    let (status, body) = disassociate(&emulator, &fixture.store, &many[0]).await;
+    assert_eq!(
+        status, 200,
+        "the disassociate: expected 200, got {status} with {body}"
+    );
+    for (case, store, arn) in [
+        ("never associated", &fixture.store, gateway_arn(9)),
+        ("associated with the other store", &fixture.store, lone.clone()),
+        ("disassociated", &fixture.store, many[0].clone()),
+        ("the other store's own pair", &other, many[1].clone()),
+    ] {
+        for (operation, (status, refused)) in [
+            (
+                "GetContextStoreAssociation",
+                get_association(&emulator, store, &arn).await,
+            ),
+            (
+                "DisassociateContextStore",
+                disassociate(&emulator, store, &arn).await,
+            ),
+        ] {
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused),
+                    refused["Message"].as_str(),
+                    refused["ResourceType"].as_str(),
+                    refused["ResourceId"].as_str()
+                ),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    Some(
+                        format!("Association {store} to {arn} was deleted or does not exist.")
+                            .as_str()
+                    ),
+                    Some(CONTEXT_STORE_ASSOCIATION_KIND),
+                    Some(format!("{store}/{arn}").as_str())
+                ),
+                "case {case:?}: {operation} must name the association, got {status} with {refused}"
+            );
+        }
+    }
+}
+
+/// A change listing is refused as the missing resource while this service holds no context
+/// data for the store at all, and answers the diff once the store has held an entry — which is
+/// what lets a client tell "this store has nothing to diff" from "nothing changed".
+#[tokio::test]
+async fn a_change_listing_is_refused_until_the_store_holds_context_data() {
+    let emulator = Emulator::new();
+    let fixture = fixture(&emulator, "context-changes").await;
+
+    // A second store beside it, so one store holding context data is shown not to answer for
+    // another.
+    let (status, created) = create(&emulator, &fixture.network, json!({})).await;
+    assert_eq!(
+        status, 200,
+        "the second store: expected 200, got {status} with {created}"
+    );
+    let bare = id_of("the second store", &created);
+    await_available(&emulator, "the second store", &bare).await;
+
+    // Whatever version the request names, a store that has never held a context entry has no
+    // baseline to diff from: the rows span the version it reports now, one it never issued, and
+    // a string that is no version at all.
+    let empty_version = version_of(&emulator, "before the associate", &fixture.store).await;
+    for store in [&fixture.store, &bare] {
+        for (case, from) in [
+            ("the version the store reports now", empty_version.clone()),
+            ("a version never issued", "0".repeat(64)),
+            ("a string that is no version", "not-a-version".to_string()),
+        ] {
+            let (status, refused) = list_changes(&emulator, store, &from).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused),
+                    refused["Message"].as_str(),
+                    refused["ResourceType"].as_str(),
+                    refused["ResourceId"].as_str()
+                ),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    Some(format!("No contexts found for context store: {store}").as_str()),
+                    Some(CONTEXT_STORE_KIND),
+                    Some(store.as_str())
+                ),
+                "case {case:?}: ListContextChanges on a store with no context data must be refused, got {status} with {refused}"
+            );
+        }
+    }
+
+    // Once a gateway whose peering left an attachment is observed, the store holds context
+    // data and the diff is served.
+    let observed = gateway_arn(5);
+    let attachment = peer(&emulator, "observed", &fixture, &observed).await;
+    let (status, body) = associate(
+        &emulator,
+        &fixture.store,
+        json!({ "TransitGatewayArn": observed }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "AssociateContextStore expected 200, got {status} with {body}"
+    );
+    let (status, changes) = list_changes(&emulator, &fixture.store, &empty_version).await;
+    assert_eq!(
+        (status, changes["ContextChanges"][0]["ChangeType"].as_str()),
+        (200, Some(CONTEXT_CHANGE_ADDED)),
+        "the entry the associate brought in must be reported as added, got {status} with {changes}"
+    );
+
+    // The store that still has no context data of its own is still refused.
+    let (status, refused) = list_changes(&emulator, &bare, &empty_version).await;
+    assert_eq!(
+        status, 404,
+        "a store beside one that holds context data is still refused, got {status} with {refused}"
+    );
+
+    // A store whose entries have all gone away still holds the data the diff reports as
+    // removed, so it is answered rather than refused.
+    let version = version_of(&emulator, "after the associate", &fixture.store).await;
+    poll_until("the association settles", || async {
+        get_association(&emulator, &fixture.store, &observed)
+            .await
+            .1["ContextStoreAssociation"]["State"]
+            .as_str()
+            == Some(ASSOCIATION_STATE_ASSOCIATED)
+    })
+    .await;
+    let (status, body) = disassociate(&emulator, &fixture.store, &observed).await;
+    assert_eq!(
+        status, 200,
+        "DisassociateContextStore expected 200, got {status} with {body}"
+    );
+    let (status, changes) = list_changes(&emulator, &fixture.store, &version).await;
+    assert_eq!(
+        (
+            status,
+            changes["ContextChanges"][0]["ChangeType"].as_str(),
+            changes["ContextChanges"][0]["Context"]["PublicId"].as_str()
+        ),
+        (200, Some(CONTEXT_CHANGE_REMOVED), Some(attachment.as_str())),
+        "the entry the disassociate took out must be reported as removed, got {status} with {changes}"
     );
 }
 

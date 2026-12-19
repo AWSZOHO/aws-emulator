@@ -319,6 +319,111 @@ pub fn context_store_association_key(context_store_id: &str, transit_gateway_arn
     format!("{context_store_id}/{transit_gateway_arn}")
 }
 
+/// How AWS names ONE association between a context store and a transit gateway where that
+/// association is the SUBJECT of a refusal: the store it is addressed through, then the
+/// gateway it ties to that store.
+///
+/// The association carries no id of its own ([`context_store_association_key`]), so the pair
+/// is what a refusal about it has to name; the recorded refusals of a repeat associate and of
+/// a read of an association that is gone both lead with this phrase and differ only in what
+/// they say about it.
+fn association_subject(context_store_id: &str, transit_gateway_arn: &str) -> String {
+    format!("Association {context_store_id} to {transit_gateway_arn}")
+}
+
+/// The modelled `ValidationException` (HTTP 400) an associate answers when the store /
+/// gateway pair it names is one this service ALREADY holds.
+///
+/// The pair IS the association's identity, so a second associate of the same pair has no
+/// association left to create and is refused rather than answered with the stored one: a
+/// caller told its request succeeded would believe it had just made the tie. The refusal is a
+/// failure of the request against stored state rather than of one member's value, so it
+/// carries [`VALIDATION_REASON_OTHER`] and no `Fields` entry, the envelope every
+/// request-against-state refusal of this service carries ([`dependents_block_delete`]).
+pub fn context_store_association_exists(
+    context_store_id: &str,
+    transit_gateway_arn: &str,
+) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "{} already exists.",
+            association_subject(context_store_id, transit_gateway_arn)
+        ),
+        reason: Some(VALIDATION_REASON_OTHER.to_string()),
+        reason_code: None,
+        fields: None,
+    }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an operation addressed AT one
+/// association answers when the store / gateway pair holds none — one never made, one already
+/// removed, or one made against a different store.
+///
+/// The prose names the association the refusal is about rather than the service-wide
+/// [`RESOURCE_NOT_FOUND_MESSAGE`]: a caller looping over several gateways is otherwise
+/// answered the same sentence for every one of them. `ResourceId` stays the pair
+/// ([`context_store_association_key`]) and `ResourceType` this kind, as the shape requires.
+pub fn context_store_association_not_found(
+    context_store_id: &str,
+    transit_gateway_arn: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!(
+            "{} was deleted or does not exist.",
+            association_subject(context_store_id, transit_gateway_arn)
+        ),
+        resource_id: context_store_association_key(context_store_id, transit_gateway_arn),
+        resource_type: CONTEXT_STORE_ASSOCIATION_KIND.to_string(),
+        context: None,
+    }
+}
+
+/// The modelled `ValidationException` (HTTP 400) a `DeleteContextStore` answers while the
+/// store still holds associations, naming every transit gateway still tied to it, or `None`
+/// when nothing is tied to it at all.
+///
+/// "You must disassociate all transit gateways from the context store before you can delete
+/// it" (`smithy_query query="doc" shape="DeleteContextStore"`), and the caller's remedy is to
+/// disassociate exactly those gateways — so the refusal LISTS them, read from this service's
+/// own state, rather than only saying that something is associated. The envelope is the one
+/// [`dependents_block_delete`] builds: [`VALIDATION_REASON_OTHER`] and no `Fields` entry,
+/// because no input member is at fault.
+pub fn context_store_associations_block_delete(
+    transit_gateway_arns: &[String],
+) -> Option<ValidationException> {
+    if transit_gateway_arns.is_empty() {
+        return None;
+    }
+    Some(ValidationException {
+        message: format!(
+            "{} has undeleted associations: {}.",
+            kind_title(CONTEXT_STORE_KIND),
+            transit_gateway_arns.join(", ")
+        ),
+        reason: Some(VALIDATION_REASON_OTHER.to_string()),
+        reason_code: None,
+        fields: None,
+    })
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) a read that DIFFS two versions of a
+/// store's context entries answers when this service holds no context data for that store at
+/// all.
+///
+/// A diff needs a baseline to measure against: where the store has never held a context entry
+/// there is no context data to compare, which is a different answer from "nothing changed
+/// between these two versions" — the one a client diffing versions must be able to tell apart.
+/// The prose names the store the request addressed (no trailing stop, as recorded), and
+/// `ResourceId` / `ResourceType` carry it as the missing resource.
+pub fn no_contexts_found(context_store_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!("No contexts found for context store: {context_store_id}"),
+        resource_id: context_store_id.to_string(),
+        resource_type: CONTEXT_STORE_KIND.to_string(),
+        context: None,
+    }
+}
+
 /// One context entry a store reports: the members of the modelled `ContextEntry`
 /// (`smithy_query shape=ContextEntry`) as this service computes them.
 ///
@@ -434,6 +539,38 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
                     && association.context_store_id != besides
             })
             .map(|association| association.context_store_id.as_str())
+    }
+
+    /// The transit gateways `context_store_id` is still associated with, in the order the
+    /// association store holds them (by gateway ARN), for a refusal that has to name them.
+    pub fn context_store_association_arns_of(&self, context_store_id: &str) -> Vec<String> {
+        self.context_store_associations
+            .values()
+            .filter(|association| association.context_store_id == context_store_id)
+            .map(|association| association.transit_gateway_arn.clone())
+            .collect()
+    }
+
+    /// Whether this service holds any CONTEXT DATA for `context_store_id`: an entry it reports
+    /// now, or one a version it still holds reported.
+    ///
+    /// A store's entries are derived from the transit gateways it observes
+    /// ([`Self::context_entries_of`]), and the versions it keeps are the entry sets it
+    /// reported before each change to those gateways
+    /// ([`ContextStoreRecord::versions`]) — so this is false exactly for a store that has
+    /// never held a context entry, which is the store a diff of its versions has no baseline
+    /// for ([`no_contexts_found`]). A store whose entries have all gone away still holds the
+    /// data the diff reports as removed, so it is true for that one.
+    pub fn context_data_held(&self, context_store_id: &str) -> bool {
+        self.context_stores
+            .get(context_store_id)
+            .is_some_and(|store| {
+                store
+                    .versions
+                    .iter()
+                    .any(|version| !version.entries.is_empty())
+                    || !self.context_entries_of(context_store_id).is_empty()
+            })
     }
 
     /// The context entries the context store `context_store_id` holds, in entry-id order.

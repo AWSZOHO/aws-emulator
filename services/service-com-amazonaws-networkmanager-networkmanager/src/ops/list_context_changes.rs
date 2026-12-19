@@ -3,9 +3,10 @@
 //! @op ListContextChanges
 //! Reports one page of the context entries a stored CONTEXT STORE has gained (`ADDED`) or
 //! lost (`REMOVED`) since the version the request names, with the version those changes end
-//! at. An unknown store is a 404, a store that is not `AVAILABLE`, a version this store never
-//! issued, or a token this listing did not mint a 400. A pure READ: nothing is written. This
-//! is the ONLY file to touch for this operation.
+//! at. An unknown store, or one this service holds no context data for at all, is a 404; a
+//! store that is not `AVAILABLE`, a version this store never issued, or a token this listing
+//! did not mint a 400. A pure READ: nothing is written. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -185,6 +186,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::STATE_AVAILABLE
                     ),
                 ),
+            )
+            .into());
+        }
+
+        // A change listing MEASURES one version of this store's context entries against
+        // another, so a store this service holds no context data for at all has no baseline to
+        // measure from: that is refused as the missing resource rather than answered with an
+        // empty page, which a client diffing versions would read as "nothing changed since".
+        // A store whose entries have all gone away still holds the data the diff reports as
+        // removed, so it is answered.
+        if !store.context_data_held(&input.context_store_id) {
+            return Err(ListContextChangesErrorModeled::ResourceNotFoundException(
+                crate::state::no_contexts_found(&input.context_store_id),
             )
             .into());
         }

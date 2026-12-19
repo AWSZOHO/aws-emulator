@@ -196,9 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let held = store.context_store_associations.get(&key).ok_or_else(|| {
             DisassociateContextStoreErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_ASSOCIATION_KIND,
-                    &key,
+                crate::state::context_store_association_not_found(
+                    &input.context_store_id,
+                    &input.transit_gateway_arn,
                 ),
             )
         })?;
@@ -244,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what frees the gateway to be observed by another context store.
         let removed = store.context_store_associations.remove(&key).ok_or_else(|| {
             DisassociateContextStoreErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(
-                    crate::state::CONTEXT_STORE_ASSOCIATION_KIND,
-                    &key,
+                crate::state::context_store_association_not_found(
+                    &input.context_store_id,
+                    &input.transit_gateway_arn,
                 ),
             )
         })?;

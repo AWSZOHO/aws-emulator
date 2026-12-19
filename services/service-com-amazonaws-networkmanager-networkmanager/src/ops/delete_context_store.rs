@@ -177,17 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You must disassociate all transit gateways from the context store before you can
         // delete it" (`smithy_query query="doc" shape="DeleteContextStore"`), so a store that
-        // still holds an association is refused until the caller removes it — the dependency
-        // refusal every delete of this service answers, which is a VALIDATION failure of the
-        // request against the stored tree rather than a conflict a retry could clear.
-        let held_associations = store.context_store_association_count_of(&input.context_store_id);
-        if let Some(refusal) = crate::state::dependents_block_delete(
-            crate::state::CONTEXT_STORE_KIND,
-            &[(
-                crate::state::CONTEXT_STORE_ASSOCIATION_KIND,
-                held_associations,
-            )],
-        ) {
+        // still holds an association is refused until the caller removes it — which is a
+        // VALIDATION failure of the request against the stored tree rather than a conflict a
+        // retry could clear. The caller's remedy is to disassociate the gateways still tied to
+        // the store, so the refusal NAMES them, read from this service's own state.
+        let held_associations =
+            store.context_store_association_arns_of(&input.context_store_id);
+        if let Some(refusal) =
+            crate::state::context_store_associations_block_delete(&held_associations)
+        {
             return Err(DeleteContextStoreErrorModeled::ValidationException(refusal).into());
         }
 

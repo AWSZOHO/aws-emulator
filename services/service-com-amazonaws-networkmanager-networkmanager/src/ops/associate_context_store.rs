@@ -5,7 +5,8 @@
 //! reports the association as `ASSOCIATING` until the transition the clock owes falls due. An
 //! unknown store is a 404, a store that is not `AVAILABLE` or a gateway another store already
 //! observes a 409, and a string that is no transit gateway ARN — or one no registration of the
-//! store's global network names — a 400. This is the ONLY file to touch for this operation.
+//! store's global network names, or a pair this store already holds — a 400. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -228,18 +229,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The association's identity is the store / gateway pair, so a repeat of the same
-        // request has nothing left to create: it reports the stored association as of now and
-        // writes nothing, which keeps a retried call from restarting the settle span of an
-        // association that is already `ASSOCIATED`.
+        // The association's identity is the store / gateway pair, so a request naming a pair
+        // this service already holds has no association left to create: it is refused, naming
+        // the association that already exists, rather than answered as though this call had
+        // made the tie.
         let key = crate::state::context_store_association_key(
             &input.context_store_id,
             &transit_gateway_arn,
         );
-        if let Some(existing) = store.context_store_associations.get(&key) {
-            return Ok(AssociateContextStoreOutput {
-                context_store_association: Some(existing.to_shape(now)),
-            });
+        if store.context_store_associations.contains_key(&key) {
+            return Err(AssociateContextStoreErrorModeled::ValidationException(
+                crate::state::context_store_association_exists(
+                    &input.context_store_id,
+                    &transit_gateway_arn,
+                ),
+            )
+            .into());
         }
 
         // A transit gateway "can't be associated with more than one context store" (same
