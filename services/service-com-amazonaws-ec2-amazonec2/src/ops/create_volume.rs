@@ -296,15 +296,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Default: gp2" (`CreateVolumeRequest$VolumeType`). The modelled enum has
         // already refused any other spelling, so a type with no published size range
-        // here can only be one this table has yet to learn.
+        // here can only be one this table has yet to learn — refused as the volume type EC2
+        // publishes no volumes of, through the one place both sides of dispatch word that
+        // refusal.
         let volume_type = input
             .volume_type
             .clone()
             .unwrap_or_else(|| DEFAULT_VOLUME_TYPE.to_string());
         let Some((size_min, size_max)) = volume_size_range(&volume_type) else {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{volume_type}' for volumeType"
-            )));
+            return Err(crate::state::unpublished_value_refusal(
+                crate::state::VOLUME_TYPE_MEMBER,
+                crate::ops::types::VOLUME_TYPE_VALUES,
+                &volume_type,
+            ));
         };
 
         // "You must specify either a snapshot ID or a volume size"

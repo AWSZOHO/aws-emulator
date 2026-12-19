@@ -1071,3 +1071,117 @@ async fn a_capacity_reservation_specification_that_cannot_hold_is_refused() {
         );
     }
 }
+
+/// Rule: an affinity is the binding between an instance and the Dedicated Host it runs on, so
+/// "Affinity can only be changed for instances that have tenancy of 'Host'." — a stopped
+/// instance of any other tenancy is refused with EC2's tenancy code and that fixed sentence,
+/// and nothing is written; an instance whose tenancy the call LEAVES as `host` is served.
+///
+/// The rows differ along the affinity asked for (both words the member publishes) and along
+/// the tenancy the instance holds (the default tenancy, and the dedicated tenancy, which is
+/// single-tenant hardware but no Dedicated Host of the account). The closing rows are the two
+/// ways the call may be served: the tenancy already held, and the tenancy this same call moves
+/// the instance onto.
+#[tokio::test]
+async fn an_affinity_change_requires_the_instance_to_run_on_a_dedicated_host() {
+    let case = "affinity without host tenancy";
+    let (router, _engine) = super::ec2_query::emulator();
+    let instance_id = launch(case, &router).await;
+    stop(case, &router, &instance_id).await;
+
+    for held in [TENANCY_DEFAULT, "dedicated"] {
+        // The tenancy the instance holds for this row, written through the operation itself
+        // (the default tenancy is the one a launch that named none already has).
+        if held != TENANCY_DEFAULT {
+            let (status, body) = call(
+                &router,
+                REGION,
+                "ModifyInstancePlacement",
+                &[p("InstanceId", &instance_id), p("Tenancy", held)],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: giving the instance the {held} tenancy must succeed, got \
+                 {status} with body {body}"
+            );
+        }
+
+        for affinity in ec2::ops::types::AFFINITY_VALUES {
+            let label = format!("{affinity} affinity on a {held} instance");
+            let (status, body) = call(
+                &router,
+                REGION,
+                "ModifyInstancePlacement",
+                &[p("InstanceId", &instance_id), p("Affinity", affinity)],
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {label:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code,
+                ec2::state::INVALID_TENANCY,
+                "case {label:?}: expected {expected:?}, got {code:?} in {body}",
+                expected = ec2::state::INVALID_TENANCY,
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message,
+                "Affinity can only be changed for instances that have tenancy of 'Host'.",
+                "case {label:?}: expected EC2's sentence, got {message:?}"
+            );
+            let reported = reported_member(&label, &router, &instance_id, &["placement", "affinity"])
+                .await;
+            assert_eq!(
+                reported, None,
+                "case {label:?}: the refused call must write no affinity, got {reported:?}"
+            );
+        }
+    }
+
+    // Served when the call LEAVES the instance on host tenancy: in the same call as the
+    // tenancy change, and afterwards on the tenancy it then holds.
+    let (status, body) = call(
+        &router,
+        REGION,
+        "ModifyInstancePlacement",
+        &[
+            p("InstanceId", &instance_id),
+            p("Tenancy", TENANCY_HOST),
+            p("Affinity", "host"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: an affinity set as the instance moves onto host tenancy must succeed, \
+         got {status} with body {body}"
+    );
+    let reported = reported_member(case, &router, &instance_id, &["placement", "affinity"]).await;
+    assert_eq!(
+        reported.as_deref(),
+        Some("host"),
+        "case {case:?}: the instance must report the affinity it was given, got {reported:?}"
+    );
+    let (status, body) = call(
+        &router,
+        REGION,
+        "ModifyInstancePlacement",
+        &[p("InstanceId", &instance_id), p("Affinity", "default")],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: an affinity changed on a host-tenancy instance must succeed, got \
+         {status} with body {body}"
+    );
+    let reported = reported_member(case, &router, &instance_id, &["placement", "affinity"]).await;
+    assert_eq!(
+        reported.as_deref(),
+        Some("default"),
+        "case {case:?}: the instance must report the affinity it was given, got {reported:?}"
+    );
+}

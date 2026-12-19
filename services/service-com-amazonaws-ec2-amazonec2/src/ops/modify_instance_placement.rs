@@ -127,6 +127,12 @@ impl From<ModifyInstancePlacementErrorModeled> for ModifyInstancePlacementError 
     }
 }
 
+/// EC2's sentence for an affinity change asked for an instance that runs on no Dedicated Host:
+/// fixed text end to end, naming the tenancy an instance has to have for the setting to exist,
+/// so nothing of the request is echoed into it.
+pub const AFFINITY_REQUIRES_HOST_TENANCY: &str =
+    "Affinity can only be changed for instances that have tenancy of 'Host'.";
+
 /// The `ModifyInstancePlacement` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -253,6 +259,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The tenancy the instance will have once this call is served, which is what the
         // members that require one are judged against.
         let resulting_tenancy = tenancy.unwrap_or(held_tenancy);
+
+        // "Affinity can only be changed for instances that have tenancy of 'Host'."
+        // (`$Affinity` is "the affinity setting for the instance on the Dedicated Host"): an
+        // instance of any other tenancy runs on no Dedicated Host, so there is no affinity on
+        // one for this call to set, and the request is refused rather than leaving the
+        // instance reporting a setting nothing backs. The tenancy judged is the one the call
+        // LEAVES the instance with, so a request that moves it onto host tenancy and sets its
+        // affinity in the same call is served.
+        if affinity.is_some() && resulting_tenancy != TENANCY_HOST {
+            return Err(state::invalid_tenancy(AFFINITY_REQUIRES_HOST_TENANCY));
+        }
 
         // "The instance must have a tenancy of host to specify this parameter"
         // (`$HostResourceGroupArn`), and a host resource group is where a host is drawn FROM,

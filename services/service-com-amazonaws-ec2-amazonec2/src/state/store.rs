@@ -999,12 +999,16 @@ pub const INSTANCE_TYPE_CATALOG_LOOKUP_INPUT_SHAPES: &[&str] = &["DescribeInstan
 /// ([`is_instance_type_catalog`] answers through it), so those cannot recognise a catalog
 /// differently; the catalogs whose declaration order IS their constant's order are compared
 /// member by member where they are defined.
-pub fn is_modelled_catalog(allowed: &[String], catalog: &[&str]) -> bool {
+///
+/// `allowed` is taken as either spelling of a value set — the owned words the constraint walk
+/// reports, or a generated catalog's own `&str`s — so the boundary and a handler that resolves
+/// a member against its catalog recognise a catalog through this one comparison.
+pub fn is_modelled_catalog<S: AsRef<str>>(allowed: &[S], catalog: &[&str]) -> bool {
     let declared: ::std::collections::BTreeSet<&str> = catalog.iter().copied().collect();
     allowed.len() == declared.len()
         && allowed
             .iter()
-            .all(|held| declared.contains(held.as_str()))
+            .all(|held| declared.contains(held.as_ref()))
 }
 
 /// How EC2 states a `MaxResults` below the smallest page an operation serves: the value the

@@ -3891,6 +3891,14 @@ pub use flow_log_monitored_resources::*;
 
 pub use parameter_validation::*;
 
+/// EC2's own code and sentence for a value outside the catalog ONE member publishes — the
+/// wording both the request boundary and the handlers that resolve a member against a catalog
+/// read, in a file of its own rather than as more lines here. Everything it declares is
+/// re-exported below, so a handler reaches it as `crate::state::unpublished_value_refusal`
+/// like any helper of this module.
+pub mod member_catalog_refusals;
+pub use member_catalog_refusals::*;
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Whether another IPAM internet registry association fits inside the store's ceiling
     /// ([`MAX_STORED_RECORDS_PER_STORE`]), on the contract of

@@ -831,14 +831,15 @@ pub struct InstanceDetailSpec<'request> {
 }
 
 /// The member of `catalog` that `requested` names, or `None` when the request named
-/// nothing — and `InvalidParameterValue` for a word the catalog does not hold, worded the
-/// way EC2 words a member's invalid value, with the caller's own value bounded by the one
-/// echo every refusal of this crate quotes a request value through
-/// ([`echoed_resource_id`]).
+/// nothing — and the refusal EC2 answers for a word the catalog does not hold, which is the
+/// code and the sentence EC2 words for THAT PARAMETER where this service has recorded them
+/// and the generic per-member clause otherwise
+/// ([`super::unpublished_value_refusal`], where that choice is made).
 ///
 /// Shared with the handlers that accept one of those words on a MODIFY of what a launch
 /// chose, so a value outside a member's catalog is refused the same way wherever it
-/// arrives.
+/// arrives — and worded through the same helper the request boundary words its own refusal
+/// of that member with, so the two sides of dispatch cannot disagree.
 pub fn requested_word<E>(
     member: &str,
     requested: Option<&str>,
@@ -849,9 +850,9 @@ pub fn requested_word<E>(
     };
     match catalog_member(catalog, requested) {
         Some(word) => Ok(Some(word)),
-        None => Err(invalid_parameter_value(unpublished_word_message(
-            member, requested, catalog,
-        ))),
+        None => Err(super::unpublished_value_refusal(
+            member, catalog, requested,
+        )),
     }
 }
 

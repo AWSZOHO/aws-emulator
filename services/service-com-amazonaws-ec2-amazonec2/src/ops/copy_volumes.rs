@@ -233,9 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| DEFAULT_VOLUME_TYPE.to_string());
         let Some((size_min, size_max)) = volume_size_range(&volume_type) else {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{volume_type}' for volumeType"
-            )));
+            return Err(crate::state::unpublished_value_refusal(
+                crate::state::VOLUME_TYPE_MEMBER,
+                crate::ops::types::VOLUME_TYPE_VALUES,
+                &volume_type,
+            ));
         };
 
         // "The size of the volume copy, in GiBs. The size must be equal to or greater than

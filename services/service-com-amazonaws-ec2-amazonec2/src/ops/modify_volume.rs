@@ -305,9 +305,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| current_type.clone());
         let Some((size_min, size_max)) = volume_size_range(&target_type) else {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{target_type}' for volumeType"
-            )));
+            return Err(crate::state::unpublished_value_refusal(
+                crate::state::VOLUME_TYPE_MEMBER,
+                crate::ops::types::VOLUME_TYPE_VALUES,
+                &target_type,
+            ));
         };
 
         // "The target volume size must be greater than or equal to the existing size of

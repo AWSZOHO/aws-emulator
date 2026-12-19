@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! EC2's own code and sentence for a value outside the catalog ONE member publishes.
+//!
+//! A value the model's enum rules reject is refused twice over in this service: by the
+//! boundary's constraint walk, before a handler runs (`crate::service::parameter_refusals`),
+//! and by the handler itself for a member it resolves against a catalog
+//! ([`super::requested_word`]). EC2 answers such a refusal with the code and the sentence it
+//! words for THAT PARAMETER — not with a model-constraint code over a clause that states the
+//! whole value set — so the code and the sentence live here, in the one place both sides of
+//! dispatch read them, and a caller reads one refusal whichever side found the value.
+//!
+//! ## What a refusal is keyed on
+//!
+//! The parameter is named by its MEMBER together with the member's own value set: the walk
+//! reports a refused enum value as the value set it failed rather than as the shape that
+//! declared it, and several unrelated members of this model publish the same two words
+//! (`optional | required` names an IMDS token requirement on one member and a key-exchange
+//! requirement on another), so neither half identifies a parameter on its own. Keyed on the
+//! pair, every member of this model that names the same thing — a launch's metadata options
+//! and the modify of one instance's, a launch template's data and the launch that reads it —
+//! is refused in the same words, and nothing here keys on the OPERATION that carried the
+//! value.
+//!
+//! A member whose EC2 wording this service has not recorded answers `None`, which keeps the
+//! framework's own code and its request-built clause rather than inventing a second dialect
+//! for a parameter whose EC2 words are not known.
+//!
+//! ## Where the words come from
+//!
+//! The fixed text of each sentence is EC2's, the words a sentence OFFERS included: AWS does not
+//! offer them in the order the model declares them in, so they are written out as EC2 words
+//! them and held to the member's own generated catalog by this module's own test — a catalog
+//! that gains or loses a word fails there rather than leaving a sentence that offers one the
+//! service does not accept. Everything else variable comes from the request: the value the
+//! caller sent, bounded by the one echo every refusal of this crate quotes a request value
+//! through ([`super::echoed_resource_id`]).
+
+use crate::ops::types::{
+    AFFINITY_VALUES, HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES,
+    INSTANCE_AUTO_RECOVERY_STATE_VALUES, INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+    INSTANCE_METADATA_PROTOCOL_STATE_VALUES, INSTANCE_METADATA_TAGS_STATE_VALUES,
+    PLACEMENT_STRATEGY_VALUES, SPREAD_LEVEL_VALUES, TENANCY_VALUES, VOLUME_TYPE_VALUES,
+};
+use crate::scaffolded::Scaffolded;
+
+use super::{
+    INVALID_PARAMETER_VALUE, echoed_resource_id, invalid_parameter_value, is_modelled_catalog,
+    unpublished_word_message,
+};
+
+/// The member an IMDS token requirement is named by, on every shape that carries one
+/// (`ModifyInstanceMetadataOptionsRequest$HttpTokens`,
+/// `InstanceMetadataOptionsRequest$HttpTokens`, and the launch template's own).
+pub const HTTP_TOKENS_MEMBER: &str = "HttpTokens";
+
+/// The member the HTTP metadata endpoint's state is named by (`$HttpEndpoint`).
+pub const HTTP_ENDPOINT_MEMBER: &str = "HttpEndpoint";
+
+/// The member the IPv6 endpoint's state is named by (`$HttpProtocolIpv6`).
+pub const HTTP_PROTOCOL_IPV6_MEMBER: &str = "HttpProtocolIpv6";
+
+/// The member access to an instance's tags from its metadata is named by
+/// (`$InstanceMetadataTags`).
+pub const INSTANCE_METADATA_TAGS_MEMBER: &str = "InstanceMetadataTags";
+
+/// The member the affinity between an instance and the Dedicated Host it runs on is named by
+/// (`ModifyInstancePlacementRequest$Affinity`).
+pub const AFFINITY_MEMBER: &str = "Affinity";
+
+/// The member an instance's automatic recovery behaviour is named by
+/// (`InstanceMaintenanceOptionsRequest$AutoRecovery` and the modify's own).
+pub const AUTO_RECOVERY_MEMBER: &str = "AutoRecovery";
+
+/// The member the tenancy of the hardware a resource runs on is named by
+/// (`Placement$Tenancy`, `ModifyInstancePlacementRequest$Tenancy`).
+pub const TENANCY_MEMBER: &str = "Tenancy";
+
+/// The member a placement group's strategy is named by
+/// (`CreatePlacementGroupRequest$Strategy`).
+pub const PLACEMENT_STRATEGY_MEMBER: &str = "Strategy";
+
+/// The member the level a spread placement group spreads over is named by
+/// (`CreatePlacementGroupRequest$SpreadLevel`).
+pub const SPREAD_LEVEL_MEMBER: &str = "SpreadLevel";
+
+/// The member an EBS volume's type is named by (`CreateVolumeRequest$VolumeType`,
+/// `ModifyVolumeRequest$VolumeType`).
+pub const VOLUME_TYPE_MEMBER: &str = "VolumeType";
+
+/// EC2's error code for a tenancy the service cannot place a resource with — the code its
+/// clients branch on for that condition, rather than a generic parameter code.
+pub const INVALID_TENANCY: &str = "InvalidTenancy";
+
+/// Refuse a request whose placement needs a tenancy the instance does not have, the way EC2
+/// does: HTTP 400 [`INVALID_TENANCY`] with the sentence the operation words for the condition.
+///
+/// The one constructor for that code, so a tenancy refusal this crate answers from a handler
+/// carries the same code the request boundary answers for a tenancy it cannot read.
+pub fn invalid_tenancy<E>(message: impl Into<String>) -> Scaffolded<E> {
+    Scaffolded::service_error(INVALID_TENANCY, 400, message)
+}
+
+/// EC2's error code for an affinity between an instance and a Dedicated Host that the service
+/// cannot place it with.
+///
+/// Each of the two members of a placement EC2 reads a WORD for carries a code of its own,
+/// formed on the member it belongs to, rather than a generic parameter code.
+pub const INVALID_AFFINITY: &str = "InvalidAffinity";
+
+/// EC2's error code for a volume type it publishes no volumes of.
+pub const UNKNOWN_VOLUME_TYPE: &str = "UnknownVolumeType";
+
+/// The one fixed sentence EC2 words a placement group's strategy specification being
+/// unreadable with: it states neither the value the request sent nor the strategies EC2
+/// offers, so nothing of the request is echoed into it.
+pub const PLACEMENT_STRATEGY_REFUSAL_MESSAGE: &str = "The placement strategy is invalid.";
+
+/// The option members of the instance metadata service, each with the catalog it publishes and
+/// the words EC2's own sentence OFFERS for it: the members whose value EC2 refuses in ONE
+/// wording ([`metadata_option_refusal_message`]).
+///
+/// The offered words are part of EC2's fixed text rather than a rendering of the catalog — AWS
+/// offers a state's words with the enabling one first, which is neither the order the model
+/// declares them in nor the order codegen sorts them in — so they are written out, and held to
+/// the member's own catalog by this module's own test rather than by the sentence being built
+/// from it.
+///
+/// The three endpoint-state catalogs publish the same two words, so the member is what tells
+/// them apart; the catalogs the ACCOUNT-wide defaults publish are wider (they carry a word for
+/// "no preference" these per-instance members do not), so a default's own refusal is not this
+/// one and is not worded here.
+const METADATA_OPTION_MEMBERS: [(&str, &[&str], &str); 4] = [
+    (
+        HTTP_TOKENS_MEMBER,
+        HTTP_TOKENS_STATE_VALUES,
+        "'optional' or 'required'",
+    ),
+    (
+        HTTP_ENDPOINT_MEMBER,
+        INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+        "'enabled' or 'disabled'",
+    ),
+    (
+        HTTP_PROTOCOL_IPV6_MEMBER,
+        INSTANCE_METADATA_PROTOCOL_STATE_VALUES,
+        "'enabled' or 'disabled'",
+    ),
+    (
+        INSTANCE_METADATA_TAGS_MEMBER,
+        INSTANCE_METADATA_TAGS_STATE_VALUES,
+        "'enabled' or 'disabled'",
+    ),
+];
+
+/// How EC2 states a metadata option outside the catalog its member publishes: `A value of
+/// '<value>' is not valid for <Member>. Specify either '<word>' or '<word>' and try again.`
+///
+/// The one wording for the whole option set, which is how the operation that modifies them
+/// words the refusal of its hop limit too — the same sentence with the member's published RANGE
+/// where this one offers its words (`crate::ops::modify_instance_metadata_options`). `offered`
+/// is the words EC2 offers for that member ([`METADATA_OPTION_MEMBERS`]), and the value is the
+/// caller's own, bounded by the one echo every refusal of this crate quotes a request value
+/// through.
+pub fn metadata_option_refusal_message(member: &str, offered: &str, value: &str) -> String {
+    format!(
+        "A value of '{value}' is not valid for {member}. Specify either {offered} and try again.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The words EC2's sentence offers for an auto recovery outside its catalog, as that sentence
+/// quotes them. Fixed text, like every other offered word list here, and held to the member's
+/// own catalog by this module's own test.
+const AUTO_RECOVERY_OFFERED_WORDS: &str = "\"default\" or \"disabled\"";
+
+/// How EC2 states an `AutoRecovery` outside the catalog the member publishes: `"<value>" is
+/// an invalid option for auto recovery. Specify "default" or "disabled" and try again.`
+///
+/// EC2 names the SETTING in words here rather than the member, and quotes with double quotes
+/// rather than single ones, so the sentence is its own rather than a rendering of a shared
+/// template.
+pub fn auto_recovery_refusal_message(value: &str) -> String {
+    format!(
+        "\"{value}\" is an invalid option for auto recovery. Specify \
+         {AUTO_RECOVERY_OFFERED_WORDS} and try again.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// How EC2's parameter layer states a value it cannot read for one member: `Invalid value
+/// '<value>' for <Member>.`
+///
+/// The sentence states no value set at all — which words a surface accepts differs between the
+/// members that carry one — so only the value the request sent is interpolated, and the member
+/// is named as the API spells it. This is the wording the members of a placement are refused
+/// with: the tenancy of the hardware an instance runs on, and its affinity with the host it
+/// runs on.
+pub fn invalid_value_for_member_message(member: &str, value: &str) -> String {
+    format!(
+        "Invalid value '{value}' for {member}.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// How EC2 states a volume type it publishes no volumes of: `Unsupported volume type
+/// '<type>' for volume creation.`
+///
+/// One sentence for the class wherever a volume type is read — the create, the copy and the
+/// modify of a volume's type — which is how EC2 words it on each of them.
+pub fn unknown_volume_type_message(value: &str) -> String {
+    format!(
+        "Unsupported volume type '{value}' for volume creation.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// EC2's code and sentence for `value` outside the catalog `member` publishes, or `None` for
+/// a parameter whose EC2 wording this service has not recorded.
+///
+/// `member` is the member as the API spells it — upper camel, the last segment of the path
+/// the constraint walk reports ([`super::parameter_member_name`]) or the name a handler
+/// resolves the member under — and `catalog` is the value set the member publishes, as the
+/// walk reports it or as the generated catalog holds it. The pair is what names the
+/// parameter: see this module's own documentation for why neither half does on its own.
+pub fn member_catalog_refusal(
+    member: &str,
+    catalog: &[&str],
+    value: &str,
+) -> Option<(&'static str, String)> {
+    // The instance metadata service's option set is refused in ONE wording across its
+    // members, so it is read as the family it is rather than as four arms below.
+    if let Some((named, _published, offered)) = METADATA_OPTION_MEMBERS
+        .iter()
+        .find(|(named, published, _)| *named == member && is_modelled_catalog(catalog, published))
+    {
+        return Some((
+            INVALID_PARAMETER_VALUE,
+            metadata_option_refusal_message(named, offered, value),
+        ));
+    }
+
+    match member {
+        AUTO_RECOVERY_MEMBER
+            if is_modelled_catalog(catalog, INSTANCE_AUTO_RECOVERY_STATE_VALUES) =>
+        {
+            Some((INVALID_PARAMETER_VALUE, auto_recovery_refusal_message(value)))
+        }
+        // The two tenancy catalogs of this model publish the same words, and a member named
+        // `Tenancy` carries one of them whichever shape it sits on, so either spelling of the
+        // catalog is the same parameter.
+        TENANCY_MEMBER
+            if [TENANCY_VALUES, HOST_TENANCY_VALUES]
+                .iter()
+                .any(|published| is_modelled_catalog(catalog, published)) =>
+        {
+            Some((
+                INVALID_TENANCY,
+                invalid_value_for_member_message(TENANCY_MEMBER, value),
+            ))
+        }
+        // The affinity between an instance and its Dedicated Host is the other word-valued
+        // member of a placement, refused in that same sentence under the code EC2 publishes
+        // for THAT member, exactly as a tenancy is.
+        AFFINITY_MEMBER if is_modelled_catalog(catalog, AFFINITY_VALUES) => Some((
+            INVALID_AFFINITY,
+            invalid_value_for_member_message(AFFINITY_MEMBER, value),
+        )),
+        // The strategy and the level it spreads over are two halves of ONE specification —
+        // "determines how placement groups spread instances" is only read for a spread group
+        // — and EC2 refuses either of them with the one sentence about that specification.
+        PLACEMENT_STRATEGY_MEMBER if is_modelled_catalog(catalog, PLACEMENT_STRATEGY_VALUES) => {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                PLACEMENT_STRATEGY_REFUSAL_MESSAGE.to_string(),
+            ))
+        }
+        SPREAD_LEVEL_MEMBER if is_modelled_catalog(catalog, SPREAD_LEVEL_VALUES) => Some((
+            INVALID_PARAMETER_VALUE,
+            PLACEMENT_STRATEGY_REFUSAL_MESSAGE.to_string(),
+        )),
+        VOLUME_TYPE_MEMBER if is_modelled_catalog(catalog, VOLUME_TYPE_VALUES) => Some((
+            UNKNOWN_VOLUME_TYPE,
+            unknown_volume_type_message(value),
+        )),
+        _ => None,
+    }
+}
+
+/// Refuse `value` for a `member` whose catalog does not hold it: EC2's own code and sentence
+/// for that parameter where this service has recorded them ([`member_catalog_refusal`]), and
+/// the generic per-parameter clause this crate words an unpublished value with otherwise
+/// ([`super::unpublished_word_message`]).
+///
+/// The handler half of the boundary's own wording, so a value this service resolves against a
+/// catalog itself is refused exactly as the constraint walk would have refused it.
+pub fn unpublished_value_refusal<E>(
+    member: &str,
+    catalog: &'static [&'static str],
+    value: &str,
+) -> Scaffolded<E> {
+    match member_catalog_refusal(member, catalog, value) {
+        Some((code, message)) => Scaffolded::service_error(code, 400, message),
+        None => invalid_parameter_value(unpublished_word_message(member, value, catalog)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sentence each recorded parameter is refused in, over a value outside its catalog:
+    /// the fixed text is EC2's and the variable part is the caller's own.
+    #[test]
+    fn each_recorded_member_is_refused_in_ec2s_own_words() {
+        // (the member, its catalog, a value outside it, the code, the sentence)
+        let rows: [(&str, &[&str], &str, &str, &str); 10] = [
+            (
+                HTTP_TOKENS_MEMBER,
+                HTTP_TOKENS_STATE_VALUES,
+                "requires",
+                INVALID_PARAMETER_VALUE,
+                "A value of 'requires' is not valid for HttpTokens. Specify either 'optional' \
+                 or 'required' and try again.",
+            ),
+            (
+                HTTP_ENDPOINT_MEMBER,
+                INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
+                "enable",
+                INVALID_PARAMETER_VALUE,
+                "A value of 'enable' is not valid for HttpEndpoint. Specify either 'enabled' \
+                 or 'disabled' and try again.",
+            ),
+            (
+                HTTP_PROTOCOL_IPV6_MEMBER,
+                INSTANCE_METADATA_PROTOCOL_STATE_VALUES,
+                "ipv6",
+                INVALID_PARAMETER_VALUE,
+                "A value of 'ipv6' is not valid for HttpProtocolIpv6. Specify either 'enabled' \
+                 or 'disabled' and try again.",
+            ),
+            (
+                INSTANCE_METADATA_TAGS_MEMBER,
+                INSTANCE_METADATA_TAGS_STATE_VALUES,
+                "on",
+                INVALID_PARAMETER_VALUE,
+                "A value of 'on' is not valid for InstanceMetadataTags. Specify either \
+                 'enabled' or 'disabled' and try again.",
+            ),
+            (
+                AUTO_RECOVERY_MEMBER,
+                INSTANCE_AUTO_RECOVERY_STATE_VALUES,
+                "enabled",
+                INVALID_PARAMETER_VALUE,
+                "\"enabled\" is an invalid option for auto recovery. Specify \"default\" or \
+                 \"disabled\" and try again.",
+            ),
+            (
+                TENANCY_MEMBER,
+                HOST_TENANCY_VALUES,
+                "shared",
+                INVALID_TENANCY,
+                "Invalid value 'shared' for Tenancy.",
+            ),
+            (
+                AFFINITY_MEMBER,
+                AFFINITY_VALUES,
+                "sticky",
+                INVALID_AFFINITY,
+                "Invalid value 'sticky' for Affinity.",
+            ),
+            (
+                PLACEMENT_STRATEGY_MEMBER,
+                PLACEMENT_STRATEGY_VALUES,
+                "clustered",
+                INVALID_PARAMETER_VALUE,
+                "The placement strategy is invalid.",
+            ),
+            (
+                SPREAD_LEVEL_MEMBER,
+                SPREAD_LEVEL_VALUES,
+                "cabinet",
+                INVALID_PARAMETER_VALUE,
+                "The placement strategy is invalid.",
+            ),
+            (
+                VOLUME_TYPE_MEMBER,
+                VOLUME_TYPE_VALUES,
+                "gp4",
+                UNKNOWN_VOLUME_TYPE,
+                "Unsupported volume type 'gp4' for volume creation.",
+            ),
+        ];
+
+        for (member, catalog, value, code, message) in rows {
+            let answered = member_catalog_refusal(member, catalog, value);
+            assert_eq!(
+                answered.as_ref().map(|(code, message)| (*code, message.as_str())),
+                Some((code, message)),
+                "case {member}={value:?}: expected {:?}, got {answered:?}",
+                (code, message)
+            );
+        }
+    }
+
+    /// A member this service has recorded no wording for keeps the generic clause, and so
+    /// does a member whose name is recorded but whose catalog is another parameter's: the
+    /// pair is what names a parameter.
+    #[test]
+    fn an_unrecorded_member_or_catalog_is_not_worded_here() {
+        assert_eq!(
+            member_catalog_refusal("HostResourceGroupArn", &["default", "host"], "pinned"),
+            None,
+            "a member with no recorded wording keeps the generic clause"
+        );
+        assert_eq!(
+            member_catalog_refusal(HTTP_TOKENS_MEMBER, SPREAD_LEVEL_VALUES, "cabinet"),
+            None,
+            "a recorded member name with another parameter's catalog is another parameter"
+        );
+        assert_eq!(
+            member_catalog_refusal(TENANCY_MEMBER, &["dedicated", "default"], "host"),
+            None,
+            "a tenancy catalog of another surface is another parameter"
+        );
+        assert_eq!(
+            member_catalog_refusal(
+                HTTP_TOKENS_MEMBER,
+                crate::ops::types::METADATA_DEFAULT_HTTP_TOKENS_STATE_VALUES,
+                "mandatory"
+            ),
+            None,
+            "the account-wide defaults publish a wider catalog, which is another parameter"
+        );
+    }
+
+    /// Every word an offered-words sentence states is a word the member's own catalog
+    /// publishes, and every word of that catalog is offered.
+    ///
+    /// The sentences state those words as EC2's fixed text — AWS does not offer them in the
+    /// order the model declares them in — so this is what ties them to the model: a catalog
+    /// that grows a word, or loses one, fails here rather than leaving a sentence that offers
+    /// a word the service does not accept.
+    #[test]
+    fn every_offered_word_is_one_the_catalog_publishes() {
+        // (the member, its catalog, the words its sentence offers, the quote they are in)
+        let mut rows: Vec<(&str, &[&str], &str, char)> = METADATA_OPTION_MEMBERS
+            .iter()
+            .map(|(member, catalog, offered)| (*member, *catalog, *offered, '\''))
+            .collect();
+        rows.push((
+            AUTO_RECOVERY_MEMBER,
+            INSTANCE_AUTO_RECOVERY_STATE_VALUES,
+            AUTO_RECOVERY_OFFERED_WORDS,
+            '"',
+        ));
+
+        for (member, catalog, offered, quote) in rows {
+            let stated: ::std::collections::BTreeSet<&str> = offered
+                .split(quote)
+                .filter(|word| catalog.contains(word))
+                .collect();
+            let published: ::std::collections::BTreeSet<&str> = catalog.iter().copied().collect();
+            assert_eq!(
+                stated, published,
+                "case {member}: the sentence offers {offered:?}, which is not the catalog \
+                 {catalog:?}"
+            );
+        }
+    }
+}

@@ -194,11 +194,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::missing_parameter("The request must contain the parameter Strategy")
             })?;
         let strategy = state::placement_strategy(requested_strategy).ok_or_else(|| {
-            state::invalid_parameter_value(format!(
-                "Value ({requested_strategy}) for parameter strategy is invalid. \
-                 Valid values: {valid}",
-                valid = PLACEMENT_STRATEGY_VALUES.join(" | "),
-            ))
+            // The refusal EC2 words for a strategy specification it cannot read, answered
+            // through the one place both sides of dispatch read it, so this backstop and the
+            // boundary's own refusal of the modelled catalog cannot disagree.
+            state::unpublished_value_refusal(
+                state::PLACEMENT_STRATEGY_MEMBER,
+                PLACEMENT_STRATEGY_VALUES,
+                requested_strategy,
+            )
         })?;
 
         // "The number of partitions. Valid only when Strategy is set to partition"
@@ -242,11 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let spread_level = match (strategy, input.spread_level.as_deref().filter(|level| !level.is_empty())) {
             (state::PLACEMENT_STRATEGY_SPREAD, Some(requested)) => {
                 Some(state::spread_level(requested).ok_or_else(|| {
-                    state::invalid_parameter_value(format!(
-                        "Value ({requested}) for parameter spreadLevel is invalid. \
-                         Valid values: {valid}",
-                        valid = SPREAD_LEVEL_VALUES.join(" | "),
-                    ))
+                    // The level is the other half of the strategy specification, refused
+                    // through that same one place.
+                    state::unpublished_value_refusal(
+                        state::SPREAD_LEVEL_MEMBER,
+                        SPREAD_LEVEL_VALUES,
+                        requested,
+                    )
                 })?)
             }
             (state::PLACEMENT_STRATEGY_SPREAD, None) => Some(state::SPREAD_LEVEL_RACK),

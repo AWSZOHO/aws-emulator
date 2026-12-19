@@ -138,6 +138,13 @@ fn nonexistent_instance_types(
 /// shape. A type whose EC2 wording this service has not recorded answers `None` and keeps
 /// the framework's own clause.
 ///
+/// A value outside the catalog ONE member publishes is answered first, from the one place both
+/// sides of dispatch read EC2's code and sentence for that parameter
+/// ([`crate::state::member_catalog_refusal`]): there the parameter is named by the member the
+/// walk reports TOGETHER WITH the value set it failed, because several unrelated members of
+/// this model publish the same words. The catalogs below are the ones named by their value set
+/// alone.
+///
 /// A value outside the burstable `UnlimitedSupportedInstanceFamily` catalog is the second
 /// catalog this service has EC2's wording for: EC2 answers its own `InvalidInstanceFamily`
 /// with the sentence it words for that parameter type
@@ -245,6 +252,27 @@ fn nonexistent_instance_types(
 /// ([`super::blob_parameters`]).
 pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation) -> Option<Refused> {
     use aws_smithy_schema_server::ViolationKind;
+
+    // A value outside the catalog ONE member publishes, where EC2's own code and sentence for
+    // that PARAMETER are recorded: answered from the one place both sides of dispatch read
+    // them ([`crate::state::member_catalog_refusal`]), so a value the constraint walk refused
+    // and one a handler resolves against the same catalog carry one code and one wording. The
+    // parameter is named by the member the walk reports together with the value set it failed
+    // — neither half names it alone — and a member with no recorded wording falls through to
+    // the catalogs below, and from there to the framework's own clause.
+    if let ViolationKind::EnumValue(allowed) = &violation.kind {
+        let published: Vec<&str> = allowed.iter().map(String::as_str).collect();
+        if let Some((code, message)) = crate::state::member_catalog_refusal(
+            &crate::state::parameter_member_name(&violation.path),
+            &published,
+            violation.value.as_deref().unwrap_or_default(),
+        ) {
+            return Some(Refused {
+                code: code.to_string(),
+                message,
+            });
+        }
+    }
 
     match &violation.kind {
         ViolationKind::Pattern(form) if form == crate::state::INTEGER_LITERAL_FORM => {

@@ -561,13 +561,14 @@ fn create_refusals() -> Vec<RefusalCase> {
             "MissingParameter",
             400,
         ),
-        // The modelled `PlacementStrategy` enum is refused by the boundary validator,
-        // before this handler runs, so an undocumented strategy answers that refusal's own
-        // code rather than one the handler chose.
+        // The modelled `PlacementStrategy` enum is refused by the boundary validator, before
+        // this handler runs — in EC2's own words for that parameter, which is the code a
+        // client branches on rather than the framework's model-constraint one
+        // (`member_catalog_refusal_wording` asserts the sentence).
         (
             "unknown strategy",
             vec![param("GroupName", "bad-strategy"), param("Strategy", "herd")],
-            "ValidationError",
+            "InvalidParameterValue",
             400,
         ),
         (
@@ -634,7 +635,7 @@ fn create_refusals() -> Vec<RefusalCase> {
                 param("Strategy", "spread"),
                 param("SpreadLevel", "cabinet"),
             ],
-            "ValidationError",
+            "InvalidParameterValue",
             400,
         ),
         (
