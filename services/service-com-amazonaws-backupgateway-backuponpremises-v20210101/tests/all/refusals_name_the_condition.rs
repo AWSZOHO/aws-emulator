@@ -3,8 +3,9 @@
 //! End-to-end tests for ONE rule about how this service REFUSES a client request.
 //!
 //! The rule under test: a client refusal of this service states in `ErrorCode` the condition
-//! that was refused (the KIND of resource that was not found, what made the request invalid,
-//! or which half of the gateway-to-server link the request contradicts), words it in the
+//! that was refused (the KIND of resource that was not found, the PRECONDITION of the
+//! operation the store does not meet, what made the request invalid, or which half of the
+//! gateway-to-server link the request contradicts), words it in the
 //! sentence AWS states for that condition — whose only variable part, where it has one, is
 //! read off the STORE, so nothing the caller sent comes back in it: no ARN, no host, no name,
 //! no identifier of the request — and answers it at the status that belongs to the condition:
@@ -13,6 +14,16 @@
 //! ARN that resolves to no resource is a not-found condition wherever it is resolved — and
 //! the condition is a fact of the STORE, so the very same call succeeds once the state it
 //! needed is there.
+//!
+//! A condition is what the REQUEST asked for and was refused, not the record fact underneath
+//! it: one fact of the store can be two conditions when two operations ask different things of
+//! it, and then each of the two is one answer of its own. The property mappings a hypervisor
+//! record carries none of are the case this suite was filed over — a mappings READ of that
+//! record asks for a resource that is not there (the not-found condition, `ErrorCode`
+//! naming the mappings), while a metadata SYNC of the same record asks for work whose
+//! precondition the store does not meet (the permissions condition, `ErrorCode` naming the
+//! configuration the caller has to put) — so the table below carries BOTH, each answered the
+//! one way wherever it is reached. What it may not carry is one condition answered two ways.
 //!
 //! So the status column of the table below is not one value: the two conflict conditions are
 //! answered at the 409 `ConflictException` declares, while a missing resource and the
@@ -24,10 +35,11 @@
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
 //! reusing the harness of `gateway_lifecycle`, so what is asserted is the wire behaviour.
 //!
-//! The table below spans the class: every condition this service refuses a client request
-//! with — a missing gateway, a missing hypervisor, a hypervisor that carries no property
-//! mappings, a missing virtual machine, an ARN that identifies no
-//! resource of this endpoint at all, a request whose parameters
+//! The table below spans the class: every condition this service states an `ErrorCode` for,
+//! bar the faults a request carries in its own BODY — a missing gateway, a missing
+//! hypervisor, a mappings read of a hypervisor that carries none, a metadata sync whose
+//! property-mappings precondition the store does not meet, a missing virtual machine, an ARN
+//! that identifies no resource of this endpoint at all, a request whose parameters
 //! the service will not act on, a request only a gateway can carry out for a hypervisor
 //! no gateway serves, a gateway already associated with another server, and a gateway
 //! associated with no server — each asked for through the operations that reach it, each
@@ -35,7 +47,17 @@
 //! ARNs that differ in how they came to name nothing and in the resource type they spell.
 //! The sibling `missing_resource_refusal_is_one_answer` suite spans the other axis, one
 //! condition across every operation that resolves it.
+//!
+//! That the table really spans the class is not left to the sentence above: the rows are held
+//! against this crate's own catalog of refusal `ErrorCode`s (the `src/state.rs` constants the
+//! `census_names_the_code_each_answer_carries` suite derives), so the only condition it may
+//! leave out is one of the request-BODY faults listed in [`PINNED_BY_ANOTHER_SUITE`] with the
+//! suite that owns it, and that suite has to be a file of this crate that really names the
+//! code. A condition the state declares a code for with no row here fails this suite.
 
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -49,16 +71,18 @@ use backup_gateway::state::{
     GATEWAY_NOT_ASSOCIATED_MESSAGE, GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE,
     GATEWAY_OUT_OF_DATE, GATEWAY_OUT_OF_DATE_MESSAGE, HYPERVISOR_NOT_FOUND,
     HYPERVISOR_NOT_FOUND_MESSAGE, INVALID_PARAMETER, INVALID_PARAMETER_MESSAGE,
+    MAPPINGS_NOT_CONFIGURED, MAPPINGS_NOT_CONFIGURED_MESSAGE, MAPPINGS_NOT_CONFIGURED_STATUS,
     MAPPINGS_NOT_FOUND, MAPPINGS_NOT_FOUND_MESSAGE, VIRTUAL_MACHINE_NOT_FOUND,
     VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
 };
 
+use crate::census_names_the_code_each_answer_carries::error_codes;
 use crate::gateway_lifecycle::{
     build_engine, build_router, call, create, never_created_arn, REGION,
 };
 use crate::gateway_server_association::{arn_of, associate, import, message_of};
 use crate::hypervisor_property_mappings::{expected_mappings, get_mappings, mapping};
-use crate::metadata_sync_over_the_wire::{role_arn, syncable_hypervisor};
+use crate::metadata_sync_over_the_wire::{role_arn, start_sync, syncable_hypervisor};
 use crate::metadata_sync_restart_supersedes_the_pending_sync::start_sync_at;
 
 /// A `Host` the modelled `@length(min: 3, max: 128)` accepts.
@@ -70,6 +94,20 @@ const HOST: &str = "198.51.100.90";
 /// operation looked for and missed (`region_scope_is_an_arn_validation_fault`).
 const INVALID_RESOURCE_ARN: &str = "InvalidResourceARN";
 const UNEXPECTED_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
+
+/// The conditions this suite's class leaves out, each with the suite that pins it: the faults
+/// a request carries in its own BODY, which are refused for the value the caller sent and not
+/// for the state of any resource, so they are answered the same way whatever resource sits
+/// beside them. Every OTHER `ErrorCode` of the crate's catalog has to be a row of the table,
+/// and each suite named here has to really pin the code it is named for — both are asserted.
+const PINNED_BY_ANOTHER_SUITE: [(&str, &str); 3] = [
+    ("ACTIVATION_KEY_NOT_FOUND", "gateway_activation"),
+    (
+        "BANDWIDTH_RATE_LIMIT_SCHEDULE_INVALID",
+        "bandwidth_rate_limit_schedule_consistency",
+    ),
+    ("MAINTENANCE_START_TIME_INVALID", "maintenance_start_time"),
+];
 
 /// One refusal reduced to the four parts this rule is about.
 ///
@@ -91,6 +129,19 @@ fn not_found(error_code: &'static str, message: &str) -> Refusal {
     Refusal {
         status: 400,
         shape: "ResourceNotFoundException",
+        error_code,
+        message: message.to_string(),
+    }
+}
+
+/// The modelled `AccessDeniedException`, as this service answers it: at the status it states
+/// for the one precondition a stored record can fail to meet, not the 403 the shape declares
+/// (`overridden_refusal_status_is_one_answer`). A precondition the store judges is a
+/// PERMISSION matter here, so it says nothing about what the ARN names.
+fn denied(error_code: &'static str, message: &str) -> Refusal {
+    Refusal {
+        status: MAPPINGS_NOT_CONFIGURED_STATUS,
+        shape: "AccessDeniedException",
         error_code,
         message: message.to_string(),
     }
@@ -185,7 +236,13 @@ fn put_mappings_body(arn: &str, role: &str) -> Value {
 }
 
 /// RULE: every condition is answered with the status, the `ErrorCode` and the sentence that
-/// belong to THAT condition, whichever operation and whichever ARN reached it.
+/// belong to THAT condition, whichever operation and whichever ARN reached it — where the
+/// condition is what the request asked for and was refused, so two operations asking
+/// different things of one record state meet two conditions and take each one's own answer.
+///
+/// The rows are held against the crate's catalog of refusal codes at the end, so the census
+/// spans every condition the state declares one for bar the request-body faults
+/// [`PINNED_BY_ANOTHER_SUITE`] hands to their own suites.
 #[tokio::test]
 async fn every_refusal_states_its_own_condition() {
     let engine = build_engine();
@@ -280,6 +337,24 @@ async fn every_refusal_states_its_own_condition() {
             json!({ "HypervisorArn": arn_of("hypervisor", "hv-2222222222nonexistent") }),
             not_found(HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE),
         ),
+        // The same record state as the mappings read two rows up, asked for by the one
+        // operation that needs those mappings CONFIGURED rather than needing them to report:
+        // a precondition of the sync, answered as the permissions condition it is.
+        (
+            "a metadata sync of a hypervisor that carries no mappings".to_string(),
+            "StartVirtualMachinesMetadataSync",
+            json!({ "HypervisorArn": unserved.clone() }),
+            denied(MAPPINGS_NOT_CONFIGURED, MAPPINGS_NOT_CONFIGURED_MESSAGE),
+        ),
+        // ... and the precondition is asked before any record is looked for, so an ARN that
+        // names nothing takes that same condition's answer and not the not-found of the row
+        // above: the condition decides the answer, not what the ARN turned out to name.
+        (
+            "a metadata sync of an ARN naming no hypervisor".to_string(),
+            "StartVirtualMachinesMetadataSync",
+            json!({ "HypervisorArn": arn_of("hypervisor", "hv-3333333333nonexistent") }),
+            denied(MAPPINGS_NOT_CONFIGURED, MAPPINGS_NOT_CONFIGURED_MESSAGE),
+        ),
         (
             "a mappings put for a hypervisor no gateway serves".to_string(),
             "PutHypervisorPropertyMappings",
@@ -321,6 +396,51 @@ async fn every_refusal_states_its_own_condition() {
     for (case, operation, body, expected) in &rows {
         assert_refused(&router, case, operation, body, expected).await;
     }
+
+    // The completeness claim this census makes, checked rather than asserted in prose: every
+    // `ErrorCode` this service can refuse a client with is a row above, or one of the
+    // request-body faults another suite owns — and that suite is a file of this crate which
+    // really names the code, so a carve-out cannot point at a suite that pins nothing. The
+    // catalog comes from the crate's own state constants, so a condition declared there with
+    // no row here fails this suite.
+    let catalog = error_codes();
+    let code_of = |constant: &str| -> &'static str {
+        catalog
+            .iter()
+            .find(|(name, _)| *name == constant)
+            .unwrap_or_else(|| panic!("case {constant:?}: it must be a code of the catalog"))
+            .1
+    };
+    let mut spanned: BTreeSet<&str> = rows
+        .iter()
+        .map(|(_, _, _, expected)| expected.error_code)
+        .collect();
+    for (constant, suite) in PINNED_BY_ANOTHER_SUITE {
+        let owner = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/all")
+            .join(format!("{suite}.rs"));
+        let text = fs::read_to_string(&owner).unwrap_or_else(|error| {
+            panic!(
+                "case {constant:?}: the suite this census leaves the condition to must be a \
+                 suite of this crate, reading {} gave {error}",
+                owner.display()
+            )
+        });
+        let code = code_of(constant);
+        assert!(
+            text.contains(constant) || text.contains(code),
+            "case {constant:?}: the suite {suite:?} this census leaves the condition to must \
+             pin it, and it names neither the constant nor {code:?}"
+        );
+        spanned.insert(code);
+    }
+    let every_code: BTreeSet<&str> = catalog.iter().map(|(_, value)| *value).collect();
+    assert_eq!(
+        spanned,
+        every_code,
+        "the table must span every condition this service refuses with, bar the request-body \
+         faults {PINNED_BY_ANOTHER_SUITE:?} their own suites pin, got {spanned:?}"
+    );
 }
 
 /// The counterpart: each refusal above is a fact of the STORE and not of the request, so
@@ -380,6 +500,17 @@ async fn the_same_call_succeeds_once_the_state_it_needed_exists() {
         "case mappings read: the mappings just written must read back, got {} {:?}",
         read.status,
         read.body
+    );
+
+    // The metadata sync the hypervisor with no mappings was refused for: the put above is
+    // exactly the state its precondition wanted, so the same call is now served.
+    let started = start_sync(&router, &hypervisor).await;
+    assert_eq!(
+        (started.status, started.str_at("/HypervisorArn")),
+        (200, Some(hypervisor.as_str())),
+        "case metadata sync: a hypervisor whose mappings are configured must sync, got {} {:?}",
+        started.status,
+        started.body
     );
 
     // The disassociation the unresolvable gateway, and the gateway associated with no

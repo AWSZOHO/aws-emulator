@@ -61,7 +61,10 @@ use crate::validation_census_names_every_cause::{error_census, ops_dir, NO_ERROR
 /// (`smithy_query(query="shape",shape="ConflictException")` and its siblings) —
 /// and [`the_code_catalog_is_the_one_the_state_declares`] holds it against that source, so a
 /// constant renamed or given another value is caught here rather than silently dropping a row.
-fn error_codes() -> Vec<(&'static str, &'static str)> {
+///
+/// Shared with the sibling `refusals_name_the_condition` suite, which holds its census of the
+/// conditions against this catalog, so both read one list of codes.
+pub(crate) fn error_codes() -> Vec<(&'static str, &'static str)> {
     vec![
         ("ACTIVATION_KEY_NOT_FOUND", ACTIVATION_KEY_NOT_FOUND),
         (
