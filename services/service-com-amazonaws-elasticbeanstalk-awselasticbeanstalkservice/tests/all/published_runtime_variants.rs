@@ -150,14 +150,14 @@ const INVENTORY_ROWS: &[CatalogRow] = &[
 /// leads with. The last two rows are platforms no divergence report cited.
 const NEWEST_BRANCHES: &[(&str, &str)] = &[
     ("Java", "Corretto 25 running on 64bit Amazon Linux 2023"),
-    ("PHP", "PHP 8.5 running on 64bit Amazon Linux 2023"),
-    ("Python", "Python 3.14 running on 64bit Amazon Linux 2023"),
+    ("PHP", "PHP 8.6 running on 64bit Amazon Linux 2023"),
+    ("Python", "Python 3.15 running on 64bit Amazon Linux 2023"),
     ("Ruby", "Ruby 4.0 running on 64bit Amazon Linux 2023"),
     (
         "Tomcat",
         "Tomcat 11 with Corretto 25 running on 64bit Amazon Linux 2023",
     ),
-    ("Node.js", "Node.js 24 running on 64bit Amazon Linux 2023"),
+    ("Node.js", "Node.js 26 running on 64bit Amazon Linux 2023"),
     ("Go", "Go 1 running on 64bit Amazon Linux 2023"),
 ];
 

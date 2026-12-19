@@ -793,6 +793,13 @@ pub const SOLUTION_STACKS: &[SolutionStack] = &[
     },
     // Node.js.
     SolutionStack {
+        branch_name: "Node.js 26 running on 64bit Amazon Linux 2023",
+        platform_version: RELEASE_NODEJS_AL2023,
+        permitted_file_types: &["zip"],
+        platform_category: "Node.js",
+        programming_languages: &[("Node.js", "26")],
+    },
+    SolutionStack {
         branch_name: "Node.js 24 running on 64bit Amazon Linux 2023",
         platform_version: RELEASE_NODEJS_AL2023,
         permitted_file_types: &["zip"],
@@ -807,6 +814,13 @@ pub const SOLUTION_STACKS: &[SolutionStack] = &[
         programming_languages: &[("Node.js", "22")],
     },
     // PHP.
+    SolutionStack {
+        branch_name: "PHP 8.6 running on 64bit Amazon Linux 2023",
+        platform_version: RELEASE_PHP_AL2023,
+        permitted_file_types: &["zip"],
+        platform_category: "PHP",
+        programming_languages: &[("PHP", "8.6")],
+    },
     SolutionStack {
         branch_name: "PHP 8.5 running on 64bit Amazon Linux 2023",
         platform_version: RELEASE_PHP_AL2023,
@@ -836,6 +850,13 @@ pub const SOLUTION_STACKS: &[SolutionStack] = &[
         programming_languages: &[("PHP", "8.2")],
     },
     // Python.
+    SolutionStack {
+        branch_name: "Python 3.15 running on 64bit Amazon Linux 2023",
+        platform_version: RELEASE_PYTHON_AL2023,
+        permitted_file_types: &["zip"],
+        platform_category: "Python",
+        programming_languages: &[("Python", "3.15")],
+    },
     SolutionStack {
         branch_name: "Python 3.14 running on 64bit Amazon Linux 2023",
         platform_version: RELEASE_PYTHON_AL2023,
@@ -1412,6 +1433,13 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
     // Node.js.
     (
         "Node.js",
+        "Node.js 26 running on 64bit Amazon Linux 2023",
+        SUPPORTED,
+        12400,
+        BOTH_TIERS,
+    ),
+    (
+        "Node.js",
         "Node.js 24 running on 64bit Amazon Linux 2023",
         SUPPORTED,
         12300,
@@ -1505,6 +1533,13 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         BOTH_TIERS,
     ),
     // PHP.
+    (
+        "PHP",
+        "PHP 8.6 running on 64bit Amazon Linux 2023",
+        SUPPORTED,
+        12500,
+        BOTH_TIERS,
+    ),
     (
         "PHP",
         "PHP 8.5 running on 64bit Amazon Linux 2023",
@@ -1711,6 +1746,13 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         NO_TIERS,
     ),
     // Python.
+    (
+        "Python",
+        "Python 3.15 running on 64bit Amazon Linux 2023",
+        SUPPORTED,
+        13600,
+        BOTH_TIERS,
+    ),
     (
         "Python",
         "Python 3.14 running on 64bit Amazon Linux 2023",
