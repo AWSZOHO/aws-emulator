@@ -565,8 +565,8 @@ impl StoredInstance {
         }
     }
 
-    /// Put `selection` in place on this instance's metadata service, answering
-    /// the instant the clock owes the instance the applied options — `None` when
+    /// Put `selection` in place on this instance's metadata service, recording
+    /// the instant the clock owes the instance the applied options — none when
     /// they are applied already.
     ///
     /// A RUNNING instance is serving metadata traffic under the options it has,
@@ -583,11 +583,7 @@ impl StoredInstance {
     /// and `stopped` — the operation that calls this refuses an instance in any
     /// other state — so the instance is serving metadata traffic or it is down,
     /// and never one the clock is still moving.
-    pub fn apply_metadata_options(
-        &mut self,
-        selection: MetadataOptionsSelection,
-        now_ms: i64,
-    ) -> Option<i64> {
+    pub fn apply_metadata_options(&mut self, selection: MetadataOptionsSelection, now_ms: i64) {
         // "If the parameter is not specified in the request, the default state is
         // `optional`" — the one member of this input whose absence is a value
         // rather than "the existing state is maintained".
@@ -603,10 +599,8 @@ impl StoredInstance {
         if let Some(http_protocol_ipv6) = selection.http_protocol_ipv6 {
             self.metadata_options.http_protocol_ipv6 = Some(http_protocol_ipv6);
         }
-        let applied_at_ms = (self.state == RUNNING)
-            .then(|| now_ms.saturating_add(STATE_TRANSITION_MILLIS));
-        self.metadata_options.applied_at_ms = applied_at_ms;
-        applied_at_ms
+        self.metadata_options.applied_at_ms =
+            (self.state == RUNNING).then(|| now_ms.saturating_add(STATE_TRANSITION_MILLIS));
     }
 }
 

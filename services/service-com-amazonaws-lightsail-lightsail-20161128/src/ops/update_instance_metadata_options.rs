@@ -241,13 +241,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(invalid(message));
                 }
             }
-            // The record carries the new selection from here on; the instant the
-            // clock owes the instance the applied options is what leaves the
-            // options — and the log entry for them — non-terminal until then.
-            let applied_at_ms = instance.apply_metadata_options(selection, now);
+            // The record carries the new selection from here on. Whether the
+            // instance is READY to process metadata traffic with it is reported
+            // by the selection's own member: the modelled
+            // `InstanceMetadataOptions$state` is `pending` — "the metadata
+            // options are being updated. The instance is not yet ready to process
+            // metadata traffic with the new selection" — until the clock owes it
+            // `applied`.
+            instance.apply_metadata_options(selection, now);
             let location = instance.location.clone();
             // `operation` is ONE entry, not a list: this call acts on the one
-            // instance its request names.
+            // instance its request names. The entry is TERMINAL: the modification
+            // this call makes is recorded in full as it answers, and the member
+            // above is where what the instance still owes is read, so the entry
+            // does not stand in for that member.
             Ok(UpdateInstanceMetadataOptionsOutput {
                 operation: Some(
                     store
@@ -257,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             crate::state::RESOURCE_TYPE_INSTANCE,
                             &instance_name,
                             &location,
-                            applied_at_ms,
+                            None,
                         )
                         .view(),
                 ),

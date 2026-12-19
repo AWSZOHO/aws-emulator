@@ -11,7 +11,10 @@
 //! IPv4 only, ipv6 for IPv6 only, and dualstack for IPv4 and IPv6" gives it, an
 //! address of a family it keeps is left where it is and one of a family it gains
 //! is drawn fresh, and a distribution is deploying again — and the change is
-//! appended to the operation log under the modelled `SetIpAddressType` type. A
+//! appended to the operation log under the modelled `SetIpAddressType` type, as a
+//! TERMINAL `Succeeded` entry, because the switch is recorded in full by the time
+//! the call answers (what a distribution still owes is its deployment, which its
+//! own `status` member reports). A
 //! resource type this action does not set the address type of, a name this
 //! account holds no such resource under, an instance whose bundle the change
 //! moves without the caller's agreement, and a distribution addressed from
@@ -146,14 +149,14 @@ fn assert_logged(case: &str, operations: &Value, resource_type: &str, resource_n
     );
     assert_eq!(
         operation["status"].as_str(),
-        Some("Started"),
-        "case {case}: the change is not finished the instant the call returns, got \
+        Some("Succeeded"),
+        "case {case}: the switch is recorded in full as the call returns, got \
          {operation:?}"
     );
     assert_eq!(
         operation["isTerminal"].as_bool(),
-        Some(false),
-        "case {case}: an unfinished operation is not terminal, got {operation:?}"
+        Some(true),
+        "case {case}: an operation with nothing outstanding is terminal, got {operation:?}"
     );
     assert!(
         operation["createdAt"].as_f64().is_some(),

@@ -373,11 +373,11 @@ fn set_instance_ip_address_type(
         instance.ipv6_addresses.clear();
     }
 
-    // The record already reports the new address type, and the entry is left
-    // non-terminal until the clock owes the re-provisioning its terminal status
-    // — the same span every other change to a Lightsail resource is answered
-    // with, so a caller reading straight after this call still sees the work in
-    // flight.
+    // The record already reports the new address type, and every address that
+    // follows from it, as this call answers: the switch leaves nothing of it
+    // outstanding, so the entry is TERMINAL
+    // ([`crate::state::ComAmazonawsLightsailLightsail20161128State::start_operation`]'s
+    // `settles_at_ms` is `None`).
     Ok(store
         .start_operation(
             now,
@@ -385,7 +385,7 @@ fn set_instance_ip_address_type(
             crate::state::RESOURCE_TYPE_INSTANCE,
             name,
             &location,
-            Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
+            None,
         )
         .view())
 }
@@ -409,6 +409,9 @@ fn set_load_balancer_ip_address_type(
         .ok_or_else(|| not_found(crate::state::RESOURCE_TYPE_LOAD_BALANCER, name))?;
     balancer.ip_address_type = ip_address_type.to_string();
     let location = balancer.location.clone();
+    // The address type IS the whole change, and the record reports it as this
+    // call answers, so the entry is terminal — as it is for every resource this
+    // action sets the address type of.
     Ok(store
         .start_operation(
             now,
@@ -416,7 +419,7 @@ fn set_load_balancer_ip_address_type(
             crate::state::RESOURCE_TYPE_LOAD_BALANCER,
             name,
             &location,
-            Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
+            None,
         )
         .view())
 }
@@ -444,6 +447,10 @@ fn set_distribution_ip_address_type(
     distribution.status = crate::state::DISTRIBUTION_STATUS_IN_PROGRESS;
     distribution.due = Some(due);
     let location = distribution.location.clone();
+    // The entry is terminal here too: what the distribution still owes is its
+    // DEPLOYMENT, and the modelled `LightsailDistribution$status` is the member
+    // that reports it (`InProgress` until the clock owes it `Deployed`, set just
+    // above), so the entry does not stand in for that status.
     Ok(store
         .start_operation(
             now,
@@ -451,7 +458,7 @@ fn set_distribution_ip_address_type(
             crate::state::RESOURCE_TYPE_DISTRIBUTION,
             name,
             &location,
-            Some(due.at_ms),
+            None,
         )
         .view())
 }

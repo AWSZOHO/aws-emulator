@@ -196,10 +196,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
-            // The restart itself is what the log records. It is answered
-            // non-terminal — the instance goes down and comes back up after the call
-            // returns — and the clock owes it its `Succeeded` status, exactly as it
-            // does for every other mutating Lightsail call.
+            // The restart itself is what the log records, and the entry is
+            // TERMINAL: the restart happens INSIDE the instance, so this call
+            // leaves no member of the stored record waiting to change and the
+            // entry has nothing left to report. Where the operating system has
+            // got to is reported by the instance's own state (`GetInstanceState`,
+            // `GetInstance`), not by this entry, so a caller that polls it is
+            // told the truth the first time rather than waiting for a status that
+            // stands for no outstanding work.
             //
             // `operations` is a list because other Lightsail calls act on several
             // resources at once; `RebootInstance` acts on exactly one instance, so it
@@ -210,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::RESOURCE_TYPE_INSTANCE,
                 &name,
                 &location,
-                Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
+                None,
             );
             Ok(RebootInstanceOutput {
                 operations: Some(vec![operation.view()]),

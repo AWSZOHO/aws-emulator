@@ -30,8 +30,11 @@
 //! * a final snapshot name the account already holds is refused the same way, so a
 //!   delete that cannot take the snapshot it was asked for does not delete the
 //!   data either; and
-//! * the call logs one terminal `DeleteRelationalDatabase` entry against the
-//!   database — plus the `CreateRelationalDatabaseSnapshot` entry the final
+//! * the call logs one NON-terminal `DeleteRelationalDatabase` entry against the
+//!   database — the record leaves the control plane as the call answers, so that
+//!   entry is the only report of the teardown Lightsail carries on with, and the
+//!   clock owes it its terminal `Succeeded` status — plus the
+//!   `CreateRelationalDatabaseSnapshot` entry the final
 //!   snapshot earned, left non-terminal until that copy is due — each readable
 //!   back by its id.
 //!
@@ -262,6 +265,29 @@ async fn wait_for_snapshot_state(emulator: &Emulator, name: &str, state: &str) -
     }
 }
 
+/// The operation-log entry `id` names, once the clock has settled it into its
+/// terminal status.
+///
+/// The settle is owed by the clock, not by the poll: it arrives without anyone
+/// asking more than once.
+async fn wait_for_operation_terminal(emulator: &Emulator, case: &str, id: &str) -> Value {
+    let deadline = Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        let read = emulator
+            .ok("GetOperation", json!({"operationId": id}))
+            .await["operation"]
+            .clone();
+        if read["isTerminal"].as_bool() == Some(true) {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: the clock never settled the entry {id}, last read {read:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// Assert reading `name` back is refused with the service's `DoesNotExist`
 /// envelope: HTTP 400, wire error `NotFoundException`, body `code` `DoesNotExist`
 /// and the resource-type/name message.
@@ -378,7 +404,7 @@ async fn assert_operation_readable(emulator: &Emulator, case: &str, entry: &Valu
 
 /// RULE: a delete removes the one database it names and takes the final snapshot
 /// `skipFinalSnapshot` asks for first — a point-in-time copy of the record as it
-/// stood, which outlives the database — logging one terminal
+/// stood, which outlives the database — logging one non-terminal
 /// `DeleteRelationalDatabase` entry plus the snapshot's own create.
 #[tokio::test]
 async fn deleting_a_database_removes_it_and_takes_the_final_snapshot_it_was_asked_for() {
@@ -424,19 +450,28 @@ async fn deleting_a_database_removes_it_and_takes_the_final_snapshot_it_was_aske
             );
             assert_operation_readable(&emulator, row.case, &logged[0]).await;
         }
-        // The record is gone as the call returns, so the delete's own entry is
-        // terminal.
+        // Lightsail carries the teardown on after the record leaves the control
+        // plane, and this entry is the only report of it, so it is answered
+        // non-terminal and the clock owes it its `Succeeded` status.
         let delete_entry = &logged[want_entries - 1];
-        assert_entry(
+        let delete_id = assert_entry(
             row.case,
             delete_entry,
             "DeleteRelationalDatabase",
             "RelationalDatabase",
             row.db_name,
             row.region,
-            true,
+            false,
         );
         assert_operation_readable(&emulator, row.case, delete_entry).await;
+        // The clock settles it without anyone asking more than once.
+        let settled = wait_for_operation_terminal(&emulator, row.case, &delete_id).await;
+        assert_eq!(
+            (settled["status"].as_str(), settled["id"].as_str()),
+            (Some("Succeeded"), Some(delete_id.as_str())),
+            "case {}: expected the same entry settled into Succeeded, got {settled:?}",
+            row.case
+        );
 
         // The database is gone, and only that one: the bystander reads back
         // identical.

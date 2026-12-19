@@ -17,8 +17,10 @@
 //! `GetInstance` and `GetInstances` reports the selection; the options are
 //! `pending` while the service is putting a new selection in place on a running
 //! instance and `applied` once it has; and the change is appended to the
-//! operation log under the modelled `UpdateInstanceMetadataOptions` type, as an
-//! entry that settles with the options. A hop limit outside the range the
+//! operation log under the modelled `UpdateInstanceMetadataOptions` type, as a
+//! TERMINAL `Succeeded` entry whichever state the instance is in — the
+//! modification is recorded in full as the call answers, and `pending` ->
+//! `applied` is reported by the options' own `state` member. A hop limit outside the range the
 //! metadata service accepts, a name this account holds no instance under, and
 //! an instance that is neither running nor stopped (the two states the
 //! operation is documented for) are refused and record nothing.
@@ -300,7 +302,12 @@ fn assert_settings(case: &str, options: &Value, row: &Row) {
 
 /// Assert the ONE operation the call answered is the log entry it appended for
 /// `resource_name`, answering its id.
-fn assert_logged(case: &str, answered: &Value, resource_name: &str, terminal: bool) -> String {
+///
+/// The entry is always TERMINAL: the modification is recorded in full as the call
+/// answers, and whether the instance is ready to process metadata traffic under
+/// the new selection is reported by the selection's own
+/// `InstanceMetadataOptions$state` member rather than by this entry.
+fn assert_logged(case: &str, answered: &Value, resource_name: &str) -> String {
     let operation = &answered["operation"];
     assert!(
         operation.is_object(),
@@ -323,15 +330,12 @@ fn assert_logged(case: &str, answered: &Value, resource_name: &str, terminal: bo
         "case {case}: expected the entry to name {resource_name}, got {operation:?}"
     );
     assert_eq!(
-        operation["isTerminal"].as_bool(),
-        Some(terminal),
-        "case {case}: expected isTerminal {terminal}, got {operation:?}"
-    );
-    assert_eq!(
-        operation["status"].as_str(),
-        Some(if terminal { "Succeeded" } else { "Started" }),
-        "case {case}: expected the status that goes with isTerminal {terminal}, got \
-         {operation:?}"
+        (
+            operation["isTerminal"].as_bool(),
+            operation["status"].as_str(),
+        ),
+        (Some(true), Some("Succeeded")),
+        "case {case}: expected a terminal Succeeded entry, got {operation:?}"
     );
     let id = operation["id"]
         .as_str()
@@ -428,9 +432,10 @@ async fn the_named_settings_are_recorded_and_the_rest_are_maintained() {
                 ),
             )
             .await;
-        // The instance is running, so the service is still putting the selection
-        // in place: the entry is non-terminal until it has.
-        let operation_id = assert_logged(case, &answered, &name, false);
+        // The modification is recorded in full as the call answers, so the entry
+        // is terminal — what the instance still owes is reported by the options'
+        // own `state` member, read below.
+        let operation_id = assert_logged(case, &answered, &name);
 
         // The record carries the new selection from the moment the call
         // returned, and reports it as not yet in place.
@@ -459,15 +464,19 @@ async fn the_named_settings_are_recorded_and_the_rest_are_maintained() {
             .clone();
         assert_settings(case, &entry["metadataOptions"], row);
 
-        // The log entry the call answered is in the log, and it has settled with
-        // the options it recorded.
+        // The log entry the call answered is in the log, and it reads back with
+        // the terminal status it was answered with.
         let read_back = emulator
             .ok("GetOperation", json!({"operationId": operation_id}))
             .await;
         assert_eq!(
-            read_back["operation"]["status"].as_str(),
-            Some("Succeeded"),
-            "case {case}: the entry settles once the options are applied, got {read_back:?}"
+            (
+                read_back["operation"]["status"].as_str(),
+                read_back["operation"]["isTerminal"].as_bool(),
+            ),
+            (Some("Succeeded"), Some(true)),
+            "case {case}: the entry reads back as the terminal one it was answered as, got \
+             {read_back:?}"
         );
         let for_resource = emulator
             .ok("GetOperationsForResource", json!({"resourceName": name}))
@@ -522,9 +531,9 @@ async fn a_stopped_instance_has_nothing_left_to_put_in_place() {
         )
         .await;
     // An instance that is not running processes no metadata traffic, so there is
-    // nothing to put in place: the selection — and the entry for it — is
-    // complete when the call returns.
-    assert_logged(row.case, &answered, name, true);
+    // nothing to put in place: the selection is complete when the call returns,
+    // as its entry — terminal for a running instance too — reports.
+    assert_logged(row.case, &answered, name);
 
     let options = metadata_options(&emulator, name).await;
     assert_eq!(
@@ -823,9 +832,10 @@ async fn an_instance_that_is_neither_running_nor_stopped_is_refused() {
 
         // And once the instance has settled, the identical request is served:
         // the refusal was about the state, not about the request. A stopped
-        // instance processes no metadata traffic, so its selection — and the
-        // entry for it — is in place when the call returns; a running one is
-        // still putting it in place.
+        // instance processes no metadata traffic, so its selection is in place
+        // when the call returns; a running one is still putting it in place,
+        // which the options' own `state` member reports — the entry is terminal
+        // either way.
         wait_for_state(&emulator, &name, transient.settled).await;
         let answered = emulator
             .ok(
@@ -839,7 +849,7 @@ async fn an_instance_that_is_neither_running_nor_stopped_is_refused() {
                 ),
             )
             .await;
-        assert_logged(case, &answered, &name, transient.settled == "stopped");
+        assert_logged(case, &answered, &name);
         let applied = wait_for_applied(&emulator, &name).await;
         assert_settings(case, &applied, row);
     }

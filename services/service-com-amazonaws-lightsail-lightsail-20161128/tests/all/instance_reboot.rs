@@ -7,10 +7,12 @@
 //! re-provisioning the instance, so every member of the one stored record — every
 //! address the store assigned it above all — reads back identical afterwards and
 //! the instance keeps serving; the call's only write is the `RebootInstance` entry
-//! it adds to the operation log, which is answered non-terminal and is readable
-//! back by its id through `GetOperation` until the clock settles it. That is what
-//! separates a reboot from a stop and start, after which Lightsail assigns a new
-//! public IP address (the modelled `StopInstance` documentation).
+//! it adds to the operation log, which is answered TERMINAL — the restart happens
+//! inside the instance, so the call leaves no member of the record waiting to
+//! change — and is readable back by its id through `GetOperation` with that same
+//! status. That is what separates a reboot from a stop and start, after which
+//! Lightsail assigns a new public IP address (the modelled `StopInstance`
+//! documentation).
 //!
 //! Each case is a TABLE whose rows differ along what the rule generalises over:
 //! the instance's IP address type (so the addresses it has at all differ), its
@@ -155,15 +157,16 @@ fn assert_reboot_operation(case: &str, operations: &Value, name: &str, region: &
         Some(region),
         "case {case}: the entry is located where the instance is, got {operation:?}"
     );
-    // A restart is not finished when the call returns, so the entry is answered
-    // non-terminal and the clock owes it its `Succeeded` status.
+    // The restart runs inside the instance and the call rewrites nothing on the
+    // record, so the entry has no outstanding work to report: it is answered
+    // `Succeeded` and terminal.
     assert_eq!(
         (
             operation["status"].as_str(),
             operation["isTerminal"].as_bool()
         ),
-        (Some("Started"), Some(false)),
-        "case {case}: expected a non-terminal Started entry, got {operation:?}"
+        (Some("Succeeded"), Some(true)),
+        "case {case}: expected a terminal Succeeded entry, got {operation:?}"
     );
     let id = operation["id"]
         .as_str()
@@ -182,7 +185,7 @@ fn assert_reboot_operation(case: &str, operations: &Value, name: &str, region: &
 /// RULE: a reboot restarts the instance in place — every member of the one stored
 /// record, and every address the store assigned it, reads back identical
 /// afterwards, and the instance keeps serving — while the call logs one
-/// non-terminal `RebootInstance` operation against that instance.
+/// terminal `RebootInstance` operation against that instance.
 #[tokio::test]
 async fn rebooting_an_instance_leaves_every_stored_member_untouched() {
     for row in ROWS {
@@ -265,9 +268,8 @@ async fn rebooting_an_instance_leaves_every_stored_member_untouched() {
         );
 
         // The entry the reboot logged is readable by its id, and it is the SAME
-        // record the reboot answered with: one log, not two. Only its status moves
-        // (the clock owes it `Succeeded`), so the identity members are what must
-        // match.
+        // record the reboot answered with: one log, not two. Nothing about it
+        // moves afterwards, because the call left no work outstanding.
         let read_back = emulator
             .ok("GetOperation", json!({"operationId": first_id}))
             .await;
@@ -279,6 +281,8 @@ async fn rebooting_an_instance_leaves_every_stored_member_untouched() {
             "operationDetails",
             "createdAt",
             "location",
+            "status",
+            "isTerminal",
         ] {
             assert_eq!(
                 read_back["operation"][member], rebooted["operations"][0][member],
@@ -353,12 +357,12 @@ async fn rebooting_an_instance_that_is_coming_up_keeps_the_transition_it_is_owed
 // The operation log
 // ---------------------------------------------------------------------------
 
-/// RULE: a reboot's log entry is answered non-terminal, and the clock owes it its
-/// terminal `Succeeded` status — which the next read of that entry reports,
-/// without anyone polling for it more than once. An id the log does not hold is
-/// refused with the service's `DoesNotExist` envelope.
+/// RULE: a reboot's log entry is terminal when the call answers and STAYS that
+/// way — the clock has nothing left to settle on it, so the same entry read back
+/// later reports the same `Succeeded` status and the same id. An id the log does
+/// not hold is refused with the service's `DoesNotExist` envelope.
 #[tokio::test]
-async fn the_clock_settles_the_reboot_it_logged() {
+async fn the_reboot_it_logged_stays_terminal() {
     let emulator = Emulator::new();
     let name = "settling";
     emulator
@@ -376,27 +380,31 @@ async fn the_clock_settles_the_reboot_it_logged() {
         ROWS[2].region,
     );
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let settled = loop {
-        let body = emulator.ok("GetOperation", json!({"operationId": id})).await;
-        if body["operation"]["status"].as_str() == Some("Succeeded") {
-            break body["operation"].clone();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case the entry a reboot logs: the clock never settled it, last {body:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
+    // Drive the clock past the span this service owes a transition at, without
+    // waiting on it: a second instance is created and polled until the clock has
+    // given it `running`. By then anything the clock owed the reboot's entry
+    // would have fallen due.
+    let bystander = "clock-witness";
+    emulator
+        .ok("CreateInstances", create_body(&ROWS[2], bystander))
+        .await;
+    wait_until_running(&emulator, bystander).await;
+
+    // The entry reads back exactly as it was answered: a terminal entry is not
+    // something the clock moves.
+    let settled = emulator
+        .ok("GetOperation", json!({"operationId": id}))
+        .await["operation"]
+        .clone();
     assert_eq!(
-        settled["isTerminal"].as_bool(),
-        Some(true),
-        "case the entry a reboot logs: a settled entry is terminal, got {settled:?}"
-    );
-    assert_eq!(
-        settled["id"].as_str(),
-        Some(id.as_str()),
-        "case the entry a reboot logs: the id must not change as it settles, got {settled:?}"
+        (
+            settled["status"].as_str(),
+            settled["isTerminal"].as_bool(),
+            settled["id"].as_str(),
+        ),
+        (Some("Succeeded"), Some(true), Some(id.as_str())),
+        "case the entry a reboot logs: it stays the terminal entry it was answered as, \
+         got {settled:?}"
     );
 
     // Ids the log does not hold, differing in form: a well-formed GUID nothing

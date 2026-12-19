@@ -249,15 +249,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
                 operations.push(operation.view());
             }
-            // The database's record is gone as this call returns, so the work
-            // this entry describes is already done and the entry is terminal.
+            // The database's record leaves the control plane as this call
+            // returns, so nothing the caller can read reports how far the
+            // teardown has got: this entry is the only record of it, which is why
+            // it is answered NON-terminal and the clock owes it its `Succeeded`
+            // status at the span this service settles clock-owed work at.
             let operation = store.start_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_RELATIONAL_DATABASE,
                 crate::state::RESOURCE_TYPE_RELATIONAL_DATABASE,
                 &name,
                 &database.location,
-                None,
+                Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
             );
             operations.push(operation.view());
             for released in &deleted.released_references {
