@@ -8,7 +8,8 @@
 //! complete path to a deployed API stage" (`Api$ApiEndpoint`) — so a client of a deployed
 //! stage makes an ORDINARY HTTP request to a route of the api, which is no modelled
 //! operation of this service at all: its host's first label is the api's own id, which
-//! names no service, and its path is a route key's rather than a `/v2/…` route's. The
+//! names no service, so no modelled operation of this service is bound at that address —
+//! whatever path the request carries, a route key's or one spelling a `/v2/…` route. The
 //! emulator's front door could resolve no target service for such a request and answered
 //! `404` `UnknownService` — for the endpoint this very service told the caller to use. A
 //! client could therefore not observe the thing an HTTP api exists to do: nothing was ever
@@ -588,11 +589,15 @@ struct ThroughDomainName<'r> {
 /// need another service's records, which this service does not read.
 ///
 /// This service's own CONTROL-plane path space (`crate::ROUTE_PATH_SEGMENTS`, the single
-/// segment `v2`) is never read as a stage: a request whose first segment is one of those is
-/// a control-plane call on whatever host it arrives at, and answering it from the data
-/// plane would take `/v2/apis` away from the operations that serve it. A stage named like
-/// one of those segments is still reachable through the addressings above, where the api is
-/// named before the stage is.
+/// segment `v2`) is never read as an api id or as a stage: where the api is named by the
+/// PATH's first segment, a request whose first segment is one of those is a control-plane
+/// call on whatever host it arrives at, and answering it from the data plane would take
+/// `/v2/apis` away from the operations that serve it. It is only those two addressings the
+/// space is withheld from, because they are the ones that read the api or the stage out of
+/// that segment: on an address that NAMES one api — a custom domain name of this account, the
+/// api's own published endpoint, the host `Api$ApiEndpoint` documents, or the reserved
+/// rewriting of that host — the whole path is the api's own invoke path, so a route key whose
+/// path begins with such a segment is served there like any other.
 ///
 /// An api whose `ProtocolType` is not `HTTP` is never resolved here: a request to a
 /// WEBSOCKET api's stage is its own data plane's ([`super::websocket`]).
@@ -602,14 +607,6 @@ fn resolve<'s, 'r>(
 ) -> Option<Resolved<'s, 'r>> {
     // The `@connections` path space belongs to ApiGatewayManagementApi, on either host.
     if addresses_connections(addressed.path) {
-        return None;
-    }
-    // This service's own CONTROL-plane path space is never a data-plane path, on any host:
-    // a request whose first segment is one of `crate::ROUTE_PATH_SEGMENTS` is a
-    // control-plane call wherever it arrives, and claiming it here would take `/v2/apis`
-    // away from the operations that serve it.
-    if first_segment(addressed.path).is_some_and(|first| crate::ROUTE_PATH_SEGMENTS.contains(&first))
-    {
         return None;
     }
     // A CUSTOM DOMAIN NAME first: such a host is a name the caller chose, so it names no api
@@ -660,6 +657,15 @@ fn resolve<'s, 'r>(
             custom_domain: None,
             arrived_at: None,
         });
+    }
+    // Neither addressing below names the api in the ADDRESS: each reads it, or the stage it
+    // deployed, out of the PATH's first segment — which is where this service's own
+    // CONTROL-plane path space has to be left alone. A request whose first segment is one of
+    // `crate::ROUTE_PATH_SEGMENTS` is a control-plane call wherever it arrives, and claiming it
+    // here would take `/v2/apis` away from the operations that serve it.
+    if first_segment(addressed.path).is_some_and(|first| crate::ROUTE_PATH_SEGMENTS.contains(&first))
+    {
+        return None;
     }
     let (first, rest) = split_first_segment(addressed.path)?;
     // Which service the host names, by the front door's own rule: `None` is the emulator's

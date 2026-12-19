@@ -275,8 +275,13 @@ fn addressed_record<'s, 'p>(
 ///
 /// No client of AWS carries such a path to a custom domain name, and a request that carries one
 /// names the plane it spells — so it is served there, under whatever host it arrived on, and no
-/// mapping is read for it. (This service's own modelled control-plane path space is refused
-/// ahead of this reading, by [`super::resolve`], for the same reason.)
+/// mapping is read for it.
+///
+/// This service's own modelled control-plane path space is NOT withheld here: a custom domain
+/// name is a host the ACCOUNT created, which the reading below admits only once it is neither an
+/// address of this emulator nor a name in a zone AWS publishes its own endpoints in, so no
+/// control-plane call arrives on it and the whole path under the mapping's base path is the
+/// api's own — a route key whose path begins with such a segment is served there like any other.
 ///
 /// The `@connections` space is read at ANY depth here
 /// ([`crate::service::data_plane::addresses_connections_under_a_base_path`]), not within the
@@ -288,9 +293,8 @@ fn addresses_another_plane(path: &str) -> bool {
     if crate::service::data_plane::addresses_connections_under_a_base_path(path) {
         return true;
     }
-    super::split_first_segment(path).is_some_and(|(first, _rest)| {
-        first == crate::state::LOCAL_ENDPOINT_PREFIX || crate::ROUTE_PATH_SEGMENTS.contains(&first)
-    })
+    super::split_first_segment(path)
+        .is_some_and(|(first, _rest)| first == crate::state::LOCAL_ENDPOINT_PREFIX)
 }
 
 /// The path WITHIN the api that a mapping naming `stage` selects for the path `under` left

@@ -1206,10 +1206,6 @@ async fn an_api_this_service_does_not_serve_on_that_host_is_not_claimed() {
             )
             .await,
         ),
-        (
-            "this service's own control-plane path space on the api's invoke host",
-            invoke(&emulator, &deployment, "GET", "/v2/apis", &[]).await,
-        ),
     ];
     for (case, answer) in unclaimed {
         assert_eq!(
@@ -1219,6 +1215,18 @@ async fn an_api_this_service_does_not_serve_on_that_host_is_not_claimed() {
             answer.summary()
         );
     }
+
+    // This service's own CONTROL-plane path space is withheld only from the addressings that
+    // read the api or the stage out of the PATH's first segment. An api's own invoke host
+    // names ONE api, and no control-plane call arrives there, so the whole path under it is
+    // that api's own invoke path: `/v2/apis` is a path like any other, matched against the
+    // api's route keys and answered the endpoint's own `404` when none of them names it.
+    answered(
+        "this service's own control-plane path space on the api's invoke host",
+        &invoke(&emulator, &deployment, "GET", "/v2/apis", &[]).await,
+        NOT_FOUND,
+        NOT_FOUND_MESSAGE,
+    );
 
     // An api that turned its OWN default endpoint off is still the api that endpoint
     // addresses, so the request is claimed and REFUSED there: the endpoint serves nothing of

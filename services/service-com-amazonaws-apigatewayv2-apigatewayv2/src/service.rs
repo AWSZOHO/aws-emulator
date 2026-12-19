@@ -673,10 +673,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // An invoke of a deployed HTTP api stage is named as an operation so the router
         // hands it the `OperationContext`: the route's integration is a hop to another
         // emulated service, and that context carries the only in-process transport it can
-        // be made over. It names no MODELLED operation by construction (its path is a
-        // stage's, not a `/v2/…` route's), so this takes nothing away from the generated
-        // routing table, and it declares no auth scheme, so the router serves it whatever
-        // credential it carries.
+        // be made over. It names no MODELLED operation by construction (an operation of this
+        // model is bound under `/v2/…` of this service's OWN endpoint, while this request's
+        // address names ONE api of this account, where no control-plane call arrives), so
+        // this takes nothing away from the generated routing table, and it declares no auth
+        // scheme, so the router serves it whatever credential it carries.
         //
         // Except where the front door would refuse it first: see
         // [`front_door_refuses_as_cross_site`].
