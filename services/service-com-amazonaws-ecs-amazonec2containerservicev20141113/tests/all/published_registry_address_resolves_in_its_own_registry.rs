@@ -67,13 +67,13 @@ async fn a_reference_on_a_published_address_resolves_in_the_registry_that_addres
         )
         .await;
         let uri = string(&created["repository"], "repositoryUri", case);
-        // The value the registry published is an ADDRESS of this emulator, not the host AWS
-        // publishes for that registry: a reference written on the latter carries the Region in
-        // its own labels, so only this form exercises the reading under test.
+        // The value the registry published addresses the registry holding the image: its labels
+        // name that registry and the zone and port they stand over are an address of this
+        // emulator, so the reference under test is the one Amazon ECR itself handed out.
         assert!(
-            !uri.contains(".dkr.ecr."),
-            "case {case:?}: expected Amazon ECR to publish an address of this emulator, got \
-             {uri:?}"
+            uri.contains(".dkr.ecr."),
+            "case {case:?}: expected Amazon ECR to publish the registry's own name over an \
+             address of this emulator, got {uri:?}"
         );
         if pushed {
             ecr_in(

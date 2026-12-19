@@ -19,19 +19,22 @@
 //! client joining a container reference to a registry decides on.
 //!
 //! What is published keeps that LAYOUT whole — an authority, one `/`, and then exactly the
-//! repository's own name ([`repository_uri`]) — and the authority is the `host:port` of the
-//! socket this emulator answers that registry's registry API on
-//! (`super::registry_socket::published_registry_authority`), because what a client DOES with the
-//! value is open a connection to it. A NAME cannot be published for that: no resolver outside
-//! this process answers a name this emulator minted, and a name in the zone AWS serves its own
-//! registries in ([`registry_host`])
+//! repository's own name ([`repository_uri`]) — and the authority carries the registry's own
+//! LABELS: the owning account's registry id, the fixed `dkr` and `ecr` labels and the Region, in
+//! AWS's order, written over the ZONE and the PORT of the socket this emulator answers that
+//! registry's registry API on (`super::registry_socket::published_registry_authority`, over
+//! `super::registry_socket::published_registry_name`). Both halves of what the member is for
+//! hold at once that way: a consumer READS the account and the Region back out of the labels,
+//! and a consumer that DIALS the value reaches this process, because the zone the labels stand
+//! over is the one a resolver answers with the interface the core binds its listeners on (RFC
+//! 6761 reserves `localhost` "and any names falling within `.localhost.`" for it) and the port
+//! is that socket's own. The zone AWS serves its OWN registries in ([`registry_host`]) is never
+//! announced: a name there
 //! resolves nowhere near this process or, worse, at genuine Amazon ECR, so announcing it would
 //! send the next push out of the emulated environment carrying the credential its `docker login`
-//! was issued with. This registry's own documented labels over the zone RFC 6761 reserves for the
-//! loopback interface the core binds its listeners on are SERVED beside that address
-//! (`super::registry_socket::published_registry_name`,
-//! `super::registry_socket::addresses_a_published_registry`), for an in-process client that
-//! resolves them. Nothing is
+//! was issued with. The socket's own bare `host:port` is SERVED beside the published name
+//! (`super::registry_socket::addresses_a_published_registry`), for a client that dialled the
+//! address rather than resolving it. Nothing is
 //! written BETWEEN the authority and the name: the
 //! path a registry is asked for is the repository's name as AWS publishes it, which is what a
 //! client appending a tag, a digest or a `/v2` path to the value sends.
@@ -41,8 +44,8 @@
 //! [`::service_common::dialable_data_planes`]), so a client holding nothing but it — and a
 //! reference a client wrote by hand in the spelling AWS publishes — reaches this registry.
 //!
-//! Which registry holds the repository is read off the ADDRESS the published value carries:
-//! each
+//! Which registry holds the repository is read off the published value two ways that agree: its
+//! LABELS name one registry ([`registry_host_parts`], [`dialled_registry_region`]), and each
 //! registry answers at a socket of its OWN, so a request arriving at one is answered for that
 //! registry
 //! (`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`), and a
@@ -83,11 +86,12 @@
 //! # Which address a client reaches the registry by
 //!
 //! TWO values, each answering its own question, and each minted by ONE reading. A repository's
-//! URI is the `host:port` of the socket serving the registry
-//! holding it
+//! URI is the NAME of the registry
+//! holding it over the address of the socket serving it
 //! (`super::registry_socket::published_registry_authority`), followed by the
 //! repository's own name
-//! ([`repository_uri`]), because a client DIALS that authority to ask for that name. The
+//! ([`repository_uri`]), because a client READS that authority for the registry it names and
+//! DIALS it to ask for that name. The
 //! URL a
 //! `docker login` is pointed at is the address this emulator answered that caller at behind a
 //! scheme ([`registry_login_url`] over [`announced_registry_endpoint`]), port included, because
@@ -235,9 +239,10 @@ pub fn dialled_registry_region(authority: &str) -> Option<String> {
 ///
 /// `authority` is the AUTHORITY this emulator publishes the repository's own registry at
 /// (`super::registry_socket::published_registry_authority`, passed in by
-/// `super::Repo::to_repository`). So the value a client splits on the first `/` reaches the
-/// registry holding the repository as it stands, and which registry that is comes off that
-/// address, which serves that one registry
+/// `super::Repo::to_repository`) — that registry's own name over an address this emulator
+/// answers it at. So the value a client splits on the first `/` names the registry holding the
+/// repository by its labels ([`registry_host_parts`]) and reaches it as it stands, and the
+/// registry that address serves is the same one
 /// (`super::registry_socket::registry_region_served_at`).
 ///
 /// The path is EXACTLY the repository name, so a client composes a tag, a digest or a
@@ -260,12 +265,11 @@ pub fn repository_uri(authority: &str, name: &str) -> String {
 /// ([`registry_host_parts`]), so a reference written in that spelling reads back as the
 /// registry it names.
 ///
-/// It is NOT what this registry PUBLISHES: a published authority is the `host:port` of the
-/// socket this emulator answers that registry on
-/// (`super::registry_socket::published_registry_authority`), because a name in AWS's own zone
-/// resolves at genuine Amazon ECR rather than anywhere near this process. These labels over a
-/// zone that resolves to the interface the core bound are SERVED beside that address instead
-/// (`super::registry_socket::published_registry_name`).
+/// It is NOT what this registry PUBLISHES: a published authority writes these same labels over
+/// the zone and the port of the socket this emulator answers that registry on
+/// (`super::registry_socket::published_registry_authority`,
+/// `super::registry_socket::published_registry_name`), because a name in AWS's own zone
+/// resolves at genuine Amazon ECR rather than anywhere near this process.
 pub fn registry_host(registry_id: &str, region: &str) -> String {
     registry_host_in_zone(registry_id, region, registry_dns_suffix(region))
 }
