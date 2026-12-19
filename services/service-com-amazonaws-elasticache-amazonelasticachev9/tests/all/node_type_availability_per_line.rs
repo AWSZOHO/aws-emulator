@@ -4,16 +4,20 @@
 //! node-type-scoped value for.
 //!
 //! The rule under test: a parameter whose value the cache node type fixes
-//! publishes one `CacheNodeType`/`Value` pair per cache node type the family's
-//! own engine LINE can run, so a node type family the service publishes only
-//! from a later engine release onward is reported by the lines that reach that
-//! release and by no line below it — which is why an older line's list is
-//! narrower than a newer line's and the two can never be the same list.
+//! publishes one `CacheNodeType`/`Value` pair per cache node type a new cluster
+//! can be created on that the family's own engine LINE can run, so a node type
+//! family the service publishes only from a later engine release onward is
+//! reported by the lines that reach that release and by no line below it —
+//! which is why an older line's list is narrower than a newer line's and the two
+//! can never be the same list.
 //!
 //! The releases are the node-type catalogue's own: the families it gates on an
 //! engine version carry the floor `CacheNodeType`'s documentation states for
 //! them — see [`GATED_NODE_TYPE_FAMILIES`] — and the families it gates on
-//! nothing are reported by every line.
+//! nothing are reported by every line. The families the same catalogue holds
+//! apart as the previous generation, for which "creation of new clusters is not
+//! supported", are reported by no line at all: the value is what a caller sizes
+//! a cluster it is creating or scaling from.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`], the parameter
@@ -31,6 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::ops::list_allowed_node_type_modifications as catalogue;
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::custom_group_parameter_catalog::engine_defaults;
@@ -66,6 +71,24 @@ const LINES_BELOW_THE_GATED_FLOOR: [&str; 5] = [
     "redis4.0",
 ];
 
+/// The cache node type families the node-type catalogue holds apart as the
+/// PREVIOUS generation, as the prefix of their node type names.
+///
+/// Source: the same documentation, which groups them under "Previous
+/// generation: (not recommended. Existing clusters are still supported but
+/// creation of new clusters is not supported for these types.)" — the reading
+/// `ops::list_allowed_node_type_modifications::NODE_TYPE_FAMILIES` carries as
+/// `current_generation`. Written out here rather than read off that table for
+/// the reason [`GATED_NODE_TYPE_FAMILIES`] is.
+const PREVIOUS_GENERATION_NODE_TYPE_FAMILIES: [&str; 6] = [
+    "cache.t1.",
+    "cache.m1.",
+    "cache.m2.",
+    "cache.m3.",
+    "cache.c1.",
+    "cache.r3.",
+];
+
 /// Whether `cache_node_type` belongs to one of the node type families the
 /// catalogue gates on an engine version.
 fn gated(cache_node_type: &str) -> bool {
@@ -74,9 +97,27 @@ fn gated(cache_node_type: &str) -> bool {
         .any(|prefix| cache_node_type.starts_with(prefix))
 }
 
+/// Whether `cache_node_type` belongs to one of the previous-generation families.
+fn previous_generation(cache_node_type: &str) -> bool {
+    let known = PREVIOUS_GENERATION_NODE_TYPE_FAMILIES
+        .iter()
+        .any(|prefix| cache_node_type.starts_with(prefix));
+    // The list above is this suite's own reading of the catalogue's grouping,
+    // written out so a table that drifts fails here; the service answers the
+    // same question through the catalogue itself, and the two must agree.
+    assert_eq!(
+        known,
+        !catalogue::is_creatable_node_type(cache_node_type),
+        "case {cache_node_type}: the catalogue and this suite must agree on which node types a \
+         new cluster is created on"
+    );
+    known
+}
+
 /// The cache node types `family` must report a node-type-scoped value for: the
-/// node types the published node-type catalogue names, less the ones whose
-/// family needs a release this family's line does not reach.
+/// node types the published node-type catalogue names, less the previous
+/// generation no new cluster is created on and less the ones whose family needs
+/// a release this family's line does not reach.
 ///
 /// `pub(crate)` because the suites that assert the WHOLE list of one family read
 /// the same expectation, and a second copy of it would be a second thing to keep
@@ -85,6 +126,7 @@ pub(crate) fn expected_node_types(family: &str) -> BTreeSet<String> {
     let below = LINES_BELOW_THE_GATED_FLOOR.contains(&family);
     published_node_types()
         .into_iter()
+        .filter(|node_type| !previous_generation(node_type))
         .filter(|node_type| !(below && gated(node_type)))
         .collect()
 }
@@ -94,9 +136,9 @@ pub(crate) fn expected_node_types(family: &str) -> BTreeSet<String> {
 ///
 /// The rows cover each node type family the catalogue gates, at several sizes,
 /// on lines below the floor, on the line that reaches it and on lines above it,
-/// in both engine catalogs — and node type families the catalogue gates on
-/// nothing, including the later Arm generations it does not gate, which every
-/// line reports.
+/// in both engine catalogs — node type families the catalogue gates on nothing,
+/// including the later Arm generations it does not gate, which every line
+/// reports — and the previous generation, which no line reports.
 const COVERAGE: [(&str, &str, bool); 24] = [
     // The Memcached floor: the 1.4 line is below it, the 1.5 line reaches it.
     ("memcached1.4", "cache.m6g.large", false),
@@ -104,7 +146,7 @@ const COVERAGE: [(&str, &str, bool); 24] = [
     ("memcached1.4", "cache.t4g.micro", false),
     ("memcached1.4", "cache.m7g.2xlarge", true),
     ("memcached1.4", "cache.m5.large", true),
-    ("memcached1.4", "cache.c1.xlarge", true),
+    ("memcached1.4", "cache.c1.xlarge", false),
     ("memcached1.5", "cache.m6g.large", true),
     ("memcached1.5", "cache.t4g.micro", true),
     ("memcached1.6", "cache.r7g.16xlarge", true),

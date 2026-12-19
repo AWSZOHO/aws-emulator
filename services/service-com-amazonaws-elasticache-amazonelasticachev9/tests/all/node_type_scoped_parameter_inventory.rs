@@ -6,9 +6,9 @@
 //! The rule under test: a parameter whose value the cache node type fixes is
 //! reported in `CacheNodeTypeSpecificParameters` — never among the plain
 //! `Parameters`, which carry one value each — with one
-//! `CacheNodeType`/`Value` pair for every cache node type the family's own
-//! engine line can run, each pair computed from that node type's published
-//! capacity. The node types are the ones the published node-type catalogue
+//! `CacheNodeType`/`Value` pair for every cache node type a new cluster of the
+//! family's own engine line can be created on, each pair computed from that node
+//! type's published capacity. The node types are the ones the published node-type catalogue
 //! names (see [`published_node_types`]) that the line reaches the release of,
 //! which is [`crate::node_type_availability_per_line`] and whose expectation
 //! this suite reads from there. Two catalogs that name a subset of those node
@@ -70,11 +70,11 @@ const FAMILIES: [&str; 6] = [
 /// the published list is taken from that catalog instead of from the capacity
 /// table, and neither is a node type the other suites assert on.
 const UNPRICED_NODE_TYPES: [(&str, &str, &str); 8] = [
-    ("cache.m4.10xlarge", "maxmemory", "166047252480"),
+    ("cache.m4.10xlarge", "maxmemory", "166047614239"),
     (
         "cache.m4.10xlarge",
         "client-output-buffer-limit-replica-hard-limit",
-        "16604725248",
+        "16604761424",
     ),
     ("cache.m4.10xlarge", "max_cache_memory", "158355"),
     ("cache.m4.10xlarge", "num_threads", "40"),
@@ -128,7 +128,9 @@ fn family_of(parameter: &str) -> &'static str {
 }
 
 /// Every cache node type this service publishes — the list a node-type-scoped
-/// parameter must carry a value for.
+/// parameter carries a value for once the previous generation and the lines
+/// below a gated family's floor are taken out of it (see
+/// [`crate::node_type_availability_per_line::expected_node_types`]).
 ///
 /// Read off the node-type CATALOGUE (`catalogue::NODE_TYPE_FAMILIES`, which
 /// `CacheNodeType`'s own documentation is transcribed into and which every

@@ -4,19 +4,21 @@
 //! reports to the node types this service PUBLISHES.
 //!
 //! The rule under test: the node types a parameter whose value the cache node
-//! type fixes reports a value for are every one the service's published
-//! node-type catalogue names — every family of
-//! `catalogue::NODE_TYPE_FAMILIES`, which `CacheNodeType`'s own documentation
-//! is transcribed into and which every operation that persists a node type is
-//! validated against, in both generations, at each size that family names — and
-//! each value is that node type's published capacity or the share of it the
-//! parameter is. So a node type a request may persist is one a parameter read
-//! reports the capacity of: the two published lists cannot name different node
-//! types, and the capacity table cannot agree with itself about a shorter
-//! inventory. The data-tiering family is the catalogue's one exception — it is
-//! published through a member of its own (`DataTieringEnabled`) rather than
-//! among the families a cluster is created and scaled across — so it is not
-//! among the node types a family's catalog reports.
+//! type fixes reports a value for are every one of the CURRENT generation the
+//! service's published node-type catalogue names — the families of
+//! `catalogue::NODE_TYPE_FAMILIES` a new cluster is created on, which
+//! `CacheNodeType`'s own documentation is transcribed into and which every
+//! operation that persists a node type is validated against, at each size that
+//! family names — and each value is that node type's published capacity or the
+//! share of it the parameter is. So a node type a request may CREATE a cluster
+//! on is one a parameter read reports the capacity of: the two published lists
+//! cannot name different node types, and the capacity table cannot agree with
+//! itself about a shorter inventory. The catalogue's previous generation, for
+//! which "creation of new clusters is not supported", is reported by no family,
+//! and the data-tiering family is published through a member of its own
+//! (`DataTieringEnabled`) rather than among the families a cluster is created
+//! and scaled across — so neither is among the node types a family's catalog
+//! reports.
 //!
 //! The coverage of that list across the families, groups and scoped parameters
 //! is [`crate::node_type_scoped_parameter_inventory`], whose
@@ -47,15 +49,15 @@ use crate::node_type_scoped_parameter_inventory::published_node_types;
 /// capacity in bytes, `max_cache_memory` the same capacity in mebibytes, the
 /// replication output-buffer limit a tenth of it, the client output buffers a
 /// twentieth, `num_threads` one per vCPU. The rows spread over the families and
-/// sizes the catalogue names — the previous generations (C1, M1, M2, M3, R3,
-/// T1), the largest sizes of the current ones (M5, R5, M6g, R7g) and a
-/// burstable size — so the node type a recorded call happens to quote is one
-/// row of many rather than the whole table.
+/// sizes the catalogue names a current generation for — the fourth generation
+/// (M4, R4), the fifth (M5, R5), the Arm generations (M6g, R7g) and the
+/// burstable ones (T2, T3) — so the node type a recorded call happens to quote
+/// is one row of many rather than the whole table.
 const PUBLISHED_VALUES: [(&str, &str, &str, &str); 12] = [
-    ("redis7", "maxmemory", "cache.t1.micro", "142606336"),
-    ("redis7", "maxmemory", "cache.m1.large", "7025459200"),
-    ("redis7", "maxmemory", "cache.m2.4xlarge", "70883737600"),
-    ("redis7", "maxmemory", "cache.r3.4xlarge", "126458265600"),
+    ("redis7", "maxmemory", "cache.t2.micro", "581959680"),
+    ("redis7", "maxmemory", "cache.m4.large", "6892593152"),
+    ("redis7", "maxmemory", "cache.m4.10xlarge", "166047614239"),
+    ("redis7", "maxmemory", "cache.r4.16xlarge", "437021573120"),
     ("redis7", "maxmemory", "cache.r5.24xlarge", "683856963174"),
     ("redis7", "maxmemory", "cache.r7g.8xlarge", "227636150272"),
     (
@@ -73,8 +75,8 @@ const PUBLISHED_VALUES: [(&str, &str, &str, &str); 12] = [
     (
         "memcached1.6",
         "max_cache_memory",
-        "cache.m3.2xlarge",
-        "28600",
+        "cache.m5.large",
+        "6537",
     ),
     (
         "memcached1.6",
@@ -82,8 +84,8 @@ const PUBLISHED_VALUES: [(&str, &str, &str, &str); 12] = [
         "cache.m5.24xlarge",
         "321865",
     ),
-    ("memcached1.4", "num_threads", "cache.c1.xlarge", "8"),
-    ("memcached1.4", "num_threads", "cache.m1.medium", "1"),
+    ("memcached1.4", "num_threads", "cache.m4.10xlarge", "40"),
+    ("memcached1.4", "num_threads", "cache.t3.micro", "2"),
 ];
 
 /// Ask for the engine defaults of `family`, the other read that carries a
@@ -104,6 +106,15 @@ async fn describe_defaults(emulator: &Emulator, family: &str) -> Reply {
         reply.status, reply.body
     );
     reply
+}
+
+/// Whether `cache_node_type` belongs to a family of the catalogue's CURRENT
+/// generation — the families a new cluster is created on, which is the
+/// catalogue's own reading of "Previous generation: (not recommended. Existing
+/// clusters are still supported but creation of new clusters is not supported
+/// for these types.)".
+fn current_generation(cache_node_type: &str) -> bool {
+    catalogue::is_creatable_node_type(cache_node_type)
 }
 
 /// Every node type the node-type-scoped rows of `reply` report a value for.
@@ -129,10 +140,17 @@ fn reported_node_types(reply: &Reply, case: &str) -> BTreeSet<String> {
 #[tokio::test]
 async fn the_node_types_a_parameter_read_reports_are_the_ones_the_catalogue_publishes() {
     let emulator = Emulator::new();
-    let published = published_node_types();
+    // Every node type of the catalogue's CURRENT generation: the previous
+    // generation, which the catalogue says no new cluster is created on, is
+    // published by no family's parameter catalog.
+    let published: BTreeSet<String> = published_node_types()
+        .into_iter()
+        .filter(|node_type| current_generation(node_type))
+        .collect();
     assert!(
-        published.len() > 70,
-        "the published catalogue holds every family the documentation names, got {} names",
+        published.len() > 55,
+        "the published catalogue holds every current-generation family the documentation names, \
+         got {} names",
         published.len()
     );
 
@@ -153,6 +171,10 @@ async fn the_node_types_a_parameter_read_reports_are_the_ones_the_catalogue_publ
             assert!(
                 catalogue::is_published_node_type(node_type),
                 "case {case}/{node_type}: a reported node type is one a request may persist"
+            );
+            assert!(
+                current_generation(node_type),
+                "case {case}/{node_type}: a reported node type is one a new cluster is created on"
             );
         }
     }
@@ -207,7 +229,10 @@ async fn the_value_rises_with_the_node_size_inside_every_published_family() {
         .await;
         let row = one(&reply, family, parameter);
         let pairs = row.node_type_values();
-        for node_family in catalogue::NODE_TYPE_FAMILIES {
+        for node_family in catalogue::NODE_TYPE_FAMILIES
+            .iter()
+            .filter(|node_family| node_family.current_generation)
+        {
             let mut ladder: Vec<(u32, i64)> = Vec::new();
             for size in node_family.sizes {
                 let name = format!("{}.{size}", node_family.prefix);

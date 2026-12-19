@@ -420,6 +420,39 @@ pub fn is_published_node_type(node_type: &str) -> bool {
         })
 }
 
+/// The catalogue family `node_type` belongs to, or `None` when no published
+/// family carries that name's prefix.
+///
+/// The SIZE is not part of the question — a generation and an engine floor
+/// belong to the whole family — so the match is on the family prefix the name
+/// starts with, up to the separator before the size, which is what keeps a
+/// family whose prefix EXTENDS another's (the data tiering `cache.r6gd` beside
+/// `cache.r6g`) from being read as that one.
+pub fn node_type_family(node_type: &str) -> Option<&'static NodeTypeFamily> {
+    NODE_TYPE_FAMILIES
+        .iter()
+        .chain(DATA_TIERING_NODE_TYPE_FAMILIES)
+        .find(|family| {
+            node_type
+                .strip_prefix(family.prefix)
+                .is_some_and(|size| size.starts_with('.'))
+        })
+}
+
+/// Whether a NEW cluster can be created on `node_type`: its family is one the
+/// catalogue does not hold apart under "Previous generation: (not recommended.
+/// Existing clusters are still supported but creation of new clusters is not
+/// supported for these types.)".
+///
+/// THE ONE reading of that grouping for a node type NAME, so the scale list, the
+/// per-node-type parameter defaults
+/// ([`crate::state::node_type_on_line`]) and anything else that asks what a
+/// request may create cannot come to disagree. A name no published family
+/// carries is not a node type a cluster is created on either.
+pub fn is_creatable_node_type(node_type: &str) -> bool {
+    node_type_family(node_type).is_some_and(|family| family.current_generation)
+}
+
 /// The sentence a value that is not a node-type NAME at all is refused with: it names no
 /// value, because the value is not one the service can report back as a node type.
 ///

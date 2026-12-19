@@ -39,6 +39,7 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::cache_cluster_lifecycle::create_available_cluster;
 use crate::harness::{params, Emulator, Reply};
+use crate::node_type_availability_per_line::expected_node_types;
 
 /// One engine-generation row: the engine, a version the catalog offers it by,
 /// and the parameter group family that version belongs to.
@@ -632,13 +633,19 @@ fn assert_node_type_specific_rows(case: &str, family: &str, reply: &Reply, whole
     if reported.is_empty() {
         return;
     }
-    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
-        .iter()
-        .map(|(node_type, _, _)| *node_type)
+    // Every cache node type this family must report a value for, read from the
+    // expectation written out in [`crate::node_type_availability_per_line`]
+    // rather than from the projection under test: the node types a new cluster
+    // of this line can be created on, which is narrower than the capacity table
+    // (the previous generation no new cluster runs on, and the families this
+    // line does not reach the release of, are not in it).
+    let published = expected_node_types(family);
+    let reported_types: BTreeSet<String> = node_types(reply)
+        .into_iter()
+        .map(str::to_string)
         .collect();
     assert_eq!(
-        node_types(reply),
-        published,
+        reported_types, published,
         "case {case}: every published cache node type must carry a value, got {}",
         reply.body
     );

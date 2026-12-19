@@ -3,11 +3,16 @@
 //! End-to-end test for the two published cache-node-type catalogs agreeing.
 //!
 //! The rule under test: every cache node type the reserved-cache-node offering
-//! catalog prices carries a published capacity, so a node type a client can
-//! reserve is one it can also read the node-type-scoped parameters of. The
-//! converse does NOT hold and is not asserted here: the price list stocks a
-//! subset of the published node types and does not decide which of them have
-//! parameters, which is [`crate::node_type_scoped_parameter_inventory`].
+//! catalog prices is one the service's node-type catalogue publishes, and every
+//! priced node type a new cluster can be CREATED on carries a published
+//! node-type-scoped value — so a node type a client can reserve and then create
+//! a cluster on is one it can also read the node-type-scoped parameters of. A
+//! priced node type of the catalogue's previous generation reports no
+//! node-type-scoped value, because no new cluster is created on one: a
+//! reservation for it covers nodes that already exist. The converse does NOT
+//! hold and is not asserted here: the price list stocks a subset of the
+//! published node types and does not decide which of them have parameters,
+//! which is [`crate::node_type_scoped_parameter_inventory`].
 //!
 //! Both lists are read through the wire catalogs that publish them — the
 //! offering catalog through `DescribeReservedCacheNodesOfferings`, the
@@ -17,8 +22,18 @@
 
 use std::collections::BTreeSet;
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::ops::list_allowed_node_type_modifications as catalogue;
+
 use crate::describe_cache_parameters::{describe_ok, reported};
 use crate::harness::{params, Emulator};
+
+/// Whether a new cluster can be created on `cache_node_type`: the catalogue's
+/// own reading of its "Previous generation: (not recommended. Existing clusters
+/// are still supported but creation of new clusters is not supported for these
+/// types.)" grouping.
+fn creatable(cache_node_type: &str) -> bool {
+    catalogue::is_creatable_node_type(cache_node_type)
+}
 
 #[tokio::test]
 async fn every_priced_node_type_is_a_node_type_the_parameter_catalog_publishes() {
@@ -64,11 +79,20 @@ async fn every_priced_node_type_is_a_node_type_the_parameter_catalog_publishes()
     );
     let unpublished: Vec<&String> = priced
         .iter()
-        .filter(|node_type| !published.contains(*node_type))
+        .filter(|node_type| !catalogue::is_published_node_type(node_type))
         .collect();
     assert!(
         unpublished.is_empty(),
-        "case offerings: every priced node type must carry a published capacity, got \
-         {unpublished:?}"
+        "case offerings: every priced node type must be one the node-type catalogue publishes, \
+         got {unpublished:?}"
     );
+    for node_type in &priced {
+        assert_eq!(
+            published.contains(node_type),
+            creatable(node_type),
+            "case offerings/{node_type}: a priced node type carries a node-type-scoped value \
+             exactly when a new cluster can be created on it, got the published list \
+             {published:?}"
+        );
+    }
 }

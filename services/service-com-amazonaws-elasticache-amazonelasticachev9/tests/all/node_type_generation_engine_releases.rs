@@ -134,8 +134,9 @@ const LEGACY_LINES: [(&str, &str, bool, &[ScopedEntry]); 6] = [
 /// count is one per vCPU, the Redis OSS-compatible memory bound is the whole
 /// capacity in bytes and a replica's output-buffer bound a tenth of it, rounded
 /// to the nearest whole unit. The rows span the generations and sizes a legacy
-/// line runs — the previous generation, the fourth and the fifth, at the
-/// smallest and the largest size of each — so no row is one node type repeated.
+/// line runs — the fourth generation and the fifth, at the smallest and the
+/// largest size of each, and a burstable one — so no row is one node type
+/// repeated.
 const LEGACY_VALUES: [(&str, &str, &str, &str); 10] = [
     ("memcached1.4", "max_cache_memory", "cache.m4.large", "6573"),
     (
@@ -144,9 +145,14 @@ const LEGACY_VALUES: [(&str, &str, &str, &str); 10] = [
         "cache.m4.10xlarge",
         "158355",
     ),
-    ("memcached1.4", "max_cache_memory", "cache.t1.micro", "136"),
-    ("memcached1.4", "num_threads", "cache.m2.4xlarge", "8"),
-    ("redis2.6", "maxmemory", "cache.m1.small", "943718400"),
+    ("memcached1.4", "max_cache_memory", "cache.t2.micro", "555"),
+    ("memcached1.4", "num_threads", "cache.r4.8xlarge", "32"),
+    (
+        "redis2.6",
+        "maxmemory",
+        "cache.m4.10xlarge",
+        "166047614239",
+    ),
     ("redis2.6", "maxmemory", "cache.r4.16xlarge", "437021573120"),
     (
         "redis2.6",
@@ -172,13 +178,13 @@ const LEGACY_VALUES: [(&str, &str, &str, &str); 10] = [
 /// A cache node type of a generation every published line runs, and one of a
 /// generation only the lines from a later release onward run.
 ///
-/// Source: `CreateCacheClusterMessage$CacheNodeType`, which gives the fourth
-/// generation and the previous one no engine floor at all and states for the
-/// Graviton2 generation that it is "available only for Redis OSS engine version
+/// Source: `CreateCacheClusterMessage$CacheNodeType`, which gives the fourth and
+/// fifth generations and the burstable ones no engine floor at all and states
+/// for the Graviton2 generation that it is "available only for Redis OSS version
 /// 5.0.6 onward and for Memcached engine version 1.5.16 onward" — a release the
 /// Redis OSS 5 line reaches and no line below it does (the gate column of
 /// [`LEGACY_LINES`]).
-const UNGATED_NODE_TYPES: [&str; 3] = ["cache.m4.large", "cache.r4.16xlarge", "cache.m3.medium"];
+const UNGATED_NODE_TYPES: [&str; 3] = ["cache.m4.large", "cache.r4.16xlarge", "cache.t3.medium"];
 /// See [`UNGATED_NODE_TYPES`].
 const GATED_NODE_TYPES: [&str; 3] = ["cache.m6g.large", "cache.r6g.16xlarge", "cache.t4g.micro"];
 

@@ -1761,9 +1761,10 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
 ///
 /// This table is the list of cache node types a NODE-TYPE-SPECIFIC parameter
 /// can report a value for: a parameter whose value the node type fixes
-/// publishes one value per node type the service publishes a capacity for AND
-/// the family's own engine line can run ([`node_type_on_line`], see
-/// [`family_default_parameters`]). The reserved-cache-node offering catalog
+/// publishes one value per node type the service publishes a capacity for that
+/// new nodes can still be created on AND the family's own engine line can run
+/// ([`node_type_on_line`], see [`family_default_parameters`]). The
+/// reserved-cache-node offering catalog
 /// prices a SUBSET of these names ([`OFFERING_NODE_TYPES`]) and does not gate
 /// them: what a node type costs to reserve and what its parameters are are two
 /// different questions, and a node type a cluster may RUN reports its
@@ -1775,9 +1776,12 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
 /// catalogue (`smithy_query(query="doc", shape="CreateCacheClusterMessage",
 /// member="CacheNodeType")`): every family it names, general purpose, compute
 /// optimized and memory optimized, in both generations, at each size that
-/// family names. A node type a request may persist is one a parameter read can
-/// report the capacity of, so this table holds a row for each of that
-/// catalogue's families, and the test suite asserts the two cannot drift apart.
+/// family names. A node type a request may persist is one whose capacity this
+/// table states — an existing cluster of a previous-generation type is sized
+/// from it too, which is why those rows are here even though a per-node-type
+/// parameter default is published for the current generation alone — so this
+/// table holds a row for each of that catalogue's families, and the test suite
+/// asserts the two cannot drift apart.
 ///
 /// The data-tiering family the catalogue holds APART (`cache.r6gd`, reachable
 /// only through `DataTieringEnabled` on a replication group rather than among
@@ -1803,12 +1807,14 @@ pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 78] = [
     // The published capacity in BYTES, which is what every value derived from it
     // is a share of: the mebibyte figure the Memcached row reports is derived
     // from this number and not the other way round, so a byte capacity rounded
-    // to a whole mebibyte would lose the bytes the other rows are shares of.
+    // to a whole mebibyte would lose the bytes the other rows are shares of —
+    // which is why the 10xlarge row below carries the published byte figure and
+    // not the whole-mebibyte number its Memcached row rounds to.
     ("cache.m4.large", 6_892_593_152, 2),
     ("cache.m4.xlarge", 15_328_501_760, 4),
     ("cache.m4.2xlarge", 31_889_126_359, 8),
     ("cache.m4.4xlarge", 65_257_290_629, 16),
-    ("cache.m4.10xlarge", 166_047_252_480, 40),
+    ("cache.m4.10xlarge", 166_047_614_239, 40),
     ("cache.m5.large", 6_854_542_745, 2),
     ("cache.m5.xlarge", 13_891_534_134, 4),
     ("cache.m5.2xlarge", 27_966_763_008, 8),
@@ -1886,9 +1892,21 @@ pub(super) fn node_type_capacity(cache_node_type: &str) -> Option<(i64, i64)> {
 }
 
 /// Whether a parameter group family of `engine` on `line` publishes a value for
-/// `cache_node_type`: it does unless that node type's family is one the
-/// node-type catalogue gates on an engine version and the line does not reach
-/// the release that gate names.
+/// `cache_node_type`: it does unless that node type's family is one new nodes
+/// cannot be created on, or one the node-type catalogue gates on an engine
+/// version whose release the line does not reach.
+///
+/// A node-type-scoped value is what a caller SIZES a cluster from — it is the
+/// node type's own capacity, or a published share of it — so the node types a
+/// parameter read reports one for are the node types a cluster can be created
+/// and scaled onto. The catalogue holds its older families apart under
+/// "Previous generation: (not recommended. Existing clusters are still
+/// supported but creation of new clusters is not supported for these types.)",
+/// which is
+/// [`crate::ops::list_allowed_node_type_modifications::NodeTypeFamily::current_generation`]
+/// — the same reading the set of node types a cluster may be SCALED across
+/// answers from — so a family nothing new runs on publishes no per-node-type
+/// default, on any line.
 ///
 /// The gate is the catalogue's, not a second reading of it: whether a node type
 /// family has a floor at all is
@@ -1905,29 +1923,25 @@ pub(super) fn node_type_capacity(cache_node_type: &str) -> Option<(i64, i64)> {
 /// reaches it — the Memcached 1.5 line carries 1.5.16 and the Redis OSS 5 line
 /// carries 5.0.6 — and a line below it does not.
 ///
-/// The size is not part of the question — a floor belongs to the whole node type
-/// family — so the comparison is on the family prefix the name starts with, up
-/// to the separator before the size, which is what keeps a family whose prefix
-/// EXTENDS another's (the data tiering `cache.r6gd` beside `cache.r6g`) from
-/// borrowing that one's floor.
+/// The size is not part of the question — a generation and a floor belong to the
+/// whole node type family — so both readings are the catalogue's own match on
+/// the family a name belongs to
+/// ([`crate::ops::list_allowed_node_type_modifications::node_type_family`]),
+/// which is what keeps a family whose prefix EXTENDS another's (the data tiering
+/// `cache.r6gd` beside `cache.r6g`) from borrowing that one's generation or
+/// floor.
 pub(super) fn node_type_on_line(cache_node_type: &str, engine: &str, line: (i32, i32)) -> bool {
-    use crate::ops::list_allowed_node_type_modifications::{
-        version_gated_floor, NODE_TYPE_FAMILIES,
-    };
+    use crate::ops::list_allowed_node_type_modifications::{node_type_family, version_gated_floor};
 
-    NODE_TYPE_FAMILIES
-        .iter()
-        .find(|family| {
-            cache_node_type
-                .strip_prefix(family.prefix)
-                .is_some_and(|size| size.starts_with('.'))
-        })
-        .is_none_or(|family| {
-            if !family.version_gated {
-                return true;
-            }
-            version_gated_floor(engine).is_none_or(|floor| version_rank(floor) <= line)
-        })
+    node_type_family(cache_node_type).is_some_and(|family| {
+        if !family.current_generation {
+            return false;
+        }
+        if !family.version_gated {
+            return true;
+        }
+        version_gated_floor(engine).is_none_or(|floor| version_rank(floor) <= line)
+    })
 }
 
 /// The value the parameter `name` takes on a node type of this capacity, or
@@ -2009,8 +2023,9 @@ pub struct ParameterRecord {
     /// [`CHANGE_TYPE_REQUIRES_REBOOT`].
     pub change_type: String,
     /// `(CacheNodeType, Value)` for every node type the family this record
-    /// belongs to can run ([`node_type_on_line`]) — non-empty exactly for a
-    /// parameter whose value is per cache node type.
+    /// belongs to can be created on ([`node_type_on_line`]), in the order of the
+    /// node type's name — non-empty exactly for a parameter whose value is per
+    /// cache node type.
     pub node_type_values: Vec<(String, String)>,
 }
 
@@ -2462,7 +2477,8 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
     let mut parameters = BTreeMap::new();
     // The node types a node-type-specific parameter carries a value for are the
     // node types this service publishes a capacity for ([`NODE_TYPE_CAPACITIES`])
-    // that this family's engine LINE can run ([`node_type_on_line`]), because
+    // that a new cluster can be created on and that this family's engine LINE
+    // can run ([`node_type_on_line`]), because
     // the value IS that capacity or a published share of it: a node type family
     // the service publishes only from a later release onwards has no value on a
     // line below it, which is why an older line's list is narrower than a newer
@@ -2472,11 +2488,17 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
     // reports it; and the reserved-cache-node offering catalog, which prices a
     // subset of these node types, does not decide which of them have parameters
     // either.
-    let published: Vec<(&'static str, i64, i64)> = NODE_TYPE_CAPACITIES
+    let mut published: Vec<(&'static str, i64, i64)> = NODE_TYPE_CAPACITIES
         .iter()
         .filter(|(cache_node_type, _, _)| node_type_on_line(cache_node_type, engine, line))
         .copied()
         .collect();
+    // The pairs are published in the order of the cache node type NAME, which is
+    // the order a reply reports them in: a node-type-scoped parameter's values
+    // are a lookup table a caller reads one node type out of, so the catalog
+    // orders them by the name that is looked up rather than by the order this
+    // crate happens to hold the capacities in.
+    published.sort_by_key(|(cache_node_type, _, _)| *cache_node_type);
     for row in rows {
         let ParameterRow(
             name,
