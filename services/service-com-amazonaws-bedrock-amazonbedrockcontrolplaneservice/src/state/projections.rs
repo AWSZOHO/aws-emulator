@@ -1383,6 +1383,24 @@ pub fn arn_names_another_region(value: &str, region: &str) -> bool {
         .is_some_and(|(arn, _)| !arn.region.is_empty() && arn.region != region)
 }
 
+/// The resource types of [`SELF_VALIDATED_RESOURCE_TYPES`] whose in-region ARN this
+/// service reports the FORMAT sentence for ([`invalid_arn_format_message`]).
+///
+/// A narrower catalog than the region check's, because the corpus records the two halves
+/// apart: `model-invocation-job` is read for its region ahead of every handler like the
+/// rest, while a `model-invocation-job` ARN of the region the request addresses whose
+/// resource id is outside the member's own form is recorded answering the MODELLED
+/// constraint envelope — the member names the expression its whole value must match, and
+/// the service adds no sentence of its own. So that one type is absent here and present
+/// there; a type with no such recording keeps the format sentence.
+const ARN_FORMAT_SENTENCE_RESOURCE_TYPES: &[&str] = &[
+    CUSTOM_MODEL_RESOURCE_TYPE,
+    "model-copy-job",
+    MODEL_CUSTOMIZATION_JOB_RESOURCE_TYPE,
+    "model-import-job",
+    PROVISIONED_MODEL_RESOURCE_TYPE,
+];
+
 /// What this service answers for an ARN of its own namespace that is not a well-formed
 /// ARN of the resource type IT names: `Invalid <resource type> ARN format`, the type
 /// spelled in words.
@@ -1392,12 +1410,17 @@ pub fn arn_names_another_region(value: &str, region: &str) -> bool {
 /// resource type the ARN itself carries rather than from the member or the member's
 /// expression — a `model-copy-job` ARN reports the model copy job.
 ///
-/// `None` for an ARN of a resource this service does not validate itself, and for a value
-/// that is no ARN of its namespace at all: those are values this check has nothing to say
-/// about, so the refusal the model's own constraints word stands.
+/// `None` for an ARN of a resource this service does not validate itself, for one whose
+/// type is recorded answering the modelled constraint envelope instead
+/// ([`ARN_FORMAT_SENTENCE_RESOURCE_TYPES`]), and for a value that is no ARN of its
+/// namespace at all: those are values this check has nothing to say about, so the refusal
+/// the model's own constraints word stands.
 #[must_use]
 pub fn invalid_arn_format_message(value: &str) -> Option<String> {
     let (_, resource_type) = self_validated_arn(value)?;
+    if !ARN_FORMAT_SENTENCE_RESOURCE_TYPES.contains(&resource_type) {
+        return None;
+    }
     // An ARN resource type is a hyphenated token (`custom-model`,
     // `model-invocation-job`); the recorded sentence spells it as words.
     let words = spelled_resource_type(resource_type);

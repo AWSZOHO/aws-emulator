@@ -28,6 +28,14 @@
 //! `crate::state::SELF_VALIDATED_RESOURCE_TYPES` is that catalog; the rows below drive
 //! both sides of it.
 //!
+//! The FORMAT sentence is recorded over a narrower set of those resources
+//! (`crate::state::invalid_arn_format_message`): a `model-invocation-job` ARN of the region
+//! the request addresses whose resource id is outside the member's own form is recorded
+//! answering the modelled constraint envelope, so that type is read for its region like the
+//! rest and keeps the model's own refusal for its form. The identifier members this service
+//! reads AHEAD of every constraint the model declares for them, and the sentence each
+//! answers, are `tests/all/self_read_identifier_refusals.rs`'s rule.
+//!
 //! # What the table below generalises over
 //!
 //! One row per independent input along the axes the rule spans — which operation and
@@ -374,7 +382,13 @@ fn cases() -> Vec<Case> {
             expect: sentence("Invalid provisioned model ARN format"),
         },
         Case {
-            case: "an in-region model-invocation-job ARN whose id is not one",
+            // RECORDED the other way round: an in-region `model-invocation-job` ARN whose
+            // resource id is outside the member's own form is answered with the MODELLED
+            // constraint envelope, so that one type is outside the format sentence's catalog
+            // while staying inside the region check's
+            // (`tests/all/self_read_identifier_refusals.rs` is the rule for this family, and
+            // the region rows above are the other half of this one).
+            case: "an in-region model-invocation-job ARN whose id is not one (recorded)",
             region: HOME,
             method: "POST",
             path: format!(
@@ -382,7 +396,7 @@ fn cases() -> Vec<Case> {
                 label(&invocation_job_arn(HOME, "not-a-job-id"))
             ),
             body: None,
-            expect: sentence("Invalid model invocation job ARN format"),
+            expect: Expect::ConstraintEnvelope,
         },
         // ---- resource types bedrock does NOT check itself -----------------------
         Case {

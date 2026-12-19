@@ -64,9 +64,12 @@
 //!   authorization decision is taken for every operation ([`authorization`]).
 //! * `override_refusal` words what is left, from the violation's own member expression and
 //!   value ([`refused_arn`]): an ARN of this service's namespace that is in-region but is
-//!   not a well-formed ARN of the resource type it names, and a value that is no ARN at
-//!   all submitted to a member whose modelled form admits nothing but the ARN of one of
-//!   those resources ([`pattern_requires_an_arn`]).
+//!   not a well-formed ARN of the resource type it names, a value submitted to a member
+//!   whose identifier this service reads itself
+//!   ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`]) that it could not read as that
+//!   resource's ARN, and a value that is no ARN at all submitted to a member whose modelled
+//!   form admits nothing but the ARN of one of those resources
+//!   ([`pattern_requires_an_arn`]).
 //!
 //! A value submitted to a member the model lets carry a bare NAME beside an ARN keeps the
 //! framework's wording: such a caller named a resource rather than spelling an ARN, so
@@ -346,13 +349,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// This service's own sentence for `violation`, when the value it refused is one this
 /// service reads as an ARN itself.
 ///
-/// Two sentences, both decided from the violation ALONE — the member's declared expression
+/// Three sentences, all decided from the violation ALONE — the member's declared expression
 /// and the value that broke it, which is all this seam is handed:
 ///
 /// * a well-formed ARN of a resource this service validates itself
 ///   ([`crate::state::SELF_VALIDATED_RESOURCE_TYPES`]) whose resource is not a well-formed
 ///   one of the type the ARN itself names reports that form
 ///   ([`crate::state::invalid_arn_format_message`]);
+/// * a value submitted to a member whose form this service reads the IDENTIFIER of itself
+///   ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`], keyed by the expression the model
+///   declares for the shape reached there) that it could not read as that resource's ARN
+///   reports that resource family's own fixed sentence. WHICH values that covers follows
+///   from the member's own form, as the inline note below states;
 /// * a value that is no ARN at all, submitted to a member whose modelled form admits
 ///   nothing but an ARN ([`pattern_requires_an_arn`]) of a resource this service validates
 ///   itself ([`crate::state::pattern_names_self_validated_resource`]), reports that the ARN
@@ -363,28 +371,75 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 ///   `evaluation-job` identifier — and a value that IS an ARN but of a resource type
 ///   outside it keeps that refusal too.
 ///
-/// Only a `@pattern` violation: a value outside a LENGTH bound is refused for its size
-/// rather than for its ARN form, and an absent member carries no value to read an ARN off
-/// at all. The declared expression comes with the violation, which is how this seam —
-/// handed the violations alone — applies the same "the member admits an ARN" test
-/// [`admits_an_arn`] makes against the input schema: a caller who puts an ARN into a
-/// member that is not one (a name, a description, a tag value) breaks that member's own
+/// The two ARN sentences are about a `@pattern` violation alone: an ARN whose FORM this
+/// service reads is one the member's expression refused, while an absent member carries no
+/// value to read an ARN off at all. The identifier sentence also covers a value outside the
+/// member's LENGTH, because this service reads such a member ahead of EVERY constraint the
+/// model declares for it. The declared expression comes with a `@pattern` violation, which
+/// is how this seam — handed the violations alone — applies the same "the member admits an
+/// ARN" test [`admits_an_arn`] makes against the input schema: a caller who puts an ARN into
+/// a member that is not one (a name, a description, a tag value) breaks that member's own
 /// rule, not an ARN rule, and the corpus records the constraint envelope for it.
 fn refused_arn(violation: &Violation) -> Option<String> {
-    let ViolationKind::Pattern(declared) = &violation.kind else {
-        return None;
-    };
-    if !pattern_admits_an_arn(declared) {
-        return None;
-    }
     let value = violation.value.as_deref()?;
-    if let Some(message) = crate::state::invalid_arn_format_message(value) {
-        return Some(message);
+    if let ViolationKind::Pattern(declared) = &violation.kind {
+        if !pattern_admits_an_arn(declared) {
+            return None;
+        }
+        if let Some(message) = crate::state::invalid_arn_format_message(value) {
+            return Some(message);
+        }
+        if let Some(sentence) = unreadable_identifier(declared, value) {
+            return Some(sentence);
+        }
+        let unreadable = pattern_requires_an_arn(declared)
+            && crate::state::pattern_names_self_validated_resource(declared)
+            && ::service_common::arn::parse(value).is_none();
+        return unreadable.then(|| crate::state::ARN_INVALID.to_string());
     }
-    let unreadable = pattern_requires_an_arn(declared)
-        && crate::state::pattern_names_self_validated_resource(declared)
-        && ::service_common::arn::parse(value).is_none();
-    unreadable.then(|| crate::state::ARN_INVALID.to_string())
+    // A member whose identifier this service reads ITSELF is read ahead of EVERY constraint
+    // the model declares for it, so a value outside that member's LENGTH is one this service
+    // could not read exactly as a value outside its expression is, and draws the same
+    // sentence. Which form the member declares comes from the MODEL here, because a
+    // `@length` violation carries only the bound it broke ([`sole_declared_form`]).
+    if matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) {
+        let declared = sole_declared_form(&violation.path)?;
+        return unreadable_identifier(declared, value);
+    }
+    None
+}
+
+/// The sentence the member form `declared` answers for `value`, when this service reads the
+/// identifier of that form itself ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`]) and could
+/// not read this value as the resource's ARN.
+///
+/// WHICH values that covers follows from the member's own form, read off the same expression
+/// the catalog is keyed by: a member that admits NOTHING BUT that resource's ARN has no
+/// second spelling, so every value it refuses is one this service could not read as the ARN,
+/// while a member that admits a bare identifier beside it reads a value spelled as that ARN —
+/// what its form then refused is the shape of the resource id inside it, which only the
+/// modelled constraint states.
+fn unreadable_identifier(declared: &str, value: &str) -> Option<String> {
+    let identifier = crate::state::self_read_identifier(declared)?;
+    let read_as_the_arn =
+        !pattern_requires_an_arn(declared) && identifier.reads_as_the_arn(value);
+    (!read_as_the_arn).then(|| identifier.sentence.to_string())
+}
+
+/// The ONE `@pattern` this service's inputs declare at `member_path`, when every shape the
+/// model reaches there declares the same one.
+///
+/// `None` for a member path the model declares over several forms — `jobIdentifier` is an
+/// evaluation-job, a model-invocation-job and an advanced-prompt-optimization-job identifier
+/// — because a violation that carries no expression names the shape no more precisely than
+/// the model does, and for a member the model constrains by no expression at all.
+fn sole_declared_form(member_path: &str) -> Option<&'static str> {
+    let forms = validation::declared_expressions(member_path);
+    let first = forms.first()?;
+    forms.iter().all(|form| form == first).then_some(*first)
 }
 
 /// This service's own sentence for `violation`, when what it refused is a guardrail policy

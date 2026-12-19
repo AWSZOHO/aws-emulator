@@ -327,6 +327,12 @@ pub use model_identifiers::*;
 mod job_identifiers;
 pub use job_identifiers::*;
 
+/// The identifier members this service reads ITSELF, ahead of the constraints the model
+/// declares for them, and the fixed sentence each answers for a value it could not read as
+/// the identifier of the resource that member names.
+mod self_read_identifiers;
+pub use self_read_identifiers::*;
+
 /// The Automated Reasoning policy family: its quotas, statuses, spans, refusal sentences
 /// and stored records.
 mod automated_reasoning_policies;

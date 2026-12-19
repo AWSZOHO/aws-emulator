@@ -369,6 +369,13 @@ const AUTOMATED_REASONING_POLICY_BUILD_RESULT_ASSET_ID: &str = r"^[0-9a-fA-F\-]+
 /// way in both.
 const MODEL_SOURCE_IDENTIFIER: &str = "arn:aws:sagemaker:.*:hub-content/SageMakerPublicHub/Model/.*";
 
+/// `ModelInvocationJobIdentifier`: the `jobIdentifier` label of a batch inference job's read
+/// and stop. The expression is held in `crate::state` rather than restated here, because
+/// this service's own identifier catalog is keyed by the same one
+/// (`crate::state::SELF_READ_IDENTIFIER_SHAPES`), and one expression cannot be the shape's
+/// identity in two places if it is written twice.
+const MODEL_INVOCATION_JOB_IDENTIFIER: &str = crate::state::MODEL_INVOCATION_JOB_IDENTIFIER_PATTERN;
+
 /// The `@pattern` the model declares for an identifier shape whose refusals this service
 /// states WITH the value ([`VALUE_QUOTING_SHAPES`]).
 ///
@@ -405,6 +412,7 @@ const VALUE_FREE_SHAPES: &[&str] = &[
     AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_ID,
     AUTOMATED_REASONING_POLICY_BUILD_RESULT_ASSET_ID,
     MODEL_SOURCE_IDENTIFIER,
+    MODEL_INVOCATION_JOB_IDENTIFIER,
 ];
 
 /// Whether `pattern` is the expression a shape this service states by position alone
@@ -599,6 +607,19 @@ static DECLARED_PATTERNS: LazyLock<HashMap<String, Vec<&'static str>>> = LazyLoc
     }
     catalog
 });
+
+/// The `@pattern`s the model declares at `member_path`, as [`DECLARED_PATTERNS`] reads them
+/// off the generated schemas.
+///
+/// Read by `crate::service`'s own ARN seam for a violation whose CLASS carries no expression
+/// — a `@length` bound names only the bound it broke — so that seam applies the form the
+/// model declares rather than a second reading of the schemas.
+pub(crate) fn declared_expressions(member_path: &str) -> &'static [&'static str] {
+    DECLARED_PATTERNS
+        .get(member_path)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
 
 /// The `@range`s this service's input shapes declare at each member path — the member's own,
 /// and its ELEMENT's for a collection member — so a clause about a NUMERIC member still knows
