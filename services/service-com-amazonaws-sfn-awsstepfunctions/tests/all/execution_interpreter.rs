@@ -999,10 +999,12 @@ async fn an_execution_waiting_at_a_task_past_its_definition_timeout_times_out() 
 /// Rows vary along WHICH ceiling is asked past — the bytes and the nesting of the
 /// document a state produces, the nesting of `Map` iterations, the length of an
 /// intrinsic invocation, the segment count of a reference path — and
-/// along the malformed forms of each parser's own syntax. How deeply an intrinsic
-/// invocation NESTS is a rule of the definition, so it is refused when the state
-/// machine is created and is pinned where that refusal is
-/// (`tests/all/intrinsic_argument_rules.rs`).
+/// along the malformed forms of each parser's own syntax. What an intrinsic invocation
+/// is WRITTEN as — how deeply it nests, and whether its text reads as a call of a
+/// function at all — is a rule of the definition, so such a field is refused when the
+/// state machine is created and is pinned where those refusals are
+/// (`tests/all/intrinsic_argument_rules.rs`,
+/// `tests/all/reference_field_intrinsic_syntax.rs`).
 #[tokio::test]
 async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running() {
     /// `levels` `Map` states nested one inside the next, around a `Pass`.
@@ -1034,20 +1036,6 @@ async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running
                 r#"{{"StartAt":"A","States":{{"A":{{"Type":"Pass","Parameters":{{"x.$":"States.Format('{}')"}},"End":true}}}}}}"#,
                 "p".repeat(5_000)
             ),
-            "{}".to_string(),
-            "States.Runtime",
-        ),
-        (
-            "an intrinsic invocation that is never closed",
-            r#"{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"x.$":"States.Array(1, 2"},"End":true}}}"#
-                .to_string(),
-            "{}".to_string(),
-            "States.Runtime",
-        ),
-        (
-            "an intrinsic invocation with an unterminated quoted string",
-            r#"{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"x.$":"States.Format('still going)"},"End":true}}}"#
-                .to_string(),
             "{}".to_string(),
             "States.Runtime",
         ),

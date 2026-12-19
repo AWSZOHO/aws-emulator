@@ -4204,14 +4204,16 @@ fn reference_field_message(field: &str) -> String {
 ///
 /// The two forms the language spells an evaluated value in: a path starts at the
 /// state's data or at the context object ([`looks_like_a_path`]), and every intrinsic
-/// the language defines is named `States.<Name>`. An invocation is judged by the two
-/// rules of its own grammar that hold whatever the state's data turns out to be — how
-/// many functions it nests, and the forms its arguments are written in
-/// ([`super::intrinsics::admissible_intrinsic_call`]). Everything else about it —
-/// whether its name is a function this service carries, whether it was handed the
-/// arguments that function takes — is not decided here: that is what evaluating it
-/// answers, and a definition carrying such an invocation is created and fails at the
-/// state that evaluates it.
+/// the language defines is named `States.<Name>`. An invocation is judged by the rules
+/// of its own grammar that hold whatever the state's data turns out to be — that the
+/// text reads as a CALL at all (a named function, an argument list that opens and
+/// closes, quoting that terminates), how many functions it nests, and the forms its
+/// arguments are written in ([`super::intrinsics::admissible_intrinsic_call`]), so text
+/// that merely opens with the prefix of an intrinsic is neither of the two forms and is
+/// reported where it is submitted. Everything else about it — whether its name is a
+/// function this service carries, whether it was handed the arguments that function
+/// takes — is not decided here: that is what evaluating it answers, and a definition
+/// carrying such an invocation is created and fails at the state that evaluates it.
 fn reads_as_an_expression(text: &str) -> bool {
     if looks_like_a_path(text) {
         return true;

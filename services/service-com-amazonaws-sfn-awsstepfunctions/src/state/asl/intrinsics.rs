@@ -781,20 +781,24 @@ fn whole_int32(value: f64) -> Result<i64, Invalid> {
 }
 
 /// Whether `text`, written where the language takes an expression, is an
-/// intrinsic-function invocation a DEFINITION may carry — the two rules of the
-/// invocation's own grammar that hold whatever the state's data turns out to be.
+/// intrinsic-function invocation a DEFINITION may carry — the rules of the invocation's
+/// own grammar that hold whatever the state's data turns out to be.
 ///
-/// The two are the ones a definition can be judged by without running it: a chain may
-/// nest at most [`MAX_INTRINSIC_NESTING`] functions, and every argument is a path, a
-/// quoted string, a scalar literal or another invocation, so a JSON object or array
-/// written as an argument is not an argument of one. Everything else about an
-/// invocation — whether its name is a function this service carries, whether it was
-/// handed the arguments that function takes, whether the paths in it select anything —
-/// is what EVALUATING it answers, and a definition carrying such an invocation is
-/// created and fails at the state that evaluates it. Text this parser cannot read as an
-/// invocation at all (one never closed, one whose quoted string never ends) is left to
-/// that evaluation too, so a definition is refused here only for a rule it is SHOWN to
-/// break.
+/// Those rules are the ones a definition can be judged by without running it. The text
+/// has to READ as an invocation in the first place: the language writes one as
+/// `States.<Name>(<arguments>)`, so a named function, an argument list that opens and
+/// closes, and quoting that terminates are what make the text a call at all — text whose
+/// parenthesis is never closed, or whose quoted string never ends, is no call of any
+/// function and could never be evaluated, whatever the state's data turns out to be. On
+/// top of that, a chain may nest at most [`MAX_INTRINSIC_NESTING`] functions, and every
+/// argument is a path, a quoted string, a scalar literal or another invocation, so a JSON
+/// object or array written as an argument is not an argument of one.
+///
+/// Everything else about an invocation — whether its name is a function this service
+/// carries, whether it was handed the arguments that function takes, whether the paths in
+/// it select anything, how long the text is — is what EVALUATING it answers, and a
+/// definition carrying such an invocation is created and fails at the state that
+/// evaluates it.
 pub(super) fn admissible_intrinsic_call(text: &str) -> bool {
     admissible_call(text.trim(), 1)
 }
@@ -805,14 +809,25 @@ fn admissible_call(text: &str, nested: usize) -> bool {
     if nested > MAX_INTRINSIC_NESTING {
         return false;
     }
+    // The argument list is what the name is followed by, so a text that opens none, or
+    // that never closes the one it opened, names no call to make.
     let Some(open) = text.find('(') else {
-        return true;
+        return false;
     };
     if !text.ends_with(')') {
-        return true;
+        return false;
     }
+    // And the name in front of it is a function's: the language names every one of them
+    // `States.<Name>`, so the prefix alone names nothing.
+    let name = text[..open].trim();
+    if !name.starts_with(INTRINSIC_NAME_PREFIX) || name.len() == INTRINSIC_NAME_PREFIX.len() {
+        return false;
+    }
+    // The arguments are read by the ONE splitter an evaluation reads them with, so a list
+    // it cannot split — an unbalanced parenthesis, a quoted string that never ends — is
+    // text no invocation of any function could be read out of.
     let Ok(arguments) = split_arguments(&text[open + 1..text.len() - 1]) else {
-        return true;
+        return false;
     };
     arguments
         .iter()
