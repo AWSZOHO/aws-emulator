@@ -44,7 +44,10 @@
 //!   single occurrence" by `-s`, and with `-c` matching "the complement of SET1" instead of the
 //!   characters it names — which is how a program keeps only the characters it wants
 //!   (`tr -dc 0-9.`). A set is written as the utility writes one: its literal characters, a
-//!   `a-z` range, the `\n`/`\t`/`\r`/`\\` escapes, and the `[:class:]` character classes;
+//!   `a-z` range, the backslash escapes it documents — the named control characters
+//!   `\a`/`\b`/`\f`/`\n`/`\r`/`\t`/`\v`, the `\\` of the backslash itself, and `\ooo`, the
+//!   "character with octal value ooo" (so `tr '\0' x` names the null byte a program generating
+//!   a block of bytes reads from a character device) — and the `[:class:]` character classes;
 //! * `md5sum` / `sha1sum` / `sha224sum` / `sha256sum` / `sha384sum` / `sha512sum` — the digest
 //!   of its input under the algorithm the utility is named for, written as the lowercase
 //!   hexadecimal digest, two spaces and the name of what was read (`-` for standard input).
@@ -2135,6 +2138,10 @@ fn uniq_equal(work: UniqWork, left: &str, right: &str) -> bool {
 /// module does not perform.
 const MAX_SET_CHARACTERS: usize = 64 * 1024;
 
+/// How many octal digits one `\ooo` escape of such a set carries: "character with octal value
+/// ooo (1 to 3 octal digits)", the width the utility reads one in.
+const MAX_OCTAL_SET_DIGITS: usize = 3;
+
 /// The two classes a translation's SET2 may name, which are the only ones the utility itself
 /// admits there: "when translating, the only character classes that may appear in SET2 are
 /// `upper` and `lower`".
@@ -2275,10 +2282,32 @@ fn expanded_set(written: &str, in_set2: bool) -> Option<Vec<char>> {
         }
         if character == '\\' {
             let escaped = *held.get(index + 1)?;
+            // "\\ooo — character with octal value ooo (1 to 3 octal digits)": the utility's own
+            // documented escape for a character written as a NUMBER, which is how a set names a
+            // byte no key types (`tr '\0' x`, `tr '\015' ''`).
+            if escaped.is_digit(8) {
+                let mut value = 0_u32;
+                let mut digits = 0;
+                while digits < MAX_OCTAL_SET_DIGITS {
+                    let Some(digit) = held.get(index + 1 + digits).and_then(|at| at.to_digit(8))
+                    else {
+                        break;
+                    };
+                    value = value * 8 + digit;
+                    digits += 1;
+                }
+                characters.push(char::from_u32(value)?);
+                index += 1 + digits;
+                continue;
+            }
             characters.push(match escaped {
+                'a' => '\u{7}',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
                 'n' => '\n',
-                't' => '\t',
                 'r' => '\r',
+                't' => '\t',
+                'v' => '\u{b}',
                 '\\' => '\\',
                 // Every other escape is one this module does not read, rather than one it
                 // reads as the character after the backslash.
@@ -3922,6 +3951,31 @@ mod tests {
                 words(&[r"\n", " "]),
                 "a\nb\n",
                 "a b ",
+            ),
+            (
+                // "\\ooo — character with octal value ooo": the escape a set names a byte no key
+                // types with, which is how a program turns the bytes of a character device into
+                // the letters of a line (`head -c <n> /dev/zero | tr '\0' x`).
+                "tr reads the octal escape of the null byte",
+                "tr",
+                words(&[r"\0", "x"]),
+                "a\u{0}\u{0}b\n",
+                "axxb\n",
+            ),
+            (
+                "tr reads an octal escape written with three digits",
+                "tr",
+                words(&[r"\015", "-"]),
+                "a\rb\n",
+                "a-b\n",
+            ),
+            (
+                // The named control characters the utility documents beside the octal form.
+                "tr reads the named control-character escapes",
+                "tr",
+                words(&[r"\v\f", "ab"]),
+                "a\u{b}b\u{c}c\n",
+                "aabbc\n",
             ),
         ];
         for (case, name, arguments, input, expected) in rows {

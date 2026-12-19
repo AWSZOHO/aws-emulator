@@ -906,6 +906,10 @@ pub mod posix_shell_mounts;
 /// a tree with a PATTERN — so a program that puts what it found in one directory under another
 /// names the same paths whichever session performs it.
 pub mod posix_shell_pathnames;
+/// The ONE reading of `uname` — and of the `arch` that is its machine field alone — for every
+/// emulated workload whose own process asks what MACHINE it is running on, so two machines of
+/// this emulator cannot read one command line two ways or write its fields in two orders.
+pub mod posix_shell_system_identity;
 pub mod lex;
 pub mod management_events;
 /// The ONE spelling of the cipher suite a handshake of this process settled on, for every

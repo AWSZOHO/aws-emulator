@@ -80,11 +80,15 @@ pub(super) const COMMAND_DEFAULT_PATH_OPTION: &str = "-p";
 /// killed" (GNU coreutils, `yes`) — which is how a program generates a pattern of a stated size
 /// without a file to read one from (`yes <pattern> | head -c <n>`). Its whole effect is the bytes
 /// it writes, which is why every session performs it ([`ShellSession::run_repeat`]).
-pub(super) const REPEAT_COMMAND: &str = "yes";
+///
+/// `pub` because a session OUTSIDE this module performs the same utility over streams of its own
+/// — the one an Amazon ECS container's program runs in — and the name, the default string and
+/// the repetition below are the ONE reading of that utility this workspace keeps.
+pub const REPEAT_COMMAND: &str = "yes";
 
 /// What [`REPEAT_COMMAND`] writes when the invocation names no operand: "repeatedly output a line
 /// with all specified STRING(s), or 'y'".
-pub(super) const DEFAULT_REPEATED_STRING: &str = "y";
+pub const DEFAULT_REPEATED_STRING: &str = "y";
 
 /// How many bytes ONE [`REPEAT_COMMAND`] invocation writes before the stream it writes into stops
 /// it.

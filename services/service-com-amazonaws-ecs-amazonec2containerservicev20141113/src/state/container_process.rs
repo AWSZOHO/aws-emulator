@@ -166,6 +166,9 @@ pub struct ContainerProcess {
     /// The memory HARD LIMIT this process runs under, in bytes, and `None` for a launch that
     /// states none ([`Self::memory_limit_bytes`]).
     memory_limit_bytes: Option<u64>,
+    /// The MACHINE it runs on: the instruction set of the capacity its task was placed on, as
+    /// the program inside the container reads it ([`super::container_machine`]).
+    machine: ContainerMachine,
 }
 
 impl ContainerProcess {
@@ -182,6 +185,9 @@ impl ContainerProcess {
             // The memory the launch gives this container, which is the limit its program runs
             // under ([`container_memory_limit_bytes`]).
             memory_limit_bytes: container_memory_limit_bytes(definition, task),
+            // And the machine the task's placement resolved, which is what its own process
+            // reads ([`ContainerMachine::of`]).
+            machine: ContainerMachine::of(task),
             ..Self::of_settings(
                 definition,
                 task.ephemeral_storage_gib,
@@ -214,7 +220,16 @@ impl ContainerProcess {
             // container runs under is read off the definition and the task together
             // ([`Self::of`], [`container_memory_limit_bytes`]).
             memory_limit_bytes: None,
+            // And no machine either, for the same reason: the architecture a container runs on
+            // is the one its TASK was placed on ([`ContainerMachine::of`]).
+            machine: ContainerMachine::default(),
         }
+    }
+
+    /// The MACHINE this process runs on, which the programs that report one answer out of
+    /// ([`super::container_machine`]).
+    pub(super) fn machine(&self) -> &ContainerMachine {
+        &self.machine
     }
 
     /// The memory HARD LIMIT the process of this container runs under, in bytes — and `None`

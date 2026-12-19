@@ -301,7 +301,7 @@ use ::service_common::posix_shell_files::{
 use ::service_common::posix_shell_session::{
     change_directory_no_previous, change_directory_not_a_directory, change_directory_not_found,
     change_directory_operand, CHANGE_DIRECTORY, HOME_VARIABLE, PREVIOUS_DIRECTORY_OPERAND,
-    PREVIOUS_DIRECTORY_VARIABLE, WORKING_DIRECTORY_VARIABLE,
+    PREVIOUS_DIRECTORY_VARIABLE, REPEAT_COMMAND, WORKING_DIRECTORY_VARIABLE,
 };
 
 use super::*;
@@ -323,6 +323,10 @@ mod guest_python;
 /// publishes: the two that write one part of a path, and the one that states the environment a
 /// utility is invoked with.
 mod path_and_environment_programs;
+
+/// The program that writes a string OVER AND OVER (`yes`), which is how a program generates a
+/// block of a stated size with no file to read one from.
+mod repeated_output;
 
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
@@ -626,6 +630,12 @@ const EXEC_COMMAND: &str = "exec";
 /// `basename` and `dirname` write one PART of a path the program named, and `env` states the
 /// ENVIRONMENT a utility is invoked with or writes the one this session holds
 /// ([`path_and_environment_programs`]).
+/// `uname` and `arch` report the MACHINE this container's process runs on — the instruction set
+/// of the capacity its task was placed on ([`MACHINE_REPORT_COMMANDS`],
+/// [`super::container_machine`]), which is what a program that resolves a toolchain or a
+/// package for its own architecture reads.
+/// `yes` writes a string OVER AND OVER ([`REPEAT_COMMAND`], [`repeated_output`]), which is how a
+/// program generates a block of a stated size with no file to read one from.
 /// The commands that work over that filesystem are [`FILE_COMMANDS`]; a command outside either
 /// catalog and outside the text filters and the SERVERS the container's image ships
 /// ([`super::container_servers`]) needs a program or a network this container does not
@@ -644,6 +654,9 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     path_and_environment_programs::ENVIRONMENT_COMMAND,
     BREAK_COMMAND,
     CONTINUE_COMMAND, RETURN_COMMAND, "stty", "tput",
+    MACHINE_REPORT_COMMANDS[0],
+    MACHINE_REPORT_COMMANDS[1],
+    REPEAT_COMMAND,
 ];
 
 /// The command of [`BUILT_IN_COMMANDS`] that lists the PROCESSES this container can see:
@@ -707,6 +720,15 @@ const CLOCK_COMMAND: &str = ::service_common::posix_shell_clock::CLOCK_PROGRAM;
 /// writes is a fact about THIS session; a session attached to no terminal — a container's own
 /// program, the agent's health-check probe — performs neither.
 const TERMINAL_REPORT_COMMANDS: [&str; 2] = ["stty", "tput"];
+
+/// The commands of [`BUILT_IN_COMMANDS`] that report the MACHINE this container's process runs
+/// on: `uname` writes the fields its options select and `arch` the instruction set alone, both
+/// read off the architecture the task's placement resolved
+/// ([`super::container_machine`]).
+const MACHINE_REPORT_COMMANDS: [&str; 2] = [
+    ::service_common::posix_shell_system_identity::SYSTEM_NAME_PROGRAM,
+    ::service_common::posix_shell_system_identity::ARCHITECTURE_PROGRAM,
+];
 
 /// The commands of [`BUILT_IN_COMMANDS`] that REPORT a fact about the process this session
 /// is, rather than doing anything to it: where it runs (`pwd`), who it runs as (`id`), the
@@ -3635,6 +3657,33 @@ impl ContainerShell {
                 _ if PROCESS_REPORT_COMMANDS.contains(&name) => {
                     self.run_process_report(name, arguments, redirections).await
                 }
+                // "uname — return system name" and the `arch` that is its machine field alone:
+                // the fields the invocation selects, read off the machine the task's placement
+                // put this container on ([`super::container_machine`]). A field this emulator
+                // holds no value for — the kernel of the capacity the task runs on — is a
+                // command that did not run ([`Self::declined`]) rather than a value nothing
+                // stands behind.
+                _ if MACHINE_REPORT_COMMANDS.contains(&name) => {
+                    let node_name = self
+                        .variables
+                        .get(super::container_runtime::HOSTNAME_VARIABLE)
+                        .cloned();
+                    let written =
+                        self.process
+                            .machine()
+                            .written(name, arguments, node_name.as_deref());
+                    let Some(written) = written else {
+                        return self.declined();
+                    };
+                    if self
+                        .write_stdout(&format!("{written}\n"), redirections)
+                        .await
+                    {
+                        EXIT_SUCCESS
+                    } else {
+                        EXIT_FAILURE
+                    }
+                }
                 // "basename — return non-directory portion of a pathname" and "dirname — return
                 // directory portion of pathname": the one line each writes about the path it was
                 // handed ([`path_and_environment_programs`]).
@@ -3686,6 +3735,9 @@ impl ContainerShell {
                 // "expr — evaluate arguments as an expression": the value its words come to
                 // ([`Self::run_expression`]).
                 EXPRESSION_COMMAND => self.run_expression(arguments, redirections).await,
+                // "yes — output a string repeatedly until killed": the pattern a program
+                // generates a block of a stated size out of ([`repeated_output`]).
+                REPEAT_COMMAND => self.run_repeat(arguments, redirections).await,
                 _ => self.declined(),
             }
         })

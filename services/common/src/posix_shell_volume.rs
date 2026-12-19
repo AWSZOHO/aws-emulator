@@ -734,7 +734,15 @@ pub const RANDOM_ALPHABET: &[u8] =
 /// reader that names a count (`od -N`, `head -c`) takes what it asked for out of this, and one
 /// that does not is answered a SHORT read, which is what a reader of a device gets at the end
 /// of it.
-pub const MAX_DEVICE_READ_BYTES: usize = 4096;
+///
+/// Its size is what a COUNTED read of such a device asks for: "a read from `/dev/zero` returns
+/// as many bytes containing the value zero as were requested", and the block a program
+/// generates from one is the block it then writes — a line of output, the payload of a
+/// transfer — so the ceiling is set above the longest line a log driver of this emulator
+/// delivers (a CloudWatch Logs event carries 262118 bytes of message) and below what one stage
+/// of a session's pipeline materialises, so a pipeline reading a device stays inside the
+/// session's own bounds rather than being refused by them.
+pub const MAX_DEVICE_READ_BYTES: usize = 512 * 1024;
 
 /// `wanted` random bytes, drawn from the alphabet a tree's random source yields
 /// ([`RANDOM_ALPHABET`]).

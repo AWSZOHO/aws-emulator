@@ -464,6 +464,11 @@ pub use container_shell::*;
 mod container_process;
 pub use container_process::*;
 
+/// The MACHINE that process runs on — the instruction set of the capacity its task was placed
+/// on — as the program inside the container reads it.
+mod container_machine;
+pub use container_machine::*;
+
 /// The SERVER a container's program starts, and what it answers for a request made to the
 /// task's own address on the port that server listens on.
 mod container_servers;

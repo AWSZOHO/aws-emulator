@@ -35,15 +35,16 @@
 //! not be run rather than a value nothing stands behind.
 
 use ::service_common::posix_shell_session::{EnvironmentPrograms, ProgramFiles, ProgramOutcome};
+use ::service_common::posix_shell_system_identity::{self, SystemField};
 
 use super::guest_console::GuestMachine;
 
 /// The program a guest reports the machine it runs on with.
-pub const SYSTEM_NAME_PROGRAM: &str = "uname";
+pub const SYSTEM_NAME_PROGRAM: &str = posix_shell_system_identity::SYSTEM_NAME_PROGRAM;
 
 /// The program that reports that machine's instruction set alone: "arch is equivalent to
 /// `uname -m`" (`arch(1)`).
-pub const ARCHITECTURE_PROGRAM: &str = "arch";
+pub const ARCHITECTURE_PROGRAM: &str = posix_shell_system_identity::ARCHITECTURE_PROGRAM;
 
 /// The program a guest reads a system configuration value with.
 pub const CONFIGURATION_PROGRAM: &str = "getconf";
@@ -127,104 +128,24 @@ pub fn kernel_version(machine: &GuestMachine) -> String {
     )
 }
 
-/// One FIELD of what `uname` reports, as the option that selects it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Field {
-    /// `-s`: the kernel name, which is what an invocation selecting nothing writes.
-    KernelName,
-    /// `-n`: "the network node hostname".
-    NodeName,
-    /// `-r`: the kernel release.
-    KernelRelease,
-    /// `-v`: the kernel version.
-    KernelVersion,
-    /// `-m`: "the machine hardware name", which is the instruction set.
-    Machine,
-    /// `-p`: "the processor type".
-    Processor,
-    /// `-i`: "the hardware platform".
-    Platform,
-    /// `-o`: "the operating system".
-    OperatingSystem,
-}
-
-/// The fields `uname -a` writes, in the order it writes them: "behave as though all of the
-/// options -mnrsv were specified", with the three GNU fields after them.
-const ALL_FIELDS: &[Field] = &[
-    Field::KernelName,
-    Field::NodeName,
-    Field::KernelRelease,
-    Field::KernelVersion,
-    Field::Machine,
-    Field::Processor,
-    Field::Platform,
-    Field::OperatingSystem,
-];
-
-impl Field {
-    /// The field the option letter `letter` selects, or `None` for a letter no field here is
-    /// written for.
-    fn of_letter(letter: char) -> Option<Self> {
-        match letter {
-            's' => Some(Self::KernelName),
-            'n' => Some(Self::NodeName),
-            'r' => Some(Self::KernelRelease),
-            'v' => Some(Self::KernelVersion),
-            'm' => Some(Self::Machine),
-            'p' => Some(Self::Processor),
-            'i' => Some(Self::Platform),
-            'o' => Some(Self::OperatingSystem),
-            _ => None,
-        }
-    }
-
-    /// What `machine` reports in this field.
-    ///
-    /// The processor type and the hardware platform are the machine's instruction set, which is
-    /// what a published Amazon EC2 image reports for them.
-    fn value(self, machine: &GuestMachine) -> String {
-        match self {
-            Self::KernelName => KERNEL_NAME.to_string(),
-            Self::NodeName => machine.private_dns_name.clone(),
-            Self::KernelRelease => machine.kernel_release.clone(),
-            Self::KernelVersion => kernel_version(machine),
-            Self::Machine | Self::Processor | Self::Platform => {
-                machine_name(&machine.architecture).to_string()
-            }
-            Self::OperatingSystem => OPERATING_SYSTEM.to_string(),
-        }
-    }
-}
-
-/// The fields the invocation `arguments` asks for, in the order `uname` writes them — and `None`
-/// for an invocation carrying an option this program is not given.
+/// What `machine` reports in one FIELD of what `uname` writes — which field each option selects
+/// and the order the selected ones are written in being the workspace's one reading of that
+/// utility ([`::service_common::posix_shell_system_identity`]).
 ///
-/// An invocation selecting no field at all writes the kernel name, which is what the utility
-/// writes when it is given no option. Each field is written once however many times it was
-/// selected, and `-a` selects every one of them.
-fn selected_fields(arguments: &[String]) -> Option<Vec<Field>> {
-    let mut selected: Vec<Field> = Vec::new();
-    for argument in arguments {
-        let letters = argument.strip_prefix('-').filter(|rest| !rest.is_empty())?;
-        for letter in letters.chars() {
-            if letter == 'a' {
-                selected.extend(ALL_FIELDS);
-                continue;
-            }
-            selected.push(Field::of_letter(letter)?);
+/// The processor type and the hardware platform are the machine's instruction set, which is
+/// what a published Amazon EC2 image reports for them. Every field of an instance is known, so
+/// none of them answers `None`.
+fn field_value(field: SystemField, machine: &GuestMachine) -> Option<String> {
+    Some(match field {
+        SystemField::KernelName => KERNEL_NAME.to_string(),
+        SystemField::NodeName => machine.private_dns_name.clone(),
+        SystemField::KernelRelease => machine.kernel_release.clone(),
+        SystemField::KernelVersion => kernel_version(machine),
+        SystemField::Machine | SystemField::Processor | SystemField::Platform => {
+            machine_name(&machine.architecture).to_string()
         }
-    }
-    if selected.is_empty() {
-        return Some(vec![Field::KernelName]);
-    }
-    // The fields are written in the utility's own order, each one once.
-    let mut written: Vec<Field> = ALL_FIELDS
-        .iter()
-        .copied()
-        .filter(|field| selected.contains(field))
-        .collect();
-    written.dedup();
-    Some(written)
+        SystemField::OperatingSystem => OPERATING_SYSTEM.to_string(),
+    })
 }
 
 /// The programs a guest reports the machine it runs on with, for a session that runs a program of
@@ -266,11 +187,9 @@ impl EnvironmentPrograms for SystemPrograms {
         let _ = files;
         let name = name.rsplit('/').next().unwrap_or(name);
         let written = match name {
-            SYSTEM_NAME_PROGRAM => selected_fields(arguments)?
-                .into_iter()
-                .map(|field| field.value(&self.machine))
-                .collect::<Vec<String>>()
-                .join(" "),
+            SYSTEM_NAME_PROGRAM => posix_shell_system_identity::written_fields(arguments, &|field| {
+                field_value(field, &self.machine)
+            })?,
             ARCHITECTURE_PROGRAM => {
                 if !arguments.is_empty() {
                     return None;

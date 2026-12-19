@@ -45,9 +45,13 @@ pub const EXPRESSION_COMMAND: &str = "expr";
 /// How many numbers ONE invocation of [`SEQUENCE_COMMAND`] writes.
 ///
 /// The EMULATOR's number: the operands are a caller's text, so what one of them can make this
-/// process build is bounded here rather than by the numbers it was given. Far above the few a
-/// retry loop iterates over and far below what would cost this process anything noticeable.
-pub const MAX_SEQUENCE_NUMBERS: usize = 4_096;
+/// process build is bounded here rather than by the numbers it was given. Its size is what a
+/// program GENERATES with the utility: `for i in $(seq 1 N)` is how a shell program repeats
+/// work N times — a line of output assembled a character at a time, a payload built a block at
+/// a time — so the ceiling is above the tens of thousands of repetitions such a program is
+/// written with, and far below what would cost this process anything noticeable (one invocation
+/// at this ceiling writes a few hundred kilobytes of text).
+pub const MAX_SEQUENCE_NUMBERS: usize = 65_536;
 
 /// The words of an [`EXPRESSION_COMMAND`] expression which are OPERATORS rather than values: the
 /// arithmetic ones and the grouping a program writes around them.
