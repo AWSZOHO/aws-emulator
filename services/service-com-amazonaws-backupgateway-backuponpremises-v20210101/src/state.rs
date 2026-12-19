@@ -4004,6 +4004,11 @@ pub fn arn_is_in_region(arn: &str, region: &str) -> bool {
 /// operation refuses it as the invalid resource identifier it is
 /// ([`resolve_resource_arn`]) rather than reading or deleting a record its own listings do
 /// not report.
+///
+/// An operation that resolves a record by a member that is NOT an ARN — a host, say — has no
+/// identifier to classify and so no [`resolve_resource_arn`] gate, but the question of which
+/// records its request reaches is this same one, so it asks it here rather than composing it
+/// again (`TestHypervisorConfiguration`'s hypervisor half).
 pub fn arn_is_in_request_region(arn: &str, parts: &::http::request::Parts) -> bool {
     arn_is_in_region(arn, &request_region(parts))
 }

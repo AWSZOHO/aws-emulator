@@ -227,7 +227,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.parts(),
             TestHypervisorConfigurationErrorModeled::ValidationException,
         )?;
-        let region = crate::state::request_region(ctx.parts());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TestHypervisorConfigurationErrorModeled::InternalServerException(
@@ -271,10 +270,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is resolved through the host lookup — a host may name several records, and any
         // one of them THIS REGION holds is a configuration this endpoint has for that host.
         // A host with none is a resource the action requires and this service does not have.
+        //
+        // Which records this request reaches is the same question every operation of this
+        // service that resolves one of its ARNs asks, so it is asked through the one place
+        // this crate states it (`crate::state::arn_is_in_request_region`) rather than
+        // composed again here: the gate above reaches it through
+        // `crate::state::resolve_resource_arn`, and this half reaches it directly because a
+        // host is not an ARN and so has no identifier to classify — the region alone decides
+        // which configurations the lookup sees.
         let at_host: Vec<_> = store
             .hypervisors_for_host(&input.host)
             .into_iter()
-            .filter(|record| crate::state::arn_is_in_region(&record.arn, &region))
+            .filter(|record| crate::state::arn_is_in_request_region(&record.arn, ctx.parts()))
             .collect();
         if at_host.is_empty() {
             // This service answers a missing hypervisor with the modelled
