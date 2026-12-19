@@ -73,7 +73,13 @@ use std::sync::Arc;
 /// `AccessDeniedException` is a service-common error of every operation of this
 /// service, `@error("client")` at `@httpError 403`
 /// (`smithy_query(query="shape",shape="AccessDeniedException")`).
-const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+///
+/// The code is read off the error shape itself through the SAME accessor the
+/// framework names a handler-raised error of that shape with — the one the
+/// per-operation walk writes into the wire's shape discriminator — rather than
+/// being written out here, so this service's wire carries ONE spelling for one
+/// modelled error whichever layer answered; see [`DenyUnauthorizedResource::refusal`].
+const ACCESS_DENIED_CODE: &str = crate::ops::types::AccessDeniedException::shape_name();
 const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The operations whose input names a resource by ARN, and the one-member body
@@ -142,6 +148,11 @@ impl<Eng: Send + Sync + 'static> DenyUnauthorizedResource<Eng> {
     /// same envelope (`__type` + `message`, and the same error-type header) a
     /// handler-raised `AccessDeniedException` goes out in, so a refusal taken
     /// here and one taken in a handler are indistinguishable on the wire.
+    ///
+    /// That holds because the class written into the discriminator is
+    /// [`ACCESS_DENIED_CODE`], the error shape's own name as the framework reads
+    /// it when a handler raises the same shape: a client matching the
+    /// discriminator literally sees one class for one modelled error.
     fn refusal(
         &self,
         svc: &dyn Service,
@@ -380,7 +391,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // error shape, by [`unreadable_request::UnreadableBodyRefusal`].
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
-                code: "InvalidParameterValueException".to_string(),
+                // Named by the error shape's own accessor, the one the framework
+                // names a handler-raised error of that shape with, so this
+                // restatement and a handler's refusal carry the same class.
+                code: crate::ops::types::InvalidParameterValueException::shape_name().to_string(),
                 message: crate::state::validation_report(violations),
             }),
             _ => None,

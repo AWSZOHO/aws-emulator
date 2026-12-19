@@ -5,10 +5,10 @@
 //! The rule under test: a request body this service's wire cannot read at all —
 //! a member whose JSON (or CBOR) type is not one its modelled shape can hold, or
 //! a document that is not the operation's input object — is refused HTTP 400
-//! under the service's modelled `InvalidParameterValueException`, named by its
-//! own shape id, carrying ONE fixed sentence that interpolates nothing from the
-//! request. Nothing of such a body was built, so there is no member to report
-//! and no value to echo.
+//! under the service's modelled `InvalidParameterValueException`, named the ONE
+//! way this service's wire names that shape, carrying ONE fixed sentence that
+//! interpolates nothing from the request. Nothing of such a body was built, so
+//! there is no member to report and no value to echo.
 //!
 //! The rule is the SERVICE's and not any operation's: every operation of this API
 //! is read off its own input schema by the one codec, so the rows span operations,
@@ -37,12 +37,15 @@ use crate::denial_in_every_wire_protocol::{cbor_dispatch, cbor_envelope};
 use crate::error_payloads::error_message;
 
 /// The error class a body this service could not read is refused under, named as
-/// the wire names it: the absolute id of the model's own shape
+/// this service's wire names that shape: the model's own
+/// `InvalidParameterValueException`
 /// (`smithy_query(query="shape",shape="InvalidParameterValueException")` —
 /// `@error("client")` at `@httpError(400)`, "One or more parameter values are not
-/// valid"), which is what an SDK resolves the typed exception from.
-const UNREADABLE_BODY_SHAPE_ID: &str =
-    "com.amazonaws.computeoptimizerautomation#InvalidParameterValueException";
+/// valid"), which is what an SDK resolves the typed exception from. Which SPELLING
+/// this service's wire carries for a modelled error shape is
+/// [`crate::wire_error_class_spelling`]'s rule; this suite reads the class the
+/// same way a client does.
+const UNREADABLE_BODY_CLASS: &str = "InvalidParameterValueException";
 
 /// The ONE sentence that refusal carries. Fixed text for the whole class: it
 /// names neither the operation, the member nor the value.
@@ -58,7 +61,10 @@ const VALIDATION_REPORT_MARKER: &str = "validation error";
 /// that names no rule: enough to pass the authorization gate in front of the
 /// modelled walk, so a row about another member of the same request is judged by
 /// the codec rather than by that gate.
-fn well_formed_rule_arn() -> String {
+///
+/// `pub(crate)` so the sibling suite about the spelling this service's wire names
+/// an error class in reaches past the same gate instead of growing a copy of it.
+pub(crate) fn well_formed_rule_arn() -> String {
     format!(
         "arn:aws:compute-optimizer::{}:automation-rule/0123456789abcdef",
         engine::EMULATOR_ACCOUNT_ID
@@ -82,7 +88,7 @@ fn rule_with_schedule_member(member: &str, value: Value) -> Value {
 }
 
 /// Assert one answer is the refusal of a body the wire could not read: the
-/// status, the modelled class named in full, and the fixed sentence.
+/// status, the modelled class as the wire names it, and the fixed sentence.
 fn assert_unserializable((status, body): (u16, Value), case: &str) {
     assert_eq!(
         status, 400,
@@ -93,8 +99,9 @@ fn assert_unserializable((status, body): (u16, Value), case: &str) {
         .and_then(Value::as_str)
         .unwrap_or_default();
     assert_eq!(
-        named, UNREADABLE_BODY_SHAPE_ID,
-        "case {case:?}: expected the modelled class named in full, got {named:?} in {body}"
+        named, UNREADABLE_BODY_CLASS,
+        "case {case:?}: expected the modelled class as the wire names it, got {named:?} in \
+         {body}"
     );
     let message = error_message(&body);
     assert_eq!(
@@ -219,7 +226,11 @@ async fn a_document_that_is_not_the_input_object_is_refused_as_unserializable() 
 
 /// One CBOR map carrying `member` as TEXT: the body a CBOR client whose
 /// serializer wrote the wrong type for a member sends.
-fn cbor_text_member(member: &str, value: &str) -> Bytes {
+///
+/// `pub(crate)` so the sibling suite about the spelling this service's wire names
+/// an error class in reaches the CBOR wire through the same encoder rather than
+/// growing a copy of it.
+pub(crate) fn cbor_text_member(member: &str, value: &str) -> Bytes {
     let mut encoder = aws_smithy_cbor::Encoder::new(Vec::new());
     encoder.map(1).str(member).str(value);
     Bytes::from(encoder.into_writer())
@@ -266,8 +277,8 @@ async fn the_refusal_is_the_same_in_every_declared_protocol() {
         );
         let (named, message) = cbor_envelope(&body);
         assert_eq!(
-            named, UNREADABLE_BODY_SHAPE_ID,
-            "case {case:?}: expected the modelled class named in full, got {named:?}"
+            named, UNREADABLE_BODY_CLASS,
+            "case {case:?}: expected the modelled class as the wire names it, got {named:?}"
         );
         assert_eq!(
             message, UNREADABLE_BODY_MESSAGE,

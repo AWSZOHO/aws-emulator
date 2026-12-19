@@ -77,6 +77,13 @@ const UNREADABLE_REQUEST_STATUS: u16 = 400;
 /// restates rather than one of this API's own refusals.
 const FRAMEWORK_VALIDATION_CLASS: &str = "ValidationException";
 
+/// The class this module restates that failure under, named by the error shape's OWN
+/// accessor — the one the framework names a handler-raised error of the same shape with, so
+/// a client that matches the discriminator literally reads one class for one modelled error
+/// however the refusal was reached.
+const UNREADABLE_BODY_CLASS: &str =
+    crate::ops::types::InvalidParameterValueException::shape_name();
+
 /// The sentence this service states a body it could not read in.
 ///
 /// FIXED text for the whole class: it names neither the operation, the member nor the value,
@@ -176,8 +183,8 @@ impl ErasedOperation for UnreadableBodyRefusal {
 }
 
 /// `answered` as this service states a request whose body its wire could not READ: its
-/// modelled `InvalidParameterValueException`, named by its own shape id, carrying
-/// [`UNSERIALIZABLE_REQUEST_MESSAGE`].
+/// modelled `InvalidParameterValueException`, named as this service's wire names that shape
+/// ([`UNREADABLE_BODY_CLASS`]), carrying [`UNSERIALIZABLE_REQUEST_MESSAGE`].
 ///
 /// Only that one class is restated. Every other answer is returned exactly as the layer that
 /// produced it wrote it — a success, a refusal of a value the body did carry (already named
@@ -204,17 +211,17 @@ fn restated_unreadable_body(
     let refusal = crate::ops::types::InvalidParameterValueException {
         message: Some(UNSERIALIZABLE_REQUEST_MESSAGE.to_string()),
     };
-    // The class is named by the shape's OWN id, read off the schema rather than written out
-    // here, which is the id this service's wire carries in the discriminator; the envelope,
-    // the media type and the protocol marker are the serving protocol's, so this refusal is
+    // The class is named by the shape's OWN accessor rather than written out here: that is
+    // the one the framework writes into the discriminator when a HANDLER raises the same
+    // modelled shape (its `OperationError::shape_name`), so the class a client matches is the
+    // one spelling this service's wire carries for that error. The envelope, the media type
+    // and the protocol marker are the serving protocol's, so this refusal is
     // indistinguishable on the wire from the same error raised by a handler.
     protocol
         .serialize_error(
             &refusal,
             &crate::ops::types::SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION,
-            &crate::ops::types::SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION
-                .shape_id()
-                .to_string(),
+            UNREADABLE_BODY_CLASS,
             UNREADABLE_REQUEST_STATUS,
         )
         // A refusal that cannot be serialized leaves the rendered answer as it stood: the
@@ -277,20 +284,33 @@ mod tests {
         );
     }
 
-    /// The class this module restates a request under is the model's own, so the
-    /// discriminator it writes is that shape's absolute id — never a name spelled out here.
+    /// The class this module restates a request under is the model's own, named the ONE way
+    /// this service's wire names that shape: by the shape's own accessor, which is what the
+    /// framework writes for a handler-raised error of the same shape — never a name spelled
+    /// out here, and never a second spelling of it.
     #[test]
-    fn the_restated_class_is_the_modelled_shapes_own_id() {
-        let id = crate::ops::types::SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION
-            .shape_id()
-            .to_string();
+    fn the_restated_class_is_named_as_the_wire_names_that_shape() {
+        let schema = &crate::ops::types::SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION;
         assert_eq!(
-            id, "com.amazonaws.computeoptimizerautomation#InvalidParameterValueException",
-            "case the restated class: expected the model's own shape id, got {id:?}"
+            UNREADABLE_BODY_CLASS,
+            schema.shape_id().shape_name(),
+            "case the restated class: expected the modelled shape's own name, got \
+             {UNREADABLE_BODY_CLASS:?}"
+        );
+        assert_eq!(
+            shape_named(UNREADABLE_BODY_CLASS),
+            UNREADABLE_BODY_CLASS,
+            "case the restated class: the class is already the bare shape name, got \
+             {UNREADABLE_BODY_CLASS:?}"
+        );
+        assert_eq!(
+            schema.shape_id().namespace(),
+            "com.amazonaws.computeoptimizerautomation",
+            "case the restated class: expected a shape of this service's model, got {:?}",
+            schema.shape_id().namespace()
         );
         assert_ne!(
-            shape_named(&id),
-            FRAMEWORK_VALIDATION_CLASS,
+            UNREADABLE_BODY_CLASS, FRAMEWORK_VALIDATION_CLASS,
             "case the restated class: the framework's own class is what is being replaced"
         );
     }
