@@ -46,20 +46,20 @@ impl ChannelRecord {
     /// expiration settings — one the service deletes only when a caller asks it to.
     ///
     /// The interval runs from the instant the channel's own `ExpirationCriterion` names: its
-    /// `CreatedTimestamp`, or the `LastMessageTimestamp` the channel's last persistent
-    /// message set. A channel expiring on its last message that has had none has no such
-    /// instant, so the interval runs from its creation: the criterion counts the span the
-    /// channel has been without a message, and for a channel that never had one that span
-    /// starts when the channel did. Sending a message therefore pushes the due instant out,
-    /// which is what makes the criterion a message-activity interval rather than a second
-    /// name for the creation one.
+    /// `CreatedTimestamp`, or the `LastMessageTimestamp` of the last persistent message the
+    /// channel still HOLDS ([`ChannelRecord::last_message_millis`]). A channel expiring on
+    /// its last message that holds none has no such instant, so the interval runs from its
+    /// creation: the criterion counts the span the channel has been without a message, and
+    /// for a channel that holds none that span starts when the channel did. Sending a
+    /// message therefore pushes the due instant out, which is what makes the criterion a
+    /// message-activity interval rather than a second name for the creation one.
     #[must_use]
     pub fn expires_at_millis(&self) -> Option<i64> {
         let settings = self.expiration_settings.as_ref()?;
         let counted_from = match settings.expiration_criterion.as_str() {
             CREATED_TIMESTAMP_CRITERION => self.created_millis,
             LAST_MESSAGE_TIMESTAMP_CRITERION => {
-                self.last_message_millis.unwrap_or(self.created_millis)
+                self.last_message_millis().unwrap_or(self.created_millis)
             }
             // No other value reaches the store: the modelled enum's catalog is enforced by
             // the boundary validator ahead of every handler that writes the settings. A
@@ -134,12 +134,35 @@ pub fn delete_expired_channels<Eng: Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ChannelRecord, ExpirationSettings};
+    use super::super::{ChannelMessageRecord, ChannelRecord, ExpirationSettings};
     use super::{CREATED_TIMESTAMP_CRITERION, MILLIS_PER_EXPIRATION_DAY};
     use std::collections::HashMap;
 
-    /// A channel created at `created_millis` whose last persistent message, if any, was sent
-    /// at `last_message_millis`, carrying `settings`.
+    /// One PERSISTENT message sent at `created_millis` — what gives a channel the
+    /// last-message instant the criterion counts from.
+    fn message(created_millis: i64) -> ChannelMessageRecord {
+        ChannelMessageRecord {
+            message_id: format!("m{created_millis}"),
+            content: "hello".to_string(),
+            content_type: None,
+            metadata: None,
+            r#type: "STANDARD".to_string(),
+            persistence: "PERSISTENT".to_string(),
+            created_millis,
+            last_updated_millis: created_millis,
+            last_edited_millis: None,
+            sender_arn: "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/alice"
+                .to_string(),
+            redacted: false,
+            status: "SENT".to_string(),
+            flow_processing: None,
+            message_attributes: None,
+            target: None,
+        }
+    }
+
+    /// A channel created at `created_millis` holding one persistent message sent at
+    /// `last_message_millis`, if any, and carrying `settings`.
     fn channel(
         created_millis: i64,
         last_message_millis: Option<i64>,
@@ -157,14 +180,13 @@ mod tests {
                 .to_string(),
             created_millis,
             last_updated_millis: created_millis,
-            last_message_millis,
             elastic_channel_configuration: None,
             expiration_settings: settings.map(|(expiration_days, criterion)| ExpirationSettings {
                 expiration_days,
                 expiration_criterion: criterion.to_string(),
             }),
             channel_flow_arn: None,
-            messages: Vec::new(),
+            messages: last_message_millis.map(message).into_iter().collect(),
             message_idempotency: HashMap::new(),
             memberships: Vec::new(),
             sub_channels: Vec::new(),

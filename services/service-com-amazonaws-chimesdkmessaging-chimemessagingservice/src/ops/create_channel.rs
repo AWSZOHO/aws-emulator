@@ -458,8 +458,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by_arn: creator.clone(),
             created_millis: now,
             last_updated_millis: now,
-            // No message has been sent yet, so the channel has no last-message time.
-            last_message_millis: None,
             elastic_channel_configuration: input.elastic_channel_configuration,
             expiration_settings: input.expiration_settings,
             // A channel is created with no channel flow associated;

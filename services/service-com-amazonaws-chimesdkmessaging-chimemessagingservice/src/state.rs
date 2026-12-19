@@ -1463,8 +1463,6 @@ pub struct ChannelRecord {
     pub created_by_arn: String,
     pub created_millis: i64,
     pub last_updated_millis: i64,
-    /// Set by the last PERSISTENT message sent to the channel; `None` until then.
-    pub last_message_millis: Option<i64>,
     pub elastic_channel_configuration: Option<ElasticChannelConfiguration>,
     pub expiration_settings: Option<ExpirationSettings>,
     /// The `ChannelFlowArn` of the channel flow `AssociateChannelFlow` associated with
@@ -1606,7 +1604,7 @@ impl ChannelRecord {
             metadata: self.metadata.clone(),
             created_by: Some(identity_of(&self.created_by_arn, names)),
             created_timestamp: Some(date_time(self.created_millis)),
-            last_message_timestamp: self.last_message_millis.map(date_time),
+            last_message_timestamp: self.last_message_millis().map(date_time),
             last_updated_timestamp: Some(date_time(self.last_updated_millis)),
             channel_flow_arn: self.channel_flow_arn.clone(),
             elastic_channel_configuration: self.elastic_channel_configuration.clone(),
@@ -1631,6 +1629,25 @@ impl ChannelRecord {
             metadata: self.metadata.clone(),
             last_message_timestamp: self.last_visible_message_millis(caller).map(date_time),
         }
+    }
+
+    /// When the last message this channel still HOLDS was sent, and `None` while it holds
+    /// none.
+    ///
+    /// COMPUTED from [`Self::messages`] rather than remembered from the send that produced
+    /// it, because the instant the `Channel` shape reports is the one "a member sent the
+    /// last message IN the channel" — a message the channel no longer holds was sent in no
+    /// channel a reader can look at. So every way a message leaves a channel (a delete, a
+    /// channel flow's denial, a retention eviction) moves the instant back to the newest
+    /// message that remains by the same act, and a channel left holding none reports none,
+    /// exactly as one that never held a message does. Only a PERSISTENT message is ever
+    /// appended (a NON_PERSISTENT one is delivered and not kept), so the newest message
+    /// held is the newest persistent one.
+    pub fn last_message_millis(&self) -> Option<i64> {
+        self.messages
+            .iter()
+            .map(|message| message.created_millis)
+            .max()
     }
 
     /// When the last message of this channel that `caller` may SEE was sent, and `None`
@@ -1888,7 +1905,9 @@ impl ChannelRecord {
     /// the reason an eviction takes both ([`Self::append_message`]): a `ClientRequestToken`
     /// whose message is gone can mint another rather than resolve to a message no reader can
     /// see. One function, so every way a message leaves a channel — an administrator's
-    /// delete, a channel flow's denial — leaves the channel in the same state.
+    /// delete, a channel flow's denial — leaves the channel in the same state. The
+    /// channel's last-message instant needs no write of its own: it is read off the
+    /// messages the channel still holds ([`Self::last_message_millis`]).
     pub fn remove_message(&mut self, message_id: &str) -> bool {
         let before = self.messages.len();
         self.messages

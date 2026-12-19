@@ -82,15 +82,19 @@ impl Send {
 }
 
 /// One reader of a channel: the role it holds and what that role lets it ask.
-struct Viewer {
-    role: &'static str,
-    arn: String,
+///
+/// `pub(crate)` for the reason [`projected_timestamps`] is: the sibling suite that pins what
+/// a channel reports once a message LEAVES it reads the same summaries through this one
+/// description of a reader rather than copying it.
+pub(crate) struct Viewer {
+    pub(crate) role: &'static str,
+    pub(crate) arn: String,
     /// Whether the channel holds a membership of this identity — the scope
     /// `SearchChannels` and `ListChannelMembershipsForAppInstanceUser` answer within.
-    member: bool,
+    pub(crate) member: bool,
     /// Whether the channel holds a moderator record of this identity — what
     /// `ListChannelsModeratedByAppInstanceUser` reports a channel for.
-    moderator: bool,
+    pub(crate) moderator: bool,
 }
 
 /// `POST /channels/{ChannelArn}/messages` as `sender`, carrying what `send` describes.
@@ -142,7 +146,11 @@ async fn list_messages(emulator: &Emulator, bearer: &str, channel: &str) -> Repl
 }
 
 /// `GET /channels/{ChannelArn}` as `bearer`, the read that answers with the `Channel` shape.
-async fn describe_channel(emulator: &Emulator, bearer: &str, channel: &str) -> Reply {
+///
+/// `pub(crate)` for the reason [`projected_timestamps`] is: the sibling suite that pins what
+/// a channel reports once a message leaves it reads the channel-wide member through this one
+/// call.
+pub(crate) async fn describe_channel(emulator: &Emulator, bearer: &str, channel: &str) -> Reply {
     emulator
         .call(
             bearer,
@@ -155,7 +163,15 @@ async fn describe_channel(emulator: &Emulator, bearer: &str, channel: &str) -> R
 
 /// The `CreatedTimestamp` of the message `message_id` names, read as the SENDER — the one
 /// identity every message of a channel is visible to.
-async fn sent_at(emulator: &Emulator, sender: &str, channel: &str, message_id: &str) -> Value {
+///
+/// `pub(crate)` for the reason [`projected_timestamps`] is: the instant a case compares a
+/// reported one against is read back off the message itself, through this one call.
+pub(crate) async fn sent_at(
+    emulator: &Emulator,
+    sender: &str,
+    channel: &str,
+    message_id: &str,
+) -> Value {
     let reply = emulator
         .call(
             sender,
@@ -220,7 +236,11 @@ fn single_summary_timestamp(reply: &Reply, path: &[&str], channel: &str) -> Opti
 /// answer within the caller's memberships; the moderated listing reports the channels the
 /// caller moderates) is left out of that reader's set rather than asserted on an answer it
 /// cannot get.
-async fn projected_timestamps(
+///
+/// ONE projection of the summary member per test binary: `pub(crate)` so the sibling suite
+/// that pins what a channel reports once a message leaves it asserts every summary reader
+/// through this set rather than listing the operations again.
+pub(crate) async fn projected_timestamps(
     emulator: &Emulator,
     viewer: &Viewer,
     channel: &str,

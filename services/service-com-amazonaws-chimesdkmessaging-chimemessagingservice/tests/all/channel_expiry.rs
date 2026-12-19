@@ -189,9 +189,11 @@ fn age_channel(
         .get_mut(channel_arn)
         .unwrap_or_else(|| panic!("case {case:?}: the channel under test must be stored"));
     channel.created_millis -= created_days_back * MILLIS_PER_EXPIRATION_DAY;
-    channel.last_message_millis = channel
-        .last_message_millis
-        .map(|millis| millis - last_message_days_back * MILLIS_PER_EXPIRATION_DAY);
+    // The channel's `LastMessageTimestamp` is the instant of the newest message it holds,
+    // so a channel's last message is moved back by moving the messages themselves.
+    for message in &mut channel.messages {
+        message.created_millis -= last_message_days_back * MILLIS_PER_EXPIRATION_DAY;
+    }
 }
 
 /// One row of the expiry table.

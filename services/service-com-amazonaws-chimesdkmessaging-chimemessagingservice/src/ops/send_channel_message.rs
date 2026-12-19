@@ -453,11 +453,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let message_id = message.message_id.clone();
         let status = message.status_structure_at(now);
         // `Persistence` is what decides whether the message is kept: a PERSISTENT message
-        // is stored for the channel's readers and advances the channel's last-message
-        // time, a NON_PERSISTENT one is delivered and NOT persisted, so no later
-        // `GetChannelMessage` or `ListChannelMessages` can report it.
+        // is stored for the channel's readers — and so becomes the channel's last message
+        // ([`crate::state::ChannelRecord::last_message_millis`]) — while a NON_PERSISTENT
+        // one is delivered and NOT persisted, so no later `GetChannelMessage` or
+        // `ListChannelMessages` can report it.
         if message.persistence == "PERSISTENT" {
-            channel.last_message_millis = Some(now);
             // `append_message` is what keeps the channel's messages and its per-channel
             // idempotency records inside their caps, evicting oldest-first.
             channel.append_message(message, input.client_request_token, request);
