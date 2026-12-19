@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN a maintenance window opens the FIRST run its schedule owes it, and the harness the
-//! companion suite `all/maintenance_window_first_run.rs` shares with this one.
+//! WHICH occurrence a maintenance window opens a run at, and the harness the companion suite
+//! `all/maintenance_window_first_run.rs` shares with this one.
 //!
-//! RULE: a window opens one run per occurrence its `Schedule` names, and the first of those
-//! runs — the one a client that has just created the window and registered a task with it is
-//! waiting on — is owed from the instant the window became RUNNABLE
-//! (`crate::state::maintenance_window_runs::runnable_at`: the instant it first had both a
-//! schedule naming an occurrence and a task to run), whatever instant that occurrence stands at.
-//! That bring-forward belongs to the FIRST run alone: a window that has already run opens its
-//! next run at the occurrence itself, however close that occurrence stands. Either way ONE
-//! occurrence opens exactly ONE run, however often the window is read, so an occurrence a run
-//! was opened for is not one the window will run at again — which is what the window reports as
-//! its upcoming executions. A window with nothing registered to run opens no run at all.
+//! RULE: a window opens one run per occurrence its `Schedule` names that the clock has REACHED,
+//! and none for an occurrence still ahead — the create and the registrations start none, which
+//! `all/maintenance_window_first_run.rs` pins. ONE occurrence opens exactly ONE run, however often
+//! the window is read, so an occurrence a run was opened for is not one the window will run at
+//! again — which is what the window reports as its upcoming executions. A window with nothing
+//! registered to run opens no run at all.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`call`], [`router_with_engine`]) dispatches `POST /` with
@@ -24,8 +20,8 @@
 //! Nothing here sleeps for a transition: a read that waits looks AGAIN until the condition holds
 //! or [`DEADLINE`] passes, and nothing asserts on elapsed time.
 //!
-//! The rows are tables: they differ along the FORM of the schedule, how far ahead of the clock
-//! the first occurrence stands, and whether the window has already run.
+//! The rows are tables: they differ along the FORM of the schedule, how far the occurrence the
+//! clock has reached stands behind it, and whether the window has anything to run.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -165,8 +161,8 @@ pub(crate) async fn opened_runs(
     }
 }
 
-/// RULE: the bring-forward belongs to the FIRST run alone — a window that has already run opens
-/// its next run at the occurrence itself, however close that occurrence stands.
+/// RULE: a window opens a run at the occurrence itself — the occurrence the clock has reached
+/// opened one, and the next one, still ahead, has opened none.
 #[tokio::test]
 async fn a_window_that_has_run_waits_for_its_next_occurrence() {
     // (case, the schedule, how far the window's creation is moved back) — each row's first
@@ -258,7 +254,11 @@ async fn read_window(router: &MultiServiceRouter, case: &str, window_id: &str) -
 }
 
 /// The upcoming executions `DescribeMaintenanceWindowSchedule` reports for `window_id`.
-async fn upcoming(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
+pub(crate) async fn upcoming(
+    router: &MultiServiceRouter,
+    case: &str,
+    window_id: &str,
+) -> Vec<Value> {
     let (status, listed) = call(
         router,
         "DescribeMaintenanceWindowSchedule",
@@ -278,16 +278,18 @@ async fn upcoming(router: &MultiServiceRouter, case: &str, window_id: &str) -> V
 /// RULE: an occurrence a run has already been opened for is not one the window will run at
 /// again, so what the window reports as its UPCOMING executions — `NextExecutionTime` on a read
 /// and on a listing, and the head of its reported schedule — is the series PAST that occurrence,
-/// while a window the clock has opened no run for still reports that same occurrence as its next.
+/// while a window the clock has opened no run for still reports the first occurrence ahead of the
+/// clock as its next.
 ///
-/// Both rows are on the same schedule and read at the same clock, so the one thing they differ
-/// along is whether a run has been opened: the window carrying a task opens the run its first
-/// occurrence owes, and the window carrying none has nothing to open a run for.
+/// Both rows are on the same schedule, moved back by the same period and read at the same clock,
+/// so the one thing they differ along is whether a run has been opened: the window carrying a task
+/// opens the run the occurrence that has passed owes, and the window carrying none has nothing to
+/// open a run for.
 #[tokio::test]
 async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
     // (case, whether the window carries a task)
     let rows: [(&str, bool); 2] = [
-        ("a window whose first occurrence opened a run", true),
+        ("a window whose passed occurrence opened a run", true),
         ("a window with nothing to run, so no run was opened", false),
     ];
 
@@ -299,14 +301,16 @@ async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
             case,
             &format!("series-window-{ordinal}"),
             FIFTH_MINUTE_SCHEDULE,
-            Duration::ZERO,
+            // One period back, so exactly one occurrence of the series has come round and the
+            // next one is still ahead of the clock.
+            Duration::from_secs(EVERY_FIFTH_MINUTE.unsigned_abs()),
             with_task,
         )
         .await;
 
         // Read the window's runs first: a read materialises what the clock owes the window —
-        // the run its first occurrence owes when it has a task to run — and a window with
-        // nothing to run opens none.
+        // the run the occurrence that has passed owes when it has a task to run — and a window
+        // with nothing to run opens none.
         let opened = runs(&router, case, &window_id).await;
         assert_eq!(
             opened.len(),
@@ -324,10 +328,10 @@ async fn the_reported_series_skips_an_occurrence_a_run_was_opened_for() {
             .as_f64()
             .unwrap_or_else(|| panic!("case {case:?}: the read reports a CreatedDate, got {read}"))
             as i64;
-        // The window carrying a task has a run of the first occurrence of its series, so the
-        // next execution it will actually run at is the one AFTER that occurrence; the window
-        // carrying none has run nothing, so its next execution is the first occurrence still
-        // ahead of the clock.
+        // The window carrying a task has a run of the occurrence of its series the clock has
+        // reached, so the next execution it will actually run at is the one AFTER that
+        // occurrence; the window carrying none has run nothing, so its next execution is the
+        // first occurrence still ahead of the clock.
         let wanted: Vec<String> = if with_task {
             vec![whole_minute(
                 next_occurrence_after(created) + EVERY_FIFTH_MINUTE,

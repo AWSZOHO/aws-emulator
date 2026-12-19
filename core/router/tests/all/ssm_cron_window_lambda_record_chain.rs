@@ -117,6 +117,10 @@ const POLL_DEADLINE: Duration = Duration::from_secs(120);
 /// How long one look waits before looking again.
 const POLL_PAUSE: Duration = Duration::from_millis(100);
 
+/// How many times a row that expects NO run looks again: a run opened by the READING rather than
+/// by the clock shows up as a later look answering differently.
+const FRESH_LOOKS: usize = 4;
+
 /// The `MaintenanceWindowExecutionStatus` values a record this surface reports has to be one of.
 const EXECUTION_STATUSES: [&str; 8] = [
     "PENDING",
@@ -493,18 +497,6 @@ async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str) -
     .await
 }
 
-/// The oldest run of `window_id` as soon as its schedule has opened one, whatever it has got to.
-async fn opened_run(router: &MultiServiceRouter, case: &str, window_id: &str) -> Value {
-    oldest_run_until(
-        router,
-        case,
-        window_id,
-        "the window to open the run its first occurrence owes it",
-        |_| true,
-    )
-    .await
-}
-
 /// Whether the parameter `name` is held, which is how a function that really ran is observed.
 async fn parameter_held(router: &MultiServiceRouter, case: &str, name: &str) -> bool {
     let (status, body) = ssm_call(router, "GetParameter", &json!({ "Name": name })).await;
@@ -750,6 +742,20 @@ async fn drive_rows() {
             "case {case:?}: a dispatch that really ran reports the action that handled it, got {}",
             chain.invocation
         );
+        assert_eq!(
+            (
+                chain.task["TaskExecutionId"].as_str(),
+                chain.invocation["InvocationId"].as_str(),
+            ),
+            (
+                Some(chain.task_execution_id.as_str()),
+                Some(chain.invocation_id.as_str()),
+            ),
+            "case {case:?}: every read of the chain answers for the ids the run opened with, got {} \
+             and {}",
+            chain.task,
+            chain.invocation
+        );
 
         // The function itself: it wrote the parameter its payload named, so the dispatch really
         // reached it rather than being reported as having run.
@@ -950,24 +956,20 @@ struct FreshRow {
 }
 
 /// RULE: a client that has just created a window on a recurring `cron(...)` schedule and
-/// registered a targetless `LAMBDA` task with it reads that window's own run history and finds
-/// the chain — nothing of the window is moved and nothing else is called first. The run its
-/// first occurrence owes is opened as that occurrence comes within reach
-/// (`crate::…::maintenance_window_runs::FIRST_RUN_LEAD`), and from the instant it is opened all
-/// three levels are readable and link by id, with `LAMBDA` reported everywhere the surface
-/// states a type and the role the task runs as being the one the register stated — or the
-/// account's service-linked role, because "if you do not specify a service role ARN, Systems
-/// Manager uses a service-linked role in your account"
-/// (`RegisterTaskWithMaintenanceWindowRequest$ServiceRoleArn`). The run then settles on what the
-/// dispatch came to, and the function it names really ran.
+/// registered a targetless `LAMBDA` task with it reads that window's own run history and finds it
+/// EMPTY — the create and the register start no occurrence of the window, so nothing has been
+/// dispatched and the function the task names has not been invoked, which is observable where that
+/// invocation's own effect would be. What the client is waiting for is reported where the model
+/// puts it: the occurrences ahead of the clock, as `DescribeMaintenanceWindowSchedule`'s
+/// `ScheduledWindowExecutions`.
 ///
-/// This is the reading the recorded client takes, so none of these rows ages the window: the
-/// suite above pins the same chain for occurrences already passed, and these pin it for a window
-/// a client has only just created. The rows differ along the interval the cron expression states,
-/// how long the window is open for, how much of its end stops scheduling, and whether the
-/// register states a service role at all.
+/// Nothing of these rows is moved, which is what makes them the reading a client takes of a window
+/// it has only just created; the suite above pins the chain such a window records once an
+/// occurrence HAS come round. The rows differ along the interval the cron expression states, how
+/// long the window is open for, how much of its end stops scheduling, and whether the register
+/// states a service role at all.
 #[test]
-fn a_fresh_cron_windows_lambda_chain_is_readable_without_ageing() {
+fn a_fresh_cron_window_has_run_nothing_before_an_occurrence_of_it() {
     driven("the fresh cron-window lambda rows", drive_fresh_rows());
 }
 
@@ -977,33 +979,29 @@ async fn drive_fresh_rows() {
     let (router, _engine) = build_router();
     let function_arn = deployed_function(&router, setup).await;
     let role_arn = window_service_role(&router, setup, "fresh-cron-window-lambda-role").await;
-    // The role a task whose register named none runs as, assembled from the fixed parts: the
-    // `aws` partition, IAM (global, so no Region), this account, the reserved
-    // service-linked-role path under the Systems Manager service principal, and the role name
-    // AWS publishes for it.
-    let service_linked = format!(
-        "arn:aws:iam::{}:role/aws-service-role/{SSM_PRINCIPAL}/{SSM_SERVICE_LINKED_ROLE}",
-        ::engine::EMULATOR_ACCOUNT_ID
-    );
 
+    // Every row's schedule names its next occurrence a day or more ahead, so no occurrence of it
+    // can come round while the row is being read: what the rows are about is the window a client
+    // is still WAITING for.
     let rows = [
         FreshRow {
-            case: "a cron naming every minute, no service role stated",
-            schedule: "cron(0/1 * * * ? *)",
+            case: "a daily cron at a fixed hour, no service role stated",
+            schedule: "cron(0 3 ? * * *)",
             duration: 1,
             cutoff: 0,
             names_role: false,
         },
         FreshRow {
-            case: "a cron naming every fifth minute, no service role stated",
-            schedule: "cron(0/5 * * * ? *)",
+            case: "a weekly cron on one weekday, no service role stated",
+            schedule: "cron(0 2 ? * SUN *)",
             duration: 2,
             cutoff: 1,
             names_role: false,
         },
         FreshRow {
-            case: "a cron naming every minute, the window's own service role stated",
-            schedule: "cron(0/1 * * * ? *)",
+            case: "a dialect cron naming one instant years ahead, the window's own service role \
+                   stated",
+            schedule: "cron(0 0 L 1 ? 2099)",
             duration: 24,
             cutoff: 23,
             names_role: true,
@@ -1057,109 +1055,79 @@ async fn drive_fresh_rows() {
             "case {case:?}: the register reports the task's id, got {registered}"
         );
 
-        // Nothing is moved and nothing else is called: the window's own run history is read.
-        let opened = opened_run(&router, case, &window_id).await;
-        assert_eq!(
-            opened["WindowId"].as_str(),
-            Some(window_id.as_str()),
-            "case {case:?}: a run names the window it is a run of, got {opened}"
-        );
-        let run_id = opened["WindowExecutionId"]
+        // The registration itself is held as stated: the task runs as the role the register named,
+        // or as the account's service-linked role, because "if you do not specify a service role
+        // ARN, Systems Manager uses a service-linked role in your account"
+        // (`RegisterTaskWithMaintenanceWindowRequest$ServiceRoleArn`).
+        let task_id = registered["WindowTaskId"]
             .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: a run reports its id, got {opened}"))
+            .unwrap_or_default()
             .to_string();
-
-        // The chain is readable from the instant the run opens, whatever it has got to.
-        let chain = chain_of(&router, case, &run_id).await;
+        let held = ssm(
+            &router,
+            case,
+            "GetMaintenanceWindowTask",
+            &json!({ "WindowId": window_id, "WindowTaskId": task_id }),
+        )
+        .await;
         let expected_role = if row.names_role {
             role_arn.clone()
         } else {
-            service_linked.clone()
+            // Assembled from the fixed parts: the `aws` partition, IAM (global, so no Region),
+            // this account, the reserved service-linked-role path under the Systems Manager
+            // service principal, and the role name AWS publishes for it.
+            format!(
+                "arn:aws:iam::{}:role/aws-service-role/{SSM_PRINCIPAL}/{SSM_SERVICE_LINKED_ROLE}",
+                ::engine::EMULATOR_ACCOUNT_ID
+            )
         };
         assert_eq!(
-            chain.task["Type"].as_str(),
-            Some("LAMBDA"),
-            "case {case:?}: a task execution reports the type registered, got {}",
-            chain.task
-        );
-        assert_eq!(
-            chain.task["TaskArn"].as_str(),
-            Some(function_arn.as_str()),
-            "case {case:?}: a task execution names the task that ran, got {}",
-            chain.task
-        );
-        assert_eq!(
-            chain.task["ServiceRole"].as_str(),
+            held["ServiceRoleArn"].as_str(),
             Some(expected_role.as_str()),
-            "case {case:?}: a task execution reports the role it ran as, got {}",
-            chain.task
+            "case {case:?}: the registered task reports the role it would run as, got {held}"
         );
-        for reported in [&chain.identity, &chain.invocation] {
-            assert_eq!(
-                reported["TaskType"].as_str(),
-                Some("LAMBDA"),
-                "case {case:?}: an invocation reports the task's type, got {reported}"
-            );
-            assert_eq!(
-                reported["WindowTargetId"].as_str(),
-                None,
-                "case {case:?}: the task named no target, so its invocation names none, got \
-                 {reported}"
-            );
-        }
-        for reported in [&chain.run, &chain.task, &chain.identity, &chain.invocation] {
-            let status = status_of(reported);
+
+        // Nothing is moved and nothing else is called: the window's own run history is read, and
+        // it is empty — however often it is read, because a run opened by the READING rather than
+        // by the clock shows up as a later look answering differently.
+        for look in 0..FRESH_LOOKS {
+            let listed = runs(&router, case, &window_id).await;
             assert!(
-                EXECUTION_STATUSES.contains(&status.as_str()),
-                "case {case:?}: {status:?} is no modelled execution status, got {reported}"
+                listed.is_empty(),
+                "case {case:?}: look {look} expected no execution of a window whose occurrence \
+                 has not come round, got {listed:?}"
             );
+            ::tokio::time::sleep(POLL_PAUSE).await;
         }
 
-        // And the run the client is waiting on settles on what its dispatch came to, with the
-        // chain reporting the same three ids once it has: the dispatch really invoked the
-        // function, which is observable as the parameter that function's own run wrote.
-        let settled = settled_run(&router, case, &window_id).await;
-        assert_eq!(
-            settled["WindowExecutionId"].as_str(),
-            Some(run_id.as_str()),
-            "case {case:?}: the run the window opened first is the one that settles first, got \
-             {settled}"
-        );
-        assert_eq!(
-            status_of(&settled),
-            "SUCCESS",
-            "case {case:?}: the dispatch of this run was performed, got {settled}"
-        );
-        let after = chain_of(&router, case, &run_id).await;
-        assert_eq!(
-            (
-                after.task_execution_id.as_str(),
-                after.invocation_id.as_str()
-            ),
-            (
-                chain.task_execution_id.as_str(),
-                chain.invocation_id.as_str()
-            ),
-            "case {case:?}: a settled run reports the records it opened with, got {} and {}",
-            after.task,
-            after.invocation
-        );
-        assert_eq!(
-            status_of(&after.invocation),
-            "SUCCESS",
-            "case {case:?}: the invocation ran the function to the end, got {}",
-            after.invocation
-        );
+        // Nothing was dispatched, in the reading that cannot be faked: the function the task
+        // names was never invoked, so the parameter its own run would have written is not held.
         assert!(
-            after.invocation["ExecutionId"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty()),
-            "case {case:?}: a dispatch that really ran reports the action that handled it, got {}",
-            after.invocation
+            !parameter_held(&router, case, &marker).await,
+            "case {case:?}: no occurrence has come round, so nothing invoked the function and \
+             {marker} was never written"
         );
+
+        // What the client IS waiting for is reported where the model puts it: the occurrences
+        // ahead of the clock, as the window's upcoming executions.
+        let scheduled = ssm(
+            &router,
+            case,
+            "DescribeMaintenanceWindowSchedule",
+            &json!({ "WindowId": window_id, "MaxResults": 10 }),
+        )
+        .await;
+        let upcoming = scheduled["ScheduledWindowExecutions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert!(
-            parameter_held(&router, case, &marker).await,
-            "case {case:?}: the dispatched function ran, so it wrote {marker}"
+            !upcoming.is_empty()
+                && upcoming
+                    .iter()
+                    .all(|at| at["ExecutionTime"].as_str().is_some()),
+            "case {case:?}: the occurrences the window will run at are reported as its upcoming \
+             executions, got {scheduled}"
         );
     }
 }

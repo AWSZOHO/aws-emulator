@@ -1,42 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The run a maintenance window owes when its own ACTIVATION is still ahead, and what every
-//! level of that run reports once the work it started is over.
+//! What a maintenance window's own ACTIVATION decides about the runs it opens, and what every
+//! level of a run reports once the work it started is over.
 //!
-//! RULE: the FIRST run a window is owed — the one a client that has just created it and
-//! registered a task is waiting on — is owed from the instant the window became RUNNABLE
-//! (`crate::state::maintenance_window_runs::runnable_at`), and every lead-in the window's own
-//! statement puts before that instant is a wait this emulator compresses rather than sits out:
-//! the gap to the first occurrence its `Schedule` names, and the gap to the activation
-//! "`StartDate` allows you to delay activation of the maintenance window until the specified
-//! future date" (`CreateMaintenanceWindowRequest$StartDate`) states. So a window whose
-//! activation is still ahead has opened the one run its first occurrence owes by the time its
-//! client reads it, and that run, the task execution it dispatched, that task's invocation and
-//! the Automation execution the invocation started all settle with a terminal status and the
-//! instant they finished at.
+//! RULE: a window runs at an occurrence of its `Schedule` that the clock has REACHED and that
+//! stands inside its activation interval — "`StartDate` allows you to delay activation of the
+//! maintenance window until the specified future date"
+//! (`CreateMaintenanceWindowRequest$StartDate`) is a wait the client asked for, so a window whose
+//! activation is still ahead has run nothing at all, however much is registered with it, and the
+//! occurrence it will run at NEXT — "the next time the maintenance window will actually run,
+//! taking into account any specified times for the maintenance window to become active or
+//! inactive" (`MaintenanceWindowIdentity$NextExecutionTime`) — stands at or after that activation.
+//! A window whose activation interval has already CLOSED, or that is disabled, will run at no
+//! occurrence at all. Once an occurrence inside the interval HAS come round, the run it opens, the
+//! task execution it dispatched, that task's invocation and the Automation execution the
+//! invocation started all settle with a terminal status and the instant they finished at.
 //!
-//! What the activation still decides is WHICH occurrence the run is recorded against: a window
-//! runs at no occurrence standing before it, so the occurrence it will run at NEXT — "the next
-//! time the maintenance window will actually run, taking into account any specified times for
-//! the maintenance window to become active or inactive"
-//! (`MaintenanceWindowIdentity$NextExecutionTime`) — still stands at or after the activation,
-//! and a window whose activation interval has already CLOSED, or that is disabled, opens no run
-//! at all.
-//!
-//! The rows differ along how far ahead the activation stands (a minute, an hour, a year), the
-//! FORM of the schedule the window carries, and the span the runbook its task runs waits out.
+//! The rows differ along how far the activation stands from the clock (a minute, an hour, a year
+//! ahead; an hour behind), the FORM of the schedule the window carries, and the span the runbook
+//! its task runs waits out.
 //!
 //! Nothing here sleeps for a transition and nothing asserts on elapsed time: every read that
 //! waits looks AGAIN until the condition holds or a generous deadline passes, and a row that
-//! expects NO run looks a fixed number of times instead of waiting out a span. The runbooks are
-//! created over this service's `CreateDocument` and the service role the tasks run as over IAM's
-//! `CreateRole`, through the harness in `all/ec2_instance_managed_nodes.rs`.
+//! expects NO run looks a fixed number of times instead of waiting out a span. The ONE thing
+//! reached through the engine is a window's `CreatedDate`, moved BACK so an occurrence of its own
+//! schedule has already passed. The runbooks are created over this service's `CreateDocument` and
+//! the service role the tasks run as over IAM's `CreateRole`, through the harness in
+//! `all/ec2_instance_managed_nodes.rs`.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::RUN_STEP;
 
-use crate::ec2_instance_managed_nodes::Emulator;
+use crate::ec2_instance_managed_nodes::{Emulator, REGION};
 use crate::maintenance_window_waits_for_the_work_it_started::{
     automation_task, given_runbook, is_terminal, ssm, status_of, window_service_role, DEADLINE,
     POLL_PAUSE,
@@ -189,42 +186,55 @@ fn settled_with_an_end(reported: &Value, case: &str, level: &str, expected: &str
     );
 }
 
-/// RULE: a window whose ACTIVATION is still ahead has opened the one run its first occurrence
-/// owes by the time its client reads it, and every level of that run — and the Automation
-/// execution it started — settles with a terminal status and an EndTime, while the occurrence
-/// the window will run at next still stands at or after that activation.
+/// Move `window_id`'s `CreatedDate` back by `aged`, so an occurrence its stored schedule names has
+/// already passed.
+///
+/// The schedule is read against the clock and a rate series is anchored at the window's creation,
+/// so this is the controllable clock these rows drive the scheduler with — rather than waiting for
+/// an hour, or a day, to come round.
+fn age_window(emulator: &Emulator, case: &str, window_id: &str, aged: Duration) {
+    let state = emulator.ssm_state();
+    let mut store = state.lock();
+    let window = store
+        .maintenance_window_mut(REGION, window_id)
+        .unwrap_or_else(|| panic!("case {case:?}: the created window must be held"));
+    window.created_date = window
+        .created_date
+        .checked_sub(aged)
+        .unwrap_or(window.created_date);
+}
+
+/// RULE: a window whose ACTIVATION is still ahead has run nothing — the wait the `StartDate` states
+/// is sat out, so however often the window is read it holds no execution — while the occurrence it
+/// will run at next stands at or after that activation.
 #[tokio::test]
-async fn a_window_opens_its_first_run_however_far_ahead_its_activation_stands() {
+async fn a_window_whose_activation_is_still_ahead_runs_nothing() {
     let emulator = Emulator::new();
     let case_role = "the activation-lead rows";
     let role = window_service_role(&emulator, case_role, "window-activation-lead-role").await;
 
-    // (case, how far ahead the activation stands, the schedule the window carries, the span its
-    // runbook waits out) — the span is also what the step's resolved inputs must state.
-    let rows: [(&str, Duration, String, &str); 3] = [
+    // (case, how far ahead the activation stands, the schedule the window carries)
+    let rows: [(&str, Duration, String); 3] = [
         (
             "an activation a minute ahead, with a one-time instant after it",
             Duration::from_secs(60),
             at_ahead(Duration::from_secs(120)),
-            "PT1S",
         ),
         (
             "an activation an hour ahead, on a daily cron",
             Duration::from_secs(3_600),
             "cron(0 3 ? * * *)".to_string(),
-            "PT0S",
         ),
         (
             "an activation a year ahead, on a rate of one day",
             365 * ONE_DAY,
             "rate(1 day)".to_string(),
-            "PT0S",
         ),
     ];
 
-    for (ordinal, (case, ahead, schedule, span)) in rows.into_iter().enumerate() {
+    for (ordinal, (case, ahead, schedule)) in rows.into_iter().enumerate() {
         let runbook = format!("activation-lead-runbook-{ordinal}");
-        given_runbook(&emulator, case, &runbook, span).await;
+        given_runbook(&emulator, case, &runbook, "PT0S").await;
         let active_from = instant_ahead(ahead);
         let window = window_running(
             &emulator,
@@ -237,11 +247,91 @@ async fn a_window_opens_its_first_run_however_far_ahead_its_activation_stands() 
         )
         .await;
 
+        // However often the window is read it holds no run: one opened by the READING rather than
+        // by the clock shows up as a later look answering differently.
+        for look in 0..LOOKS {
+            let listed = runs(&emulator, case, &window).await;
+            assert!(
+                listed.is_empty(),
+                "case {case:?}: look {look} expected no run before the window is even active, got \
+                 {listed:?}"
+            );
+            ::tokio::time::sleep(POLL_PAUSE).await;
+        }
+
+        // The window runs at no occurrence standing before its activation, so the one it will run
+        // at next stands at or after it.
+        let read = ssm(
+            &emulator,
+            case,
+            "GetMaintenanceWindow",
+            &json!({ "WindowId": window }),
+        )
+        .await;
+        let next = read["NextExecutionTime"].as_str().unwrap_or_else(|| {
+            panic!("case {case:?}: a window that will run reports its next execution, got {read}")
+        });
+        assert!(
+            matches!(
+                (instant_of_text(next), instant_of_text(&active_from)),
+                (Some(next), Some(active_from)) if next >= active_from
+            ),
+            "case {case:?}: the window runs at no occurrence before {active_from}, so the one \
+             it runs at next stands at or after it, got {read}"
+        );
+    }
+}
+
+/// RULE: once an occurrence inside the window's activation interval HAS come round, the run it
+/// opened is a real run — every level of it, and the Automation execution it started, settles with
+/// a terminal status and an EndTime.
+#[tokio::test]
+async fn a_window_past_an_occurrence_inside_its_interval_settles_every_level() {
+    let emulator = Emulator::new();
+    let case_role = "the settled-run rows";
+    let role = window_service_role(&emulator, case_role, "window-activation-settled-role").await;
+
+    // (case, how far behind the activation stands, the schedule, how far the creation is moved
+    // back, the span its runbook waits out) — the span is also what the step's resolved inputs must
+    // state, and each row is moved back just past ONE occurrence of its own series.
+    let rows: [(&str, Duration, &str, Duration, &str); 2] = [
+        (
+            "an activation an hour behind, on a rate of one hour",
+            Duration::from_secs(3_600),
+            "rate(1 hour)",
+            Duration::from_secs(3_600) + 6 * RUN_STEP,
+            "PT0S",
+        ),
+        (
+            "an activation a day behind, on a rate of one day",
+            ONE_DAY,
+            "rate(1 day)",
+            ONE_DAY + 6 * RUN_STEP,
+            "PT1S",
+        ),
+    ];
+
+    for (ordinal, (case, behind, schedule, aged, span)) in rows.into_iter().enumerate() {
+        let runbook = format!("activation-settled-runbook-{ordinal}");
+        given_runbook(&emulator, case, &runbook, span).await;
+        let active_from = instant_behind(behind);
+        let window = window_running(
+            &emulator,
+            case,
+            &format!("activation-settled-window-{ordinal}"),
+            json!({ "Schedule": schedule, "StartDate": active_from }),
+            &runbook,
+            &role,
+            false,
+        )
+        .await;
+        age_window(&emulator, case, &window, aged);
+
         let listed = settled_runs(&emulator, case, &window).await;
         assert_eq!(
             listed.len(),
             1,
-            "case {case:?}: the window's one occurrence opens one run, got {listed:?}"
+            "case {case:?}: the one occurrence that has come round opens one run, got {listed:?}"
         );
         let run = listed[0].clone();
         assert_eq!(
@@ -256,8 +346,7 @@ async fn a_window_opens_its_first_run_however_far_ahead_its_activation_stands() 
             .to_string();
 
         // The window still runs at no occurrence standing before its activation, so the one it
-        // will run at next — where its schedule names one at all, which a one-time schedule
-        // whose single occurrence this run was opened for does not — stands at or after it.
+        // will run at next — where its schedule names one at all — stands at or after it.
         let read = ssm(
             &emulator,
             case,

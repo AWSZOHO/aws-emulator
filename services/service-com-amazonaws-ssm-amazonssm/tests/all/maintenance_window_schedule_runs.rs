@@ -10,11 +10,11 @@
 //! activation interval, while it is enabled — the service opens one `WindowExecution` for it,
 //! dispatches every task registered with the window, records one task execution per task and
 //! one invocation per target that task was dispatched against, and drives all three levels to
-//! a terminal `MaintenanceWindowExecutionStatus`. A window that will run at no occurrence at
-//! all — one with nothing registered to run, one whose inactivation has passed, a disabled one
-//! — opens no run. A window whose ACTIVATION is still ahead will run at an occurrence after it,
-//! so the first run it is owed is brought forward exactly as one whose occurrence is still
-//! ahead is, which `all/maintenance_window_activation_lead.rs` pins.
+//! a terminal `MaintenanceWindowExecutionStatus`. A window that will run at no occurrence the
+//! clock has reached — one with nothing registered to run, one whose next occurrence is still
+//! ahead, one whose inactivation has passed, a disabled one — opens no run, which
+//! `all/maintenance_window_first_run.rs` and `all/maintenance_window_activation_lead.rs` pin for
+//! the occurrence and the activation a client is still waiting for.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` ([`call`], [`error_code`], [`router_with_engine`]) dispatches
@@ -679,10 +679,9 @@ fn one_hour_ago_local() -> String {
 /// rows differ along WHY the window will not run: it has no task to run, or its inactivation
 /// already passed; the suite closes on a disabled window.
 ///
-/// A schedule whose next instant is merely still AHEAD is not one of those reasons, and neither
-/// is an ACTIVATION still ahead: the first run of such a window is owed from the instant the
-/// window became runnable, which is what `all/maintenance_window_first_run.rs` and
-/// `all/maintenance_window_activation_lead.rs` pin.
+/// A schedule whose next instant is merely still AHEAD is one of them too, and so is an
+/// ACTIVATION still ahead: a run records an occurrence that has BEGUN, which is what
+/// `all/maintenance_window_first_run.rs` and `all/maintenance_window_activation_lead.rs` pin.
 #[tokio::test]
 async fn a_window_that_will_run_at_no_occurrence_opens_no_run() {
     let (router, engine) = router_with_engine();

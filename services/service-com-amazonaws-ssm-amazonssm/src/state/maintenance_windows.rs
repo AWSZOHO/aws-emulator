@@ -1396,10 +1396,8 @@ impl MaintenanceWindowRecord {
     /// to become active. `StartDate` allows you to delay activation of the maintenance window
     /// until the specified future date" (`CreateMaintenanceWindowRequest$StartDate`): the window
     /// runs at no occurrence standing before it, which is what the series above reads it for
-    /// ([`Self::scheduled_executions`]), and it is the earliest instant the window could run at,
-    /// which is what the instant a window became RUNNABLE is read from
-    /// ([`super::maintenance_window_runs::runnable_at`]). The ONE reading of that bound: both
-    /// take it from here.
+    /// ([`Self::scheduled_executions`]) — and the runs a window opens come from that same series
+    /// ([`super::maintenance_window_runs`]), so the activation bounds both from here.
     #[must_use]
     pub fn activation_instant(&self) -> Option<SystemTime> {
         self.stated_start_date()

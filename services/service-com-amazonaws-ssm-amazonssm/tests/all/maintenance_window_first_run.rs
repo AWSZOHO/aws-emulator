@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A scheduled maintenance window produces its FIRST run however far ahead the occurrence that
-//! run belongs to stands.
+//! A maintenance window records a run of itself only once an occurrence of its own schedule has
+//! come round.
 //!
-//! RULE under test: a window that is runnable — enabled, inside its activation interval, on a
-//! `Schedule` naming an occurrence and carrying at least one registered task — opens the run its
-//! first occurrence owes from the instant it became runnable
-//! (`crate::state::maintenance_window_runs::runnable_at`), whatever instant that occurrence
-//! stands at, and the clock then carries that run to a terminal status. So a client that creates
-//! a window on a daily (or weekly, or monthly) schedule, registers a task and waits for the
-//! window's first occurrence reads a window execution rather than an empty list for ever:
-//! "Lists the executions of a maintenance window"
-//! (`smithy_query(query="doc",shape="DescribeMaintenanceWindowExecutions")`) reports it for the
-//! `WindowId` asked for, with the `WindowExecutionId` the service issued and a `Status` from the
-//! modelled `MaintenanceWindowExecutionStatus` enum.
+//! RULE under test: "Describes the information about an execution of a maintenance window"
+//! (`smithy_query(query="shape",shape="MaintenanceWindowExecution")`) — an execution record, and
+//! the `WindowExecutionId` and `StartTime` ("the time the execution started") it carries, exists
+//! for an occurrence of the window that has BEGUN and for nothing else. So a window whose next
+//! occurrence is still ahead reports `WindowExecutions: []`, however much is registered with it:
+//! creating the window, registering a target and registering a task start no occurrence of it, and
+//! the occurrences it is still going to open at are reported by a DIFFERENT operation,
+//! `DescribeMaintenanceWindowSchedule`, as `ScheduledWindowExecutions`. Once the clock HAS reached
+//! an occurrence, that occurrence opens exactly one run, which the clock carries to a terminal
+//! `MaintenanceWindowExecutionStatus` and which reads back by the id it was executed under.
 //!
 //! The rows span the class the rule generalises over: the FORM of the schedule (a one-time
 //! `at(...)` instant, a rate in minutes and in days and in months, a cron naming every fifth
 //! minute, a daily cron, a weekly cron, a body in this service's own cron dialect) and how far
-//! ahead of the create its first occurrence stands (a minute, an hour, a day, a month, a year,
-//! a decade).
+//! ahead of the create its first occurrence stands (a minute, an hour, a day, a month, a year).
 //!
-//! The harness is the one in `all/maintenance_window_first_run_lead.rs`, which pins the other
-//! side of the same rule — that the bring-forward belongs to the first run alone. Nothing here
-//! sleeps for a transition and nothing asserts on elapsed time: a read that waits looks AGAIN
+//! The harness is the one in `all/maintenance_window_first_run_lead.rs`, which pins the other side
+//! of the same rule — which occurrence a window that HAS run will run at next. The ONE thing
+//! reached through the engine is the window's `CreatedDate`, moved BACK so an occurrence its own
+//! schedule names has already passed: the schedule is read against the clock, so ageing the window
+//! is how a row asks about an occurrence the clock has reached without waiting one out. Nothing
+//! here sleeps for a transition and nothing asserts on elapsed time: a read that waits looks AGAIN
 //! until the condition holds or the shared deadline passes.
 
 use std::time::{Duration, Instant};
@@ -33,11 +34,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_instance_managed_nodes::Emulator;
 use crate::maintenance_window_first_run_lead::{
-    opened_runs, runs, window_on, DEADLINE, LOOKS, NON_TERMINAL, POLL_PAUSE,
+    opened_runs, runs, upcoming, window_on, DEADLINE, LOOKS, NON_TERMINAL, POLL_PAUSE,
 };
 use crate::maintenance_window_waits_for_the_work_it_started::{
     automation_task, given_runbook, is_terminal, reported_actions, run_until, ssm, status_of,
-    window_service_role,
+    window_past_its_first_group, window_service_role,
 };
 use crate::parameter_store::{call, router_with_engine};
 
@@ -93,11 +94,34 @@ async fn settled_runs(router: &MultiServiceRouter, case: &str, window_id: &str) 
     }
 }
 
-/// RULE: a runnable window has opened the run its first occurrence owes by the time its client
-/// reads it, HOWEVER FAR AHEAD that occurrence stands — and that occurrence opens exactly one
-/// run however often the window is read.
+/// Register one node target with `window_id` — the shape a client registers before it registers a
+/// task — and answer the `WindowTargetId`.
+async fn register_target(router: &MultiServiceRouter, case: &str, window_id: &str) -> String {
+    let (status, registered) = call(
+        router,
+        "RegisterTargetWithMaintenanceWindow",
+        &json!({
+            "WindowId": window_id,
+            "ResourceType": "INSTANCE",
+            "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the target must be registered, got {status} {registered}"
+    );
+    registered["WindowTargetId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the register reports a WindowTargetId, got {registered}"))
+        .to_string()
+}
+
+/// RULE: a window whose next occurrence is still AHEAD has opened no run — the create and the
+/// registrations started none — while the occurrences it is going to open at are reported as its
+/// upcoming executions.
 #[tokio::test]
-async fn a_window_opens_its_first_run_however_far_ahead_its_occurrence_stands() {
+async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
     // (case, the schedule, how far the window's creation is moved back)
     let rows: [(&str, String, Duration); 10] = [
         (
@@ -166,8 +190,79 @@ async fn a_window_opens_its_first_run_however_far_ahead_its_occurrence_stands() 
             &router,
             &engine,
             case,
-            &format!("first-run-window-{ordinal}"),
+            &format!("never-run-window-{ordinal}"),
             &schedule,
+            aged,
+            true,
+        )
+        .await;
+        // A registered target as well as a registered task: neither registration starts an
+        // occurrence of the window.
+        register_target(&router, case, &window_id).await;
+
+        // However often the window is read it holds no run: one opened by the READING rather than
+        // by the clock shows up as a later look answering differently.
+        for look in 0..LOOKS {
+            let listed = runs(&router, case, &window_id).await;
+            assert!(
+                listed.is_empty(),
+                "case {case:?}: look {look} expected no execution of a window that has never run, \
+                 got {listed:?}"
+            );
+            ::tokio::time::sleep(POLL_PAUSE).await;
+        }
+
+        // What the window IS waiting for is reported where a client reads it: the occurrences
+        // ahead of it, as `ScheduledWindowExecutions`.
+        let scheduled = upcoming(&router, case, &window_id).await;
+        assert!(
+            !scheduled.is_empty()
+                && scheduled
+                    .iter()
+                    .all(|at| at["ExecutionTime"].as_str().is_some()),
+            "case {case:?}: the occurrences the window is still going to open at are reported as \
+             its upcoming executions, got {scheduled:?}"
+        );
+    }
+}
+
+/// RULE, the other way round: an occurrence the clock HAS reached opens exactly one run, whatever
+/// form the schedule takes — and reading the window again neither opens another nor replaces it.
+#[tokio::test]
+async fn an_occurrence_the_clock_has_reached_opens_one_run() {
+    // (case, the schedule, how far the window's creation is moved back) — each row is moved back
+    // just past ONE occurrence of its own series, so exactly one of them has come round.
+    let rows: [(&str, &str, Duration); 4] = [
+        (
+            "a rate in minutes, just past its first occurrence",
+            "rate(4 minutes)",
+            Duration::from_secs(4 * 60 + 30),
+        ),
+        (
+            "a rate of thirty days, just past its first occurrence",
+            "rate(30 days)",
+            30 * ONE_DAY + Duration::from_secs(30),
+        ),
+        (
+            "a rate of one hour, just past its first occurrence",
+            "rate(1 hour)",
+            Duration::from_secs(3_600 + 30),
+        ),
+        (
+            "a rate of one day, just past its first occurrence",
+            "rate(1 day)",
+            ONE_DAY + Duration::from_secs(30),
+        ),
+    ];
+
+    for (ordinal, (case, schedule, aged)) in rows.into_iter().enumerate() {
+        let (router, engine) = router_with_engine();
+        let window_id = window_on(
+            &router,
+            &engine,
+            case,
+            &format!("occurred-window-{ordinal}"),
+            schedule,
             aged,
             true,
         )
@@ -214,18 +309,26 @@ async fn a_window_opens_its_first_run_however_far_ahead_its_occurrence_stands() 
     }
 }
 
-/// RULE, for what that run DOES: the run a window scheduled far ahead opened is a real run of
-/// the window — the clock carries it to a terminal status from the instant it opened at, like
-/// any other, and it reads back by the id it was executed under.
+/// RULE, for what that run DOES: the run an occurrence that has come round opened is a real run of
+/// the window — the clock carries it to a terminal status from the instant the occurrence stood
+/// at, and it reads back by the id it was executed under.
 #[tokio::test]
-async fn the_first_run_of_a_window_scheduled_far_ahead_reaches_an_outcome() {
-    // (case, the schedule) — each names its first occurrence a day or more ahead of the create.
-    let rows: [(&str, &str); 2] = [
-        ("a daily cron at a fixed hour", "cron(0 3 ? * * *)"),
-        ("a rate of thirty days", "rate(30 days)"),
+async fn the_run_of_an_occurrence_that_has_come_round_reaches_an_outcome() {
+    // (case, the schedule, how far the window's creation is moved back)
+    let rows: [(&str, &str, Duration); 2] = [
+        (
+            "a daily rate one period past its first occurrence",
+            "rate(1 day)",
+            ONE_DAY + Duration::from_secs(30),
+        ),
+        (
+            "a rate of thirty days past its first occurrence",
+            "rate(30 days)",
+            30 * ONE_DAY + Duration::from_secs(30),
+        ),
     ];
 
-    for (ordinal, (case, schedule)) in rows.into_iter().enumerate() {
+    for (ordinal, (case, schedule, aged)) in rows.into_iter().enumerate() {
         let (router, engine) = router_with_engine();
         let window_id = window_on(
             &router,
@@ -233,7 +336,7 @@ async fn the_first_run_of_a_window_scheduled_far_ahead_reaches_an_outcome() {
             case,
             &format!("settling-window-{ordinal}"),
             schedule,
-            Duration::ZERO,
+            aged,
             true,
         )
         .await;
@@ -290,48 +393,31 @@ async fn the_first_run_of_a_window_scheduled_far_ahead_reaches_an_outcome() {
     }
 }
 
-/// RULE, end to end for the shape a client that schedules automation uses: a window on a daily
-/// schedule carrying one `AUTOMATION` task opens its first run, really starts the runbook that
-/// task names in Automation, and reports what that execution came to — so a client that creates
-/// the window, registers the task and then waits for the window's first occurrence reads an
-/// execution that reaches `SUCCESS` rather than an empty list.
+/// RULE, end to end for the shape a client that schedules automation uses: the occurrence a
+/// window's schedule has reached really starts the runbook the task registered with it names, in
+/// Automation, and the run reports what that execution came to.
 ///
 /// The runbook is created over this service's own `CreateDocument` and the service role the task
 /// runs as over IAM's `CreateRole`, through the harness in `all/ec2_instance_managed_nodes.rs`;
-/// nothing of the window is reached through the engine, so the whole shape goes through the
-/// front door.
+/// nothing of the window is reached through the engine except its `CreatedDate`, so the whole
+/// shape goes through the front door.
 #[tokio::test]
-async fn a_daily_window_runs_the_automation_task_registered_with_it() {
+async fn an_occurrence_runs_the_automation_task_registered_with_it() {
     let emulator = Emulator::new();
-    let case = "a daily window carrying one AUTOMATION task";
-    let role = window_service_role(&emulator, case, "daily-window-automation-role").await;
-    let runbook = "daily-window-runbook";
+    let case = "a window carrying one AUTOMATION task, past an occurrence";
+    let role = window_service_role(&emulator, case, "occurrence-automation-role").await;
+    let runbook = "occurrence-window-runbook";
     given_runbook(&emulator, case, runbook, "PT0S").await;
 
-    let created = ssm(
+    let window = window_past_its_first_group(
         &emulator,
         case,
-        "CreateMaintenanceWindow",
-        &json!({
-            "Name": "daily-automation-window",
-            // One occurrence a day, so the first of them stands up to a whole day ahead of this
-            // create: nothing here moves the clock or the window.
-            "Schedule": "cron(0 3 ? * * *)",
-            "Duration": 2,
-            "Cutoff": 1,
-            "AllowUnassociatedTargets": true,
-        }),
+        "occurrence-automation-window",
+        &[automation_task(runbook, 1, &role)],
     )
     .await;
-    let window = created["WindowId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: the create reports a WindowId, got {created}"))
-        .to_string();
-    let mut register = automation_task(runbook, 1, &role);
-    register["WindowId"] = json!(window);
-    ssm(&emulator, case, "RegisterTaskWithMaintenanceWindow", &register).await;
 
-    let settled = run_until(&emulator, case, &window, "the first run to settle", |run| {
+    let settled = run_until(&emulator, case, &window, "the run to settle", |run| {
         is_terminal(&status_of(run))
     })
     .await;
