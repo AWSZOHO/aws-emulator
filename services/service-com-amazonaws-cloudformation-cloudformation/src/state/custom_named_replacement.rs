@@ -113,6 +113,8 @@ impl RefusedReplacement {
             resource_properties: None,
             // A transition of the resource, not a Hook invocation against it.
             hook: None,
+            // ...and a replacement CloudFormation refused, not a name conflict.
+            name_conflict: None,
         };
         if !rolled_back {
             return vec![failed];

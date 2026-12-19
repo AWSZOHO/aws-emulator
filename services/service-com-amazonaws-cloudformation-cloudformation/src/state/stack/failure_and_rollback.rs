@@ -408,6 +408,11 @@ impl StoredStack {
                     detailed_status: event.detailed_status,
                     resource_properties: event.resource_properties.clone(),
                     hook: event.hook.clone(),
+                    // The validation result a name conflict owes was recorded when the walk
+                    // was scheduled ([`Self::schedule_resource_events`]) and is no part of
+                    // the planned resource timeline these are read back from, so reading one
+                    // back here would record it twice.
+                    name_conflict: None,
                 })
             })
             .collect()

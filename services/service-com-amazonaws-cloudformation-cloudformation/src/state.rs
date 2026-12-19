@@ -2048,9 +2048,12 @@ pub struct StoredRollbackConfiguration {
 /// `EventType` `VALIDATION_ERROR` and the detail a failed change set's `StatusReason` sends a
 /// client to that call for.
 ///
-/// Such an event is about a resource NOTHING did anything to — the plan was not executed —
-/// so it carries no resource status of its own ([`StoredEvent::resource_status`] is empty on
-/// one) and is not part of the resource-transition stream `DescribeStackEvents` reports.
+/// Such an event reports a check rather than a transition, so it carries no resource status of
+/// its own ([`StoredEvent::resource_status`] is empty on one) and is not part of the
+/// resource-transition stream `DescribeStackEvents` reports. For the PRE-DEPLOYMENT stage's
+/// own results nothing was done to the resource at all; a name conflict CloudFormation
+/// established from its own records while deploying is reported as the same result beside that
+/// resource's failed transition ([`early_validation::name_conflict_of`]).
 #[derive(Debug, Clone)]
 pub struct StoredValidationFailure {
     /// `OperationEvent$ValidationName`: "the name of the validation that was performed".

@@ -133,6 +133,34 @@ pub fn name_conflict_failure(conflicting: &NamedResource) -> super::StoredValida
     }
 }
 
+/// The same validation RESULT for a resource of a deployment that is already under way: the
+/// name-conflict finding about `resource`, or `None` for a resource whose declaration states
+/// no identifier of its own.
+///
+/// The name-conflict check is CloudFormation's own, and this stage is not the only place it
+/// reaches a verdict: a deployment whose own record of which name each resource holds says the
+/// identifier a declaration asks for is already taken — another resource of the stack being
+/// deployed, or a resource one of the Region's other live stacks manages
+/// ([`super::physical_name`]) — has established exactly the collision this stage establishes
+/// by reading the owning service. What a client reads off the operation's events is therefore
+/// the same validation result whichever of them found it, which is why the result is built
+/// here, from the one statement of its shape ([`name_conflict_failure`]), rather than reworded
+/// where the deployment reports the failed resource.
+///
+/// It is reported only for a CUSTOM-NAMED resource — one whose identifier its declaration
+/// states ([`template::name_property`]) — because that is what the validation is about: a
+/// resource whose identifier no property of its declaration names asked for no name that
+/// could be taken, and its collision is reported on the resource alone.
+pub fn name_conflict_of(resource: &StoredResource) -> Option<super::StoredValidationFailure> {
+    template::name_property(&resource.resource_type, &resource.properties)?;
+    Some(name_conflict_failure(&NamedResource {
+        logical_id: resource.logical_id.clone(),
+        resource_type: resource.resource_type.clone(),
+        physical_resource_id: resource.physical_resource_id.clone(),
+        properties: resource.properties.clone(),
+    }))
+}
+
 /// The converse sentence, for a resource that is NOT there: the UNIFORM not-found a resource
 /// handler built on the generic resource-provider base class reports, whose variable parts are
 /// the declared type and the identifier that was looked for.

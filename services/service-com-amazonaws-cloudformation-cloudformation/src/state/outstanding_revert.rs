@@ -189,6 +189,8 @@ pub fn fail_unappliable_reverts(
                 resource_properties: resource.properties_blob(),
                 // A transition of the resource, not a Hook invocation against it.
                 hook: None,
+                // ...and a revert nothing can carry out, not a name conflict.
+                name_conflict: None,
             })
         })
         .collect();

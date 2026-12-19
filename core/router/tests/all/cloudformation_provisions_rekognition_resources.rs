@@ -37,7 +37,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::query_wire::{form_encode, opt_element, outputs_of};
+use super::query_wire::{block_of, form_encode, members_of, opt_element, outputs_of, unescape};
 
 /// The Region every request here is signed for, and so the Region the stacks' resources belong
 /// to.
@@ -813,6 +813,186 @@ async fn a_collection_id_another_collection_holds_is_not_deployed_twice() {
             Some(collection_arn(collection_id).as_str()),
             "case {case:?}: expected the surviving collection to keep its own ARN, got \
              {described}"
+        );
+    }
+}
+
+/// One `VALIDATION_ERROR` operation event as a client reads it: the resource the validation
+/// was applied to, the validation's own name, its status, how its failure was handled, why it
+/// failed and the template path it ran at.
+type ValidationRow = (String, String, String, String, String, String);
+
+/// Every `VALIDATION_ERROR` operation event `DescribeEvents` reports for one stack, in the
+/// order the answer carries them.
+async fn validation_rows(router: &MultiServiceRouter, stack: &str) -> Vec<ValidationRow> {
+    let (status, body) = cloudformation(router, "DescribeEvents", &[("StackName", stack)]).await;
+    assert_eq!(
+        status, 200,
+        "DescribeEvents on {stack:?} must answer 200, got {status} with {body}"
+    );
+    let events = block_of(&body, "OperationEvents").unwrap_or_default();
+    members_of(events)
+        .into_iter()
+        .filter(|event| opt_element(event, "EventType").as_deref() == Some("VALIDATION_ERROR"))
+        .map(|event| {
+            let read = |member: &str| unescape(&opt_element(event, member).unwrap_or_default());
+            (
+                read("LogicalResourceId"),
+                read("ValidationName"),
+                read("ValidationStatus"),
+                read("ValidationFailureMode"),
+                read("ValidationStatusReason"),
+                read("ValidationPath"),
+            )
+        })
+        .collect()
+}
+
+/// Who already holds the collection id the deployed template asks for.
+enum Holder {
+    /// Another live stack of this account and Region, which CloudFormation's own records say
+    /// manages the collection.
+    AnotherStack,
+    /// A client, through Amazon Rekognition's own `CreateCollection`, outside any stack.
+    AClient,
+    /// Another declaration of the very stack being deployed, which the walk created first.
+    AnotherDeclarationOfTheStack,
+}
+
+/// RULE: a stack operation that would CREATE a custom-named resource under an identifier that
+/// is already taken records exactly one `VALIDATION_ERROR` operation event for the colliding
+/// declaration — `NAME_CONFLICT_VALIDATION`, `FAILED`, failure mode `FAIL`, the path
+/// `/Resources/<logical id>` and the reason `Resource of type '<type>' with identifier '<id>'
+/// already exists.` — so a client reading `DescribeEvents` learns WHICH declaration asked for a
+/// name it cannot have and where in the template it is.
+///
+/// The rows differ along what the rule generalises over: WHO holds the identifier first — one
+/// of the account's other stacks, a client outside any stack, and another declaration of the
+/// stack being deployed — because what makes the declaration impossible is that the identifier
+/// is taken, not who took it.
+#[tokio::test]
+async fn a_taken_collection_id_is_reported_as_a_name_conflict_validation_event() {
+    // (case, the id contested, who holds it, the logical id the collision is reported for).
+    let rows: [(&str, &str, Holder, &str); 3] = [
+        (
+            "an id another stack of the account holds",
+            "rek-ev-stack",
+            Holder::AnotherStack,
+            "Coll",
+        ),
+        (
+            "an id a client took outside any stack",
+            "rek-ev-client",
+            Holder::AClient,
+            "Coll",
+        ),
+        (
+            "an id two declarations of one stack contest",
+            "rek-ev-twin",
+            Holder::AnotherDeclarationOfTheStack,
+            "CollSecond",
+        ),
+    ];
+    for (case, collection_id, holder, colliding) in rows {
+        let router = build_router();
+        let collection = |logical_id: &str| {
+            (
+                logical_id.to_string(),
+                json!({
+                    "Type": "AWS::Rekognition::Collection",
+                    "Properties": {"CollectionId": collection_id}
+                }),
+            )
+        };
+        let declared: Vec<(String, Value)> = match holder {
+            // The deployed template declares the id TWICE: the walk creates the first
+            // declaration's collection and the second one has no id left to take.
+            Holder::AnotherDeclarationOfTheStack => {
+                vec![collection("CollFirst"), collection("CollSecond")]
+            }
+            _ => vec![collection("Coll")],
+        };
+        let template = json!({
+            "Resources": declared.into_iter().collect::<serde_json::Map<String, Value>>()
+        })
+        .to_string();
+        let one_collection = json!({
+            "Resources": {"Coll": {
+                "Type": "AWS::Rekognition::Collection",
+                "Properties": {"CollectionId": collection_id}
+            }}
+        })
+        .to_string();
+
+        match holder {
+            Holder::AnotherStack => {
+                let (status, body) = cloudformation(
+                    &router,
+                    "CreateStack",
+                    &[
+                        ("StackName", "rek-ev-holder"),
+                        ("TemplateBody", &one_collection),
+                    ],
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the holding stack must be accepted, got {status} with {body}"
+                );
+                let (reached, body) = settled(&router, "rek-ev-holder").await;
+                assert_eq!(
+                    reached, CREATE_COMPLETE,
+                    "case {case:?}: the holding stack must complete, got {reached} with {body}"
+                );
+            }
+            Holder::AClient => {
+                let (status, answered) = rekognition(
+                    &router,
+                    "CreateCollection",
+                    &json!({"CollectionId": collection_id}),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the client's own create must be accepted, got {status} with \
+                     {answered}"
+                );
+            }
+            Holder::AnotherDeclarationOfTheStack => {}
+        }
+
+        let (status, body) = cloudformation(
+            &router,
+            "CreateStack",
+            &[("StackName", "rek-ev-second"), ("TemplateBody", &template)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateStack must answer 200 — the request is valid and the stack \
+             exists — got {status} with {body}"
+        );
+        let (reached, body) = settled(&router, "rek-ev-second").await;
+        assert_ne!(
+            reached, CREATE_COMPLETE,
+            "case {case:?}: expected the deployment under a taken id NOT to complete, got \
+             {reached} with {body}"
+        );
+        let reported = validation_rows(&router, "rek-ev-second").await;
+        let want: Vec<ValidationRow> = vec![(
+            colliding.to_string(),
+            "NAME_CONFLICT_VALIDATION".to_string(),
+            "FAILED".to_string(),
+            "FAIL".to_string(),
+            format!(
+                "Resource of type 'AWS::Rekognition::Collection' with identifier \
+                 '{collection_id}' already exists."
+            ),
+            format!("/Resources/{colliding}"),
+        )];
+        assert_eq!(
+            reported, want,
+            "case {case:?}: expected the validation rows {want:?}, got {reported:?}"
         );
     }
 }

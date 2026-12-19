@@ -11,9 +11,11 @@
 //! owning create models no such error, nothing of CloudFormation's could name that stack on the
 //! failed resource, so the operation is stopped at the validation stage instead: the stack's own
 //! `CREATE_FAILED` event carries the aggregate validation summary beside `DetailedStatus`
-//! `VALIDATION_FAILED`, the per-error detail is the `DescribeEvents` `VALIDATION_ERROR` result
-//! naming `NAME_CONFLICT_VALIDATION`, nothing is provisioned (the stack lists no resource and no
-//! resource of it reports an event), and the resource the FIRST stack manages is untouched.**
+//! `VALIDATION_FAILED`, nothing is provisioned (the stack lists no resource and no resource of
+//! it reports an event), and the resource the FIRST stack manages is untouched. Either way the
+//! name conflict itself is reported as the `DescribeEvents` `VALIDATION_ERROR` result naming
+//! `NAME_CONFLICT_VALIDATION`: whichever stage established the collision, a client reading the
+//! operation's validation events learns which declaration asked for a name it cannot have.**
 //!
 //! Two crates have to agree for that to hold for each row — CloudFormation puts the existence
 //! question, the owning service answers it and its own create is what models (or does not
@@ -630,6 +632,25 @@ async fn a_managed_name_is_refused_at_the_stage_the_owning_creates_errors_decide
         let results = validation_results(&router, region, case, row.second_stack).await;
         let listed = listed_resources(&router, region, case, row.second_stack).await;
 
+        // WHICHEVER stage established the collision, the operation reports it as the
+        // name-conflict validation result it is: which validation failed, on which declaration,
+        // why, and at which element of the submitted template.
+        let expected_results = vec![ValidationResult {
+            logical_id: CONTESTED.to_string(),
+            resource_type: row.resource_type.to_string(),
+            event_type: VALIDATION_ERROR.to_string(),
+            name: NAME_CONFLICT_VALIDATION.to_string(),
+            status: VALIDATION_STATUS_FAILED.to_string(),
+            failure_mode: VALIDATION_FAILURE_MODE_FAIL.to_string(),
+            reason: already_exists(row.resource_type, row.contested),
+            path: resource_path(CONTESTED),
+        }];
+        assert_eq!(
+            results, expected_results,
+            "case {case:?}: expected the validation results {expected_results:?}, got \
+             {results:?}"
+        );
+
         if row.refused_at_validation {
             // The stack's own failure event is where the aggregate sentence is reported, beside
             // the detailed status the model gives a validation failure — so a client reading the
@@ -658,22 +679,7 @@ async fn a_managed_name_is_refused_at_the_stage_the_owning_creates_errors_decide
             );
 
             // ...and the per-error detail is the validation result `DescribeEvents` carries,
-            // about the resource nothing was done to.
-            let expected_results = vec![ValidationResult {
-                logical_id: CONTESTED.to_string(),
-                resource_type: row.resource_type.to_string(),
-                event_type: VALIDATION_ERROR.to_string(),
-                name: NAME_CONFLICT_VALIDATION.to_string(),
-                status: VALIDATION_STATUS_FAILED.to_string(),
-                failure_mode: VALIDATION_FAILURE_MODE_FAIL.to_string(),
-                reason: already_exists(row.resource_type, row.contested),
-                path: resource_path(CONTESTED),
-            }];
-            assert_eq!(
-                results, expected_results,
-                "case {case:?}: expected the validation results {expected_results:?}, got \
-                 {results:?}"
-            );
+            // asserted above for both branches.
 
             // Nothing was asked of the owning service: the stack lists no resource, and neither
             // the contested declaration nor the uncontested one beside it reports an event.
@@ -700,17 +706,13 @@ async fn a_managed_name_is_refused_at_the_stage_the_owning_creates_errors_decide
             // The other branch: the owning service's create models an already-exists refusal,
             // so the deployment runs and the collision is reported on the failed RESOURCE, in
             // CloudFormation's own words naming the stack that manages the name. No
-            // pre-deployment validation refused anything, so the stack has no CREATE_FAILED
-            // event of its own and no validation result at all.
+            // pre-deployment validation refused the operation, so the stack has no
+            // CREATE_FAILED event of its own — while the collision CloudFormation established
+            // from its own records is reported as the same validation result, asserted above.
             assert!(
                 on_the_stack.is_empty(),
                 "case {case:?}: expected no stack-level {CREATE_FAILED} where the deployment \
                  ran, got {on_the_stack:?}"
-            );
-            assert!(
-                results.is_empty(),
-                "case {case:?}: expected no validation result where the deployment ran, got \
-                 {results:?}"
             );
             let expected_reason = already_exists_in_stack(row.contested, &holding_stack_id);
             let on_the_resource: Vec<&StackEvent> = recorded

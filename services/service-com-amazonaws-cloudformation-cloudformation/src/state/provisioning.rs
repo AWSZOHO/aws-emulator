@@ -3364,6 +3364,11 @@ pub async fn reconcile(
                 reporting,
                 reason,
             );
+            // ...and the collision is recorded as the NAME-CONFLICT VALIDATION result it is,
+            // so a client reading the operation's validation events learns which declaration
+            // asked for an identifier already taken and at which element of the template
+            // ([`record_name_conflict`]).
+            record_name_conflict(&mut outcome.transitions, &resource);
             // The name belongs to the resource that already holds it, and nothing was created
             // under it for THIS one.
             forget_uncreated_identity(&mut resource, reporting);
@@ -3707,7 +3712,8 @@ pub async fn reconcile(
                 // reported in CloudFormation's own words, naming the stack that manages
                 // it; everything else the owning service refused is reported as that
                 // service worded it.
-                let reason = already_managed_reason(&resource, stack, &refusal).unwrap_or_else(
+                let held_by_a_stack = already_managed_reason(&resource, stack, &refusal);
+                let reason = held_by_a_stack.clone().unwrap_or_else(
                     || handler_failure_reason(owner, &refusal, &resource.physical_resource_id),
                 );
                 ResourceTransition::record_failed(
@@ -3716,6 +3722,15 @@ pub async fn reconcile(
                     reporting,
                     reason,
                 );
+                // ...and where CLOUDFORMATION is what established the collision — its own
+                // record of which stack holds which name — the operation also records the
+                // NAME-CONFLICT VALIDATION result that finding is
+                // ([`record_name_conflict`]). A refusal the owning service worded about its
+                // own namespace is that service's report and no validation of
+                // CloudFormation's, so it records none.
+                if held_by_a_stack.is_some() {
+                    record_name_conflict(&mut outcome.transitions, &resource);
+                }
                 // The create was ISSUED, so the identifier CloudFormation issued it under
                 // stays on the record; what the refusal takes away is one the create's own
                 // answer would have had to establish ([`forget_unassigned_identity`]).
@@ -3978,6 +3993,28 @@ pub async fn reconcile(
     // ([`super::stabilising`]).
     outcome.stabilising.extend(deleted.removing);
     outcome
+}
+
+/// Record, on the transition just planned for `resource`, the NAME-CONFLICT VALIDATION result
+/// the collision CLOUDFORMATION ITSELF established is also reported as
+/// ([`super::early_validation::name_conflict_of`]).
+///
+/// The resource's own transition says what happened to the resource and in whose words; this
+/// says WHICH validation found the collision, at which element of the template, which is what
+/// `DescribeEvents` reports as the operation's `VALIDATION_ERROR` result. Both records belong
+/// to one finding, so the result travels with the transition and is appended to the stack's
+/// log beside it ([`super::StoredStack::schedule_resource_events`]) — the walk holds no store
+/// lock and writes nothing itself.
+///
+/// A resource whose declaration states no identifier of its own gets none: nothing of its name
+/// was asked for, so there is no name-conflict validation to report.
+fn record_name_conflict(transitions: &mut [ResourceTransition], resource: &StoredResource) {
+    let Some(validation) = super::early_validation::name_conflict_of(resource) else {
+        return;
+    };
+    if let Some(last) = transitions.last_mut() {
+        last.name_conflict = Some(validation);
+    }
 }
 
 /// The error code a provider mints for a declared change the OWNING SERVICE cannot make AT ALL:

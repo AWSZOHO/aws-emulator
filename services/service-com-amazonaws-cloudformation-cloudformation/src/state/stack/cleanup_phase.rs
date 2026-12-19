@@ -131,6 +131,8 @@ impl StoredStack {
                 resource_properties: None,
                 // ...and a phase of the stack is no Hook invocation either.
                 hook: None,
+                // ...nor a name conflict about any resource.
+                name_conflict: None,
             },
         );
         self.cleanup_phase_reported_for = operation_id;

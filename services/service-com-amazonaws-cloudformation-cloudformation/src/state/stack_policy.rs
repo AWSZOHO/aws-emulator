@@ -415,6 +415,8 @@ impl Denial {
             resource_properties: None,
             // A transition of the resource, not a Hook invocation against it.
             hook: None,
+            // ...and a refusal of the policy in force, not a name conflict.
+            name_conflict: None,
         };
         if !rolled_back {
             return vec![failed];

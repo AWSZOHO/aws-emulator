@@ -1619,14 +1619,17 @@ impl StoredStack {
         );
     }
 
-    /// Append an event reporting a PRE-DEPLOYMENT VALIDATION this stack's plan did not pass,
-    /// about the resource it failed on: "Validation errors - Failures from CloudFormation
-    /// Early Validations", which is the detail a failed change set's `StatusReason` sends a
+    /// Append an event reporting a VALIDATION this stack's deployment did not pass, about the
+    /// resource it failed on: "Validation errors - Failures from CloudFormation Early
+    /// Validations", which is the detail a failed change set's `StatusReason` sends a
     /// client to `DescribeEvents` for.
     ///
-    /// Nothing was done to the resource — the plan was not executed — so the event carries no
-    /// resource status: it reports WHICH validation failed on which resource and why
-    /// ([`StoredValidationFailure`]), and is not part of the resource-transition stream.
+    /// The event carries no resource status: it reports WHICH validation failed on which
+    /// resource and why ([`StoredValidationFailure`]), and is not part of the
+    /// resource-transition stream. For a validation the PRE-DEPLOYMENT stage failed, nothing
+    /// was done to the resource at all; a name conflict CloudFormation established from its
+    /// own records while deploying is reported this way too, beside that resource's own failed
+    /// transition ([`Self::schedule_resource_events`]).
     pub fn record_validation_failure(
         &mut self,
         at: SystemTime,
@@ -1867,6 +1870,29 @@ impl StoredStack {
         // that then disposed of the resource.
         for transition in transitions {
             self.record_attempted(&transition.logical_id);
+        }
+        // ...and a transition that reports a NAME CONFLICT CloudFormation itself established
+        // ([`provisioning::ResourceTransition::name_conflict`]) owes the operation the
+        // validation result that finding is, beside the resource's own failed transition: the
+        // validation is not a transition of any resource, so it is appended to the log here
+        // rather than planned on the walk's timeline, and `DescribeEvents` is what reports it
+        // ([`Self::record_validation_failure`]).
+        for transition in transitions {
+            let Some(validation) = transition.name_conflict.clone() else {
+                continue;
+            };
+            let operation_id = self
+                .last_operation()
+                .map(|operation| operation.operation_id.clone());
+            let client_request_token = self.client_request_token.clone();
+            self.record_validation_failure(
+                SystemTime::now(),
+                &transition.logical_id,
+                &transition.resource_type,
+                validation,
+                operation_id,
+                client_request_token,
+            );
         }
         // The walk belongs to the operation in flight, so its timeline is measured from
         // the instant that operation started.

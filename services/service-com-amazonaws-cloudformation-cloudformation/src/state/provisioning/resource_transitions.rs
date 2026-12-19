@@ -54,6 +54,19 @@ pub struct ResourceTransition {
     ///
     /// `None` for every event that reports what the deployment itself did to the resource.
     pub hook: Option<hooks::HookInvocation>,
+    /// The NAME-CONFLICT validation result this transition's failure also owes, for a
+    /// transition that reports a custom-named resource CloudFormation itself refused because
+    /// the identifier its declaration states is already taken
+    /// ([`crate::state::early_validation::name_conflict_failure`]).
+    ///
+    /// The conflict is CloudFormation's own finding rather than an owning service's report, so
+    /// the operation records WHICH validation failed on the declaration beside the resource's
+    /// own failed transition: the resource event says what happened to the resource, and the
+    /// validation result says which check found the collision and at which element of the
+    /// template ([`crate::state::StoredStack::schedule_resource_events`] is what records it).
+    ///
+    /// `None` for every other transition — nothing but a name conflict is a validation result.
+    pub name_conflict: Option<crate::state::StoredValidationFailure>,
 }
 
 impl ResourceTransition {
@@ -73,6 +86,7 @@ impl ResourceTransition {
             detailed_status: None,
             resource_properties: resource.properties_blob(),
             hook: None,
+            name_conflict: None,
         }
     }
 
@@ -221,6 +235,7 @@ impl ResourceTransition {
             detailed_status: None,
             resource_properties: resource.properties_blob(),
             hook: None,
+            name_conflict: None,
         }
     }
 
