@@ -7,9 +7,10 @@
 //! outbound requests only while it is `Running`, and any other state is the modelled
 //! `ConflictException` (HTTP 409) naming the campaign and that state. Both are the rules
 //! `PutOutboundRequestBatch` applies to a dial batch, and both are decided once on the
-//! store (`dialable_campaign`) rather than in either handler; the two differ only in
-//! which buffer they write, in the per-request failure catalog they report through, and
-//! in how each words its not-found refusal.
+//! store (`dialable_campaign`) rather than in either handler, which words the refusal
+//! too (`crate::state::DialRejected::message`), so the two report an absent campaign
+//! alike; the two differ only in which buffer they write and in the per-request failure
+//! catalog they report through.
 //!
 //! Each request of the batch is then reported on its own, as the response's two lists
 //! say: the `clientToken` is resolved against the campaign's buffer FIRST, since the

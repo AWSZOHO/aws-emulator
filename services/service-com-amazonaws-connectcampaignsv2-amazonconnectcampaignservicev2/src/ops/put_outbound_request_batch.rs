@@ -7,9 +7,10 @@
 //! outbound requests only while it is `Running`, and any other state is the modelled
 //! `ConflictException` (HTTP 409) naming the campaign and that state. Both are the
 //! store's own decision (`dialable_campaign`), shared with
-//! `PutProfileOutboundRequestBatch`, so this handler keeps only the mapping to the error
-//! variants its model declares, its own recorded not-found wording and its own
-//! per-request failure catalog.
+//! `PutProfileOutboundRequestBatch`, which words the refusal too
+//! (`crate::state::DialRejected::message`), so the two report an absent campaign alike;
+//! this handler keeps only the mapping to the error variants its model declares and its
+//! own per-request failure catalog.
 //!
 //! A refusal of the REQUEST's own values — a constraint the model declares on a member
 //! of the batch — arrives nested in the `{ "message": … }` JSON document this
