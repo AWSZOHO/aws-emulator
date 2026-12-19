@@ -7,19 +7,28 @@
 //! (`ExpirationSettings$ExpirationDays`: "The period in days after which an
 //! `AppInstanceUser` will be automatically deleted"), measured from the instant the
 //! settings' criterion names. Settings are therefore not payload a read echoes back: once
-//! that interval has elapsed the user is one the service has deleted, so every later call
-//! addressed to it is answered as a call addressed to a user this service does not hold,
-//! the parent stops listing it, and the id and the capacity slot it occupied are free
-//! again.
+//! the deletion they name has been made the user is one the service no longer holds, so
+//! every later call addressed to it is answered as a call addressed to a user this service
+//! does not hold, the parent stops listing it, and the id and the capacity slot it occupied
+//! are free again.
+//!
+//! EXPIRING IS NOT BEING DELETED. The model is explicit that the two are separated by a
+//! window: "A background process deletes expired `AppInstanceUsers` within 6 hours of
+//! expiration. Actual deletion times may vary. Expired `AppInstanceUsers` that have not yet
+//! been deleted appear as active, and you can update their expiration settings. The system
+//! honors the new settings." A user whose period has elapsed is therefore still served —
+//! described, listed, written to — until that deletion falls due
+//! ([`BACKGROUND_DELETION_WINDOW`]), and a put that lengthens or clears its settings during
+//! the window moves the deletion with them, so the user is retained.
 //!
 //! AWS deletes an expired user from a process that runs outside any one call, so nothing a
 //! caller does is what deletes it. This emulator runs no background task, so the deletion
 //! the clock has already made due is materialised HERE instead — from
 //! [`super::service_state`], the one function through which every operation of this service
 //! reaches the store, before that operation reads or writes anything. Only a deletion that
-//! was already owed at that instant is made: a user whose interval has not elapsed is never
-//! touched, so no call changes what a later caller sees beyond what the clock had already
-//! decided.
+//! was already owed at that instant is made: a user whose deletion has not fallen due is
+//! never touched, so no call changes what a later caller sees beyond what the clock had
+//! already decided.
 //!
 //! What the collection has to reach is wider than this store: a deleted identity leaves no
 //! tags, no published name and no administrator promotion behind, which live in the
@@ -52,6 +61,18 @@ const CREATED_TIMESTAMP_CRITERION: &str = "CREATED_TIMESTAMP";
 /// instant.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
+/// How long after a user's period has elapsed its automatic deletion falls due.
+///
+/// Source: `smithy_query(query="doc",shape="PutAppInstanceUserExpirationSettings")` — "A
+/// background process deletes expired `AppInstanceUsers` within 6 hours of expiration.
+/// Actual deletion times may vary. Expired `AppInstanceUsers` that have not yet been
+/// deleted appear as active, and you can update their expiration settings." The documented
+/// window is the duration kept here; the deletion is placed at its END, because that is the
+/// only point in it that gives the state the model describes — expired, still served, still
+/// writable — its full documented extent, and "actual deletion times may vary" leaves which
+/// point inside the window unspecified.
+const BACKGROUND_DELETION_WINDOW: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// The instant at which `record` falls due for automatic deletion, or `None` when it never
 /// does.
 ///
@@ -72,30 +93,64 @@ pub fn expires_at(record: &AppInstanceUserRecord) -> Option<SystemTime> {
     from.checked_add(Duration::from_secs(interval))
 }
 
-/// Whether `record` is a user whose automatic deletion is owed as of `now`.
+/// Whether `record` is a user whose period has elapsed as of `now` — EXPIRED, which is not
+/// the same as deleted: such a user is still served until its deletion falls due
+/// ([`is_due_for_deletion_at`]).
 pub fn is_expired_at(record: &AppInstanceUserRecord, now: SystemTime) -> bool {
     expires_at(record).is_some_and(|due| due <= now)
+}
+
+/// The instant at which the background deletion of `record` falls due, or `None` when it
+/// never does: [`BACKGROUND_DELETION_WINDOW`] after the user's period elapses.
+pub fn deletion_due_at(record: &AppInstanceUserRecord) -> Option<SystemTime> {
+    expires_at(record)?.checked_add(BACKGROUND_DELETION_WINDOW)
+}
+
+/// Whether the automatic deletion of `record` is owed as of `now`.
+pub fn is_due_for_deletion_at(record: &AppInstanceUserRecord, now: SystemTime) -> bool {
+    deletion_due_at(record).is_some_and(|due| due <= now)
+}
+
+/// The ARN of every user this store holds whose period has elapsed as of `now`, in the
+/// store's own stable key order — expired, whether or not its deletion has fallen due yet.
+pub fn users_expired_at(
+    store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
+    now: SystemTime,
+) -> Vec<String> {
+    users_matching(store, |user| is_expired_at(user, now))
 }
 
 /// The ARN of every user this store holds whose automatic deletion is owed as of `now`,
 /// in the store's own stable key order.
 ///
 /// Reads only: the collection itself is [`collect_expired_app_instance_users`].
-pub fn users_expired_at(
+pub fn users_due_for_deletion_at(
     store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
     now: SystemTime,
+) -> Vec<String> {
+    users_matching(store, |user| is_due_for_deletion_at(user, now))
+}
+
+/// The ARN of every user this store holds that `predicate` accepts, in the store's own
+/// stable key order.
+fn users_matching(
+    store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
+    predicate: impl Fn(&AppInstanceUserRecord) -> bool,
 ) -> Vec<String> {
     store
         .app_instances
         .values()
         .flat_map(|instance| instance.users.values())
-        .filter(|user| is_expired_at(user, now))
+        .filter(|user| predicate(user))
         .map(|user| user.arn.clone())
         .collect()
 }
 
 /// Delete every `AppInstanceUser` whose automatic deletion is owed as of `now`, and answer
 /// the ARNs of the ones deleted.
+///
+/// A user that is expired but whose deletion has not fallen due yet is NOT one of them: it
+/// is still served, and a put of its settings still reaches it.
 ///
 /// The cascade is `DeleteAppInstanceUser`'s: the record leaves this store and the family's
 /// shared directories lose what they held for the ARN, so nothing the deleted user owned
@@ -115,7 +170,7 @@ pub fn collect_expired_app_instance_users(
     let admin_directory = engine.state::<AppInstanceAdminDirectory>();
 
     let mut store = state.lock();
-    let expired = users_expired_at(&store, now);
+    let expired = users_due_for_deletion_at(&store, now);
     let mut collected = Vec::with_capacity(expired.len());
     for arn in expired {
         if store.remove_user(&arn).is_none() {
@@ -442,5 +497,175 @@ mod tests {
             again.is_empty(),
             "expected a second collection at the same instant to delete nothing, got {again:?}"
         );
+    }
+
+    /// RULE: a user whose period has elapsed is EXPIRED but not yet deleted — its deletion
+    /// falls due exactly one background-deletion window later, for every value of
+    /// `ExpirationDays`, and a user carrying no settings never falls due at all.
+    #[test]
+    fn the_deletion_falls_due_one_window_after_the_period_elapses() {
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // Both published bounds, one step inside each, and values between them.
+        for count in [
+            MIN_EXPIRATION_DAYS,
+            MIN_EXPIRATION_DAYS + 1,
+            7,
+            365,
+            MAX_EXPIRATION_DAYS - 1,
+            MAX_EXPIRATION_DAYS,
+        ] {
+            let record = user("arn", created, Some(settings(count)));
+            let elapsed = created + days(u64::try_from(count).expect("a positive period"));
+            let expected = elapsed + BACKGROUND_DELETION_WINDOW;
+            let actual = deletion_due_at(&record);
+            assert_eq!(
+                actual,
+                Some(expected),
+                "case {count} days: expected the deletion to fall due at {expected:?}, got \
+                 {actual:?}"
+            );
+            // Through the whole window the user is expired and its deletion is NOT owed:
+            // at the instant the period elapses, inside the window, and one second short
+            // of its end.
+            for inside in [
+                Duration::ZERO,
+                BACKGROUND_DELETION_WINDOW / 2,
+                BACKGROUND_DELETION_WINDOW - Duration::from_secs(1),
+            ] {
+                let now = elapsed + inside;
+                assert!(
+                    is_expired_at(&record, now),
+                    "case {count} days +{inside:?}: expected the user to be expired"
+                );
+                assert!(
+                    !is_due_for_deletion_at(&record, now),
+                    "case {count} days +{inside:?}: expected the deletion not to be owed \
+                     before {expected:?}"
+                );
+            }
+            // The window's end, and every instant after it, is owed.
+            for past in [Duration::ZERO, Duration::from_secs(1), days(1)] {
+                let now = expected + past;
+                assert!(
+                    is_due_for_deletion_at(&record, now),
+                    "case {count} days, {past:?} past {expected:?}: expected the deletion \
+                     to be owed"
+                );
+            }
+        }
+
+        let never = user("arn", created, None);
+        let actual = deletion_due_at(&never);
+        assert_eq!(
+            actual, None,
+            "expected a user carrying no settings never to fall due for deletion, got \
+             {actual:?}"
+        );
+    }
+
+    /// RULE: collecting leaves every expired user whose deletion has not fallen due where it
+    /// is — it is still one the store holds, with the directories' entries intact — and
+    /// deletes exactly those whose window has closed.
+    #[test]
+    fn collecting_keeps_an_expired_user_until_its_deletion_falls_due() {
+        let now = SystemTime::UNIX_EPOCH + days(10_000);
+        // Rows span the period carried and how far past the period's end the user is: just
+        // past it, inside the window, at the window's end, and well past it.
+        let window = BACKGROUND_DELETION_WINDOW;
+        let rows: &[(&str, Duration, Option<ExpirationSettings>)] = &[
+            (
+                "kept-just-expired",
+                days(1) + Duration::from_secs(1),
+                Some(settings(MIN_EXPIRATION_DAYS)),
+            ),
+            ("kept-mid-window", days(30) + window / 2, Some(settings(30))),
+            (
+                "kept-window-short",
+                days(365) + window - Duration::from_secs(1),
+                Some(settings(365)),
+            ),
+            (
+                "owed-at-window-end",
+                days(7) + window,
+                Some(settings(7)),
+            ),
+            (
+                "owed-well-past",
+                days(u64::try_from(MAX_EXPIRATION_DAYS).unwrap_or(1)) + days(1),
+                Some(settings(MAX_EXPIRATION_DAYS)),
+            ),
+        ];
+
+        let instance_arn = "arn:aws:chime:us-east-1:000000000000:app-instance/i".to_string();
+        let mut built = ComAmazonawsChimesdkidentityChimeidentityserviceState::default();
+        built.app_instances.insert(
+            instance_arn.clone(),
+            AppInstanceRecord {
+                arn: instance_arn.clone(),
+                name: "i".to_string(),
+                metadata: None,
+                created_timestamp: now,
+                last_updated_timestamp: None,
+                users: BTreeMap::new(),
+                bots: BTreeMap::new(),
+                retention_settings: None,
+                retention_deletion_initiated_at: None,
+            },
+        );
+        let mut arns = Vec::new();
+        for (id, age, row_settings) in rows {
+            let arn = format!("{instance_arn}/user/{id}");
+            let mut record = user(&arn, now - *age, row_settings.clone());
+            record.user_id = (*id).to_string();
+            let stored = built.insert_user(record);
+            assert_eq!(
+                stored,
+                crate::state::InsertUser::Stored,
+                "case {id}: the fixture must store its user, got {stored:?}"
+            );
+            arns.push(arn);
+        }
+
+        let engine = ::engine::InMemoryEngine::new();
+        *engine
+            .state::<ComAmazonawsChimesdkidentityChimeidentityserviceState>()
+            .lock() = built;
+        for arn in &arns {
+            engine
+                .state::<ChimeTagDirectory>()
+                .lock()
+                .tag(arn, [("k".to_string(), "v".to_string())]);
+        }
+
+        let collected = collect_expired_app_instance_users(&engine, now);
+        let mut owed: Vec<String> = arns
+            .iter()
+            .filter(|arn| arn.contains("/owed-"))
+            .cloned()
+            .collect();
+        owed.sort();
+        assert_eq!(
+            collected, owed,
+            "expected the collection to delete exactly the users whose window has closed \
+             {owed:?}, got {collected:?}"
+        );
+
+        for arn in &arns {
+            let is_owed = arn.contains("/owed-");
+            let store = engine.state::<ComAmazonawsChimesdkidentityChimeidentityserviceState>();
+            let held = store.lock().user(arn).is_some();
+            assert_eq!(
+                held, !is_owed,
+                "case {arn:?}: expected the store to hold it: {}, got {held}",
+                !is_owed
+            );
+            let tags = engine.state::<ChimeTagDirectory>();
+            let tagged = !tags.lock().tags_of(arn).is_empty();
+            assert_eq!(
+                tagged, !is_owed,
+                "case {arn:?}: expected its tags to survive: {}, got {tagged}",
+                !is_owed
+            );
+        }
     }
 }

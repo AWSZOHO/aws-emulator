@@ -9,9 +9,11 @@
 //!
 //! The second: those settings are the interval after which the user is AUTOMATICALLY
 //! DELETED, so once `ExpirationDays` days have passed since the instant the criterion names
-//! the user is one the service no longer holds — every call addressed to it is answered as
-//! a call addressed to a user this service does not hold, its parent stops listing it, and
-//! the id and the tags it occupied are free again.
+//! — and the window the service's background deletion runs in has closed — the user is one
+//! the service no longer holds: every call addressed to it is answered as a call addressed
+//! to a user this service does not hold, its parent stops listing it, and the id and the
+//! tags it occupied are free again. Inside that window the expired user is still served and
+//! its settings can still be updated, which the last two suites below pin.
 //!
 //! The tables span what the rules generalise over: the value of `ExpirationDays` (both
 //! published bounds and values between them), every value `ExpirationCriterion` accepts,
@@ -521,11 +523,11 @@ async fn read_answer(emulator: &Emulator, user_arn: &str) -> (u16, Option<String
     )
 }
 
-/// RULE: a user whose `ExpirationDays` have elapsed since the instant its
-/// `ExpirationCriterion` names has been deleted by the service — every later call addressed
-/// to it is answered exactly as a call addressed to a user this service does not hold, and
-/// its parent stops listing it — while a user of the same period whose days have NOT
-/// elapsed is untouched.
+/// RULE: a user a day past the end of the period its `ExpirationDays` name, measured from
+/// the instant its `ExpirationCriterion` names, has been deleted by the service — every
+/// later call addressed to it is answered exactly as a call addressed to a user this service
+/// does not hold, and its parent stops listing it — while a user of the same period whose
+/// days have NOT elapsed is untouched.
 #[tokio::test]
 async fn a_user_is_deleted_once_the_period_its_settings_name_has_elapsed() {
     let emulator = Emulator::new();
@@ -847,6 +849,266 @@ async fn an_expired_user_frees_its_id_and_leaves_no_tags_behind() {
             (200, 0),
             "case {period} days: expected the recreated user to carry no tags, got \
              {status} {body:?}"
+        );
+    }
+}
+
+/// How long after a user's period has elapsed its automatic deletion falls due.
+///
+/// Source: `smithy_query(query="doc",shape="PutAppInstanceUserExpirationSettings")` — "A
+/// background process deletes expired AppInstanceUsers within 6 hours of expiration. Actual
+/// deletion times may vary. Expired AppInstanceUsers that have not yet been deleted appear
+/// as active, and you can update their expiration settings. The system honors the new
+/// settings."
+const DELETION_WINDOW: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// RULE: a user whose period has elapsed is not gone at that instant — for as long as the
+/// window its deletion falls due in is open it is served exactly as an active user, its
+/// parent lists it, and a put of its expiration settings reaches it and is honoured, so a
+/// put that lengthens or clears them retains the user and one that shortens them past the
+/// window makes it due.
+#[tokio::test]
+async fn an_expired_user_is_served_and_its_settings_can_still_be_updated() {
+    let emulator = Emulator::new();
+    let instance = emulator
+        .app_instance("expiration-pending", "tok-exp-pending")
+        .await;
+
+    // The answer a user this service does not hold earns is READ from one deleted through
+    // `DeleteAppInstanceUser` rather than restated here.
+    let deleted = user_with(&emulator, &instance, "gone", "tok-exp-pending-gone", None).await;
+    let (status, body) = emulator
+        .call(
+            "DELETE",
+            &format!("/app-instance-users/{}", uri_encode(&deleted)),
+            None,
+        )
+        .await;
+    assert_eq!(status, 204, "DeleteAppInstanceUser answered: {body:?}");
+    let absent = read_answer(&emulator, &deleted).await;
+
+    /// One row: the period the user is created with, how far past the end of that period
+    /// the user is put, the settings the put writes, and whether the service still holds the
+    /// user once those settings are in effect.
+    struct Row {
+        label: &'static str,
+        period: i64,
+        past_period: Duration,
+        written: Option<Value>,
+        held_after: bool,
+    }
+
+    // Rows span the period carried, how far into the deletion window the user is, and what
+    // the put does to the settings — lengthen, clear, rewrite unchanged, shorten.
+    let rows = vec![
+        Row {
+            label: "a period lengthened to the upper bound retains an expired user",
+            period: MIN_EXPIRATION_DAYS,
+            past_period: Duration::from_secs(60 * 60),
+            written: Some(settings(MAX_EXPIRATION_DAYS, CRITERIA[0])),
+            held_after: true,
+        },
+        Row {
+            label: "settings cleared retain an expired user",
+            period: 30,
+            past_period: DELETION_WINDOW / 2,
+            written: None,
+            held_after: true,
+        },
+        Row {
+            label: "the same period written again leaves the window where it was",
+            period: 365,
+            past_period: DELETION_WINDOW - Duration::from_secs(60 * 60),
+            written: Some(settings(365, CRITERIA[0])),
+            held_after: true,
+        },
+        Row {
+            label: "a period lengthened past the user's age un-expires it",
+            period: 7,
+            past_period: Duration::from_secs(2 * 60 * 60),
+            written: Some(settings(8, CRITERIA[0])),
+            held_after: true,
+        },
+        Row {
+            label: "a period shortened past the window makes the deletion due",
+            period: MAX_EXPIRATION_DAYS,
+            past_period: Duration::from_secs(60 * 60),
+            written: Some(settings(MIN_EXPIRATION_DAYS, CRITERIA[0])),
+            held_after: false,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let label = row.label;
+        let created = settings(row.period, CRITERIA[0]);
+        let user = user_with(
+            &emulator,
+            &instance,
+            &format!("pending{index}"),
+            &format!("tok-exp-pending-{index}"),
+            Some(created.clone()),
+        )
+        .await;
+        age_user(
+            &emulator,
+            &user,
+            days(u64::try_from(row.period).expect("a positive period")) + row.past_period,
+        );
+
+        // Expired, and still served exactly as an active user.
+        let (status, read_back) = described_settings(&emulator, &user).await;
+        assert_eq!(
+            (status, &read_back),
+            (200, &created),
+            "case {label:?}: expected the expired user to be served with {created:?}, got \
+             {status} {read_back:?}"
+        );
+        let listed = listed_users(&emulator, &instance).await;
+        assert!(
+            listed.contains(&user),
+            "case {label:?}: expected the parent to list the expired user, got {listed:?}"
+        );
+
+        // The put reaches it, and answers with the settings now in effect.
+        let (status, body) = put_expiration(&emulator, &user, row.written.clone()).await;
+        let expected = row.written.clone().unwrap_or(Value::Null);
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected the put on the expired user to answer 200, got \
+             {status} {body:?}"
+        );
+        let answered = body.get("ExpirationSettings").cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            (body["AppInstanceUserArn"].as_str(), &answered),
+            (Some(user.as_str()), &expected),
+            "case {label:?}: expected the put to answer with {user:?} and {expected:?}, got \
+             {body:?}"
+        );
+
+        // The system honours the new settings: they decide whether the user is retained.
+        let (status, read_back) = described_settings(&emulator, &user).await;
+        if row.held_after {
+            assert_eq!(
+                (status, &read_back),
+                (200, &expected),
+                "case {label:?}: expected the retained user to report {expected:?}, got \
+                 {status} {read_back:?}"
+            );
+        } else {
+            let answered = read_answer(&emulator, &user).await;
+            assert_eq!(
+                answered, absent,
+                "case {label:?}: expected the user whose shortened window has closed to be \
+                 answered as one this service does not hold {absent:?}, got {answered:?}"
+            );
+        }
+        let listed = listed_users(&emulator, &instance).await;
+        assert_eq!(
+            listed.contains(&user),
+            row.held_after,
+            "case {label:?}: expected the parent to list it: {}, got {listed:?}",
+            row.held_after
+        );
+    }
+}
+
+/// RULE: the deletion of an expired user falls due one deletion window after its period
+/// ends — until then every read is served, and from then on every call addressed to it is
+/// answered as a call addressed to a user this service does not hold.
+#[tokio::test]
+async fn an_expired_user_is_deleted_once_the_window_it_is_deleted_in_has_closed() {
+    let emulator = Emulator::new();
+    let instance = emulator
+        .app_instance("expiration-window", "tok-exp-window")
+        .await;
+
+    let deleted = user_with(&emulator, &instance, "gone", "tok-exp-window-gone", None).await;
+    let (status, body) = emulator
+        .call(
+            "DELETE",
+            &format!("/app-instance-users/{}", uri_encode(&deleted)),
+            None,
+        )
+        .await;
+    assert_eq!(status, 204, "DeleteAppInstanceUser answered: {body:?}");
+    let absent = read_answer(&emulator, &deleted).await;
+
+    let hour = Duration::from_secs(60 * 60);
+    // Rows span the period carried and how far past the end of that period the user is:
+    // inside the window on both sides of its middle, at its end, and past it.
+    let rows: Vec<(&str, i64, Duration, bool)> = vec![
+        ("an hour past a one-day period", MIN_EXPIRATION_DAYS, hour, true),
+        (
+            "an hour short of the window's end",
+            MIN_EXPIRATION_DAYS,
+            DELETION_WINDOW - hour,
+            true,
+        ),
+        (
+            "at the window's end",
+            MIN_EXPIRATION_DAYS,
+            DELETION_WINDOW,
+            false,
+        ),
+        (
+            "a day past the window's end",
+            MIN_EXPIRATION_DAYS,
+            DELETION_WINDOW + days(1),
+            false,
+        ),
+        ("halfway through the window", 30, DELETION_WINDOW / 2, true),
+        ("an hour past the window", 30, DELETION_WINDOW + hour, false),
+        (
+            "an hour short of the window's end on the longest period",
+            MAX_EXPIRATION_DAYS,
+            DELETION_WINDOW - hour,
+            true,
+        ),
+        (
+            "a day past the window on the longest period",
+            MAX_EXPIRATION_DAYS,
+            DELETION_WINDOW + days(1),
+            false,
+        ),
+    ];
+
+    for (index, (label, period, past_period, held)) in rows.into_iter().enumerate() {
+        let created = settings(period, CRITERIA[0]);
+        let user = user_with(
+            &emulator,
+            &instance,
+            &format!("window{index}"),
+            &format!("tok-exp-window-{index}"),
+            Some(created.clone()),
+        )
+        .await;
+        age_user(
+            &emulator,
+            &user,
+            days(u64::try_from(period).expect("a positive period")) + past_period,
+        );
+
+        if held {
+            let (status, read_back) = described_settings(&emulator, &user).await;
+            assert_eq!(
+                (status, &read_back),
+                (200, &created),
+                "case {label:?}: expected the expired user still inside its window to be \
+                 served with {created:?}, got {status} {read_back:?}"
+            );
+        } else {
+            let answered = read_answer(&emulator, &user).await;
+            assert_eq!(
+                answered, absent,
+                "case {label:?}: expected the user past its window to be answered as one \
+                 this service does not hold {absent:?}, got {answered:?}"
+            );
+        }
+        let listed = listed_users(&emulator, &instance).await;
+        assert_eq!(
+            listed.contains(&user),
+            held,
+            "case {label:?}: expected the parent to list it: {held}, got {listed:?}"
         );
     }
 }

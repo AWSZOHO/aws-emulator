@@ -202,10 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The settings are honoured from the moment they are written, whether they bring
         // the user's deletion forward or push it out: the deletion itself is materialised
-        // by the crate's ONE collection of users whose period has elapsed
+        // by the crate's ONE collection of users whose deletion has fallen due
         // ([`crate::state::user_expiration`]), which runs before any operation of this
         // service is served, so nothing is deleted inside this handler — not even a user
-        // these very settings have just made due.
+        // these very settings have just made due. A user whose period has already elapsed
+        // is reached here too, for as long as its deletion has not fallen due: that user is
+        // still served, so lengthening or clearing its settings here is what retains it.
         record.expiration_settings = input.expiration_settings;
         // Writing the settings writes the user, so its last-updated instant moves, the
         // way every other operation that changes a user stamps it.

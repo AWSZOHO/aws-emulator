@@ -92,7 +92,8 @@ pub use unresolved_arn::{
 };
 
 pub use user_expiration::{
-    collect_expired_app_instance_users, expires_at, is_expired_at, users_expired_at,
+    collect_expired_app_instance_users, deletion_due_at, expires_at, is_due_for_deletion_at,
+    is_expired_at, users_due_for_deletion_at, users_expired_at,
 };
 
 /// The region used for a minted ARN when the request carries no SigV4 credential
@@ -783,12 +784,14 @@ fn idempotency_key(operation: &str, token: &str) -> String {
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Every operation of this service reaches its state through this one function, which is
-/// why it is also where the deletion of a user whose `ExpirationSettings` have elapsed is
+/// why it is also where the deletion of a user whose `ExpirationSettings` have fallen due is
 /// materialised ([`user_expiration`]): AWS deletes such a user from a process that runs
 /// outside any one call, so the collection happens BEFORE the operation reads or writes
 /// anything rather than inside the handler that happened to be called. Only a deletion the
 /// clock had already made due is made, so no call changes what a later caller sees beyond
-/// what the clock had already decided.
+/// what the clock had already decided — and a user that is expired but whose deletion has
+/// not fallen due yet is left where it is, because that user is one the service still
+/// serves and still lets a caller write to.
 ///
 /// Answer `None` with a modelled server error, never with a fresh engine.
 pub fn service_state<Eng: Send + Sync + 'static>(
