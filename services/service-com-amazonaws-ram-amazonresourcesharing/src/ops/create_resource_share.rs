@@ -235,6 +235,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let sources = input.sources.clone().unwrap_or_default();
         let permission_arns = input.permission_arns.clone().unwrap_or_default();
         let supplied_tags = input.tags.clone().unwrap_or_default();
+        // The value set the request bound to each permission's declared template
+        // parameters, keyed by the permission it was supplied for.
+        let supplied_template_parameters: std::collections::BTreeMap<String, Vec<PermissionTemplateParameterInput>> =
+            input
+                .permission_template_parameters
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|entry| {
+                    Some((
+                        entry.permission_arn?,
+                        entry.permission_template_parameters.unwrap_or_default(),
+                    ))
+                })
+                .collect();
 
         // The model constrains none of these members, so every rule below is applied
         // here, each rendered as the modelled error RAM words that refusal with.
@@ -316,6 +331,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fingerprint and one that asks for a different one does not.
         let configuration =
             crate::state::share_configuration(input.resource_share_configuration.as_ref());
+        // The value set bound to each permission, rendered so two requests that bind the
+        // same values share one fingerprint and one that binds different values does not.
+        let rendered_template_parameters = supplied_template_parameters
+            .iter()
+            .map(|(permission_arn, supplied)| {
+                format!(
+                    "{permission_arn}={}",
+                    crate::state::fingerprint_template_parameter_values(
+                        &crate::state::template_parameter_value_map(supplied)
+                    )
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let rendered_configuration = format!(
             "retain={:?},exclusive={:?}",
             configuration.retain_sharing_on_account_leave_organization,
@@ -339,6 +368,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::fingerprint_list(&principals),
             &crate::state::fingerprint_list(&sources),
             &crate::state::fingerprint_list(&permission_arns),
+            &rendered_template_parameters,
             &rendered_tags,
             &rendered_configuration,
         ]);
@@ -403,16 +433,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "You must provide values for all parameters declared in the permission
+        // template" (`PermissionArnAndTemplateParameters$permissionTemplateParameters`):
+        // the value set bound to a permission is judged against the parameters the version
+        // the share would attach declares, so no share is created binding a value set that
+        // permission cannot take.
+        for (permission_arn, supplied) in &supplied_template_parameters {
+            let declared = store
+                .permission(permission_arn)
+                .and_then(|permission| permission.version(None))
+                .map(|version| version.template_parameters.clone())
+                .unwrap_or_default();
+            if let Some(why) = crate::state::template_parameter_values_rejection(
+                permission_arn,
+                &declared,
+                supplied,
+            ) {
+                return Err(CreateResourceShareErrorModeled::InvalidParameterException(
+                    InvalidParameterException { message: why },
+                )
+                .into());
+            }
+        }
+
         let arn = store.fresh_share_arn(&region);
         // The permissions the create request named are attached to the share at each
         // permission's current default version, which is the version RAM attaches when
-        // a request names none.
+        // a request names none, each carrying the value set the request bound to the
+        // template parameters that version declares.
         let attached_permissions = permission_arns
             .iter()
             .map(|permission_arn| {
+                let values = crate::state::template_parameter_value_map(
+                    supplied_template_parameters
+                        .get(permission_arn)
+                        .map_or(&[][..], Vec::as_slice),
+                );
                 (
                     permission_arn.clone(),
-                    store.permission_attachment(permission_arn, now),
+                    store.permission_attachment(permission_arn, values, now),
                 )
             })
             .collect();

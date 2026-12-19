@@ -336,10 +336,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     DeletePermissionVersionErrorModeled::OperationNotPermittedException(
                         OperationNotPermittedException {
                             message:
-                                crate::state::default_permission_version_not_deletable_message(
-                                    &input.permission_arn,
-                                    input.permission_version,
-                                ),
+                                crate::state::DEFAULT_PERMISSION_VERSION_NOT_DELETABLE_MESSAGE
+                                    .to_string(),
                         },
                     )
                     .into(),

@@ -18,11 +18,12 @@
 //! are the ones the attachment and the permission already hold.
 
 use super::{
-    decode_cursor, is_permission_arn, is_share_arn, to_date_time,
-    ComAmazonawsRamAmazonresourcesharingState, FIELD_SEPARATOR,
+    decode_cursor, is_permission_arn, is_share_arn, template_parameters_view, to_date_time,
+    ComAmazonawsRamAmazonresourcesharingState, TemplateParameterRecord, FIELD_SEPARATOR,
     SHARE_PERMISSION_STATUS_ASSOCIATED,
 };
 use crate::ops::types::AssociatedPermission;
+use std::collections::BTreeMap;
 
 /// One association between one managed permission and one resource share.
 #[derive(Debug, Clone)]
@@ -58,6 +59,11 @@ pub struct PermissionAssociationRecord {
     pub feature_set: String,
     /// When the association was last updated, in epoch milliseconds.
     pub last_updated_time: i64,
+    /// The template parameters the associated version of the permission declares.
+    pub template_parameters: Vec<TemplateParameterRecord>,
+    /// The values this share bound to them, or `None` for a permission the share holds by
+    /// no attachment of its own ([`super::AttachedPermission::template_parameter_values`]).
+    pub template_parameter_values: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl PermissionAssociationRecord {
@@ -82,9 +88,14 @@ impl PermissionAssociationRecord {
             feature_set: Some(self.feature_set.clone()),
             last_updated_time: Some(to_date_time(self.last_updated_time)),
             resource_share_arn: Some(self.resource_share_arn.clone()),
-            // The model declares template parameters on the association; a permission
-            // this slice holds declares none, so there is nothing to report.
-            permission_template_parameters: None,
+            // "The template parameter values provided when the permission was associated
+            // with this resource share. If the permission has no declared template
+            // parameters, this member doesn't appear in the response"
+            // (`AssociatedPermission$permissionTemplateParameters`).
+            permission_template_parameters: template_parameters_view(
+                &self.template_parameters,
+                self.template_parameter_values.as_ref(),
+            ),
         }
     }
 }
@@ -117,6 +128,10 @@ impl ComAmazonawsRamAmazonresourcesharingState {
                         status: SHARE_PERMISSION_STATUS_ASSOCIATED.to_string(),
                         feature_set: share.feature_set.clone(),
                         last_updated_time: holder.last_updated_time,
+                        template_parameters: holder.version.template_parameters.clone(),
+                        template_parameter_values: holder
+                            .template_parameter_values
+                            .cloned(),
                     })
             })
             .collect();

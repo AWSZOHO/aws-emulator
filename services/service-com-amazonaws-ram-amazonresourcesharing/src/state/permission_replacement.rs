@@ -22,9 +22,11 @@
 //! can report what became of it, keyed by the id the call handed back.
 
 use super::{
-    decode_cursor, ComAmazonawsRamAmazonresourcesharingState, OwedMove, SharePermissionRecord,
+    decode_cursor, template_parameters_view, ComAmazonawsRamAmazonresourcesharingState, OwedMove,
+    SharePermissionRecord, TemplateParameterRecord,
 };
 use crate::ops::types::ReplacePermissionAssociationsWork;
+use std::collections::BTreeMap;
 
 /// The `ReplacePermissionAssociationsWorkStatus` a task carries while it still has
 /// shares to move: "IN_PROGRESS" (`ReplacePermissionAssociationsWork$status`).
@@ -71,6 +73,11 @@ pub struct ReplaceWorkRecord {
     /// permission" — resolved when the task was created, which is the version the call
     /// reported.
     pub to_permission_version: i32,
+    /// The template parameters that version of the target permission declares.
+    pub template_parameters: Vec<TemplateParameterRecord>,
+    /// The values this task binds to them on every share it moves, keyed by parameter
+    /// name ([`super::permission_template_parameters`]).
+    pub template_parameter_values: BTreeMap<String, Vec<String>>,
     /// Where the task has got to: [`REPLACE_WORK_STATUS_IN_PROGRESS`], then
     /// [`REPLACE_WORK_STATUS_COMPLETED`].
     pub status: String,
@@ -105,9 +112,12 @@ impl ReplaceWorkRecord {
                 .map(|version| version.to_string()),
             to_permission_arn: Some(self.to_permission_arn.clone()),
             to_permission_version: Some(self.to_permission_version.to_string()),
-            // The model declares the template parameters the replacement applied; a
-            // permission this slice holds declares none, so there is nothing to report.
-            permission_template_parameters: None,
+            // The template parameter values this task binds to the target permission on
+            // every share it moves, beside the parameters that permission declares.
+            permission_template_parameters: template_parameters_view(
+                &self.template_parameters,
+                Some(&self.template_parameter_values),
+            ),
             status: Some(self.status.clone()),
             status_message: None,
             creation_time: Some(super::to_date_time(self.creation_time)),
@@ -116,15 +126,37 @@ impl ReplaceWorkRecord {
     }
 }
 
+/// What one `ReplacePermissionAssociations` call asks a task to do: which managed
+/// permission to move every share off, which one to move them onto, and what to bind to
+/// that permission's declared template parameters.
+///
+/// One value rather than six parameters, because the task record keeps all of it together
+/// and the call that starts the task resolves all of it at once.
+#[derive(Debug, Clone)]
+pub struct PermissionReplacement {
+    /// The managed permission the task replaces.
+    pub from_permission_arn: String,
+    /// The version of it the request restricted the task to, or `None` for every version.
+    pub from_permission_version: Option<i32>,
+    /// The managed permission the task associates instead.
+    pub to_permission_arn: String,
+    /// The version of that permission the task associates: its default version.
+    pub to_permission_version: i32,
+    /// The template parameters that version declares.
+    pub template_parameters: Vec<TemplateParameterRecord>,
+    /// The values the task binds to them on every share it moves.
+    pub template_parameter_values: BTreeMap<String, Vec<String>>,
+}
+
 impl ComAmazonawsRamAmazonresourcesharingState {
     /// The background task `id` names, whatever its status.
     pub fn replace_permission_associations_work(&self, id: &str) -> Option<&ReplaceWorkRecord> {
         self.replace_permission_associations_works.get(id)
     }
 
-    /// Record the background task that moves every live resource share governed by
-    /// `from_permission_arn` — at `from_permission_version` when the request named one —
-    /// onto `to_permission_arn` at `to_permission_version`, and answer it.
+    /// Record the background task `replacement` asks for — every live resource share
+    /// governed by its `from_permission_arn`, at its `from_permission_version` when the
+    /// request named one, moved onto its `to_permission_arn` — and answer it.
     ///
     /// The shares to move are resolved HERE, from the attachments the store holds at the
     /// call, so a share attached to the old permission afterwards is not swept up by a
@@ -133,19 +165,24 @@ impl ComAmazonawsRamAmazonresourcesharingState {
     /// so there is no room to record another.
     pub fn start_permission_replacement(
         &mut self,
-        from_permission_arn: &str,
-        from_permission_version: Option<i32>,
-        to_permission_arn: &str,
-        to_permission_version: i32,
+        replacement: PermissionReplacement,
         now: i64,
     ) -> Option<ReplaceWorkRecord> {
+        let PermissionReplacement {
+            from_permission_arn,
+            from_permission_version,
+            to_permission_arn,
+            to_permission_version,
+            template_parameters,
+            template_parameter_values,
+        } = replacement;
         // The shares governed by the permission the task replaces: the ones holding it
         // by name, which is what an attachment a replacement can move is.
         let pending_shares = match from_permission_version {
             Some(version) => {
-                self.shares_attaching_permission_version(from_permission_arn, version)
+                self.shares_attaching_permission_version(&from_permission_arn, version)
             }
-            None => self.shares_attaching_permission(from_permission_arn),
+            None => self.shares_attaching_permission(&from_permission_arn),
         };
         if !self.make_room_for_replacement_work() {
             return None;
@@ -153,10 +190,12 @@ impl ComAmazonawsRamAmazonresourcesharingState {
         let id = self.fresh_replacement_work_id();
         let record = ReplaceWorkRecord {
             id: id.clone(),
-            from_permission_arn: from_permission_arn.to_string(),
+            from_permission_arn,
             from_permission_version,
-            to_permission_arn: to_permission_arn.to_string(),
+            to_permission_arn,
             to_permission_version,
+            template_parameters,
+            template_parameter_values,
             status: REPLACE_WORK_STATUS_IN_PROGRESS.to_string(),
             creation_time: now,
             last_updated_time: now,
@@ -206,6 +245,7 @@ impl ComAmazonawsRamAmazonresourcesharingState {
             let from_permission_version = work.from_permission_version;
             let to_permission_arn = work.to_permission_arn.clone();
             let to_permission_version = work.to_permission_version;
+            let template_parameter_values = work.template_parameter_values.clone();
             let shares = std::mem::take(&mut work.pending_shares);
             for share_arn in shares {
                 let Some(share) = self.live_share_mut(&share_arn) else {
@@ -235,6 +275,9 @@ impl ComAmazonawsRamAmazonresourcesharingState {
                     // The task moved the attachment when it fell due, not when
                     // somebody noticed.
                     last_updated_time: owed.due_at,
+                    // The values the call that started the task bound: every share it
+                    // moves is governed by the target permission with those values.
+                    template_parameter_values: template_parameter_values.clone(),
                 });
             }
         }

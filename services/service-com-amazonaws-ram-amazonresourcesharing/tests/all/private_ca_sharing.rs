@@ -871,8 +871,9 @@ async fn the_catalog_read_refuses_a_token_and_a_scope_it_never_issued() {
             "a resourceRegionScope the model does not admit",
             json!({"resourceRegionScope": "EVERYWHERE"}),
             // The member is a modelled enum, so a value outside it is refused by the
-            // constraint walk ahead of the read.
-            "ValidationException",
+            // constraint walk ahead of the read — as the invalid parameter this service's
+            // model declares for it, there being no `ValidationException` in it.
+            "InvalidParameterException",
         ),
     ] {
         let (status, body) = list_resource_types(&router, &request).await;

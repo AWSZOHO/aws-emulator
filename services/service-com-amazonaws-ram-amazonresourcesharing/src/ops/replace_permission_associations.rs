@@ -254,6 +254,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_due_associations(now);
         store.settle_due_permissions(now);
 
+        // The value set this replacement binds to the target permission's declared
+        // template parameters on every share it moves.
+        let supplied_template_parameters = input
+            .permission_template_parameters
+            .clone()
+            .unwrap_or_default();
+        let template_parameter_values =
+            crate::state::template_parameter_value_map(&supplied_template_parameters);
+
         // Every parameter other than the token itself, so a retry of this request is told
         // apart from a different request that reuses the token.
         let fingerprint = crate::state::fingerprint(&[
@@ -263,6 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|version| version.to_string())
                 .unwrap_or_default(),
             &input.to_permission_arn,
+            &crate::state::fingerprint_template_parameter_values(&template_parameter_values),
         ]);
 
         if let Some(token) = input.client_token.clone() {
@@ -384,13 +394,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
+        let to_template_parameters = to
+            .version(None)
+            .map(|version| version.template_parameters.clone())
+            .unwrap_or_default();
+        // "This must match a parameter name declared in the permission template"
+        // (`PermissionTemplateParameterInput$name`): the value set this replacement would
+        // bind is judged against the parameters the version it associates declares, so no
+        // share is moved onto a value set the target permission cannot take.
+        if !supplied_template_parameters.is_empty() {
+            if let Some(why) = crate::state::template_parameter_values_rejection(
+                &input.to_permission_arn,
+                &to_template_parameters,
+                &supplied_template_parameters,
+            ) {
+                return Err(
+                    ReplacePermissionAssociationsErrorModeled::InvalidParameterException(
+                        InvalidParameterException { message: why },
+                    )
+                    .into(),
+                );
+            }
+        }
 
         let work = store
             .start_permission_replacement(
-                &input.from_permission_arn,
-                input.from_permission_version,
-                &input.to_permission_arn,
-                to_version,
+                crate::state::PermissionReplacement {
+                    from_permission_arn: input.from_permission_arn.clone(),
+                    from_permission_version: input.from_permission_version,
+                    to_permission_arn: input.to_permission_arn.clone(),
+                    to_permission_version: to_version,
+                    template_parameters: to_template_parameters,
+                    template_parameter_values,
+                },
                 now,
             )
             .ok_or_else(|| {

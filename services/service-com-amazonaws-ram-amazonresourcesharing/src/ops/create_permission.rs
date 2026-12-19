@@ -213,6 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let supplied_tags = input.tags.clone().unwrap_or_default();
+        // The template parameters this permission's first version declares, stored so
+        // every read of that version reports them and every value set supplied for it is
+        // judged against them.
+        let template_parameters = crate::state::template_parameter_records(
+            &input.permission_template_parameters.clone().unwrap_or_default(),
+        );
         // `name` carries the modelled length and pattern constraints, which are
         // refused before this handler runs; every rule below is one the model does
         // not state, each rendered as the modelled error RAM words that refusal with.
@@ -274,6 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.name,
             &input.resource_type,
             &input.policy_template,
+            &crate::state::fingerprint_declared_template_parameters(&template_parameters),
             &crate::state::fingerprint_map(&tags),
         ]);
 
@@ -370,6 +377,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     version: first_version,
                     policy_template: input.policy_template,
                     status: crate::state::PERMISSION_STATUS_ATTACHABLE.to_string(),
+                    template_parameters,
                     creation_time: now,
                     last_updated_time: now,
                     // Nothing has deleted the version this call is minting.

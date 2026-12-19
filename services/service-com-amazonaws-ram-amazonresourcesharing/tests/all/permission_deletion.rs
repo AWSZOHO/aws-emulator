@@ -1213,7 +1213,10 @@ async fn a_version_delete_a_caller_may_not_make_is_refused_and_changes_nothing()
             permission_version: FIRST_PERMISSION_VERSION + 1,
             client_token: None,
             expected_code: "OperationNotPermittedException",
-            must_name: attached_arn.clone(),
+            // This refusal class, like the attached-version one below, is worded with
+            // fixed text that interpolates nothing — neither the permission nor the
+            // version — so the whole of it is what the message must carry.
+            must_name: DEFAULT_VERSION_REFUSAL_MESSAGE.to_string(),
         },
         VersionRefusalRow {
             case: "the only version a permission carries, which is its default",
@@ -1221,7 +1224,7 @@ async fn a_version_delete_a_caller_may_not_make_is_refused_and_changes_nothing()
             permission_version: FIRST_PERMISSION_VERSION,
             client_token: Some("delete-the-only-version"),
             expected_code: "OperationNotPermittedException",
-            must_name: single_arn.clone(),
+            must_name: DEFAULT_VERSION_REFUSAL_MESSAGE.to_string(),
         },
         VersionRefusalRow {
             case: "a version a live resource share is governed by",
@@ -1467,6 +1470,17 @@ async fn repeating_a_version_delete_deletes_nothing_further() {
 const ATTACHED_VERSION_REFUSAL_MESSAGE: &str =
     "The customer-managed permission version is associated to resource shares. Remove all \
      associations of this permission version and try again.";
+
+/// The one sentence run RAM words every refusal of a delete of a permission's DEFAULT
+/// version with — which the only version a permission carries always is.
+///
+/// Fixed text and nothing else, for the same reason
+/// [`ATTACHED_VERSION_REFUSAL_MESSAGE`] is: the class carries no value from the request
+/// or the store, so it is the same text for every permission and every version.
+const DEFAULT_VERSION_REFUSAL_MESSAGE: &str =
+    "The specified permission version is currently the default version. Set another version of \
+     this permission as default version and try again. If deleting all versions of a permission, \
+     use DeletePermission.";
 
 /// Actions of the CodeBuild namespace a permission for a CodeBuild resource type may
 /// grant, one more of which each successive version of a row allows.

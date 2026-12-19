@@ -45,6 +45,42 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The error shape this service answers a request whose parameters it will not take.
+///
+/// "The operation failed because a parameter you specified isn't valid"
+/// (`InvalidParameterException`, `@httpError 400`), which every operation of this service
+/// declares (`smithy_query(query="digest")`). It is the only client-input error class this
+/// model carries: the model declares NO `ValidationException`, so a refusal stated as one
+/// would name a shape no client of this service can deserialize.
+const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
+
+/// State a request the framework refused before any handler ran as the error class this
+/// service's model declares for it, or `None` to keep the framework's own wording.
+///
+/// A value outside a modelled constraint — a member the shape requires and the request left
+/// out, a value past a declared bound, a value outside an enumerated type's value set — is
+/// "a parameter you specified isn't valid", and that is the error class every operation of
+/// this service declares for it ([`INVALID_PARAMETER_EXCEPTION`]). The framework's default
+/// states it as the synthetic `ValidationException` this model does not declare, so the
+/// code is restated here, for every operation and every constraint class at once.
+///
+/// The MESSAGE is the framework's own (`N validation error(s) detected: ` over one clause
+/// per violation, [`aws_smithy_schema_server::envelope`], handed the violations back
+/// unchanged), so this service cannot drift from the clause, the member paths or the
+/// requirements the walk reports.
+///
+/// An authentication refusal keeps the framework's wording: it is not an input-parameter
+/// failure.
+fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    Some(Refused {
+        code: INVALID_PARAMETER_EXCEPTION.to_string(),
+        message: ::aws_smithy_schema_server::envelope(violations)?,
+    })
+}
+
 /// The `com-amazonaws-ram-amazonresourcesharing` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -97,16 +133,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound). This service states it
+        // as the input error class its model declares, keeping the framework's own
+        // sentence ([`stated_refusal`]).
+        stated_refusal(refusal)
     }
 
     fn override_routing_error(

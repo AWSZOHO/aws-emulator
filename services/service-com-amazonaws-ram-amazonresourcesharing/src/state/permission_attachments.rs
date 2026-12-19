@@ -18,11 +18,12 @@
 
 use super::{
     association_is_attaching, default_aws_managed_permission, resource_type_matches,
-    resource_type_of_arn, ComAmazonawsRamAmazonresourcesharingState, PermissionRecord,
-    PermissionVersionRecord, ShareRecord, ASSOCIATION_STATUS_ASSOCIATED, ASSOCIATION_TYPE_RESOURCE,
-    FIRST_PERMISSION_VERSION,
+    resource_type_of_arn, template_parameters_view, ComAmazonawsRamAmazonresourcesharingState,
+    PermissionRecord, PermissionVersionRecord, ShareRecord, ASSOCIATION_STATUS_ASSOCIATED,
+    ASSOCIATION_TYPE_RESOURCE, FIRST_PERMISSION_VERSION,
 };
 use crate::ops::types::ResourceSharePermissionSummary;
+use std::collections::BTreeMap;
 
 /// The `status` a managed permission reports when it is read as one of the permissions
 /// ATTACHED TO A RESOURCE SHARE.
@@ -62,6 +63,15 @@ pub struct SharePermissionRecord {
     /// `AssociatedPermission$lastUpdatedTime` is "the date and time when the association
     /// between the permission and the resource share was last updated".
     pub last_updated_time: i64,
+    /// The values this share bound to the permission's declared template parameters, keyed
+    /// by parameter name ([`super::permission_template_parameters`]).
+    ///
+    /// "The template parameter values provided when the permission was associated with
+    /// this resource share" (`AssociatedPermission$permissionTemplateParameters`): the
+    /// values belong to the ATTACHMENT, so two shares governed by one parameterized
+    /// permission can bind different values and each read reports its own. Empty for an
+    /// attachment of a permission that is not a template.
+    pub template_parameter_values: BTreeMap<String, Vec<String>>,
 }
 
 impl ShareRecord {
@@ -116,6 +126,10 @@ pub struct AttachedPermission<'a> {
     pub permission: &'a PermissionRecord,
     /// The version of it the share attached.
     pub version: &'a PermissionVersionRecord,
+    /// The values the share bound to that version's declared template parameters, or
+    /// `None` for a permission the share holds by no attachment of its own — one derived
+    /// from a resource type it shares, which bound nothing.
+    pub template_parameter_values: Option<&'a BTreeMap<String, Vec<String>>>,
     /// When the share came to be governed by this permission at this version, in epoch
     /// milliseconds: the attachment's own stamp for a permission the share holds by
     /// name, and — for one derived from a resource type the share shares — when that
@@ -132,10 +146,16 @@ impl AttachedPermission<'_> {
     /// This attachment as the modelled `ResourceSharePermissionSummary` wire shape: the
     /// permission at the version the share attached, whose `status` reports the
     /// attachment ([`SHARE_PERMISSION_STATUS_ASSOCIATED`]) rather than the version's own
-    /// attachability.
+    /// attachability, and whose template parameters carry the values this share bound —
+    /// "when returned in the context of a permission association, the values are also
+    /// included" (`ResourceSharePermissionSummary$permissionTemplateParameters`).
     pub fn summary(&self) -> ResourceSharePermissionSummary {
         ResourceSharePermissionSummary {
             status: Some(SHARE_PERMISSION_STATUS_ASSOCIATED.to_string()),
+            permission_template_parameters: template_parameters_view(
+                &self.version.template_parameters,
+                self.template_parameter_values,
+            ),
             ..self.permission.summary(self.version)
         }
     }
@@ -153,7 +173,16 @@ impl ComAmazonawsRamAmazonresourcesharingState {
     /// An ARN this store holds no permission for still yields a record — the share
     /// carries what the request named, and a read reports only the permissions that
     /// resolve.
-    pub fn permission_attachment(&self, permission_arn: &str, now: i64) -> SharePermissionRecord {
+    ///
+    /// `template_parameter_values` are the values the request bound to the permission's
+    /// declared template parameters, which the attachment carries so every read of it
+    /// reports them.
+    pub fn permission_attachment(
+        &self,
+        permission_arn: &str,
+        template_parameter_values: BTreeMap<String, Vec<String>>,
+        now: i64,
+    ) -> SharePermissionRecord {
         let version = self
             .permission(permission_arn)
             .map_or(FIRST_PERMISSION_VERSION, |permission| {
@@ -163,6 +192,7 @@ impl ComAmazonawsRamAmazonresourcesharingState {
             permission_arn: permission_arn.to_string(),
             version,
             last_updated_time: now,
+            template_parameter_values,
         }
     }
 
@@ -307,9 +337,10 @@ impl ComAmazonawsRamAmazonresourcesharingState {
         share_arn: &str,
         permission_arn: &str,
         replaced: &[String],
+        template_parameter_values: BTreeMap<String, Vec<String>>,
         now: i64,
     ) -> bool {
-        let attachment = self.permission_attachment(permission_arn, now);
+        let attachment = self.permission_attachment(permission_arn, template_parameter_values, now);
         let Some(share) = self.live_share_mut(share_arn) else {
             return false;
         };
@@ -353,6 +384,7 @@ impl ComAmazonawsRamAmazonresourcesharingState {
                 Some(AttachedPermission {
                     permission,
                     version,
+                    template_parameter_values: Some(&attachment.template_parameter_values),
                     last_updated_time: attachment.last_updated_time,
                 })
             })
@@ -374,6 +406,9 @@ impl ComAmazonawsRamAmazonresourcesharingState {
                     attached.push(AttachedPermission {
                         permission,
                         version,
+                        // Nothing attached this one by name, so nothing bound a value to
+                        // any parameter it might declare.
+                        template_parameter_values: None,
                         // Nothing attached this one by name: it follows from the
                         // resources of that type the share shares, so what last updated
                         // it is the sharing of those resources.
@@ -394,20 +429,15 @@ impl ComAmazonawsRamAmazonresourcesharingState {
 /// already has a DIFFERENT permission attached for the same resource type and the
 /// request does not replace it.
 ///
-/// "A resource share can have only one permission per resource type. If a resource
-/// share already has a permission for the specified resource type and you don't set
-/// replace to true then the operation returns an error"
-/// (`AssociateResourceSharePermission$replace`), so the message names the resource type
-/// that is already governed, the permission governing it, and the parameter that would
-/// replace it.
-pub fn permission_already_attached_message(
-    share_arn: &str,
-    resource_type: &str,
-    attached: &str,
-) -> String {
+/// "A resource share can have only one permission per resource type"
+/// (`AssociateResourceSharePermission$replace`). RAM words this refusal class with one
+/// fixed pair of sentences — which permission is in the way, followed by why a second one
+/// cannot join it — and interpolates only the ARN of the permission already on the share,
+/// taken from this store: not the share, and not the resource type.
+pub fn permission_already_attached_message(attached: &str) -> String {
     format!(
-        "Resource share {share_arn} already has permission {attached} associated for \
-         resource type {resource_type}. Set replace to true to replace it."
+        "The permission {attached} is associated. Multiple permissions per resource type is not \
+         supported yet."
     )
 }
 

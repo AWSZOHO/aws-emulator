@@ -176,21 +176,21 @@ pub fn permission_version_below_first_message(member: &str) -> String {
     format!("{member} must be {FIRST_PERMISSION_VERSION} or greater")
 }
 
-/// The message of the `OperationNotPermittedException` a version delete renders when
-/// the version it names is the permission's DEFAULT version.
+/// The message every `OperationNotPermittedException` a version delete answers with
+/// because the version it names is the permission's DEFAULT version carries.
 ///
 /// "The version you specify … must not be the default version for the permission", and
 /// "if the version is the default, you must first use SetDefaultPermissionVersion to set
 /// a different version as the default" (`DeletePermissionVersion` and its
-/// `permissionVersion` member), so the message names the permission, the version that
-/// was asked for and the operation that moves the default away from it.
-pub fn default_permission_version_not_deletable_message(arn: &str, version: i32) -> String {
-    format!(
-        "Version {version} is the default version of permission {arn}. You can't delete the \
-         default version for a customer managed permission. Use SetDefaultPermissionVersion to \
-         set a different version as the default first."
-    )
-}
+/// `permissionVersion` member). RAM words this refusal class with one fixed run of
+/// sentences — the state of the version, what undoes it, and what to use instead to
+/// remove the permission altogether — and interpolates nothing from the request or from
+/// this store into it: not the permission and not the version number. It is therefore a
+/// constant and not a template, identical for every permission and every version.
+pub const DEFAULT_PERMISSION_VERSION_NOT_DELETABLE_MESSAGE: &str =
+    "The specified permission version is currently the default version. Set another version of \
+     this permission as default version and try again. If deleting all versions of a permission, \
+     use DeletePermission.";
 
 /// The message every `OperationNotPermittedException` a version delete answers with
 /// because the version it names is still attached to a resource share carries.

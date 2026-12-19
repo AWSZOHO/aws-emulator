@@ -787,7 +787,9 @@ async fn an_invitation_the_store_cannot_serve_is_refused() {
              constraint refuses before the handler runs",
             json!({"resourceShareInvitationArn": invitation_arn, "resourceRegionScope": "LOCAL"}),
             400,
-            "ValidationException",
+            // This service's model declares no `ValidationException`: a value outside a
+            // modelled constraint is the invalid parameter every operation declares.
+            "InvalidParameterException",
             None,
         ),
     ];

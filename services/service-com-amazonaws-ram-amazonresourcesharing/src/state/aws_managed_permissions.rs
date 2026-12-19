@@ -1703,6 +1703,9 @@ impl AwsManagedPermission {
                     version,
                     policy_template: self.policy_document(),
                     status: PERMISSION_STATUS_ATTACHABLE.to_string(),
+                    // A permission Amazon Web Services publishes is not a template: its
+                    // policy document carries no placeholder for a caller to fill in.
+                    template_parameters: Vec::new(),
                     creation_time: now,
                     last_updated_time: now,
                     // A permission Amazon Web Services manages carries no deleted

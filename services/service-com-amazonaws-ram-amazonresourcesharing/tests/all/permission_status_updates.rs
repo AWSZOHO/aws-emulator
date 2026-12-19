@@ -867,7 +867,9 @@ async fn listing_permissions_by_status_keeps_the_permissions_reporting_it() {
     );
     assert_eq!(
         error_code(&refused),
-        "ValidationException",
+        // This service's model declares no `ValidationException`: a value outside a
+        // modelled constraint is the invalid parameter every operation declares.
+        "InvalidParameterException",
         "case {case:?}: wrong error shape in {refused:?}"
     );
     for value in PERMISSION_STATUSES {

@@ -574,11 +574,10 @@ async fn a_second_permission_for_one_resource_type_needs_the_replace_parameter()
     assert_eq!(
         error_message(&refused),
         format!(
-            "Resource share {share_arn} already has permission {first} associated for resource \
-             type {COMPONENT_TYPE}. Set replace to true to replace it."
+            "The permission {first} is associated. Multiple permissions per resource type is not \
+             supported yet."
         ),
-        "case {case:?}: the refusal names the type, the permission and the parameter, got \
-         {refused:?}"
+        "case {case:?}: the refusal names the permission already on the share, got {refused:?}"
     );
     assert_eq!(
         listed_arns(&router, case, &share_arn).await,

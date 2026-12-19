@@ -227,9 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every parameter other than the token itself, so a retry of this request is
         // told apart from a different request that reuses the token.
+        let template_parameters = crate::state::template_parameter_records(
+            &input.permission_template_parameters.clone().unwrap_or_default(),
+        );
         let fingerprint = crate::state::fingerprint(&[
             &input.permission_arn,
             &input.policy_template,
+            &crate::state::fingerprint_declared_template_parameters(&template_parameters),
         ]);
 
         let mut store = state.lock();
@@ -342,7 +346,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let written = store
-            .add_permission_version(&input.permission_arn, input.policy_template, now)
+            .add_permission_version(
+                &input.permission_arn,
+                input.policy_template,
+                template_parameters,
+                now,
+            )
             .ok_or_else(|| {
                 CreatePermissionVersionErrorModeled::UnknownResourceException(
                     UnknownResourceException {

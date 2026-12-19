@@ -29,6 +29,7 @@ mod permission_attachments;
 mod permission_deletion;
 mod permission_deprecation;
 mod permission_replacement;
+mod permission_template_parameters;
 mod permission_version_attachability;
 mod permission_version_deletion;
 mod policy_actions;
@@ -39,6 +40,7 @@ pub use permission_attachments::*;
 pub use permission_deletion::*;
 pub use permission_deprecation::*;
 pub use permission_replacement::*;
+pub use permission_template_parameters::*;
 pub use permission_version_attachability::*;
 pub use permission_version_deletion::*;
 pub use policy_actions::*;
@@ -870,6 +872,13 @@ pub struct PermissionVersionRecord {
     pub policy_template: String,
     /// A `PermissionStatus`: whether this version can be associated with shares.
     pub status: String,
+    /// The template parameters THIS version declares, in the order they were declared
+    /// ([`permission_template_parameters`]). Empty for a version that is not a template.
+    ///
+    /// Every operation that writes a version takes its own `permissionTemplateParameters`,
+    /// so the declarations belong to the version rather than to the permission: a read of
+    /// one version reports what that version declares.
+    pub template_parameters: Vec<TemplateParameterRecord>,
     /// Epoch milliseconds; rendered as the modelled `DateTime` timestamps.
     pub creation_time: i64,
     pub last_updated_time: i64,
@@ -961,10 +970,15 @@ impl PermissionRecord {
             // A permission carrying no tags reports `[]`, so a caller can tell "no
             // tags" from "tags not reported".
             tags: Some(tag_list(&self.tags)),
-            // Members the model declares and this slice holds no state behind: a
-            // permission here declares no template parameters, and the owner of a
-            // permission this account can read is reported by the reads that know it.
-            permission_template_parameters: None,
+            // The template parameters THIS version declares, reported without values:
+            // what a read of the permission in its own right knows is the declarations,
+            // and the values belong to an association ([`template_parameters_view`]).
+            permission_template_parameters: template_parameters_view(
+                &version.template_parameters,
+                None,
+            ),
+            // A member the model declares and this slice holds no state behind: the owner
+            // of a permission this account can read is reported by the reads that know it.
             resource_owner: None,
             // The member the wire carries beside the modelled ones: every read reports
             // the restriction as an explicit boolean rather than by omission.
@@ -989,10 +1003,15 @@ impl PermissionRecord {
             feature_set: Some(self.feature_set.clone()),
             status: Some(self.version_status(version)),
             tags: Some(tag_list(&self.tags)),
-            // Members the model declares and this slice holds no state behind: a
-            // permission here declares no template parameters, and the owner of a
-            // permission this account can read is reported by the reads that know it.
-            permission_template_parameters: None,
+            // The template parameter DECLARATIONS this version carries, which is what a
+            // permission's own detail reports: "each declaration includes the parameter
+            // name, type, and description"
+            // (`ResourceSharePermissionDetail$permissionTemplateParameters`).
+            permission_template_parameters: declared_template_parameters(
+                &version.template_parameters,
+            ),
+            // A member the model declares and this slice holds no state behind: the owner
+            // of a permission this account can read is reported by the reads that know it.
             resource_owner: None,
         }
     }
@@ -1160,8 +1179,9 @@ impl ComAmazonawsRamAmazonresourcesharingState {
             .insert(permission.arn.clone(), permission);
     }
 
-    /// Write a new version of the managed permission `arn` carrying `policy_template`,
-    /// and answer it — or `None` when this store holds no permission under that ARN.
+    /// Write a new version of the managed permission `arn` carrying `policy_template` and
+    /// declaring `template_parameters`, and answer it — or `None` when this store holds no
+    /// permission under that ARN.
     ///
     /// The new version is numbered one above the highest the permission carries, and it
     /// "is automatically set as the default version of the customer managed permission"
@@ -1174,6 +1194,7 @@ impl ComAmazonawsRamAmazonresourcesharingState {
         &mut self,
         arn: &str,
         policy_template: String,
+        template_parameters: Vec<TemplateParameterRecord>,
         now: i64,
     ) -> Option<PermissionVersionRecord> {
         let permission = self.permissions.get_mut(arn)?;
@@ -1190,6 +1211,9 @@ impl ComAmazonawsRamAmazonresourcesharingState {
             version,
             policy_template,
             status: PERMISSION_STATUS_ATTACHABLE.to_string(),
+            // The declarations are this version's own: a version written without them is
+            // not a template, whatever the version before it declared.
+            template_parameters,
             creation_time: now,
             last_updated_time: now,
             // Nothing has deleted a version this call is writing.

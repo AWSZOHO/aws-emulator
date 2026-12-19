@@ -247,6 +247,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to a resource share that currently doesn't have a permission. The default
         // value is false" (`replace`'s own documentation).
         let replace = input.replace.unwrap_or(false);
+        // The value set the request binds to the permission's declared template
+        // parameters; the attachment carries it, so every read of the share reports it.
+        let supplied_template_parameters = input
+            .permission_template_parameters
+            .clone()
+            .unwrap_or_default();
+        let template_parameter_values =
+            crate::state::template_parameter_value_map(&supplied_template_parameters);
 
         let mut store = state.lock();
         let now = store.tick();
@@ -263,6 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .permission_version
                 .map(|version| version.to_string())
                 .unwrap_or_default(),
+            &crate::state::fingerprint_template_parameter_values(&template_parameter_values),
         ]);
 
         if let Some(token) = input.client_token.clone() {
@@ -377,6 +386,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "This must match a parameter name declared in the permission template"
+        // (`PermissionTemplateParameterInput$name`): the value set this attach binds is
+        // judged against the parameters the version it attaches declares, so no share is
+        // governed by a permission with a value set that permission cannot take.
+        if !supplied_template_parameters.is_empty() {
+            let declared = permission
+                .version(None)
+                .map(|version| version.template_parameters.clone())
+                .unwrap_or_default();
+            if let Some(why) = crate::state::template_parameter_values_rejection(
+                &input.permission_arn,
+                &declared,
+                &supplied_template_parameters,
+            ) {
+                return Err(
+                    AssociateResourceSharePermissionErrorModeled::InvalidParameterException(
+                        InvalidParameterException { message: why },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // "A resource share can have only one permission per resource type": the
         // attachments this one collides with are the share's other attachments for the
         // same resource type, which only a replacing call may detach.
@@ -386,11 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 AssociateResourceSharePermissionErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: crate::state::permission_already_attached_message(
-                            &input.resource_share_arn,
-                            &permission.resource_type,
-                            attached,
-                        ),
+                        message: crate::state::permission_already_attached_message(attached),
                     },
                 )
                 .into(),
@@ -401,6 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.resource_share_arn,
             &input.permission_arn,
             &replaced,
+            template_parameter_values,
             now,
         );
         if !attached {

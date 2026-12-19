@@ -13,6 +13,12 @@
 //! whether or not anybody asks — so what a create or a version write stored is what
 //! this reports.
 //!
+//! A request that supplies `permissionTemplateParameters` asks for a PREVIEW of the
+//! policy the permission would grant with those values: the value set is judged against
+//! the parameters that version declares and the policy is reported with each
+//! placeholder substituted ([`crate::state::render_policy_template`]). The stored
+//! template keeps its placeholders.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -214,8 +220,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
+        let mut detail = permission.detail(version);
+        // "When you provide this parameter, the response contains the rendered policy with
+        // the specified values in place of the template parameter placeholders"
+        // (`permissionTemplateParameters`' own documentation): a request that supplies a
+        // value set asks for a PREVIEW of the policy, so the value set is judged against
+        // what this version declares and the policy is reported rendered with it. The
+        // stored template is untouched — this operation reports, it does not write.
+        let supplied = input.permission_template_parameters.unwrap_or_default();
+        if !supplied.is_empty() {
+            if let Some(why) = crate::state::template_parameter_values_rejection(
+                &input.permission_arn,
+                &version.template_parameters,
+                &supplied,
+            ) {
+                return Err(GetPermissionErrorModeled::InvalidParameterException(
+                    InvalidParameterException { message: why },
+                )
+                .into());
+            }
+            // A rendered policy is a policy document, so it is held to the same length
+            // every policy document of this service is: one that would run past it is the
+            // invalid parameter set it was asked for, and the stored template is reported
+            // by a request that supplies no values.
+            detail.permission = Some(
+                crate::state::render_policy_template(
+                    &version.policy_template,
+                    &crate::state::template_parameter_value_map(&supplied),
+                )
+                .ok_or_else(|| {
+                    GetPermissionErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: crate::state::rendered_policy_too_long_message(),
+                        },
+                    )
+                })?,
+            );
+        }
+
         Ok(GetPermissionOutput {
-            permission: Some(permission.detail(version)),
+            permission: Some(detail),
         })
     }
 }
