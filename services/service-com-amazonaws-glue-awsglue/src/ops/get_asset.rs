@@ -226,9 +226,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::AssetEntry::reported_forms_map`, `reported_form_list`), its
         // glossary terms, and its attachments as both the keyed map and the list beside it
         // (`attachments_map`, `attachment_form_list`). The iterable forms of an asset are
-        // the one collection no implemented operation writes — the model binds no operation
-        // that stores one — so that map is empty for every asset this store holds rather
-        // than absent from the answer.
+        // read off the record the same way (`iterable_forms_map`), which for every asset this
+        // store holds is empty — the model binds no operation that writes an iterable form —
+        // so that map is empty rather than absent from the answer, and the batch read of the
+        // items inside one of them reads that same record
+        // (`src/ops/batch_get_iterable_forms.rs`).
         Ok(GetAssetOutput {
             id: entry.id.clone(),
             name: Some(entry.name.clone()),
@@ -239,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             glossary_terms: Some(entry.glossary_terms_list()),
             forms: Some(entry.reported_forms_map()),
             attachments: Some(entry.attachments_map()),
-            iterable_forms: Some(std::collections::HashMap::new()),
+            iterable_forms: Some(entry.iterable_forms_map()),
             asset_forms: Some(entry.reported_form_list()),
             metadata_forms: Some(entry.attachment_form_list()),
             r#type: Some(reported_type),

@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// The two modelled shapes of an asset's ITERABLE forms this module's records are built from:
+/// the entry a read of the asset reports one in, and one item inside one. The shapes `state.rs`
+/// itself imports do not include these, so they are named here, beside the records that hold
+/// them ([`AssetIterableForm`]).
+use crate::ops::types::{IterableFormEntry, IterableFormItem};
+
 /// Whether an `UpdateWorkflow` request names a member of the workflow to change at all.
 ///
 /// Every member of that request other than the `Name` addressing the workflow is optional,
@@ -477,6 +483,63 @@ pub fn iterable_form_name_required_message() -> String {
     "IterableFormName is required when ItemIdentifier is specified".to_string()
 }
 
+/// The first identifier `identifiers` lists more than once, or `None` when it names each
+/// item at most once.
+///
+/// "The list of item identifiers to retrieve. Each identifier can be an item ID or item name"
+/// (`BatchGetIterableFormsRequest$ItemIdentifiers`): one identifier names one item, so a list
+/// naming one twice asks twice for the same item and names no second one. The FIRST repeat in
+/// the order the request listed them is what a refusal names, so one request is always refused
+/// over the same identifier. Compared byte for byte, because an item identifier is an opaque
+/// id or name the model gives no case folding.
+///
+/// Bounded by the list's own modelled `length 1..100`, so the walk is over at most that many
+/// entries.
+pub fn first_repeated_item_identifier(identifiers: &[String]) -> Option<&str> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    identifiers
+        .iter()
+        .find(|identifier| !seen.insert(identifier.as_str()))
+        .map(String::as_str)
+}
+
+/// The message this surface refuses a request whose item identifier list names one item twice
+/// with: the value of that refusal's `InvalidInputException$Message`.
+///
+/// NOT recorded: no recording states the sentence, so it is worded like the other request-shape
+/// refusals of this surface ([`item_identifier_required_message`]) — a sentence rather than the
+/// JSON document a catalog MISS carries ([`catalog_refusal_document`]), because what it reports
+/// is the request's own shape and not an entity that could not be found. Its one variable part
+/// is the repeated identifier ([`first_repeated_item_identifier`]), taken from the request.
+pub fn duplicate_item_identifier_message(identifier: &str) -> String {
+    format!("Duplicate item identifier: {identifier}")
+}
+
+/// The `ItemError$Code` a batch read of iterable form items reports an identifier this catalog
+/// holds no item under with.
+///
+/// `ItemErrorCode` is an open string the model puts no value set on
+/// (`smithy_query shape=ItemErrorCode`), and no recording of this surface discloses the value,
+/// so the code names the CLASS the per-item failure belongs to — the entity miss — exactly as
+/// the Data Catalog's other batch operations name the class of a per-item failure
+/// (`src/ops/batch_delete_table.rs`, whose per-item code is recorded).
+pub const ITEM_NOT_FOUND_ERROR_CODE: &str = "EntityNotFoundException";
+
+/// The `ItemError$Message` such an item carries.
+///
+/// NOT recorded: no recording of this surface states the sentence, so it is worded the way this
+/// surface words every miss of a thing a request named — the kind of thing that was looked for,
+/// then the identifier that resolved to nothing ([`asset_not_found_message`],
+/// [`glossary_term_not_found_message`]) — with the item identifier, taken from the request, as
+/// its one variable part. It is reported per ITEM rather than as a refusal of the call, because
+/// a batch read answers with what it could not retrieve instead of failing; a bare sentence
+/// rather than the JSON document this surface carries the message of a REFUSAL in
+/// ([`catalog_refusal_document`]), because that document is how an error ENVELOPE of this
+/// surface travels, while this is a member of a 200 answer.
+pub fn item_not_found_message(item_identifier: &str) -> String {
+    format!("Item not found: {item_identifier}")
+}
+
 /// The message this surface refuses a `PutAsset` that names no asset type with: the value of
 /// that refusal's `InvalidInputException$Message`.
 ///
@@ -720,6 +783,44 @@ pub struct AssetEntry {
     /// A put of the ASSET does not touch them: `PutAsset` sets an asset's forms and carries
     /// no attachment member at all, so the attachment surface is the only writer.
     pub attachments: BTreeMap<String, AssetAttachment>,
+    /// The ITERABLE forms on this asset, keyed by the form name each is held under: "the
+    /// iterable forms available on the asset, keyed by form name"
+    /// (`GetAssetOutput$IterableForms`), each carrying the items inside it
+    /// ([`AssetIterableForm`]).
+    ///
+    /// EMPTY for every asset this store holds, and not because a reader says so: the model
+    /// binds no operation that writes an iterable form, or an item inside one, onto an asset
+    /// — `PutAsset` sets `Forms` and nothing else, and the operations that TARGET an item
+    /// refuse because the form is not there
+    /// ([`iterable_form_not_found_message`]) — so no write has ever put an entry in this map.
+    /// It is held on the record that owns those items all the same, because it is what the two
+    /// readers of them READ: the asset's own projection ([`Self::iterable_forms_map`]) and the
+    /// batch read of the items inside one form ([`Self::iterable_form_items`]). A writer added
+    /// later therefore lights both up at once instead of each reader deciding for itself what
+    /// an asset carries. Ordered by form name, so two reads of one asset report its iterable
+    /// forms in one order.
+    pub iterable_forms: BTreeMap<String, AssetIterableForm>,
+}
+
+/// One ITERABLE form held on an asset: the form type its items are defined by, and the items
+/// inside it.
+///
+/// The modelled entry a read of the asset reports for such a form carries the form type alone
+/// (`IterableFormEntry$FormTypeId`, the structure's only member — `smithy_query
+/// shape=IterableFormMap`), while the items inside it are what the batch read of one form
+/// answers with, so this record holds both: one place that says what an iterable form on an
+/// asset IS, read by both of them.
+#[derive(Debug, Clone, Default)]
+pub struct AssetIterableForm {
+    /// "The identifier of the form type that defines this form's schema"
+    /// (`IterableFormEntry$FormTypeId`), or `None` for a form held under no form type.
+    pub form_type_id: Option<String>,
+    /// The items inside this form, keyed by the identifier each is addressable by: "each
+    /// identifier can be an item ID or item name"
+    /// (`BatchGetIterableFormsRequest$ItemIdentifiers`), so an item is keyed under every
+    /// identifier that addresses it. Ordered, so two reads of one form report its items in one
+    /// order.
+    pub items: BTreeMap<String, IterableFormItem>,
 }
 
 /// One attachment held on an asset: the form `PutAttachment` attached to it under an
@@ -782,7 +883,44 @@ impl AssetEntry {
             client_token,
             glossary_terms: Vec::new(),
             attachments: BTreeMap::new(),
+            iterable_forms: BTreeMap::new(),
         }
+    }
+
+    /// This record's iterable forms as the modelled `IterableFormMap`, which is what a read of
+    /// the asset reports them in: the form type each form's items are defined by, keyed by the
+    /// form's name.
+    ///
+    /// Always a map, EMPTY for an asset that carries no iterable form, the way every other
+    /// collection of an asset is reported ([`Self::attachments_map`]): a client can tell
+    /// "none" from "not reported" only when the member is there.
+    pub fn iterable_forms_map(&self) -> HashMap<String, IterableFormEntry> {
+        self.iterable_forms
+            .iter()
+            .map(|(form_name, form)| {
+                (
+                    form_name.clone(),
+                    IterableFormEntry {
+                        form_type_id: form.form_type_id.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The items the iterable form `iterable_form_name` holds on this asset, keyed by the
+    /// identifiers that address them — or `None` where this asset carries no iterable form
+    /// under that name.
+    ///
+    /// The ONE reading of "the items of a form on an asset", so the batch read of several
+    /// items and any later reader of one agree about which identifiers resolve.
+    pub fn iterable_form_items(
+        &self,
+        iterable_form_name: &str,
+    ) -> Option<&BTreeMap<String, IterableFormItem>> {
+        self.iterable_forms
+            .get(iterable_form_name)
+            .map(|form| &form.items)
     }
 
     /// Apply an `UpdateAsset` request to this record, as served at `now`.

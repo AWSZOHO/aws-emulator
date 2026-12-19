@@ -1,15 +1,48 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetIterableForms
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetIterableForms`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetIterableForms::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads the items the request's `ItemIdentifiers` name out of ONE iterable form on ONE
+//! asset, so the answer is a projection of what the catalog holds and nothing is written.
+//!
+//! The request is judged in the order it addresses things:
+//!
+//! * `ItemIdentifiers` is the SET of items to retrieve — "each identifier can be an item ID
+//!   or item name" — so one identifier names one item however many times it is listed, and a
+//!   list naming one twice asks for an item it already asked for. That is a property of the
+//!   request itself, so it is judged BEFORE anything is resolved, with the modelled
+//!   `InvalidInputException` and this surface's one wording for a repeated identifier
+//!   ([`crate::state::duplicate_item_identifier_message`]) — exactly where the glossary term
+//!   association judges its own request shape before resolving the asset
+//!   (`src/ops/associate_glossary_terms.rs`).
+//! * `AssetIdentifier` is the asset the form lives on, resolved the way every operation of
+//!   this surface resolves one ([`crate::state::ComAmazonawsGlueAwsglueState::holds_asset`]):
+//!   the asset a put stored under it, or the Data Catalog entity the business catalog indexes
+//!   as an asset under its own ARN. An identifier this catalog holds nothing under is refused
+//!   with the modelled `EntityNotFoundException`, in the one wording the asset surface words a
+//!   miss with ([`crate::state::asset_not_found_message`]).
+//! * `IterableFormName` is the form on that asset the items are read from, and `ItemIdentifiers`
+//!   the items inside it. Neither addresses the request's resource — the asset does — so
+//!   neither refuses the call: a BATCH read reports what it retrieved in `Items` and what it
+//!   could not retrieve in `Errors`, so every identifier the request named comes back exactly
+//!   once, in the order the request listed them — the item the asset's iterable form holds
+//!   under it ([`crate::state::AssetEntry::iterable_form_items`]), or the entity miss it is
+//!   ([`crate::state::ITEM_NOT_FOUND_ERROR_CODE`], [`crate::state::item_not_found_message`]).
+//!   Both collections are reported PRESENT, empty where they carry nothing, the way this
+//!   surface reports a collection an asset carries nothing in (`src/ops/get_asset.rs`), so a
+//!   client can tell "none" from "not reported".
+//!
+//! That last point is what separates this read from the operations that TARGET an item inside
+//! an iterable form — the attachment write, the attachment delete and the two glossary term
+//! operations — which address that item as the resource they act on and so refuse a form the
+//! asset does not carry: this one is handed a list of identifiers to report on and a member to
+//! report each miss in.
+//!
+//! No asset carries an iterable form yet: the model binds no operation that WRITES one, which
+//! is why [`crate::state::AssetEntry::iterable_forms`] is empty for every asset this store
+//! holds and why `GetAsset` reports that map empty for all of them. So this read retrieves
+//! nothing today. The walk is keyed to none of that — it is over the request's identifiers
+//! against the form the asset carries — so an asset that comes to carry one is read.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +183,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetIterableForms` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetIterableFormsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported
+            // as that rather than as a client error the caller could act on.
+            return Err(BatchGetIterableFormsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue asset store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // "The list of item identifiers to retrieve. Each identifier can be an item ID or item
+        // name" (`ItemIdentifiers`): one identifier names one item, so a list naming one twice
+        // asks twice for the same item and names no second one. That is a property of the
+        // REQUEST rather than of anything it addresses, so it is judged before the asset and
+        // the form are resolved — the order the glossary term association judges its own
+        // request shape in (`src/ops/associate_glossary_terms.rs`) — with the modelled
+        // `InvalidInputException` naming the FIRST identifier the list repeats, in the order
+        // the request listed them.
+        if let Some(repeated) =
+            crate::state::first_repeated_item_identifier(&input.item_identifiers)
+        {
+            return Err(BatchGetIterableFormsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::duplicate_item_identifier_message(repeated)),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // Read-only: the items are projected out of what the catalog holds and nothing is
+        // written. Assets live in one per-account namespace, so the Region reaches this read
+        // only through the Data Catalog entity an identifier can address
+        // (`crate::state::ComAmazonawsGlueAwsglueState::catalog_entity_asset`).
+        let region = crate::state::request_region(ctx.parts());
+        let store = state.lock();
+
+        // The asset the iterable form lives on is the resource the request ADDRESSES, so it is
+        // resolved first: the asset a put stored under the identifier, or the Data Catalog
+        // entity the business catalog indexes as one
+        // (`crate::state::ComAmazonawsGlueAwsglueState::asset_as_read`), the one resolution
+        // every operation that addresses an asset takes. An identifier this catalog holds
+        // nothing under is refused with the modelled `EntityNotFoundException`, worded the one
+        // way the asset surface words a miss (`crate::state::asset_not_found_message`).
+        let Some(asset) = store.asset_as_read(&region, &input.asset_identifier) else {
+            return Err(BatchGetIterableFormsErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::asset_not_found_message(
+                        &input.asset_identifier,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        // The items the request named, read out of the iterable form that asset carries under
+        // the requested name (`crate::state::AssetEntry::iterable_form_items`): a BATCH read
+        // answers with what it RETRIEVED (`Items`) and what it could not retrieve (`Errors`)
+        // rather than refusing, so neither the form name nor an item identifier the asset holds
+        // nothing under makes the call fail — only the asset the request addresses does, which
+        // is why the resolution above is the one refusal here. That is what separates this read
+        // from the operations that TARGET an item inside an iterable form — the attachment
+        // write, the attachment delete and the two glossary term operations — which address that
+        // item as the resource they act on and so refuse a form the asset does not carry
+        // (`crate::state::iterable_form_not_found_message`): this one is handed a list of
+        // identifiers to report on and a member to report each miss in.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetIterableForms"))
+        // An identifier that names no item of that form is reported in `Errors` — "the list of
+        // errors for items that could not be retrieved"
+        // (`BatchGetIterableFormsResponse$Errors`) — as the entity miss it is, naming the
+        // identifier the request asked for, the class of the failure
+        // (`crate::state::ITEM_NOT_FOUND_ERROR_CODE`) and the one wording this surface words a
+        // miss with (`crate::state::item_not_found_message`), in the order the request listed
+        // them. So every identifier the request named comes back exactly once, in `Items` or in
+        // `Errors`.
+        //
+        // Nothing writes an iterable form onto an asset — the model binds no operation that
+        // stores one, so `crate::state::AssetEntry::iterable_forms` is empty for every asset
+        // this store holds and `GetAsset` reports that map empty for all of them
+        // (`src/ops/get_asset.rs`) — so what this read retrieves today is nothing. The walk is
+        // keyed to none of that: it is over the request's identifiers against the form the
+        // asset carries, so an asset that comes to carry one is read. Both collections are
+        // reported PRESENT, empty where they carry nothing, the way this surface reports every
+        // collection of an asset, so a client can tell "none" from "not reported".
+        let held = asset.iterable_form_items(&input.iterable_form_name);
+        let mut retrieved: Vec<IterableFormItem> = Vec::new();
+        let mut failed: Vec<ItemError> = Vec::new();
+        for identifier in &input.item_identifiers {
+            match held.and_then(|items| items.get(identifier.as_str())) {
+                Some(item) => retrieved.push(item.clone()),
+                None => failed.push(ItemError {
+                    item_identifier: Some(identifier.clone()),
+                    code: Some(crate::state::ITEM_NOT_FOUND_ERROR_CODE.to_string()),
+                    message: Some(crate::state::item_not_found_message(identifier)),
+                }),
+            }
+        }
+        ::tracing::info!(
+            operation = "BatchGetIterableForms",
+            asset = %input.asset_identifier,
+            iterable_form = %input.iterable_form_name,
+            requested = input.item_identifiers.len(),
+            retrieved = retrieved.len(),
+            "read Glue iterable form items"
+        );
+
+        Ok(BatchGetIterableFormsOutput {
+            items: Some(retrieved),
+            errors: Some(failed),
+        })
     }
 }
