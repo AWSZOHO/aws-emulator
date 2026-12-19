@@ -312,17 +312,113 @@ pub fn feature_already_exists(feature_name: &str) -> String {
 /// How SageMaker words a read of the metadata of a feature the group holds no feature
 /// under: the `Resource Not Found:` prefix every absence of this service's Feature Store
 /// section is worded with ([`feature_group_not_found`]), then the feature and the group it
-/// was asked of.
+/// was asked of, and a terminating period.
 ///
 /// A group's features are the `FeatureDefinitions` it was created with and the ones
 /// `FeatureAdditions` added, so a name outside them denotes no feature to report metadata
 /// for — distinct from a group that does not exist, which is worded by the group's own
-/// template. Both names are as the REQUEST spelled them.
+/// template and, unlike this one, ends with NO period. Both names are as the REQUEST
+/// spelled them.
 pub fn feature_not_found(feature_name: &str, group_name: &str) -> String {
     format!(
         "Resource Not Found: Amazon SageMaker can't find a Feature with name {feature_name} \
-         in FeatureGroup {group_name}"
+         in FeatureGroup {group_name}."
     )
+}
+
+/// The largest number of parameters one feature's metadata may hold, from the modelled
+/// list every reader reports them in: `FeatureParameters` carries `@length 0..25`
+/// (`smithy_query(query="shape",shape="FeatureParameters")`), so a feature cannot be
+/// described by more pairs than a read of it may carry.
+pub const FEATURE_PARAMETERS_PER_FEATURE: usize = 25;
+
+/// How this service words a metadata write that would describe one feature with more
+/// parameters than a read of it may report: the `Validation Error:` prefix every Feature
+/// Store refusal of a request it understood and will not accept carries
+/// ([`feature_group_not_updatable`]), the feature named in brackets as
+/// [`feature_already_exists`] names one, and the bound that stands in the way.
+pub fn feature_parameters_limit_exceeded(feature_name: &str, requested: usize) -> String {
+    format!(
+        "Validation Error: Feature [{feature_name}] cannot be described by more than \
+         {FEATURE_PARAMETERS_PER_FEATURE} Parameters, and this request would leave it with \
+         {requested}."
+    )
+}
+
+/// The metadata a client has WRITTEN against ONE feature of a feature group: the
+/// description and the key-value parameters `UpdateFeatureMetadata` sets, and WHEN the
+/// last of those writes happened.
+///
+/// "The metadata for a feature. It can either be metadata that you specify, or metadata
+/// that is updated automatically" (`FeatureMetadata`): the automatic half — the feature's
+/// name, its type and the instant it became a feature of its group — is read from the
+/// group's schema ([`FeatureGroup::feature_definition`],
+/// [`FeatureGroup::feature_creation_time`]), so only the half a client specifies is held
+/// here, against the feature it describes.
+#[derive(Debug, Clone, Default)]
+pub struct FeatureMetadataRecord {
+    /// "A description that you can write to better describe the feature"
+    /// (`UpdateFeatureMetadata$Description`), or `None` until a write states one.
+    pub description: Option<String>,
+    /// "Optional key-value pairs that you specify to better describe the feature"
+    /// (`FeatureMetadata$Parameters`), in the order they were written.
+    pub parameters: Vec<crate::ops::types::FeatureParameter>,
+    /// WHEN the last write to this feature's metadata happened — "a timestamp indicating
+    /// when the metadata for the feature group was modified. For example, if you add a
+    /// parameter describing the feature, the timestamp changes"
+    /// (`DescribeFeatureMetadata$LastModifiedTime`) — or `None` while nothing has written
+    /// any, in which case the feature was last modified when it came into being.
+    pub last_modified_time: Option<SystemTime>,
+}
+
+impl FeatureMetadataRecord {
+    /// What ONE `UpdateFeatureMetadata` would leave this record holding, or the refusal
+    /// its parameters earn.
+    ///
+    /// "Updates the description and parameters of the feature group"
+    /// (`UpdateFeatureMetadata`): each member states one change, so a member the request
+    /// omits leaves what it governs exactly as it was, `ParameterRemovals` drops "the
+    /// parameters that describe your feature" by key, and `ParameterAdditions` are
+    /// key-value pairs — a key already described takes the new value in the place it
+    /// already holds, and a key described for the first time is appended, so the order a
+    /// reader reports is the order the pairs were written in.
+    ///
+    /// Answers the record to store rather than writing in place, so a refused write leaves
+    /// the feature exactly as it was.
+    pub fn updated(
+        &self,
+        description: Option<String>,
+        additions: Vec<crate::ops::types::FeatureParameter>,
+        removals: &[String],
+        now: SystemTime,
+    ) -> Result<Self, usize> {
+        let mut parameters = self.parameters.clone();
+        parameters.retain(|parameter| {
+            parameter
+                .key
+                .as_deref()
+                .is_none_or(|key| !removals.iter().any(|removal| removal == key))
+        });
+        for addition in additions {
+            match parameters
+                .iter_mut()
+                .find(|parameter| parameter.key == addition.key)
+            {
+                Some(described) => described.value = addition.value,
+                None => parameters.push(addition),
+            }
+        }
+        if parameters.len() > FEATURE_PARAMETERS_PER_FEATURE {
+            return Err(parameters.len());
+        }
+        Ok(Self {
+            // A request that states no `Description` changes none: the member is the
+            // description to write, not a statement that the feature has none.
+            description: description.or_else(|| self.description.clone()),
+            parameters,
+            last_modified_time: Some(now),
+        })
+    }
 }
 
 /// The feature names a `FeatureGroup` may not declare, from `FeatureDefinitions`' own
@@ -400,6 +496,13 @@ pub struct FeatureGroup {
     /// map holds no instant for falls back to the group's own `creation_time`
     /// ([`Self::feature_creation_time`]).
     pub feature_created_at: BTreeMap<String, SystemTime>,
+    /// The metadata WRITTEN against each feature of this group's schema, keyed by its
+    /// `FeatureName` ([`FeatureMetadataRecord`]).
+    ///
+    /// `UpdateFeatureMetadata` is the one operation that writes it, so a feature this map
+    /// holds no entry for is one nothing has described yet
+    /// ([`Self::feature_metadata`]).
+    pub feature_metadata: BTreeMap<String, FeatureMetadataRecord>,
 }
 
 impl FeatureGroup {
@@ -426,6 +529,60 @@ impl FeatureGroup {
             .get(feature_name)
             .copied()
             .unwrap_or(self.creation_time)
+    }
+
+    /// The metadata written against `feature_name` ([`Self::feature_metadata`]), as a
+    /// reader reports it: the record stored for the feature, or an EMPTY record for a
+    /// feature nothing has described yet.
+    ///
+    /// Empty rather than absent, because a feature of this group's schema always HAS
+    /// metadata: "the metadata for a feature … can either be metadata that you specify, or
+    /// metadata that is updated automatically" (`FeatureMetadata`), and the automatic half
+    /// exists from the moment the feature does, so a read reports the described half as
+    /// the nothing it is rather than refusing.
+    pub fn feature_metadata(&self, feature_name: &str) -> FeatureMetadataRecord {
+        self.feature_metadata
+            .get(feature_name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// WHEN `feature_name`'s metadata was last modified, as a reader reports it: the
+    /// instant of the last write to it, or the instant the feature came into being when
+    /// nothing has written any.
+    ///
+    /// "A timestamp indicating when the metadata for the feature group was modified. For
+    /// example, if you add a parameter describing the feature, the timestamp changes to
+    /// reflect the last time you [updated it]"
+    /// (`DescribeFeatureMetadata$LastModifiedTime`): the metadata of a feature nothing has
+    /// described is as it was when the feature was declared, so the two instants are one.
+    pub fn feature_metadata_modified_time(&self, feature_name: &str) -> SystemTime {
+        self.feature_metadata
+            .get(feature_name)
+            .and_then(|metadata| metadata.last_modified_time)
+            .unwrap_or_else(|| self.feature_creation_time(feature_name))
+    }
+
+    /// Apply ONE `UpdateFeatureMetadata` to `feature_name`'s metadata, answering the
+    /// refusal its parameters earn ([`FeatureMetadataRecord::updated`]).
+    ///
+    /// Nothing is written until the whole write is admitted, so a refused update leaves
+    /// the feature described exactly as it was.
+    pub fn describe_feature(
+        &mut self,
+        feature_name: &str,
+        description: Option<String>,
+        additions: Vec<crate::ops::types::FeatureParameter>,
+        removals: &[String],
+        now: SystemTime,
+    ) -> Result<(), String> {
+        let updated = self
+            .feature_metadata(feature_name)
+            .updated(description, additions, removals, now)
+            .map_err(|requested| feature_parameters_limit_exceeded(feature_name, requested))?;
+        self.feature_metadata
+            .insert(feature_name.to_string(), updated);
+        Ok(())
     }
 
     /// Materialise the `Creating` -> `Created` transition the clock already owes — or the

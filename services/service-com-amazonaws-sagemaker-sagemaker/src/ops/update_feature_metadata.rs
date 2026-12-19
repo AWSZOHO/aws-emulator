@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateFeatureMetadata
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateFeatureMetadata`'s real behaviour. Implement it here — this is
+//! IMPLEMENTED: resolves the `FeatureGroupNameOrArn` the request addresses and the feature
+//! of that group's schema it names, refuses either absence with the modelled
+//! `ResourceNotFound`, and writes the description and the key-value parameters the request
+//! states against that feature, where `DescribeFeatureMetadata` reads them back. This is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateFeatureMetadata::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +156,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateFeatureMetadata` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateFeatureMetadataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateFeatureMetadata"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The removals the clock already completed are materialised first, so a group whose
+        // deletion is done is gone here too. Each was due at its stored instant whether or
+        // not anybody called.
+        store.release_deleted_feature_groups(now);
+
+        // `FeatureGroupNameOrArn`: the ARN prefix is optional, so a group's ARN and its bare
+        // name address the one group — resolved through the crate's one feature-group
+        // lookup. A group on its way out is held back the way every other mutation holds it
+        // back: there is no live group left for a write to change.
+        let name = crate::state::name_from_arn_or_name(&input.feature_group_name).to_string();
+        let writable = store
+            .feature_group_mut(&input.feature_group_name)
+            .filter(|group| !group.is_deleting());
+        let Some(group) = writable else {
+            // Never a 200 for a name this account holds no live group under: a caller cannot
+            // tell that from a write that happened. `ResourceNotFound` is the modelled
+            // refusal, worded by the one template every feature-group path shares.
+            return Err(UpdateFeatureMetadataErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::feature_group_not_found(&name)),
+            })
+            .into());
+        };
+        // The provisioning the clock already owed is materialised before the write is
+        // applied: it was due at the stored instant whether or not anybody called. It needs
+        // no record of its own — this call's one state-change record, emitted below, already
+        // names this operation and this group.
+        group.settle_status(now);
+        // A group whose CREATION FAILED holds no provisioned schema for this call to
+        // describe a feature of, so the write is refused and the group is left exactly as it
+        // is — the same fact the delete and the group update word about a status that stands
+        // in the way, under the 400 `ValidationException` this service refuses a request it
+        // understood and will not accept with.
+        if group.creation_failed() {
+            let status = group.status.clone();
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::feature_group_not_updatable(&name, &status),
+            ));
+        }
+
+        // "The name of the feature that you're updating": the features a group has are its
+        // `FeatureDefinitions`, so a name outside them is a feature of nothing here and the
+        // modelled `ResourceNotFound` is the answer — the absence the read path words the
+        // same way.
+        let group_name = group.name.clone();
+        if group.feature_definition(&input.feature_name).is_none() {
+            return Err(UpdateFeatureMetadataErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::feature_not_found(
+                    &input.feature_name,
+                    &group_name,
+                )),
+            })
+            .into());
+        }
+
+        // "Updates the description and parameters of the feature group": each member states
+        // one change and the stored record keeps what the request leaves unstated, so what
+        // this call writes is what the next `DescribeFeatureMetadata` reads back. Nothing is
+        // written until the whole write is admitted
+        // (`crate::state::FeatureGroup::describe_feature`).
+        group
+            .describe_feature(
+                &input.feature_name,
+                input.description,
+                input.parameter_additions.unwrap_or_default(),
+                &input.parameter_removals.unwrap_or_default(),
+                now,
+            )
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let arn = group.arn.clone();
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateFeatureMetadataOutput)
     }
 }

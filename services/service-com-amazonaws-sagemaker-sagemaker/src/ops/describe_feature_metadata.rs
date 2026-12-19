@@ -6,7 +6,8 @@
 //! schema of the feature group it is asked of — the `FeatureDefinitions`
 //! `CreateFeatureGroup` declared and `UpdateFeatureGroup`'s `FeatureAdditions` grew — so a
 //! name outside that schema is a feature of nothing here and earns the modelled
-//! `ResourceNotFound`, as does a name no live feature group answers to.
+//! `ResourceNotFound`, as does a name no live feature group answers to. The description and
+//! the parameters it reports are what `UpdateFeatureMetadata` wrote against that feature.
 //!
 //! ## Shape of an operation
 //!
@@ -202,6 +203,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `FeatureAdditions` added was created when that addition was accepted
         // (`crate::state::FeatureGroup::feature_creation_time`).
         let created_at = group.feature_creation_time(&input.feature_name);
+        // "A timestamp indicating when the metadata for the feature group was modified. For
+        // example, if you add a parameter describing the feature, the timestamp changes to
+        // reflect the last time you [updated it]" (clipped): it is the FEATURE's metadata
+        // that moves it, so the instant is the last `UpdateFeatureMetadata` written against
+        // this feature, and the instant the feature came into being while nothing has
+        // described it.
+        let modified_at = group.feature_metadata_modified_time(&input.feature_name);
+        // "The description you added to describe the feature" and "the key-value pairs that
+        // you added to describe the feature": what `UpdateFeatureMetadata` wrote against
+        // this feature, read back from the one record that holds it.
+        let metadata = group.feature_metadata(&input.feature_name);
         drop(store);
 
         if settled {
@@ -216,20 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             feature_name: input.feature_name,
             feature_type,
             creation_time: crate::state::timestamp(created_at),
-            // "A timestamp indicating when the metadata for the feature group was modified.
-            // For example, if you add a parameter describing the feature, the timestamp
-            // changes to reflect the last time you" (clipped) — it is the FEATURE's
-            // metadata that moves it, which nothing has changed since the feature was
-            // created: `UpdateFeatureMetadata`, the one operation that writes a
-            // description or parameters, is still scaffolded, so no feature here carries
-            // either and none has been modified since it came into being.
-            last_modified_time: crate::state::timestamp(created_at),
-            // "The description you added to describe the feature" and "the key-value pairs
-            // that you added to describe the feature": added by `UpdateFeatureMetadata`
-            // alone, so a feature of this emulator carries neither and the members are
-            // absent rather than empty.
-            description: None,
-            parameters: None,
+            last_modified_time: crate::state::timestamp(modified_at),
+            // "The description you added to describe the feature": a feature nothing has
+            // written one for has no description, and the member is a string rather than a
+            // collection, so there is nothing empty to report in its place.
+            description: metadata.description,
+            // "The key-value pairs that you added to describe the feature": the pairs are a
+            // COLLECTION, which a feature always has one of — empty until something
+            // describes the feature — so the member is always reported and a client reads
+            // it without guarding for its absence.
+            parameters: Some(metadata.parameters),
         })
     }
 }

@@ -372,6 +372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|definition| (definition.feature_name.clone(), now))
                     .collect(),
                 feature_definitions: input.feature_definitions,
+                // Nothing has described a feature of this group yet: a description and
+                // parameters are written by `UpdateFeatureMetadata` alone
+                // (`crate::state::FeatureGroup::feature_metadata`).
+                feature_metadata: ::std::collections::BTreeMap::new(),
                 online_store_config: input.online_store_config,
                 offline_store_config,
                 // The throughput mode the group runs under, which the service resolves
