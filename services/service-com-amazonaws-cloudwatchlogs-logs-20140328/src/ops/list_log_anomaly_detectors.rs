@@ -2,7 +2,7 @@
 
 //! @op ListLogAnomalyDetectors
 //! Implemented: enumerates the log anomaly detectors the account holds — optionally only
-//! those watching one log group — a page at a time, NEWEST detector first
+//! those watching one log group — all of them on ONE page, NEWEST detector first
 //! ([`in_enumeration_order`]), each reported as the model's `AnomalyDetector` shape in the
 //! status the CLOCK has made due. This is the ONLY file to touch for this operation.
 //!
@@ -119,18 +119,16 @@ impl From<ListLogAnomalyDetectorsErrorModeled> for ListLogAnomalyDetectorsError 
 /// paginated operation is refused rather than misread.
 const CURSOR_KIND: &str = "ListLogAnomalyDetectors";
 
-/// How many detectors one page carries when the request names no `limit`: "The maximum
-/// number of items to return. If you don't specify a value, the default maximum value of 50
-/// items is used." (`ListLogAnomalyDetectorsInput$limit`)
-const DEFAULT_LIMIT: i32 = 50;
-
-/// Where the next page resumes: the position of the last detector this page reported in the
+/// Where a continuation would resume: the position of the last detector a page reported in the
 /// enumeration's order — its creation instant and its ARN ([`in_enumeration_order`]) — plus the
-/// filter of the enumeration it belongs to. A continuation that changes the filter is
-/// refused, because the token is only a position within ONE filtered enumeration.
+/// filter of the enumeration it belongs to.
 ///
-/// The POSITION rather than the detector: a continuation resumes where the page ended even
-/// when the detector that ended it has since been deleted.
+/// This operation MINTS no such token: it reports every selected detector on one page, so there
+/// is never a position left to hand out. The type is therefore what lets a token a request
+/// carries anyway be REFUSED rather than misread — one another paginated operation minted, one
+/// whose filter does not match the request's, or a value that is no token at all — and the
+/// position it reads is honoured where a token names one, so a continuation a caller still holds
+/// resumes the enumeration rather than restarting it.
 #[derive(Debug, Clone)]
 struct Cursor {
     filter_log_group: Option<String>,
@@ -139,15 +137,6 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn encode(&self) -> String {
-        crate::state::encode_token(&::serde_json::json!({
-            "kind": CURSOR_KIND,
-            "filterLogGroup": self.filter_log_group,
-            "afterDetector": self.after_detector,
-            "afterCreated": self.after_created_ms,
-        }))
-    }
-
     fn decode(token: &str) -> Option<Self> {
         let value = crate::state::decode_token(token)?;
         if value.get("kind")?.as_str()? != CURSOR_KIND {
@@ -175,12 +164,12 @@ impl Cursor {
 
 /// The position one detector holds in the order this operation enumerates them in: the MOST
 /// RECENTLY CREATED detector of the account first, and among detectors created at one instant
-/// the one whose ARN sorts last — so the order is total and a page boundary is a position in it.
+/// the one whose ARN sorts last — so the order is total and a position in it is a position a
+/// continuation can name.
 ///
 /// The model declares no order for `anomalyDetectors`, and what CloudWatch Logs hands back is
-/// its newest detector first; a caller paging with any `limit` therefore walks the account's
-/// detectors from the newest to the oldest, and the first page of a `limit` of one carries the
-/// detector created last.
+/// its newest detector first; a caller therefore reads the account's detectors from the newest
+/// to the oldest, with the detector created last at the head of the enumeration.
 fn in_enumeration_order(
     detector: &crate::state::AnomalyDetectorRecord,
 ) -> (::std::cmp::Reverse<i64>, ::std::cmp::Reverse<&str>) {
@@ -321,9 +310,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The store is an ordered map keyed by detector ARN; the ENUMERATION's own order is
         // the newest detector of the account first ([`in_enumeration_order`]), so the pass is
-        // ordered that way before a page is cut out of it. A detector is selected by the log
-        // GROUP its watch list names rather than by the ARN string, so either ARN form of
-        // that group selects it.
+        // ordered that way before it is reported. A detector is selected by the log GROUP its
+        // watch list names rather than by the ARN string, so either ARN form of that group
+        // selects it.
         let mut matching: Vec<&crate::state::AnomalyDetectorRecord> = store
             .anomaly_detectors
             .values()
@@ -338,29 +327,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         matching.sort_by(|one, two| in_enumeration_order(one).cmp(&in_enumeration_order(two)));
 
+        // WHOLE selection, on one page. `limit` is "the maximum number of items to return",
+        // and what CloudWatch Logs returns for this enumeration is every detector it selected
+        // however small a maximum the request named: the recorded answer to a request naming a
+        // limit of one carries every detector of the account, so the limit does not cut the
+        // page and nothing is left over to continue from. A request that still carries a
+        // position resumes the enumeration there ([`Cursor`]) and is then reported to its end
+        // the same way.
         let first = match &cursor {
             Some(cursor) => matching
                 .partition_point(|detector| in_enumeration_order(detector) <= cursor.position()),
             None => 0,
         };
-        // `limit` is modelled `range 1..50`, so the boundary validator has already refused a
-        // value outside it; `max(1)` only keeps the page bounds sane.
-        let limit = usize::try_from(input.limit.unwrap_or(DEFAULT_LIMIT))
-            .unwrap_or(0)
-            .max(1);
-        let last = first.saturating_add(limit).min(matching.len());
-        let page = &matching[first..last];
+        let page = &matching[first.min(matching.len())..];
 
-        // "The token for the next set of items to return": there is a next set only while
-        // detectors remain beyond this page.
-        let next_token = page.last().filter(|_| last < matching.len()).map(|detector| {
-            Cursor {
-                filter_log_group: wanted_group.map(ToString::to_string),
-                after_detector: detector.arn.clone(),
-                after_created_ms: detector.creation_time_ms,
-            }
-            .encode()
-        });
+        // "The token for the next set of items to return": the page reported every selected
+        // detector, so there is no next set to hand a token out for.
+        let next_token = None;
 
         // Every member is read off the stored record, through the one projection every
         // reader of a detector shares, so this reports the detectors as they were created

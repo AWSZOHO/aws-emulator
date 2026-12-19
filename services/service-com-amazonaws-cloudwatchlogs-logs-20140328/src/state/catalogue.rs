@@ -39,6 +39,17 @@ pub const TRANSFORMER_LOG_GROUP_CLASS: &str = "STANDARD";
 /// messages in UTF-8, plus 26 bytes for each log event".
 pub const EVENT_OVERHEAD_BYTES: i64 = 26;
 
+/// What a Logs Insights SCAN accounts for one log event beside its message bytes, which is what
+/// `QueryStatistics$bytesScanned` — "the total number of bytes in the log events scanned during
+/// the query" — totals over the events a run read.
+///
+/// A scan reads each event with the metadata the store holds it under, so it accounts for more
+/// per event than the message alone; the figure is the SCAN's own and is not the ingestion
+/// quota's ([`EVENT_OVERHEAD_BYTES`]), which states how a PutLogEvents batch's size is
+/// calculated rather than what a query reads. Stated apart from it for that reason: the two
+/// numbers answer different questions and a change to one is not a change to the other.
+pub const SCANNED_EVENT_OVERHEAD_BYTES: i64 = 31;
+
 /// The largest single log event CloudWatch Logs holds, from `PutLogEvents`: "Each log event
 /// can be no larger than 1 MB."
 ///
@@ -1068,15 +1079,32 @@ const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 /// could be ([`earliest_importable_event_time_ms`]).
 pub const MAX_IMPORT_SOURCE_RETENTION_DAYS: i64 = 3_653;
 
-/// The earliest event time an import may ask a source for: the instant the window of events a
-/// source retaining `retention_days` days of them still holds opens at, read at `now_ms`.
+/// The earliest event time CloudWatch Logs imports from, whatever source a request names and
+/// whatever that source retains, in the epoch milliseconds the `importFilter` bounds are stated
+/// in: a floor the service holds every import to, below which it imports nothing at all.
+///
+/// It is a fact about the SERVICE rather than about any one store — no request moves it and no
+/// source's configuration raises or lowers it — so it bounds what an `importFilter` may open at
+/// before any store is consulted, and an import asking for an earlier instant is refused with
+/// this instant as the one it has to move past
+/// ([`import_start_event_time_message`]).
+pub const MIN_IMPORTABLE_EVENT_TIME_MS: i64 = 1_615_449_600_000;
+
+/// The earliest event time an import may ask a source for: the later of the instant the window
+/// of events a source retaining `retention_days` days of them still holds opens at, read at
+/// `now_ms`, and the floor the service imports nothing before
+/// ([`MIN_IMPORTABLE_EVENT_TIME_MS`]).
 ///
 /// `CreateImportTask` documents that "the data being imported must be within the specified
 /// source's retention period": a source keeps the events of the last `retention_days` days and
 /// has deleted everything older, so an import filtered from before that instant could read
-/// nothing at all.
+/// nothing at all. A retained window that opens before the service's own floor is held to that
+/// floor instead, because no import reads an event from before it however long the store keeps
+/// one.
 pub fn earliest_importable_event_time_ms(retention_days: i64, now_ms: i64) -> i64 {
-    now_ms.saturating_sub(retention_days.saturating_mul(MILLISECONDS_PER_DAY))
+    now_ms
+        .saturating_sub(retention_days.saturating_mul(MILLISECONDS_PER_DAY))
+        .max(MIN_IMPORTABLE_EVENT_TIME_MS)
 }
 
 /// The refusal `CreateImportTask` answers when the `importFilter` it is given opens its window

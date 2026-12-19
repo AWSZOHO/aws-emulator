@@ -221,8 +221,11 @@ struct Grouping {
 
 /// The windows the grouping rule generalises over: open at neither end, open at one end, and
 /// bounded at both from zero length to well past the ceiling on a task's batches.
+///
+/// Every window opens after the earliest event time the service imports from at all, so what a
+/// row exercises is the GROUPING and not that floor (`import_task_creation` covers it).
 fn groupings() -> Vec<Grouping> {
-    let start = 1_600_000_000_000_i64;
+    let start = 1_700_000_000_000_i64;
     vec![
         Grouping {
             case: "no event-time filter at all",

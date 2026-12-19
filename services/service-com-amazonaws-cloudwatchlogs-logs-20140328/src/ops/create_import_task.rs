@@ -146,24 +146,29 @@ impl From<CreateImportTaskErrorModeled> for CreateImportTaskError {
     }
 }
 
-/// The refusal an `importFilter` earns when the window it opens starts before the events a
-/// source retaining `retention_days` days of them still holds — the earliest event time an
-/// import may ask that source for ([`crate::state::earliest_importable_event_time_ms`]).
+/// The refusal an `importFilter` earns when the window it opens starts before the earliest event
+/// time an import may ask for: the later of the instant a source retaining `retention_days` days
+/// of events still holds them from, and the floor the service imports nothing before
+/// ([`crate::state::earliest_importable_event_time_ms`],
+/// [`crate::state::MIN_IMPORTABLE_EVENT_TIME_MS`]).
 ///
-/// `None` where nothing is refused: a filter naming no start bound asks for the whole retained
-/// window, a retention period that is not known states no window to hold the filter to, and a
-/// start inside the window is what an import is for. The bound the message states is the one
-/// this filter was judged against, so the sentence names the instant the caller has to move its
-/// filter past rather than anything it sent.
+/// `None` where nothing is refused: a filter naming no start bound asks for the whole importable
+/// window, and a start inside that window is what an import is for. A source whose retention
+/// period is not known states no window of its own, so such a filter is held to the service's
+/// floor alone. The bound the message states is the one this filter was judged against, so the
+/// sentence names the instant the caller has to move its filter past rather than anything it
+/// sent.
 fn import_filter_window_refusal(
     filter: &ImportFilter,
     retention_days: Option<i64>,
 ) -> Option<String> {
     let start = filter.start_event_time?;
-    let earliest = crate::state::earliest_importable_event_time_ms(
-        retention_days?,
-        crate::state::now_ms(),
-    );
+    let earliest = match retention_days {
+        Some(days) => {
+            crate::state::earliest_importable_event_time_ms(days, crate::state::now_ms())
+        }
+        None => crate::state::MIN_IMPORTABLE_EVENT_TIME_MS,
+    };
     (start < earliest).then(|| crate::state::import_start_event_time_message(earliest))
 }
 
@@ -253,14 +258,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // "The data being imported must be within the specified source's retention period": a
         // window that opens before the source still holds events could read nothing, so it is
-        // refused with the earliest event time an import may ask for. The widest window ANY
-        // source of the one supported kind can retain is bounded by that kind's own maximum
-        // retention ([`crate::state::MAX_IMPORT_SOURCE_RETENTION_DAYS`]), so a `startEventTime`
-        // before that instant is outside every retention period there could be, whichever store
-        // the request names: that much is decided on the REQUEST alone, so it is decided here,
-        // before the source is resolved against the service that holds it — the same order the
-        // role's own account is read in above. A window inside it is then held to the retained
-        // window of the store the request actually names, once that store has answered.
+        // refused with the earliest event time an import may ask for. Two bounds decide that
+        // instant, and the FIRST of them is decided on the REQUEST alone: the service imports
+        // nothing from before its own floor ([`crate::state::MIN_IMPORTABLE_EVENT_TIME_MS`]),
+        // and no source of the one supported kind retains an event older than that kind's
+        // maximum retention ([`crate::state::MAX_IMPORT_SOURCE_RETENTION_DAYS`]), so a
+        // `startEventTime` before the later of the two is outside every window there could be,
+        // whichever store the request names. That much is settled here, before the source is
+        // resolved against the service that holds it — the same order the role's own account is
+        // read in above — so a filter outside the bounds is told about its window rather than
+        // about the store it named. A window inside them is then held to the retained window of
+        // the store the request actually names, once that store has answered.
         if let Some(filter) = &input.import_filter {
             if let (Some(start), Some(end)) = (filter.start_event_time, filter.end_event_time) {
                 if end < start {
@@ -340,8 +348,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The store answered, so the window the request asked for is now held to the
                 // window THAT store retains: "the data being imported must be within the
                 // specified source's retention period". A store that reported no retention
-                // period of its own states no window, so none is imposed beyond the kind's
-                // maximum already applied above.
+                // period of its own states no window of its own, so such a filter is held to
+                // the service's floor alone — which the bounds applied above already imposed.
                 if let Some(filter) = &input.import_filter {
                     if let Some(message) =
                         import_filter_window_refusal(filter, retention_days.map(i64::from))

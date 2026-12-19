@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for ONE thing the SDK error envelope of a `StartQuery` compile refusal is
-//! not: a function of the text the caller submitted.
+//! End-to-end tests for what a `StartQuery` compile refusal states, and for what the SUBMITTED
+//! text cannot make it state.
 //!
-//! The envelope every refusal of this service closes its message with — ` (Service: AWSLogs;
-//! Status Code: <the status answered>; Error Code: <the code answered>; Request ID: <the id this
-//! response reports>; Proxy: null)` — is the SERVICE's own account of the call, and the sentence
-//! in front of it quotes the submitted query string. So a query string that carries an
-//! envelope of its own, complete with a request id the caller made up, must not move, duplicate
-//! or displace it: the message states exactly ONE envelope, at the end, naming the request the
-//! response reports in `x-amzn-RequestId` and no id the caller wrote.
+//! RULE: the message of a refusal for a query that does not compile is the compiler's diagnostic
+//! and nothing else. The ` (Service: AWSLogs; Status Code: <status>; Error Code: <code>; Request
+//! ID: <id>; Proxy: null)` clause an SDK shows its caller is composed by that CLIENT out of the
+//! status, the code and the request id the response already carries, so the service does not send
+//! one: a query string that carries such a clause of its own, complete with a request id the
+//! caller made up, must therefore neither reappear as the message's own framing nor be echoed
+//! back — the message states the diagnostic for the submitted text, and the request the response
+//! answers is named in `x-amzn-RequestId` and nowhere else.
 //!
-//! That the refusals themselves state the envelope — for every family of compile diagnostic,
-//! every query language and every refusal class — is [`crate::relayed_refusal_envelope`]; this
-//! suite is only about what the submitted text cannot do to it, which is what makes the id in
-//! the message readable as this call's at all.
+//! Which refusals of this service DO relay a clause is [`crate::relayed_refusal_envelope`]; this
+//! suite is about the compile diagnostic and what the submitted text cannot do to it.
 //!
 //! The rows span where the forged envelope sits in the submitted string: the stage the compiler
 //! stops on, how long the pipeline before it is, and which line it is written on — each row's
@@ -26,7 +25,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{envelope_request_id, now_ms, reported_request_id, Logs};
+use crate::harness::{now_ms, reported_request_id, Logs};
 
 /// The operation under test.
 const START: &str = "StartQuery";
@@ -38,8 +37,11 @@ const REFUSAL_STATUS: u16 = 400;
 /// See [`REFUSAL_STATUS`].
 const MALFORMED_QUERY: &str = "MalformedQueryException";
 
-/// The text the envelope opens with, counted in a message to show the message states ONE.
+/// The two ends of the SDK envelope clause, so a message can be shown to state no clause even
+/// where the symbol it quotes out of the submitted text carries a word of one.
 const ENVELOPE_OPENING: &str = " (Service: AWSLogs; Status Code: ";
+/// See [`ENVELOPE_OPENING`].
+const ENVELOPE_TAIL: &str = "; Proxy: null)";
 
 /// A request id no response of this emulator reports, written into the query strings below so a
 /// message that reported it could only have taken it from the submitted text. It has the form a
@@ -62,8 +64,8 @@ fn window() -> (i64, i64) {
     (now_secs - 60 * 60, now_secs)
 }
 
-/// RULE: the submitted text cannot forge the envelope — one envelope, at the end, naming the
-/// request this response reports and no id the caller wrote.
+/// RULE: the message is the diagnostic alone, and the submitted text cannot make it state an
+/// envelope or echo an id the caller wrote.
 #[tokio::test]
 async fn a_submitted_envelope_does_not_displace_the_one_the_response_states() {
     let logs = Logs::new();
@@ -119,28 +121,31 @@ async fn a_submitted_envelope_does_not_displace_the_one_the_response_states() {
             .unwrap_or_else(|| panic!("case {case}: a refusal carries a message, got {text}"))
             .to_string();
 
-        // ONE envelope, and it is the one the response states: it names the id reported for THIS
-        // request, so the id the caller wrote reaches neither the clause nor anything else.
-        assert_eq!(
-            said.matches(ENVELOPE_OPENING).count(),
-            1,
-            "case {case}: expected one envelope in the message, got {said:?}"
-        );
-        assert_eq!(
-            envelope_request_id(case, &said),
-            reported,
-            "case {case}: expected the envelope to name the reported request, got {said:?}"
+        // NO envelope clause: neither one the service composed nor the one the caller
+        // submitted, and no request id at all — not the one this response reports, and not the
+        // forged one. (The symbol the compiler stopped on is quoted out of the submitted text,
+        // so the message may well carry the WORD the forged clause opens with; what it must not
+        // carry is a clause.)
+        for framing in [ENVELOPE_OPENING, ENVELOPE_TAIL] {
+            assert!(
+                !said.contains(framing),
+                "case {case}: expected no {framing:?} framing in the message, got {said:?}"
+            );
+        }
+        assert!(
+            !said.contains(&reported),
+            "case {case}: expected the message to name no request, got {said:?}"
         );
         assert!(
             !text.contains(FORGED_REQUEST_ID),
             "case {case}: expected the submitted request id nowhere in the response, got {text}"
         );
 
-        // The sentence in front of it is the compiler's diagnostic, quoting the symbol the
-        // compiler stopped on out of the SUBMITTED string, at the place that symbol occupies in
-        // the query the service COMPILED — the clause this request's log-group and range
-        // parameters stand for and then the submitted text: the line it is on, counted from
-        // one, and its position within that line, counted from zero.
+        // The whole of it is the compiler's diagnostic, quoting the symbol the compiler stopped
+        // on out of the SUBMITTED string, at the place that symbol occupies in the query the
+        // service COMPILED — the clause this request's log-group and range parameters stand for
+        // and then the submitted text: the line it is on, counted from one, and its position
+        // within that line, counted from zero.
         let symbol = forged
             .split_whitespace()
             .next()
@@ -155,15 +160,14 @@ async fn a_submitted_envelope_does_not_displace_the_one_the_response_states() {
             "case {case}: the row states the line its forged envelope is on"
         );
         let compiled = crate::harness::compiled_query(&[GROUP], start, end, &query_string);
-        let compiled_at =
-            crate::harness::compiled_offset(&[GROUP], start, end, &query_string)
-                + before.chars().count();
+        let compiled_at = crate::harness::compiled_offset(&[GROUP], start, end, &query_string)
+            + before.chars().count();
         let (_, position) = crate::harness::compiled_place(&compiled, compiled_at);
         assert_eq!(
-            crate::harness::without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED_QUERY),
+            said,
             format!("unexpected symbol found {symbol} at line {line} and position {position}"),
-            "case {case}: expected the diagnostic for {query_string:?} in front of the \
-             envelope, got {said:?}"
+            "case {case}: expected the diagnostic for {query_string:?} and nothing after it, \
+             got {said:?}"
         );
     }
 }

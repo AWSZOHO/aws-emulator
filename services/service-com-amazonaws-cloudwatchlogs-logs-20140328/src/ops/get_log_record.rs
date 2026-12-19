@@ -189,6 +189,11 @@ const UNKNOWN_DATA_SOURCE: &str = "Unknown";
 
 /// The fields naming the log group and the log stream HOLDING the retrieved record, which is
 /// what lets a reader that reached a record by its pointer alone identify where it is stored.
+///
+/// Each states the service's own IDENTIFIER for that resource and not its ARN: an ARN is what
+/// the ARN-valued members of this API carry, while these two fields name the group and the
+/// stream by an opaque id a reader round-trips rather than parses
+/// ([`crate::state::log_group_system_id`], [`crate::state::log_stream_system_id`]).
 const FIELD_LOG_GROUP_ID: &str = "@logGroupId";
 const FIELD_LOG_STREAM_ID: &str = "@logStreamId";
 
@@ -229,9 +234,9 @@ fn page_token(direction: &str, pointer: &str) -> String {
 /// where the record is stored, how to decode it and where to page from it.
 ///
 /// Every value is read off the addressed record and the Region the request reached: the ids are
-/// the ARNs that name the log group and the log stream this store holds the event in, since
-/// the model publishes no other identifier for either, and the two tokens are the record's own
-/// pointer under each direction ([`page_token`]).
+/// the opaque identifiers of the log group and the log stream this store holds the event in
+/// ([`FIELD_LOG_GROUP_ID`]), and the two tokens are the record's own pointer under each
+/// direction ([`page_token`]).
 fn system_fields(
     pointer: &crate::state::insights::LogRecordPointer,
     record_pointer: &str,
@@ -243,12 +248,17 @@ fn system_fields(
         (FIELD_DATA_SOURCE_TYPE, UNKNOWN_DATA_SOURCE.to_string()),
         (
             FIELD_LOG_GROUP_ID,
-            crate::state::log_group_arn(region, &pointer.log_group_name, false),
+            crate::state::log_group_system_id(
+                region,
+                ::engine::emulator_account_id(),
+                &pointer.log_group_name,
+            ),
         ),
         (
             FIELD_LOG_STREAM_ID,
-            crate::state::log_stream_arn(
+            crate::state::log_stream_system_id(
                 region,
+                ::engine::emulator_account_id(),
                 &pointer.log_group_name,
                 &pointer.log_stream_name,
             ),

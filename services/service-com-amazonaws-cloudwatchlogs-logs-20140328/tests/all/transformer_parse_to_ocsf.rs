@@ -5,10 +5,17 @@
 //! RULE: `parseToOCSF` "converts logs into Open Cybersecurity Schema Framework (OCSF) events" —
 //! so a record of the service its `eventSource` names is CONVERTED into the OCSF event class
 //! that source maps onto, written to the schema release its `ocsfVersion` names, with every
-//! value of the event taken from the record's own fields. A VPC flow log record states one
-//! network connection, so it converts to the OCSF **Network Activity** event (`class_uid`
-//! 4001, `category_uid` 4, `type_uid` 400106) rather than being carried through as the input
-//! line.
+//! value of the event taken from the record's own fields and every member of the class the
+//! record states no field for carried as an explicit null (and as OCSF's OTHER, `99`, where that
+//! member is enumerated). A VPC flow log record states one network connection, so it converts to
+//! the OCSF **Network Activity** event (`class_uid` 4001, `category_uid` 4, `type_uid` 400106)
+//! rather than being carried through as the input line.
+//!
+//! The address a flow log record states for each end is the address the traffic was seen at on
+//! the interface, which is an INTERMEDIATE address of the connection: the end's own `ip` is the
+//! packet-level address of the original source or final destination, a field the default record
+//! format does not carry, so the conversion states the record's address under
+//! `intermediate_ips` and leaves `ip` null.
 //!
 //! The table spans what the rule generalises over: the action the record states (accepted,
 //! rejected, and a record that computed none), both IP versions, records whose ports, counts
@@ -44,9 +51,6 @@ struct Row {
     traffic: (Option<i64>, Option<i64>),
     /// The capture window, in the epoch SECONDS the record states it in.
     window: (i64, i64),
-    /// The IP version the endpoints are addressed by, where the record states an address to
-    /// read it off.
-    ip_version: Option<(&'static str, i64)>,
 }
 
 /// The records every case converts: the default flow log format, "version account-id
@@ -63,7 +67,6 @@ fn rows() -> Vec<Row> {
             destination: (Some("198.51.100.20"), Some(443)),
             traffic: (Some(10), Some(840)),
             window: (1_795_470_000, 1_795_470_060),
-            ip_version: Some(("IPv4", 4)),
         },
         Row {
             case: "rejected IPv4 traffic over another port and count",
@@ -74,7 +77,6 @@ fn rows() -> Vec<Row> {
             destination: (Some("192.0.2.77"), Some(22)),
             traffic: (Some(1), Some(40)),
             window: (1_700_000_000, 1_700_000_600),
-            ip_version: Some(("IPv4", 4)),
         },
         Row {
             case: "accepted IPv6 UDP traffic",
@@ -85,7 +87,6 @@ fn rows() -> Vec<Row> {
             destination: (Some("2001:db8::2"), Some(80)),
             traffic: (Some(7), Some(512)),
             window: (1_700_000_100, 1_700_000_160),
-            ip_version: Some(("IPv6", 6)),
         },
         Row {
             case: "a record that computed no connection at all",
@@ -95,7 +96,6 @@ fn rows() -> Vec<Row> {
             destination: (None, None),
             traffic: (None, None),
             window: (1_700_000_200, 1_700_000_260),
-            ip_version: None,
         },
     ]
 }
@@ -161,7 +161,8 @@ async fn a_vpc_flow_record_converts_to_an_ocsf_network_activity_event() {
             );
         }
 
-        // The product the record was vended by, and the cloud it was observed in.
+        // The product the record was vended by, and the cloud it was observed in — whose
+        // Region and zone the default record format states no field for.
         for (path, expected) in [
             ("/metadata/product/name", json!("Amazon VPC")),
             ("/metadata/product/feature/name", json!("Flowlogs")),
@@ -170,6 +171,9 @@ async fn a_vpc_flow_record_converts_to_an_ocsf_network_activity_event() {
             ("/metadata/version", json!("1.1.0")),
             ("/cloud/provider", json!("AWS")),
             ("/cloud/account/uid", json!("000000000000")),
+            ("/cloud/region", Value::Null),
+            ("/cloud/zone", Value::Null),
+            ("/unmapped", Value::Null),
         ] {
             assert_eq!(
                 event.pointer(path),
@@ -178,43 +182,66 @@ async fn a_vpc_flow_record_converts_to_an_ocsf_network_activity_event() {
             );
         }
 
-        // The IP version its endpoints are addressed by, where the record states an address to
-        // read it off — and neither member for a record that states none.
+        // The members of the connection the record states no field for: an explicit null, and
+        // OCSF's OTHER where the member is enumerated — the IP VERSION among them, which the
+        // conversion does not infer from the addresses.
         for (path, expected) in [
-            (
-                "/connection_info/protocol_ver",
-                row.ip_version.map(|(version, _)| json!(version)),
-            ),
-            (
-                "/connection_info/protocol_ver_id",
-                row.ip_version.map(|(_, version_id)| json!(version_id)),
-            ),
+            ("/connection_info/protocol_ver", Value::Null),
+            ("/connection_info/tcp_flags", Value::Null),
+            ("/connection_info/boundary", Value::Null),
+            ("/connection_info/boundary_id", json!(99)),
+            ("/connection_info/direction", json!("Unknown")),
+            ("/connection_info/direction_id", json!(99)),
+            ("/src_endpoint/ip", Value::Null),
+            ("/dst_endpoint/ip", Value::Null),
+            ("/src_endpoint/svc_name", Value::Null),
+            ("/dst_endpoint/svc_name", Value::Null),
         ] {
             assert_eq!(
-                event.pointer(path).cloned(),
-                expected,
-                "case {case}: {path} is {expected:?}, got {event}"
+                event.pointer(path),
+                Some(&expected),
+                "case {case}: {path} is {expected}, got {event}"
             );
         }
+        assert_eq!(
+            event.pointer("/connection_info/protocol_ver_id"),
+            None,
+            "case {case}: the class carries no protocol_ver_id, got {event}"
+        );
 
-        // The endpoints, their ports and the traffic counts, each the record's own — and a
-        // field the record reports no value for is stated by neither the event nor an
-        // observable.
-        let expected_members: [(&str, Option<Value>); 6] = [
-            ("/src_endpoint/ip", row.source.0.map(|ip| json!(ip))),
-            ("/src_endpoint/port", row.source.1.map(|port| json!(port))),
-            ("/dst_endpoint/ip", row.destination.0.map(|ip| json!(ip))),
+        // The endpoints, their ports and the traffic counts, each the record's own — the
+        // address under the member that carries it, and a field the record reports no value
+        // for as the explicit null.
+        let expected_members: [(&str, Value); 6] = [
+            (
+                "/src_endpoint/intermediate_ips",
+                row.source.0.map_or(Value::Null, |ip| json!([ip])),
+            ),
+            (
+                "/src_endpoint/port",
+                row.source.1.map_or(Value::Null, |port| json!(port)),
+            ),
+            (
+                "/dst_endpoint/intermediate_ips",
+                row.destination.0.map_or(Value::Null, |ip| json!([ip])),
+            ),
             (
                 "/dst_endpoint/port",
-                row.destination.1.map(|port| json!(port)),
+                row.destination.1.map_or(Value::Null, |port| json!(port)),
             ),
-            ("/traffic/packets", row.traffic.0.map(|count| json!(count))),
-            ("/traffic/bytes", row.traffic.1.map(|count| json!(count))),
+            (
+                "/traffic/packets",
+                row.traffic.0.map_or(Value::Null, |count| json!(count)),
+            ),
+            (
+                "/traffic/bytes",
+                row.traffic.1.map_or(Value::Null, |count| json!(count)),
+            ),
         ];
         for (path, expected) in expected_members {
             assert_eq!(
-                event.pointer(path).cloned(),
-                expected,
+                event.pointer(path),
+                Some(&expected),
                 "case {case}: {path} is the record's own value ({expected:?}), got {event}"
             );
         }
@@ -242,15 +269,16 @@ async fn a_vpc_flow_record_converts_to_an_ocsf_network_activity_event() {
             );
         }
 
-        // The addresses the connection ran between are the event's observables.
+        // The addresses the connection ran between are the event's observables, named by the
+        // member that carries them.
         let observed: Vec<Value> = event
             .get("observables")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
         for (name, address) in [
-            ("src_endpoint.ip", row.source.0),
-            ("dst_endpoint.ip", row.destination.0),
+            ("src_endpoint.intermediate_ips", row.source.0),
+            ("dst_endpoint.intermediate_ips", row.destination.0),
         ] {
             let found = observed
                 .iter()

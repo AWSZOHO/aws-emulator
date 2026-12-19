@@ -17,15 +17,12 @@
 //! * the log group a filter names is the only resource the request names, so one the account
 //!   does not hold is refused as a missing resource, and a value that is not a log group's
 //!   ARN as a bad parameter;
-//! * one page carries at most the `limit` the request named, and "if you don't specify a
-//!   value, the default maximum value of 50 items is used"
-//!   (`ListLogAnomalyDetectorsInput$limit`, `@range(1..50)`);
-//! * `nextToken` is "the token for the next set of items to return", so it comes back only
-//!   while detectors remain past the page handed out, and walking it reports every selected
-//!   detector exactly once in that one order;
-//! * that token is a position within ONE filtered enumeration, so a continuation that
-//!   changes the filter — and a token another paginated operation minted — is a bad
-//!   parameter.
+//! * one page carries the WHOLE selection: `limit` is "the maximum number of items to return"
+//!   (`ListLogAnomalyDetectorsInput$limit`, `@range(1..50)`), and what this enumeration returns
+//!   is every detector it selected whatever maximum the request named — so `nextToken`, "the
+//!   token for the next set of items to return", never comes back, since no set is left over;
+//! * that token is a position within ONE filtered enumeration, so a token another paginated
+//!   operation minted — and a value that is no token at all — is a bad parameter.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so an
@@ -264,14 +261,14 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE: the enumeration reports the account's detectors NEWEST CREATED FIRST, whatever they
-/// are named and whatever log group each watches — so the first page of any `limit` carries
-/// the detector created last, and paging walks back towards the oldest.
+/// are named and whatever log group each watches — so the detector created last heads the list
+/// and the oldest closes it, whatever `limit` the request names.
 ///
 /// The table spans what the rule generalises over: detector names created in the reverse of
 /// their alphabetical order, so a listing by name would differ from one by creation; several
-/// watched log groups; a page of one, of two and of the whole set; and a detector created
-/// LAST that sorts first by name, which is the row an insertion- or name-ordered listing gets
-/// wrong.
+/// watched log groups; requests naming no limit, the smallest, one in between and the largest;
+/// and a detector created LAST that sorts first by name, which is the row an insertion- or
+/// name-ordered listing gets wrong.
 #[tokio::test]
 async fn the_newest_detector_is_listed_first() {
     let logs = Logs::new();
@@ -292,55 +289,37 @@ async fn the_newest_detector_is_listed_first() {
     let newest_first: Vec<String> = arns_in_creation_order.iter().rev().cloned().collect();
 
     for limit in [None, Some(1i64), Some(2), Some(LARGEST_PAGE)] {
-        let case = format!("a page of {limit:?}");
-        let mut walked: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        loop {
-            let mut request = json!({});
-            if let Some(limit) = limit {
-                request = with(&request, &json!({"limit": limit}));
-            }
-            if let Some(token) = &token {
-                request = with(&request, &json!({"nextToken": token}));
-            }
-            let (listed, next) = page(&logs, &request).await;
-            if let Some(limit) = limit {
-                assert!(
-                    i64::try_from(listed.len()).unwrap_or(i64::MAX) <= limit,
-                    "case {case}: a page carries at most the limit, got {} rows",
-                    listed.len()
-                );
-            }
-            walked.extend(arns(&listed));
-            token = next;
-            if token.is_none() {
-                break;
-            }
+        let case = format!("a request naming a limit of {limit:?}");
+        let mut request = json!({});
+        if let Some(limit) = limit {
+            request = with(&request, &json!({"limit": limit}));
         }
+        let (listed, next) = page(&logs, &request).await;
         assert_eq!(
-            walked, newest_first,
-            "case {case}: expected the detectors newest first ({newest_first:?}), got {walked:?}"
+            next, None,
+            "case {case}: the whole enumeration came back, so no continuation is reported, \
+             got {next:?}"
+        );
+        assert_eq!(
+            arns(&listed),
+            newest_first,
+            "case {case}: expected the detectors newest first ({newest_first:?}), got {:?}",
+            arns(&listed)
         );
     }
 
-    // The FIRST page of a limit of one is the detector created last, whose name sorts first
-    // of the three: an enumeration in insertion or name order would report another detector.
-    let (first_page, _) = page(&logs, &json!({"limit": SMALLEST_PAGE})).await;
-    let first = arns(&first_page);
-    assert_eq!(
-        first,
-        newest_first[..1].to_vec(),
-        "case the first page of one: expected the newest detector {:?}, got {first:?}",
-        newest_first.first()
-    );
-    let name = first_page
+    // The detector at the HEAD of the enumeration is the one created last, whose name sorts
+    // first of the three: an enumeration in insertion or name order would report another
+    // detector there.
+    let (listed, _) = page(&logs, &json!({"limit": SMALLEST_PAGE})).await;
+    let name = listed
         .first()
         .and_then(|detector| detector.get("detectorName"))
         .and_then(Value::as_str);
     assert_eq!(
         name,
         Some("detector-a"),
-        "case the first page of one: expected the detector created last, got {first_page:?}"
+        "case the head of the enumeration: expected the detector created last, got {listed:?}"
     );
 }
 
@@ -586,10 +565,12 @@ async fn the_filter_selects_the_detectors_of_one_log_group() {
     }
 }
 
-/// One page carries at most the `limit` the request named, and at most 50 when it named
-/// none; a token comes back exactly while detectors remain past the page.
+/// RULE: one page carries the WHOLE selection — every detector the request selected, however
+/// small a `limit` it named and however many the account holds — and no continuation token
+/// comes back, since nothing is left over to continue from. The `limit` the request names is
+/// still held to its published range.
 #[tokio::test]
-async fn a_page_carries_at_most_the_limit_and_defaults_to_fifty() {
+async fn one_page_carries_the_whole_selection_whatever_limit_it_names() {
     // (case, how many detectors the account holds, the limit the request names)
     let rows: Vec<(&str, usize, Option<i64>)> = vec![
         ("one detector, no limit", 1, None),
@@ -600,16 +581,24 @@ async fn a_page_carries_at_most_the_limit_and_defaults_to_fifty() {
             DEFAULT_LIMIT + 1,
             None,
         ),
-        ("the smallest page the model admits", 3, Some(SMALLEST_PAGE)),
-        ("a page of two", 3, Some(2)),
-        ("a page as large as the account's detectors", 3, Some(3)),
         (
-            "the largest page the model admits, over more detectors",
+            "the smallest limit the model admits, over more detectors",
+            3,
+            Some(SMALLEST_PAGE),
+        ),
+        ("a limit of two, over more detectors", 3, Some(2)),
+        (
+            "a limit as large as the account's detectors",
+            3,
+            Some(3),
+        ),
+        (
+            "the largest limit the model admits, over more detectors",
             DEFAULT_LIMIT + 1,
             Some(LARGEST_PAGE),
         ),
         (
-            "the largest page the model admits, over fewer detectors",
+            "the largest limit the model admits, over fewer detectors",
             3,
             Some(LARGEST_PAGE),
         ),
@@ -627,39 +616,34 @@ async fn a_page_carries_at_most_the_limit_and_defaults_to_fifty() {
         if let Some(limit) = limit {
             request["limit"] = json!(limit);
         }
-        let expected_page = match limit {
-            Some(limit) => usize::try_from(limit).unwrap_or(0),
-            None => DEFAULT_LIMIT,
-        }
-        .min(detectors);
         let (listed, token) = page(&logs, &request).await;
         assert_eq!(
             listed.len(),
-            expected_page,
-            "case {case}: expected {expected_page} detectors on the first page, got {} ({:?})",
+            detectors,
+            "case {case}: expected every one of the {detectors} detectors on the page, got {} \
+             ({:?})",
             listed.len(),
             arns(&listed)
         );
         assert_eq!(
-            token.is_some(),
-            expected_page < detectors,
-            "case {case}: a token comes back exactly while detectors remain past the page, got \
-             {token:?} with {expected_page} of {detectors} held"
+            token, None,
+            "case {case}: the page carried every selected detector, so no token comes back, \
+             got {token:?}"
         );
     }
 
-    // The published bounds of `limit` are the page sizes above; one past either of them is
+    // The published bounds of `limit` are still the bounds: one past either of them is
     // refused for the constraint it failed, and nothing is listed.
     let logs = Logs::new();
     // (case, the limit the request names, the constraint clause the refusal states)
     let out_of_range: [(&str, i64, String); 2] = [
         (
-            "one below the smallest page",
+            "one below the smallest limit",
             SMALLEST_PAGE - 1,
             format!("Member must have value greater than or equal to {SMALLEST_PAGE}"),
         ),
         (
-            "one past the largest page",
+            "one past the largest limit",
             LARGEST_PAGE + 1,
             format!("Member must have value less than or equal to {LARGEST_PAGE}"),
         ),
@@ -681,17 +665,17 @@ async fn a_page_carries_at_most_the_limit_and_defaults_to_fifty() {
     }
 }
 
-/// Walking `nextToken` reports every selected detector exactly once, in the one order the
-/// unpaged read reports them in.
+/// Every selected detector is reported exactly once, in the one order the enumeration has,
+/// whatever `limit` the request names.
 #[tokio::test]
-async fn paging_walks_every_selected_detector_exactly_once() {
+async fn every_selected_detector_is_reported_exactly_once() {
     let logs = Logs::new();
     let groups = ["enumeration/walk-a", "enumeration/walk-b"];
     for group in groups {
         create_group(&logs, group).await;
     }
-    // Two groups holding a different number of detectors each, so a page boundary falls
-    // inside one group's detectors, on a group boundary, and past the last one.
+    // Two groups holding a different number of detectors each, so a selection is a strict
+    // subset of the account's detectors in both directions.
     for (group, count) in [(groups[0], 4usize), (groups[1], 3)] {
         for index in 0..count {
             create_detector(&logs, group, &json!({"detectorName": format!("{group}-{index}")}))
@@ -699,7 +683,7 @@ async fn paging_walks_every_selected_detector_exactly_once() {
         }
     }
 
-    // (case, the request the enumeration starts from)
+    // (case, the request the enumeration is read with)
     let mut enumerations: Vec<(String, Value)> = vec![("the whole account".to_string(), json!({}))];
     for group in groups {
         enumerations.push((
@@ -709,14 +693,14 @@ async fn paging_walks_every_selected_detector_exactly_once() {
     }
 
     for (case, request) in enumerations {
-        let (unpaged, token) = page(&logs, &request).await;
+        let (unlimited, token) = page(&logs, &request).await;
         assert_eq!(
             token, None,
-            "case {case}: the unpaged read holds every selected detector, got {token:?}"
+            "case {case}: the read holds every selected detector, got {token:?}"
         );
-        let expected = arns(&unpaged);
+        let expected = arns(&unlimited);
         // One total order, the account's newest detector first: the ARNs are minted in
-        // creation order, so the enumeration walks them in the reverse of their own order.
+        // creation order, so the enumeration reports them in the reverse of their own order.
         let mut newest_first = expected.clone();
         newest_first.sort();
         newest_first.reverse();
@@ -732,49 +716,28 @@ async fn paging_walks_every_selected_detector_exactly_once() {
             Some(3),
             Some(LARGEST_PAGE),
         ] {
-            let mut collected: Vec<String> = Vec::new();
-            let mut token: Option<String> = None;
-            let mut pages = 0;
-            loop {
-                let mut paged = request.clone();
-                if let Some(limit) = limit {
-                    paged["limit"] = json!(limit);
-                }
-                if let Some(token) = &token {
-                    paged["nextToken"] = json!(token);
-                }
-                let (listed, next) = page(&logs, &paged).await;
-                if let Some(limit) = limit {
-                    assert!(
-                        i64::try_from(listed.len()).unwrap_or(i64::MAX) <= limit,
-                        "case {case} at limit {limit}: a page carries at most {limit} \
-                         detectors, got {}",
-                        listed.len()
-                    );
-                }
-                collected.extend(arns(&listed));
-                token = next;
-                pages += 1;
-                assert!(
-                    pages <= expected.len() + 1,
-                    "case {case} at limit {limit:?}: paging terminates, got {pages} pages for \
-                     {} detectors",
-                    expected.len()
-                );
-                if token.is_none() {
-                    break;
-                }
+            let mut asked = request.clone();
+            if let Some(limit) = limit {
+                asked["limit"] = json!(limit);
             }
+            let (listed, next) = page(&logs, &asked).await;
             assert_eq!(
-                collected, expected,
-                "case {case} at limit {limit:?}: expected {expected:?}, got {collected:?}"
+                next, None,
+                "case {case} at limit {limit:?}: no continuation is reported, got {next:?}"
+            );
+            assert_eq!(
+                arns(&listed),
+                expected,
+                "case {case} at limit {limit:?}: expected {expected:?}, got {:?}",
+                arns(&listed)
             );
         }
     }
 }
 
-/// A `nextToken` is a position within ONE filtered enumeration: carried back into a request
-/// whose filter is the same it continues that enumeration, and anything else is refused.
+/// A `nextToken` is a position within ONE filtered enumeration, and this operation mints none:
+/// the whole selection comes back on one page, so a token a request carries can only have come
+/// from somewhere else — and is refused as the parameter it is.
 #[tokio::test]
 async fn a_token_is_a_position_in_one_filtered_enumeration() {
     let logs = Logs::new();
@@ -789,26 +752,24 @@ async fn a_token_is_a_position_in_one_filtered_enumeration() {
         }
     }
     let group_arn = log_group_arn(REGION, groups[0], false);
-    let other_group_arn = log_group_arn(REGION, groups[1], false);
 
-    let first = json!({"filterLogGroupArn": &group_arn, "limit": SMALLEST_PAGE});
-    let (listed, token) = page(&logs, &first).await;
-    let token = token.unwrap_or_else(|| panic!("a first page of one of two hands back a token"));
+    // A page of the smallest limit over a group holding two detectors: both come back, and
+    // nothing is handed out to continue from.
+    let (listed, token) = page(
+        &logs,
+        &json!({"filterLogGroupArn": &group_arn, "limit": SMALLEST_PAGE}),
+    )
+    .await;
     let (whole_group, _) = page(&logs, &json!({"filterLogGroupArn": &group_arn})).await;
     let group_arns = arns(&whole_group);
     assert_eq!(
         arns(&listed),
-        group_arns[..1].to_vec(),
-        "case the first page: the enumeration starts at its first detector, got {listed:?}"
+        group_arns,
+        "case the selection: every detector of the group came back, got {listed:?}"
     );
-
-    // The same filter continues the same enumeration.
-    let case = "the same filter";
-    let (continued, _) = page(&logs, &with(&first, &json!({"nextToken": &token}))).await;
     assert_eq!(
-        arns(&continued),
-        group_arns[1..2].to_vec(),
-        "case {case}: the token continues that enumeration, got {continued:?}"
+        token, None,
+        "case the selection: no continuation token is minted, got {token:?}"
     );
 
     // A token DescribeLogGroups minted, for an enumeration of another resource altogether.
@@ -822,16 +783,12 @@ async fn a_token_is_a_position_in_one_filtered_enumeration() {
     // (case, the request the token is carried back into)
     let refused: Vec<(String, Value)> = vec![
         (
-            "a continuation naming another log group".to_string(),
-            json!({"filterLogGroupArn": other_group_arn, "nextToken": &token}),
-        ),
-        (
-            "a continuation naming no log group at all".to_string(),
-            json!({"nextToken": &token}),
-        ),
-        (
             "a token another paginated operation minted".to_string(),
             json!({"filterLogGroupArn": &group_arn, "nextToken": foreign}),
+        ),
+        (
+            "the same token with no filter at all".to_string(),
+            json!({"nextToken": pages["nextToken"].as_str().unwrap_or_default()}),
         ),
         (
             "a value that is not a token at all".to_string(),

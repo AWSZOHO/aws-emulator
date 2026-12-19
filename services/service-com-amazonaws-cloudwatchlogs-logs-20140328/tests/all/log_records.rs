@@ -41,8 +41,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
-    encode_token, insights::parse_timestamp, insights::GENERATED_FIELDS, log_group_arn,
-    log_record_pointer, log_record_pointer_parts, log_stream_arn, resource_not_found_message,
+    encode_token, insights::parse_timestamp, insights::GENERATED_FIELDS, log_group_system_id,
+    log_record_pointer, log_record_pointer_parts, log_stream_system_id, resource_not_found_message,
     QUERY_COMPLETION_DELAY_MS, QUERY_RUNNING_DELAY_MS,
 };
 
@@ -317,8 +317,11 @@ async fn every_field_of_the_event_a_pointer_addresses_is_retrieved() {
             ("@data_format", "Default".to_string()),
             ("@data_source_name", "Unknown".to_string()),
             ("@data_source_type", "Unknown".to_string()),
-            ("@logGroupId", log_group_arn(REGION, GROUP, false)),
-            ("@logStreamId", log_stream_arn(REGION, GROUP, stream)),
+            ("@logGroupId", log_group_system_id(REGION, account, GROUP)),
+            (
+                "@logStreamId",
+                log_stream_system_id(REGION, account, GROUP, stream),
+            ),
             ("@aws.account", account.to_string()),
             ("@aws.region", REGION.to_string()),
             ("forwardToken", format!("f/{pointer}/s")),

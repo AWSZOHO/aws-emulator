@@ -443,21 +443,23 @@ async fn the_statistics_count_what_the_run_read_and_matched() {
         );
     }
 
-    // The bytes scanned are what the scanned events OCCUPY: each message in UTF-8 plus the
-    // 26 bytes CloudWatch Logs accounts for every log event it stores — more than the sum of
-    // the message lengths alone, by one overhead per event.
-    const EVENT_OVERHEAD_BYTES: f64 = 26.0;
+    // The bytes scanned are what the scan ACCOUNTS for the events it read: each message in
+    // UTF-8 plus the per-event metadata a scan reads with it — more than the sum of the message
+    // lengths alone, by one such overhead per event, and the SCAN's own figure rather than the
+    // one the ingestion quota charges a stored event.
+    const SCANNED_EVENT_OVERHEAD_BYTES: f64 = 31.0;
     let answer = completed(&logs, (start_time, end_time), "fields @message").await;
     let messages: f64 = EVENTS
         .iter()
         .map(|(_, message)| message.len() as f64)
         .sum();
-    let expected = messages + EVENT_OVERHEAD_BYTES * EVENTS.len() as f64;
+    let expected = messages + SCANNED_EVENT_OVERHEAD_BYTES * EVENTS.len() as f64;
     assert_eq!(
         answer["statistics"]["bytesScanned"].as_f64(),
         Some(expected),
-        "case every event: the bytes scanned are the stored size of the events that were \
-         read ({messages} message bytes plus {EVENT_OVERHEAD_BYTES} per event), got {answer}"
+        "case every event: the bytes scanned are what the scan accounts for the events that \
+         were read ({messages} message bytes plus {SCANNED_EVENT_OVERHEAD_BYTES} per event), \
+         got {answer}"
     );
 }
 

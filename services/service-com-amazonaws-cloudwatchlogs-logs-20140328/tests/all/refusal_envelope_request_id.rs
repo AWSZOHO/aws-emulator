@@ -14,10 +14,10 @@
 //!   that reads the id out of an SDK's error message and a client that reads the response
 //!   header see the same value for one call, whichever refusal class answered.
 //! * A refusal this service RELAYS rather than decides — the query compiler's account of a
-//!   query that does not compile — carries the compiler's text as its SENTENCE, and then that
-//!   same envelope: the sentence is the compiler's diagnostic, the symbol it stopped on and the
-//!   place that symbol occupies in the SUBMITTED query string, and the modelled
-//!   `queryCompileError` detail beside it carries that diagnostic alone.
+//!   query that does not compile — carries the compiler's diagnostic as its WHOLE message: the
+//!   symbol it stopped on and the place that symbol occupies in the query the service compiled,
+//!   with no clause after it, and the modelled `queryCompileError` detail beside it locating the
+//!   same text.
 //!
 //! The rows span what the rules generalise over: which error class the refusal is (so the
 //! status and code stated in the clause differ), which operation answers it, whether the
@@ -269,13 +269,10 @@ async fn a_quoted_symbol_carrying_the_marker_is_reported_as_submitted() {
             .find(symbol)
             .unwrap_or_else(|| panic!("case {case}: the row's query carries {symbol:?}"));
         let position = prefix.chars().count() + query_string[..quoted_at].chars().count();
-        // The clause the message closes with is the service's own; the SENTENCE in front of it
-        // is where the submitted symbol is quoted, and the marker inside the quoted symbol is
-        // left exactly as it was submitted.
-        let sentence =
-            crate::harness::without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED_QUERY);
+        // The message is the diagnostic alone, and the marker inside the quoted symbol is left
+        // exactly as it was submitted.
         assert_eq!(
-            sentence,
+            said,
             format!("unexpected symbol found {symbol} at line 1 and position {position}"),
             "case {case}: expected the submitted symbol quoted in the diagnostic, got {said:?}"
         );
@@ -284,8 +281,8 @@ async fn a_quoted_symbol_carrying_the_marker_is_reported_as_submitted() {
 
 /// The WHOLE message of a query that does not compile: the parser diagnostic — the symbol the
 /// compiler stopped on and the place that symbol occupies in the query the service COMPILED —
-/// and then the envelope clause every refusal of this service closes with, naming the request
-/// this response answers.
+/// and nothing after it, since the clause an SDK shows its caller is the client's own rendering
+/// of the status, the code and the request id the response already carries.
 ///
 /// The rows span what the message's variable parts generalise over: where the offending token
 /// sits (so the position moves with it, by exactly as many characters as the token moved), what
@@ -376,16 +373,16 @@ async fn a_relayed_compile_failure_states_the_place_in_the_compiled_query() {
         );
         let said = message(case, &body);
         assert_eq!(
-            crate::harness::without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED_QUERY),
+            said,
             format!("unexpected symbol found {symbol} at line {line} and position {position}"),
-            "case {case}: expected the diagnostic for {query_string:?} before the envelope, \
+            "case {case}: expected the diagnostic for {query_string:?} as the whole message, \
              got {text}"
         );
-        // The envelope names the request THIS response reports, and no other: the id is in the
-        // clause and nowhere else in the sentence.
+        // It names no request: the one the response answers is reported in the header this
+        // protocol names a request in, and the message states it nowhere.
         assert!(
-            said.ends_with(&expected_clause(MALFORMED_QUERY, &request_id)),
-            "case {case}: expected the clause stating the reported id, got {text}"
+            !said.contains(&request_id),
+            "case {case}: expected the message to name no request, got {text}"
         );
         // "Details about this error are displayed in a QueryCompileError object": the detail
         // locates the same text, as the character range it occupies in the compiled query.

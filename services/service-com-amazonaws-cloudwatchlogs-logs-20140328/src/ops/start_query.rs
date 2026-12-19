@@ -202,8 +202,7 @@ fn invalid_parameter(message: String) -> StartQueryError {
 /// from the request: the symbol is the text the compiler stopped on, taken out of the query
 /// itself, and the place is that text's place in it ([`unexpected_symbol_at`]). A fault the
 /// compiler states a RULE for states that rule instead, and either way the text is the
-/// COMPILER's, stated inside the envelope this service relays a query refusal in
-/// ([`malformed_query_refusal`]). The accompanying `QueryCompileError` carries the compiler's
+/// COMPILER's own diagnostic and nothing else ([`compiler_diagnostic`]). The accompanying `QueryCompileError` carries the compiler's
 /// own account of WHAT is wrong plus the character range it stopped in, which is the structure
 /// the model declares for the detail — the same range, in the same text, the sentence points
 /// at.
@@ -217,7 +216,7 @@ fn malformed_query(
     failure: &crate::state::query_compile::QueryCompileFailure,
 ) -> StartQueryError {
     StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
-        message: Some(malformed_query_refusal(&failure.refusal.clone().unwrap_or_else(
+        message: Some(compiler_diagnostic(&failure.refusal.clone().unwrap_or_else(
             || unexpected_symbol_at(query, failure.start_char_offset, failure.end_char_offset),
         ))),
         query_compile_error: Some(QueryCompileError {
@@ -233,33 +232,32 @@ fn malformed_query(
     .into()
 }
 
-/// The body of a refusal for a query the compiler would not build, inside the SDK envelope
-/// CloudWatch Logs states such a refusal in — the clause
-/// ` (Service: AWSLogs; Status Code: 400; Error Code: MalformedQueryException; Request ID:
-/// <id>; Proxy: null)`, whose status and code are the ones this response answers with and
-/// whose id is the one the response reports for the request it answers
-/// ([`crate::state::with_sdk_error_envelope`], [`crate::service::stated_request_id`]).
+/// The message a refusal for a query the compiler would not build states: the compiler's
+/// diagnostic, and nothing around it.
 ///
-/// Every refusal this service answers carries that clause in its message, the recorded
-/// refusals of a query that does not compile among them: the compiler's diagnostic is RELAYED
-/// into the message, clause and all, so a client reading the message of a compile failure
-/// reads the same framing it reads after every other refusal here. Only the modelled
-/// `QueryCompileError` detail beside it carries the diagnostic alone.
-fn malformed_query_refusal(body: &str) -> String {
-    crate::state::with_sdk_error_envelope(body, crate::state::ENVELOPE_MALFORMED_QUERY)
+/// A diagnostic is what the compiler itself said about the submitted text, so the message is
+/// that text alone — no clause naming the call the diagnostic was produced for. The
+/// ` (Service: …; Status Code: …; Error Code: …; Request ID: …; Proxy: null)` clause an SDK
+/// shows its caller after a failed call is composed by that CLIENT out of the status, the code
+/// and the request id the response already carries, so a body stating it would state those
+/// three a second time and an SDK would then wrap the whole sentence in a clause of its own.
+/// The refusals this service RELAYS from the component that decided them state that
+/// component's own text, clause and all, and those are worded where they are decided
+/// ([`crate::state::with_sdk_error_envelope`]) — which they keep because that is what their own
+/// recorded bodies carry, and only until each is re-judged against its own recording; a compile
+/// diagnostic is this service's own text, so it states only itself.
+fn compiler_diagnostic(body: &str) -> String {
+    body.to_string()
 }
 
 /// The diagnostic a query that does not compile is refused with: the symbol the compiler
 /// stopped on, and where in the query it compiled that symbol sits.
 ///
-/// It is the whole of the SENTENCE such a refusal states, which the envelope clause follows
-/// ([`malformed_query_refusal`]). The
-/// ` (Service: …; Status Code: …; Error Code: …; Request ID: …; Proxy: …)` clause a client
-/// reads after every refusal of this service closes this one too: the recorded refusal of a
-/// query that does not compile states the diagnostic and then that clause, which is what the
-/// service RELAYS to its caller. Only the modelled `QueryCompileError` beside it carries the
-/// diagnostic alone, and the request the clause names is the one the response reports in the
-/// header this protocol names one in ([`crate::service::stated_request_id`]).
+/// It is the WHOLE of what such a refusal states ([`compiler_diagnostic`]): the recorded
+/// refusal of a query that does not compile carries the diagnostic and nothing after it, the
+/// same text the modelled `QueryCompileError` beside it carries, and the request the response
+/// answers is named in the header this protocol names one in
+/// ([`crate::service::stated_request_id`]) rather than inside the message.
 ///
 /// The symbol is the text the failure spans, read out of `query` — so it is the caller's own
 /// token and never a word of this emulator's. A span that holds no text is the end of the
@@ -415,15 +413,15 @@ const LEGACY_LOG_GROUP_MEMBERS: [&str; 2] = ["logGroupName", "logGroupNames"];
 /// compiler stopped on and where in the submitted string it sits
 /// ([`unexpected_symbol_at`]) — both taken from the query string itself, which is the whole
 /// value of the refusal, since a caller has to be able to tell WHERE its query is wrong. It is
-/// the compiler's own text, stated inside the envelope every compile failure of this operation
-/// is relayed in ([`malformed_query_refusal`]), and it carries the
+/// the compiler's own text and the whole of the message ([`compiler_diagnostic`]), and it
+/// carries the
 /// `QueryCompileError` the model declares for the detail: the same account of what is wrong
 /// and the character range the offending symbol occupies.
 fn log_groups_unnamed(query: &str) -> StartQueryError {
     let (start_char_offset, end_char_offset) = first_symbol_span(query);
     let detail = unexpected_symbol_at(query, start_char_offset, end_char_offset);
     StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
-        message: Some(malformed_query_refusal(&format!(
+        message: Some(compiler_diagnostic(&format!(
             "{SNIPPET_SYNTAX_PREFIX}{detail}"
         ))),
         query_compile_error: Some(QueryCompileError {
@@ -523,12 +521,11 @@ fn query_results_key_unusable(message: String) -> StartQueryError {
 /// states a compile failure (recorded: a refusal for a query the compiler could not build
 /// opens `Compile Error - `), with the submitted statement as the text at fault — which is the
 /// structure the model declares for the detail (`QueryCompileError`). The compiler's text is
-/// the sentence, inside the envelope every compile failure of this operation is relayed in
-/// ([`malformed_query_refusal`]).
+/// the whole of the message ([`compiler_diagnostic`]).
 fn malformed_statement(query: &str, detail: &str) -> StartQueryError {
     let rule = format!("{COMPILE_ERROR_PREFIX}{detail}");
     StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
-        message: Some(malformed_query_refusal(&rule)),
+        message: Some(compiler_diagnostic(&rule)),
         query_compile_error: Some(QueryCompileError {
             message: Some(detail.to_string()),
             location: Some(QueryCompileErrorLocation {
@@ -556,8 +553,7 @@ const COMPILE_ERROR_PREFIX: &str = crate::state::query_compile::COMPILE_ERROR_PR
 /// diagnostics state a span with. The detail carries the same place in the structure the model
 /// declares for it (`QueryCompileError`/`QueryCompileErrorLocation`), where the second offset
 /// is one PAST the last character, the way every compile failure of this service reports one.
-/// The compiler's text is the sentence, inside the envelope every compile failure of this
-/// operation is relayed in ([`malformed_query_refusal`]).
+/// The compiler's text is the whole of the message ([`compiler_diagnostic`]).
 fn malformed_filter_on_aggregate(
     fault: &crate::state::insights::sql::HavingFault,
 ) -> StartQueryError {
@@ -567,7 +563,7 @@ fn malformed_filter_on_aggregate(
         fault.predicate
     );
     StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
-        message: Some(malformed_query_refusal(&format!(
+        message: Some(compiler_diagnostic(&format!(
             "{rule} ([{},{}])",
             fault.start_char_offset,
             fault.end_char_offset.saturating_sub(1)

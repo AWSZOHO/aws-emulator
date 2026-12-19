@@ -48,6 +48,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     log_group_arn, IMPORT_STATUS_IN_PROGRESS, MAX_ACTIVE_IMPORT_TASKS,
+    MIN_IMPORTABLE_EVENT_TIME_MS,
 };
 
 /// The Region every request here is signed for, which is the Region the ARNs carry.
@@ -901,6 +902,20 @@ async fn a_create_the_service_cannot_start_is_refused_and_persists_nothing() {
 /// further back than this be refused on the REQUEST alone.
 const MAX_SOURCE_RETENTION_DAYS: i64 = 3_653;
 
+/// The earliest event time CloudWatch Logs imports from at all, in the epoch milliseconds an
+/// `importFilter` bound is stated in: a floor of the SERVICE's own, below which no import reads
+/// an event however long the source it names retains one. Read from the crate rather than
+/// restated, so the bound a refusal states is asserted to be the one the service holds imports
+/// to.
+const SERVICE_FLOOR_MS: i64 = MIN_IMPORTABLE_EVENT_TIME_MS;
+
+/// The earliest event time an import of a source retaining `retention_days` days of events may
+/// ask for, read at `now`: the later of the instant that retained window opens at and the
+/// service's own floor.
+fn earliest_importable(now: i64, retention_days: i64) -> i64 {
+    (now - retention_days * MILLISECONDS_PER_DAY).max(SERVICE_FLOOR_MS)
+}
+
 /// The epoch-ms bound the sentence `said` states, asserted to be the whole of the sentence's
 /// variable part.
 fn stated_bound(case: &str, said: &str) -> i64 {
@@ -914,17 +929,19 @@ fn stated_bound(case: &str, said: &str) -> i64 {
         .unwrap_or_else(|_| panic!("case {case:?}: expected an epoch-ms bound, got {said:?}"))
 }
 
-/// RULE: "the data being imported must be within the specified source's retention period", so a
-/// window opening before the events the source still holds is refused as the parameter it is,
-/// stating the earliest event time the import may ask for — and a window reaching further back
-/// than ANY source of that kind can retain is refused that way before the source is resolved at
-/// all, so a create is told about its window rather than about the store it named.
+/// RULE: "the data being imported must be within the specified source's retention period", and
+/// the service imports nothing from before its own floor, so a window opening before the
+/// earliest event time an import may ask for is refused as the parameter it is, stating that
+/// instant — and a window reaching further back than ANY source of that kind can retain is
+/// refused that way before the source is resolved at all, so a create is told about its window
+/// rather than about the store it named.
 ///
 /// The rows span where the window opens (just outside the span the source retains, well
-/// outside it, and the epoch) and which span bounds it (the source's own retention, and the
-/// widest any source could have). The bound each refusal states is read off the row's retention
-/// rather than transcribed, and it is bracketed by the clock either side of the call — it is
-/// the instant the retained window opens at, so it moves with the clock by construction.
+/// outside it, and the epoch) and which bound the stated instant is read off (the source's own
+/// retention, the widest any source could have, and the service's floor where that is the later
+/// of them). The bound each refusal states is computed from the row rather than transcribed, and
+/// a retention-derived one is bracketed by the clock either side of the call — it is the instant
+/// the retained window opens at, so it moves with the clock by construction.
 #[tokio::test]
 async fn a_window_outside_the_span_the_source_retains_is_refused_with_the_earliest_it_may_ask_for()
 {
@@ -962,6 +979,12 @@ async fn a_window_outside_the_span_the_source_retains_is_refused_with_the_earlie
             MAX_SOURCE_RETENTION_DAYS,
         ),
         (
+            "one millisecond before the service's own floor",
+            source.clone(),
+            SERVICE_FLOOR_MS - 1,
+            MAX_SOURCE_RETENTION_DAYS,
+        ),
+        (
             "before any source could retain, against a source no store answers to",
             absent,
             now - (MAX_SOURCE_RETENTION_DAYS + 1) * day,
@@ -988,11 +1011,12 @@ async fn a_window_outside_the_span_the_source_retains_is_refused_with_the_earlie
             "case {case:?}: expected InvalidParameterException, got {code:?}: {message:?}"
         );
         let bound = stated_bound(case, &message);
-        let window = (before - retention_days * day)..=(after - retention_days * day);
+        let window =
+            earliest_importable(before, retention_days)..=earliest_importable(after, retention_days);
         assert!(
             window.contains(&bound),
-            "case {case:?}: expected the instant the retained window opens at \
-             ({retention_days} days back), got {bound} outside {window:?}"
+            "case {case:?}: expected the earliest event time an import of a source retaining \
+             {retention_days} days may ask for, got {bound} outside {window:?}"
         );
         assert!(
             bound > start,

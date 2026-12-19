@@ -333,13 +333,30 @@ fn sdk_envelope(status: u16, code: &str, request_id: &str) -> String {
     )
 }
 
-/// `said` with the SDK error envelope this service states a refusal inside stripped off,
-/// having asserted that the envelope reports `status` and `code` — the status and the error
-/// code the response itself answers with — and this response's own request id.
+/// `said` with the SDK error envelope a RELAYED refusal of this service states it inside
+/// stripped off, having asserted — where the message states one — that the envelope reports
+/// `status` and `code`, the status and the error code the response itself answers with, and this
+/// response's own request id.
 ///
-/// One definition of the envelope's shape, shared with [`envelope_request_id`], so a suite
-/// whose subject is the SENTENCE a refusal carries states only that sentence.
+/// A message that states NO envelope is its own sentence and comes back unchanged, having been
+/// asserted to carry no PART of the clause either, so half a clause cannot pass as a sentence:
+/// the service states the clause only on the refusals it relays from another component, while a
+/// refusal it WORDS itself — the query compiler's diagnostic among them — is the sentence alone.
+/// WHICH refusals carry one is pinned per class in [`crate::relayed_refusal_envelope`] and
+/// [`crate::refusal_envelope_request_id`], so a clause that disappeared from a class that must
+/// state one still fails there; a suite whose subject is the SENTENCE reads it through here
+/// either way.
+///
+/// One definition of the envelope's shape, shared with [`envelope_request_id`].
 pub fn without_sdk_envelope(case: &str, said: &str, status: u16, code: &str) -> String {
+    if !said.contains(ENVELOPE_OPENING) {
+        assert!(
+            !said.contains(REQUEST_ID_FIELD) && !said.contains(ENVELOPE_TAIL),
+            "case {case}: a message stating no envelope states no part of one either, got \
+             {said:?}"
+        );
+        return said.to_string();
+    }
     let request_id = envelope_request_id(case, said);
     let envelope = sdk_envelope(status, code, &request_id);
     said.strip_suffix(&envelope)
@@ -348,6 +365,14 @@ pub fn without_sdk_envelope(case: &str, said: &str, status: u16, code: &str) -> 
         })
         .to_string()
 }
+
+/// The text the envelope clause opens with, which is what tells a message that states one from
+/// a message that is its own whole sentence, and the two fields that can only stand inside one.
+pub const ENVELOPE_OPENING: &str = " (Service: AWSLogs; Status Code: ";
+/// See [`ENVELOPE_OPENING`].
+const REQUEST_ID_FIELD: &str = "Request ID: ";
+/// See [`ENVELOPE_OPENING`].
+const ENVELOPE_TAIL: &str = "; Proxy: null)";
 
 /// [`without_sdk_envelope`] for a message as the service WORDS it — one read straight out of
 /// the crate rather than off the wire, which states [`REQUEST_ID_PLACEHOLDER`] where the id

@@ -796,16 +796,22 @@ pub fn scan(store: &State, groups: &[String], query: &QueryRecord, budget: &Budg
 }
 
 /// What ONE scanned log event contributes to `QueryStatistics$bytesScanned`, "the total number
-/// of bytes in the log events scanned during the query": the bytes the EVENT occupies, which is
-/// the same volume CloudWatch Logs accounts a stored log event at everywhere else — "the sum of
-/// the data in log event messages in UTF-8, plus 26 bytes for each log event"
-/// ([`super::StoredEvent::stored_bytes`], [`EVENT_OVERHEAD_BYTES`](super::EVENT_OVERHEAD_BYTES)) — and not
-/// the message payload alone.
+/// of bytes in the log events scanned during the query": the event's message in UTF-8 plus the
+/// per-event metadata a scan reads with it
+/// ([`SCANNED_EVENT_OVERHEAD_BYTES`](super::SCANNED_EVENT_OVERHEAD_BYTES)).
 ///
 /// So a scan of a given set of events reports more than the sum of their message lengths, by
-/// the per-event overhead the service charges for each of them.
+/// that overhead for each of them — and it is the SCAN's own per-event figure rather than the
+/// one the ingestion accounting charges a stored event
+/// ([`EVENT_OVERHEAD_BYTES`](super::EVENT_OVERHEAD_BYTES), the batch-size rule): the two
+/// account for different things and this statistic reports the scan's.
 fn scanned_event_bytes(event: &super::StoredEvent) -> usize {
-    usize::try_from(event.stored_bytes()).unwrap_or(usize::MAX)
+    usize::try_from(
+        i64::try_from(event.message.len())
+            .unwrap_or(i64::MAX)
+            .saturating_add(super::SCANNED_EVENT_OVERHEAD_BYTES),
+    )
+    .unwrap_or(usize::MAX)
 }
 
 /// The record one stored log event becomes: the generated fields, plus the fields the version a

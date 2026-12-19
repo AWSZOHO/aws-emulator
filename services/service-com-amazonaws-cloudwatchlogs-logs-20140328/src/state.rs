@@ -304,6 +304,10 @@ pub mod scheduled_query_execution_role;
 mod anomaly_detectors;
 pub use anomaly_detectors::*;
 
+/// The opaque identifiers a retrieved log record names its log group and log stream by.
+mod system_ids;
+pub use system_ids::*;
+
 /// The BATCHES of an import task — the subsets of its events, grouped by event time — as they
 /// are stored, advanced by the clock and reported.
 mod import_batches;
