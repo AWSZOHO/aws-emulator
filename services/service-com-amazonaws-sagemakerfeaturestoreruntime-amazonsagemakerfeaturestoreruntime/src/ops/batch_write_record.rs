@@ -252,8 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // group has no schema to hold its values against and is that entry's own failure
         // (reported in `Errors` below).
         for (entry, resolved) in input.entries.iter().zip(&resolved) {
-            let Ok(definition) = resolved else { continue };
-            if let Some(message) = crate::state::unparseable_value(definition, &entry.record) {
+            let Ok(group) = resolved else { continue };
+            if let Some(message) =
+                crate::state::unparseable_value(&group.definition, &entry.record)
+            {
                 return Err(validation(message));
             }
         }
@@ -294,8 +296,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // one message that resolution states (`crate::state::no_such_feature_group`) —
             // which names the group by its ARN, so a caller can tell which of up to 25
             // entries the failure belongs to.
-            let definition = match resolved {
-                Ok(definition) => definition,
+            let crate::state::ResolvedFeatureGroup {
+                definition,
+                incarnation,
+            } = match resolved {
+                Ok(resolved) => resolved,
                 Err(message) => {
                     errors.push(entry_error(
                         entry,
@@ -347,7 +352,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // processed, which the model documents as one that can be retried — and a
                 // retry of it must not append a second offline row for the same record,
                 // so the offline replication below is skipped for it.
-                let Some(group) = store.group_or_create(&entry.feature_group_name) else {
+                let Some(group) = store.group_or_create(&entry.feature_group_name, *incarnation)
+                else {
                     unprocessed_entries.push(entry.clone());
                     continue;
                 };

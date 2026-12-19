@@ -214,7 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the clock completes the removal, because "Data cannot be accessed from the
         // OnlineStore immediately after DeleteFeatureGroup is called": the data plane
         // resolves a feature group only through that directory, so dropping the record is
-        // what withdraws the OnlineStore from it.
+        // what withdraws the OnlineStore from it — and a feature group created later under
+        // this name is a registration of its own, whose records the data plane keeps apart
+        // from the ones this group was holding.
         if let Some(directory) = crate::state::feature_group_directory(&*self.engine) {
             directory.lock().forget(&name);
         }

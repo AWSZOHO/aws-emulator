@@ -222,12 +222,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolution is the data plane's one rule (`crate::state::resolve_group`), and it
         // runs before the `TargetStores` shortcut below so an unresolvable name is
         // refused whichever stores the caller named.
-        let definition = match crate::state::resolve_group(
+        let crate::state::ResolvedFeatureGroup {
+            definition,
+            incarnation,
+        } = match crate::state::resolve_group(
             &*self.engine,
             &crate::state::request_region(ctx),
             &input.feature_group_name,
         ) {
-            Ok(definition) => definition,
+            Ok(resolved) => resolved,
             Err(crate::state::Unresolved::Refused(message)) => return Err(validation(message)),
             Err(crate::state::Unresolved::NoDirectory) => {
                 return Err(internal_failure(
@@ -277,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // before the offline replication below is awaited: no guard is held across an
             // await.
             let mut store = state.lock();
-            let Some(group) = store.group_or_create(&input.feature_group_name) else {
+            let Some(group) = store.group_or_create(&input.feature_group_name, incarnation) else {
                 return Err(at_capacity(format!(
                     "the emulator's online store already holds {} feature groups",
                     crate::state::MAX_FEATURE_GROUPS

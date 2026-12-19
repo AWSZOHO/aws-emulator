@@ -181,12 +181,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource (404 `ResourceNotFound`). A group that resolves but has no
         // `OnlineStore` holds nothing this READ could enumerate, so it is refused the
         // same way.
-        let definition = match crate::state::resolve_group(
+        let crate::state::ResolvedFeatureGroup {
+            definition,
+            incarnation,
+        } = match crate::state::resolve_group(
             &*self.engine,
             &crate::state::request_region(ctx),
             &input.feature_group_name,
         ) {
-            Ok(definition) => definition,
+            Ok(resolved) => resolved,
             Err(unresolved) => {
                 return Err(match unresolved {
                     crate::state::Unresolved::Refused(message) => validation(message),
@@ -237,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // linear in the records ordered before the cursor. A feature group that resolves
         // but has taken no record yet has no online store here, and lists nothing.
         let (record_identifiers, next_cursor) = store
-            .group_mut(&input.feature_group_name)
+            .group_mut(&input.feature_group_name, incarnation)
             .map(|group| group.page_identifiers(cursor.as_ref(), include_soft_deleted, page_size))
             .unwrap_or_default();
         drop(store);

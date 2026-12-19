@@ -29,7 +29,9 @@ use std::time::SystemTime;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::{json, Value};
-use service_common::feature_store_groups::{FeatureGroupDirectory, FeatureGroupRecord};
+use service_common::feature_store_groups::{
+    FeatureGroupDirectory, FeatureGroupIncarnation, FeatureGroupRecord,
+};
 use service_common::feature_store_offline_store::{resolved_output_s3_uri, OfflineStoreDelivery};
 use smithy_server_runtime::{http, MultiServiceRouter};
 
@@ -77,6 +79,11 @@ const HISTORIC_EVENT_TIME: &str = "2025-01-01T00:00:00Z";
 /// The identifier of the first seeded record of a filled group, read back through
 /// `GetRecord` to show the filled store is the one the handlers serve.
 const SEEDED_IDENTIFIER: &str = "seed0";
+
+/// The incarnation the filler groups' stores are taken under: the shared directory holds
+/// no feature group under those names, so no call of this suite resolves one and the
+/// stores exist only to take up the group slots the bound counts.
+const FILLER_INCARNATION: FeatureGroupIncarnation = 0;
 
 /// Which of the online store's two capacity bounds the refused entry runs into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,13 +184,13 @@ impl Aws {
             Bound::GroupCount => {
                 seed(
                     store
-                        .group_or_create(ACCEPTED_GROUP)
+                        .group_or_create(ACCEPTED_GROUP, self.incarnation(ACCEPTED_GROUP))
                         .expect("an empty store has room for a group"),
                     1,
                 );
                 for index in 0..MAX_FEATURE_GROUPS - 1 {
                     store
-                        .group_or_create(&format!("filler{index}"))
+                        .group_or_create(&format!("filler{index}"), FILLER_INCARNATION)
                         .expect("the store has room up to its bound");
                 }
             }
@@ -192,12 +199,23 @@ impl Aws {
             Bound::RecordCount => {
                 seed(
                     store
-                        .group_or_create(REFUSED_GROUP)
+                        .group_or_create(REFUSED_GROUP, self.incarnation(REFUSED_GROUP))
                         .expect("an empty store has room for a group"),
                     MAX_RECORDS_PER_GROUP,
                 );
             }
         }
+    }
+
+    /// Which feature group of the name `group` the shared directory holds now: a record of
+    /// this store belongs to that group, so a store seeded for it is seeded under the same
+    /// incarnation the handlers resolve the name to.
+    fn incarnation(&self, group: &str) -> FeatureGroupIncarnation {
+        self.engine
+            .state::<FeatureGroupDirectory>()
+            .lock()
+            .incarnation(group)
+            .expect("the group this suite registered")
     }
 
     /// The feature group holding [`SEEDED_IDENTIFIER`] under `bound`.

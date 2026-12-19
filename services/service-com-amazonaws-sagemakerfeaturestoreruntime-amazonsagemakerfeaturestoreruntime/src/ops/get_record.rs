@@ -188,12 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record (404 `ResourceNotFound`), which is what a client swallows as a cache
         // miss. A group that resolves but has no `OnlineStore` holds nothing this READ
         // could serve, so it is refused the same way.
-        let definition = match crate::state::resolve_group(
+        let crate::state::ResolvedFeatureGroup {
+            definition,
+            incarnation,
+        } = match crate::state::resolve_group(
             &*self.engine,
             &crate::state::request_region(ctx),
             &input.feature_group_name,
         ) {
-            Ok(definition) => definition,
+            Ok(resolved) => resolved,
             Err(unresolved) => {
                 return Err(match unresolved {
                     crate::state::Unresolved::Refused(message) => validation(message),
@@ -224,7 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let identifier = input.record_identifier_value_as_string.clone();
         let mut store = state.lock();
-        let group = store.group_mut(&input.feature_group_name);
+        // The records are the feature GROUP's, not its name's: the store is reached in the
+        // incarnation the name just resolved to, so a store a deleted group left behind
+        // under this name serves nothing to the group holding the name now.
+        let group = store.group_mut(&input.feature_group_name, incarnation);
 
         // "If no Record with RecordIdentifierValue is found, then an empty result is
         // returned" — the identifier was never written, was hard-deleted, is

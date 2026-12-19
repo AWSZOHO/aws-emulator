@@ -275,12 +275,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // feature group is a request defect (400 `ValidationError`), never a missing
         // record (404 `ResourceNotFound`). It also supplies the two feature names the
         // group's definition fixes, which the runtime API never carries.
-        let definition = match crate::state::resolve_group(
+        let crate::state::ResolvedFeatureGroup {
+            definition,
+            incarnation,
+        } = match crate::state::resolve_group(
             &*self.engine,
             &crate::state::request_region(ctx),
             &input.feature_group_name,
         ) {
-            Ok(definition) => definition,
+            Ok(resolved) => resolved,
             Err(crate::state::Unresolved::Refused(message)) => return Err(validation(message)),
             Err(crate::state::Unresolved::NoDirectory) => {
                 return Err(internal_failure(
@@ -471,11 +474,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // taken no record yet holds no store here, a group whose definition configures
             // no `OnlineStore` holds no record this data plane can ever have written
             // (records live in the online store, and every write of this data plane skips
-            // that store for such a group), and a record that was deleted or has expired
-            // is gone from the one it does hold. None of that is decided by the stores the
-            // request targets either: the merged record both stores take is read off the
-            // record that must already exist.
-            let Some(group) = store.group_mut(&input.feature_group_name) else {
+            // that store for such a group), a feature group created under a name a DELETED
+            // group's records are still held under holds none of them, and a record that
+            // was deleted or has expired is gone from the one it does hold. None of that is
+            // decided by the stores the request targets either: the merged record both
+            // stores take is read off the record that must already exist.
+            let Some(group) = store.group_mut(&input.feature_group_name, incarnation) else {
                 return Err(no_such_record(&identifier));
             };
             let Some(existing) = group.live_record(&identifier) else {

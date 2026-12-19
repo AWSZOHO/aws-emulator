@@ -18,7 +18,9 @@
 //! group's name, its ARN, the two feature names its definition fixes, whether its
 //! `OnlineStore` is on and where its `OfflineStore` replicates to
 //! ([`crate::feature_store_offline_store`]), and a reader projects those onto the shapes
-//! ITS model declares.
+//! ITS model declares. It also says WHICH group of a name it holds
+//! ([`FeatureGroupIncarnation`]), so a plane keeping data of its own per feature group can
+//! tell a group from the one that held its name before.
 //!
 //! Unlike [`crate::db_data_sources`], a name this directory does not hold is a FACT and
 //! not a guess: a feature group exists only because `CreateFeatureGroup` minted it, so
@@ -188,6 +190,18 @@ pub fn ttl_duration_seconds(unit: &str, value: i32) -> Option<f64> {
     Some(f64::from(value) * unit_secs)
 }
 
+/// WHICH feature group of a given name a registration is: a value the directory mints for
+/// every group it takes in, never reused once that group is forgotten.
+///
+/// A feature group's NAME is free again the moment the group is deleted — "The name must be
+/// unique within an Amazon Web Services Region in an Amazon Web Services account"
+/// (`FeatureGroupName`) binds a live group only — so create → delete → create under one name
+/// yields two DIFFERENT feature groups, and nothing either plane holds for the first belongs
+/// to the second. The name alone cannot tell them apart, so this value does: a holder of
+/// per-group data records the incarnation it holds data for and withdraws that data once the
+/// name is on another one.
+pub type FeatureGroupIncarnation = u64;
+
 /// The directory itself: feature group name -> its definition.
 ///
 /// Registered in the shared engine under THIS type, so the control plane that defines a
@@ -195,10 +209,24 @@ pub fn ttl_duration_seconds(unit: &str, value: i32) -> Option<f64> {
 /// of each keeping its own copy.
 #[derive(Debug, Default)]
 pub struct FeatureGroupDirectory {
-    /// The records, by feature group name.
-    groups: HashMap<String, FeatureGroupRecord>,
+    /// The registrations, by feature group name.
+    groups: HashMap<String, Registration>,
     /// Registration order, so the ceiling drops the oldest entry first.
     order: VecDeque<String>,
+    /// How many feature groups this directory has ever taken in, which is what the next
+    /// one's [`FeatureGroupIncarnation`] is: a counter that only rises, so a name taken
+    /// again after a deletion is a group of its own and never the one it replaced.
+    registrations: FeatureGroupIncarnation,
+}
+
+/// One entry of the directory: the definition the control plane recorded, and which
+/// feature group of that name it is ([`FeatureGroupIncarnation`]).
+#[derive(Debug)]
+struct Registration {
+    /// The definition, as the control plane created the group with it.
+    record: FeatureGroupRecord,
+    /// The incarnation this entry was minted as.
+    incarnation: FeatureGroupIncarnation,
 }
 
 impl FeatureGroupDirectory {
@@ -206,14 +234,27 @@ impl FeatureGroupDirectory {
     ///
     /// Re-registering a name REPLACES its record (the control plane correcting what it
     /// told the directory, as an update to the group's definition does) and does not move
-    /// its place in the eviction order.
+    /// its place in the eviction order, nor its incarnation: it is the same feature group,
+    /// described afresh. A name the directory holds NOTHING under is a feature group that
+    /// did not exist a moment ago, so it is minted as a new incarnation.
     pub fn register(&mut self, group: FeatureGroupRecord) {
         let name = group.name.clone();
-        if self.groups.insert(name.clone(), group).is_none() {
-            self.order.push_back(name);
-            while self.order.len() > MAX_REGISTERED_FEATURE_GROUPS {
-                if let Some(oldest) = self.order.pop_front() {
-                    self.groups.remove(&oldest);
+        match self.groups.get_mut(&name) {
+            Some(held) => held.record = group,
+            None => {
+                self.registrations += 1;
+                self.groups.insert(
+                    name.clone(),
+                    Registration {
+                        record: group,
+                        incarnation: self.registrations,
+                    },
+                );
+                self.order.push_back(name);
+                while self.order.len() > MAX_REGISTERED_FEATURE_GROUPS {
+                    if let Some(oldest) = self.order.pop_front() {
+                        self.groups.remove(&oldest);
+                    }
                 }
             }
         }
@@ -234,7 +275,21 @@ impl FeatureGroupDirectory {
     /// Both spellings the runtime's `FeatureGroupNameOrArn` admits reach one record (see
     /// [`group_name`]).
     pub fn get(&self, name_or_arn: &str) -> Option<&FeatureGroupRecord> {
-        self.groups.get(group_name(name_or_arn))
+        self.groups
+            .get(group_name(name_or_arn))
+            .map(|held| &held.record)
+    }
+
+    /// Which feature group the name `name_or_arn` denotes right now
+    /// ([`FeatureGroupIncarnation`]), or `None` when the directory holds none under it.
+    ///
+    /// A reader that keeps per-group data of its own asks for this beside the definition and
+    /// keeps it with that data, so the data it wrote for one feature group is never served as
+    /// another group's once the name has moved on.
+    pub fn incarnation(&self, name_or_arn: &str) -> Option<FeatureGroupIncarnation> {
+        self.groups
+            .get(group_name(name_or_arn))
+            .map(|held| held.incarnation)
     }
 
     /// How many feature groups the directory holds.
@@ -484,6 +539,60 @@ mod tests {
             directory.is_empty(),
             "case every group forgotten: expected an empty directory, got {} record(s)",
             directory.len()
+        );
+    }
+
+    /// A name is the same feature group only while the registration under it stands: a
+    /// re-registration describes the group afresh, while a name taken again after the group
+    /// was forgotten is a feature group of its own.
+    #[test]
+    fn a_name_taken_again_after_a_deletion_is_a_new_incarnation() {
+        let mut directory = FeatureGroupDirectory::default();
+        directory.register(group("customers"));
+        let first = directory.incarnation("customers").expect("the registration");
+
+        // (case, what happens to the name, whether the incarnation after it is the first)
+        directory.register(group("customers"));
+        assert_eq!(
+            directory.incarnation("customers"),
+            Some(first),
+            "case \"a re-registration of a live group\": expected incarnation {first:?} to \
+             stand, got {:?}",
+            directory.incarnation("customers")
+        );
+
+        // A second group under another name is another feature group, whatever it is called.
+        directory.register(group("orders"));
+        let orders = directory.incarnation("orders").expect("the registration");
+        assert_ne!(
+            orders, first,
+            "case \"a second name\": expected an incarnation of its own, got {orders}"
+        );
+
+        directory.forget("customers");
+        assert_eq!(
+            directory.incarnation("customers"),
+            None,
+            "case \"a forgotten group\": expected no incarnation, got {:?}",
+            directory.incarnation("customers")
+        );
+
+        directory.register(group("customers"));
+        let recreated = directory
+            .incarnation("customers")
+            .expect("the new registration");
+        assert_ne!(
+            recreated, first,
+            "case \"a name taken again after a deletion\": expected an incarnation of its \
+             own, got {recreated}"
+        );
+        // The ARN spelling resolves to the same registration as the bare name.
+        assert_eq!(
+            directory
+                .incarnation("arn:aws:sagemaker:us-east-1:000000000000:feature-group/customers"),
+            Some(recreated),
+            "case \"the ARN of the recreated group\": expected incarnation {recreated}, got {:?}",
+            directory.incarnation("arn:aws:sagemaker:us-east-1:000000000000:feature-group/customers")
         );
     }
 

@@ -242,14 +242,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // per record identifier of the entry they concern, with NONE of that entry's
             // records served.
             let refusal = match resolved {
-                Ok(definition) if !definition.online_store_enabled => {
-                    Some(crate::state::no_online_store(&definition.name))
+                Ok(group) if !group.definition.online_store_enabled => {
+                    Some(crate::state::no_online_store(&group.definition.name))
                 }
                 // The projection is held against the SCHEMA the group was created with,
                 // the rule every read of this plane holds it to
                 // ([`crate::state::projection_refusal`]).
-                Ok(definition) => crate::state::projection_refusal(
-                    definition,
+                Ok(group) => crate::state::projection_refusal(
+                    &group.definition,
                     &group_name,
                     wanted.feature_names.as_ref(),
                 ),
@@ -272,8 +272,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // A feature group that resolves but has taken no record yet holds no online
             // store here, so every identifier of the entry is simply absent — the same
-            // empty result `GetRecord` answers for one.
-            let Some(group) = store.group_mut(&wanted.feature_group_name) else {
+            // empty result `GetRecord` answers for one. The store is reached in the
+            // incarnation this entry's name resolved to, so a store a DELETED group left
+            // behind under that name serves this entry nothing.
+            let incarnation = match resolved {
+                Ok(group) => group.incarnation,
+                // Unreachable: an entry whose name did not resolve was refused above.
+                Err(_) => continue,
+            };
+            let Some(group) = store.group_mut(&wanted.feature_group_name, incarnation) else {
                 continue;
             };
 

@@ -169,9 +169,19 @@ impl Emulator {
     /// write. That this IS that store is shown by every other assertion in these suites,
     /// each of which goes through the front door.
     fn stored_record(&self, group: &str, identifier: &str) -> Option<StoredRecord> {
+        // The records are the feature GROUP's, so the store is read in the incarnation of
+        // the name the handlers resolve it to.
+        let incarnation = self
+            .engine
+            .state::<FeatureGroupDirectory>()
+            .lock()
+            .incarnation(group)?;
         let state = self.engine.state::<OnlineStore>();
         let mut store = state.lock();
-        store.group_mut(group)?.record(identifier).cloned()
+        store
+            .group_mut(group, incarnation)?
+            .record(identifier)
+            .cloned()
     }
 }
 

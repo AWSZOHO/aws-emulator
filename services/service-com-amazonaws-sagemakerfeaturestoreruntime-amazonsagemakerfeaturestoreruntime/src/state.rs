@@ -10,7 +10,10 @@
 //! feature-group directory the control plane writes: [`resolve_group`], over
 //! [`::service_common::feature_store_groups::FeatureGroupDirectory`]. A name the control
 //! plane never created resolves to nothing and the call is refused; nothing here guesses
-//! a definition from the records a caller happens to write.
+//! a definition from the records a caller happens to write. A name is only ever LENT to a
+//! feature group — it is free again the moment that group is deleted — so the records held
+//! under it are the records of ONE group ([`ResolvedFeatureGroup`]) and are withdrawn as
+//! soon as the name resolves to a group created later.
 //!
 //! The store is held in memory for the life of the process, so its three growth sites
 //! are bounded by a maximum count: [`MAX_FEATURE_GROUPS`] groups, each holding at most
@@ -87,34 +90,85 @@ pub const DEFAULT_LIST_PAGE_SIZE: usize = 100;
 pub struct ComAmazonawsSagemakerfeaturestoreruntimeAmazonsagemakerfeaturestoreruntimeState {
     /// OnlineStore per feature group, keyed by [`group_key`] (so an ARN and the bare
     /// name of one group reach one store). At most [`MAX_FEATURE_GROUPS`] entries.
+    ///
+    /// The key is the NAME, while the records are one feature GROUP's, so each store also
+    /// records which group of that name wrote them ([`FeatureGroupStore::incarnation`]).
     groups: HashMap<String, FeatureGroupStore>,
 }
 
 impl ComAmazonawsSagemakerfeaturestoreruntimeAmazonsagemakerfeaturestoreruntimeState {
-    /// The OnlineStore of `name_or_arn`, or `None` when no record was ever ingested
-    /// into that feature group. Expired records are dropped first, so a caller never
-    /// sees a record whose `ExpiresAt` has passed.
-    pub fn group_mut(&mut self, name_or_arn: &str) -> Option<&mut FeatureGroupStore> {
-        let group = self.groups.get_mut(group_key(name_or_arn))?;
+    /// The OnlineStore of the feature group `name_or_arn` names in its `incarnation`, or
+    /// `None` when no record was ever ingested into THAT feature group. Expired records are
+    /// dropped first, so a caller never sees a record whose `ExpiresAt` has passed.
+    ///
+    /// The incarnation is the one the request's name resolved to
+    /// ([`resolve_group`]) — see [`Self::withdraw_superseded`] for why the records are keyed
+    /// by the group and not by its name alone.
+    pub fn group_mut(
+        &mut self,
+        name_or_arn: &str,
+        incarnation: ::service_common::feature_store_groups::FeatureGroupIncarnation,
+    ) -> Option<&mut FeatureGroupStore> {
+        let key = group_key(name_or_arn);
+        self.withdraw_superseded(key, incarnation);
+        let group = self.groups.get_mut(key)?;
         group.purge_expired(now_secs());
         Some(group)
     }
 
-    /// The OnlineStore of `name_or_arn`, created empty when this is the first record
-    /// ingested into that feature group. The runtime API has no "create feature group"
-    /// call, so a group's online store comes into existence with its first `PutRecord`.
+    /// The OnlineStore of the feature group `name_or_arn` names in its `incarnation`,
+    /// created empty when this is the first record ingested into that feature group. The
+    /// runtime API has no "create feature group" call, so a group's online store comes into
+    /// existence with its first `PutRecord`.
     ///
     /// `None` when the group is not known yet and the emulator already holds
     /// [`MAX_FEATURE_GROUPS`] of them: the caller refuses the write rather than growing
     /// the store without limit.
-    pub fn group_or_create(&mut self, name_or_arn: &str) -> Option<&mut FeatureGroupStore> {
+    pub fn group_or_create(
+        &mut self,
+        name_or_arn: &str,
+        incarnation: ::service_common::feature_store_groups::FeatureGroupIncarnation,
+    ) -> Option<&mut FeatureGroupStore> {
         let key = group_key(name_or_arn);
+        self.withdraw_superseded(key, incarnation);
         if !self.groups.contains_key(key) && self.groups.len() >= MAX_FEATURE_GROUPS {
             return None;
         }
-        let group = self.groups.entry(key.to_owned()).or_default();
+        let group = self
+            .groups
+            .entry(key.to_owned())
+            .or_insert_with(|| FeatureGroupStore::of_incarnation(incarnation));
         group.purge_expired(now_secs());
         Some(group)
+    }
+
+    /// Drop the store held under `key` when it belongs to ANOTHER feature group of that
+    /// name than the one the caller resolved.
+    ///
+    /// A feature group's records are the GROUP's, not its name's: deleting the group
+    /// destroys the OnlineStore it was created with, and a feature group created afterwards
+    /// under the same name is a different group that starts out holding no record at all.
+    /// The name cannot tell the two apart — it resolves to whichever group holds it now —
+    /// so each store records the incarnation of the group whose records it holds
+    /// ([`::service_common::feature_store_groups::FeatureGroupIncarnation`]) and a store
+    /// left behind by a group that is gone is dropped here, on the first call that resolves
+    /// the name to its successor.
+    ///
+    /// Nothing a later caller can see changes with it: the records withdrawn belong to a
+    /// feature group this emulator no longer holds, which no name resolves to any more, so
+    /// the removal only materialises the deletion the control plane already performed.
+    fn withdraw_superseded(
+        &mut self,
+        key: &str,
+        incarnation: ::service_common::feature_store_groups::FeatureGroupIncarnation,
+    ) {
+        if self
+            .groups
+            .get(key)
+            .is_some_and(|held| held.incarnation != incarnation)
+        {
+            self.groups.remove(key);
+        }
     }
 }
 
@@ -134,9 +188,27 @@ pub struct FeatureGroupStore {
     /// entirely, and a bound left behind by a removed record only costs one scan, which
     /// recomputes it.
     next_expiry_secs: Option<f64>,
+    /// WHICH feature group of the name this store is held under wrote these records
+    /// ([`::service_common::feature_store_groups::FeatureGroupIncarnation`]).
+    ///
+    /// The records belong to that group alone: once it is deleted they are gone with it, so
+    /// a store whose incarnation is not the one a request's name resolves to is withdrawn
+    /// rather than served
+    /// ([`ComAmazonawsSagemakerfeaturestoreruntimeAmazonsagemakerfeaturestoreruntimeState::withdraw_superseded`]).
+    incarnation: ::service_common::feature_store_groups::FeatureGroupIncarnation,
 }
 
 impl FeatureGroupStore {
+    /// An empty OnlineStore for one feature group, the `incarnation` of its name the
+    /// records written through it belong to.
+    fn of_incarnation(
+        incarnation: ::service_common::feature_store_groups::FeatureGroupIncarnation,
+    ) -> Self {
+        Self {
+            incarnation,
+            ..Self::default()
+        }
+    }
     /// Hard-delete every record whose `ExpiresAt` is at or before `now_secs`.
     ///
     /// This is the TTL the model documents — "Time to live duration, where the record
@@ -1136,8 +1208,26 @@ pub enum Unresolved {
     NoDirectory,
 }
 
+/// The feature group a data-plane `FeatureGroupName` resolved to: the definition the
+/// SageMaker control plane recorded, and WHICH feature group of that name this is
+/// ([`::service_common::feature_store_groups::FeatureGroupIncarnation`]).
+///
+/// The incarnation travels with the definition because a name is only ever lent to a group:
+/// it is free again once the group is deleted, and the next group created under it is
+/// another feature group holding none of the first one's records. Every operation carries
+/// it into this service's own store, which is keyed by name
+/// ([`ComAmazonawsSagemakerfeaturestoreruntimeAmazonsagemakerfeaturestoreruntimeState::group_mut`]).
+#[derive(Debug, Clone)]
+pub struct ResolvedFeatureGroup {
+    /// The definition, as `CreateFeatureGroup` recorded it.
+    pub definition: ::service_common::feature_store_groups::FeatureGroupRecord,
+    /// The incarnation of the name that definition is held under.
+    pub incarnation: ::service_common::feature_store_groups::FeatureGroupIncarnation,
+}
+
 /// The definition of the feature group `name_or_arn` names, as the SageMaker control
-/// plane recorded it.
+/// plane recorded it, with the incarnation of the name it is held under
+/// ([`ResolvedFeatureGroup`]).
 ///
 /// This is the ONE resolution every operation of this data plane performs on its
 /// `FeatureGroupName`, so no two of them can disagree about whether a name denotes a
@@ -1164,23 +1254,40 @@ pub fn resolve_group<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     name_or_arn: &str,
-) -> Result<::service_common::feature_store_groups::FeatureGroupRecord, Unresolved> {
+) -> Result<ResolvedFeatureGroup, Unresolved> {
     let Some(directory) = feature_group_directory(engine) else {
         return Err(Unresolved::NoDirectory);
     };
-    let held = directory.lock().get(name_or_arn).cloned();
+    let held = {
+        let directory = directory.lock();
+        held_registration(&directory, name_or_arn)
+    };
     classify_group(region, name_or_arn, held).map_err(Unresolved::Refused)
 }
 
-/// What one `FeatureGroupName` of a BATCH resolved to: the group's definition, or the
-/// message the entry naming it is refused with ([`no_such_feature_group`],
+/// The definition and incarnation `name_or_arn` is held under in `directory`, read as ONE
+/// registration: the two are taken under one guard, so a group deleted between them cannot
+/// pair one group's definition with another's incarnation.
+fn held_registration(
+    directory: &::service_common::feature_store_groups::FeatureGroupDirectory,
+    name_or_arn: &str,
+) -> Option<ResolvedFeatureGroup> {
+    let definition = directory.get(name_or_arn).cloned()?;
+    let incarnation = directory.incarnation(name_or_arn)?;
+    Some(ResolvedFeatureGroup {
+        definition,
+        incarnation,
+    })
+}
+
+/// What one `FeatureGroupName` of a BATCH resolved to: the group ([`ResolvedFeatureGroup`]),
+/// or the message the entry naming it is refused with ([`no_such_feature_group`],
 /// [`feature_group_creation_failed`]).
 ///
 /// A batch operation reports a failure that concerns ONE element in its own `Errors`
 /// rather than failing the whole call, so a name that resolves to nothing is carried
 /// here as that element's message instead of ending the call.
-pub type ResolvedGroup =
-    Result<::service_common::feature_store_groups::FeatureGroupRecord, String>;
+pub type ResolvedGroup = Result<ResolvedFeatureGroup, String>;
 
 /// The definitions the `names` of one batch resolve to ([`resolve_group`]'s rule, applied
 /// to a sequence), one result per name, in the order the names arrive.
@@ -1206,7 +1313,7 @@ pub fn resolve_groups<'a, Eng: Send + Sync + 'static>(
         let directory = directory.lock();
         names
             .into_iter()
-            .map(|name| (name, directory.get(name).cloned()))
+            .map(|name| (name, held_registration(&directory, name)))
             .collect()
     };
     Some(
@@ -1226,10 +1333,12 @@ pub fn resolve_groups<'a, Eng: Send + Sync + 'static>(
 fn classify_group(
     region: &str,
     name_or_arn: &str,
-    held: Option<::service_common::feature_store_groups::FeatureGroupRecord>,
+    held: Option<ResolvedFeatureGroup>,
 ) -> ResolvedGroup {
     match held {
-        Some(group) if group.creation_failed => Err(feature_group_creation_failed(&group.name)),
+        Some(group) if group.definition.creation_failed => Err(feature_group_creation_failed(
+            &group.definition.name,
+        )),
         Some(group) => Ok(group),
         None => Err(no_such_feature_group(&feature_group_arn(
             region,
