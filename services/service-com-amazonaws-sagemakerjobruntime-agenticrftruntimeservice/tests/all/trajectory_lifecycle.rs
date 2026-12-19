@@ -2613,3 +2613,232 @@ async fn a_retried_reward_submission_is_answered_as_the_call_it_repeats() {
         }
     }
 }
+
+/// One rollout of a store that holds several, every one of them sealed under the SAME
+/// identifier.
+struct SharedTokenRollout {
+    case: &'static str,
+    /// The ARN every call naming this rollout carries.
+    arn: String,
+    trajectory_id: &'static str,
+    /// Turns captured before the seal — a seal claiming the rollout completed
+    /// successfully is served only by a trajectory that exists, while the `failed` mark
+    /// establishes one.
+    turns: usize,
+    /// The `Status` each seal of it spells, omitted from the body when `None`.
+    asks_for: Option<&'static str>,
+    /// The terminal status that seal establishes, which an omitted `Status` asks for too.
+    sealed_with: &'static str,
+}
+
+/// The rollouts of one store, differing along WHICH record an identifier would be matched
+/// against: a sibling trajectory of one job, the same trajectory id under another job of
+/// the same category, under another job category, and under a job addressed through
+/// another account — sealed with either modelled `CompletionStatus` and with the omitted
+/// form the model leaves optional, over rollouts that captured no turn and rollouts that
+/// captured several.
+fn shared_token_rollouts() -> Vec<SharedTokenRollout> {
+    vec![
+        SharedTokenRollout {
+            case: "a sampled rollout sealed ready",
+            arn: job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "scope-run"),
+            trajectory_id: "traj-a",
+            turns: 2,
+            asks_for: Some("ready"),
+            sealed_with: "ready",
+        },
+        SharedTokenRollout {
+            case: "a sibling trajectory of the same job, marked failed with no turn",
+            arn: job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "scope-run"),
+            trajectory_id: "traj-b",
+            turns: 0,
+            asks_for: Some("failed"),
+            sealed_with: "failed",
+        },
+        SharedTokenRollout {
+            case: "the same trajectory id under another job of the category, Status omitted",
+            arn: job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "scope-other"),
+            trajectory_id: "traj-a",
+            turns: 1,
+            asks_for: None,
+            sealed_with: "ready",
+        },
+        SharedTokenRollout {
+            case: "the same trajectory id under the evaluation category",
+            arn: job_arn(
+                "aws",
+                "us-east-1",
+                "210987654321",
+                "AgentRFTEvaluation",
+                "scope-eval",
+            ),
+            trajectory_id: "traj-a",
+            turns: 3,
+            asks_for: Some("ready"),
+            sealed_with: "ready",
+        },
+        SharedTokenRollout {
+            case: "the same trajectory id under a job addressed through another account",
+            arn: job_arn("aws", "us-east-1", "999999999999", "AgentRFT", "scope-far"),
+            trajectory_id: "traj-a",
+            turns: 0,
+            asks_for: Some("failed"),
+            sealed_with: "failed",
+        },
+    ]
+}
+
+/// What the store holds under every rollout of [`shared_token_rollouts`].
+fn shared_token_store(
+    engine: &engine::InMemoryEngine,
+    rows: &[SharedTokenRollout],
+) -> Vec<Recorded> {
+    rows.iter()
+        .map(|row| recorded(engine, &row.arn, row.trajectory_id))
+        .collect()
+}
+
+/// RULE: the identifier a `CompleteRollout` carries is compared with the one RECORDED on
+/// the trajectory that call names and with no other, so it answers the retry of THAT seal
+/// — a repeat of the identifier for the status it sealed is the same call arriving again,
+/// answered as it was answered then and writing nothing — while the same identifier
+/// presented for any other trajectory names no earlier seal of it and is therefore a NEW
+/// seal, served on its own record, and a later seal under an identifier the trajectory was
+/// not sealed under is refused by the transition the recorded seal took.
+///
+/// Rows span WHICH record of one store an identifier is matched against (a sibling
+/// trajectory of one job, the same trajectory id under another job, another job category,
+/// another account's ARN), the terminal status sealed with (both modelled values and the
+/// omitted form) and how many turns the rollout captured.
+#[tokio::test]
+async fn one_identifier_answers_only_the_seal_it_was_made_with() {
+    let rows = shared_token_rollouts();
+    let (engine, router) = mounted_service();
+    for row in &rows {
+        create_job(&engine, &row.arn);
+    }
+
+    // Every rollout is sealed under the SAME identifier: a trajectory the store holds no
+    // seal of has no earlier call for that identifier to name, so each seal is a new one
+    // and is served and recorded on its own record.
+    for row in &rows {
+        let case = row.case;
+        for turn in 0..row.turns {
+            assert_eq!(
+                sample(&router, &row.arn, row.trajectory_id, &chat_payload("go"), false)
+                    .await
+                    .status,
+                200,
+                "case {case:?}: expected the seeding Sample {turn} to answer 200"
+            );
+        }
+        let reply = complete_rollout_with(
+            &router,
+            &row.arn,
+            row.trajectory_id,
+            row.asks_for,
+            Some(RECORDED_TOKEN),
+        )
+        .await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (200, ""),
+            "case {case:?}: expected the seal to answer 200, got {} {:?} / {}",
+            reply.status,
+            reply.error_type,
+            reply.text()
+        );
+        let stored = recorded(&engine, &row.arn, row.trajectory_id);
+        assert_eq!(
+            (
+                stored.status,
+                stored.completion_status,
+                stored.sealing_token.as_deref(),
+                stored.turns
+            ),
+            (
+                row.sealed_with,
+                Some(row.sealed_with),
+                Some(RECORDED_TOKEN),
+                row.turns
+            ),
+            "case {case:?}: expected a trajectory sealed {:?} under the submitted identifier, got \
+             {stored:?}",
+            row.sealed_with
+        );
+    }
+
+    let before = shared_token_store(&engine, &rows);
+
+    // Each rollout's own retry is answered the way its seal was answered, and writes
+    // nothing — not to the trajectory it names, and not to any of the others holding that
+    // same identifier.
+    for row in &rows {
+        let case = row.case;
+        for attempt in 1..=LATER_ATTEMPTS {
+            let reply = complete_rollout_with(
+                &router,
+                &row.arn,
+                row.trajectory_id,
+                row.asks_for,
+                Some(RECORDED_TOKEN),
+            )
+            .await;
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (200, "", ""),
+                "case {case:?} (attempt {attempt}): expected the retry to answer 200 with no \
+                 error, got {} {:?} / {}",
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+            let after = shared_token_store(&engine, &rows);
+            assert_eq!(
+                after, before,
+                "case {case:?} (attempt {attempt}): expected the retry to have written nothing, \
+                 got {after:?}"
+            );
+        }
+    }
+
+    // And a seal under an identifier the trajectory was not sealed under is a NEW seal,
+    // refused by the transition the recorded one took.
+    for row in &rows {
+        let case = row.case;
+        let sentence = seal_refusal_sentence(row.trajectory_id, row.sealed_with, row.sealed_with);
+        for attempt in 1..=LATER_ATTEMPTS {
+            let reply = complete_rollout_with(
+                &router,
+                &row.arn,
+                row.trajectory_id,
+                row.asks_for,
+                Some(FRESH_TOKEN),
+            )
+            .await;
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (400, "ValidationException", sentence.as_str()),
+                "case {case:?} (attempt {attempt}): expected 400 ValidationException {sentence:?} \
+                 for a seal under a fresh identifier, got {} {:?} / {}",
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+            let after = shared_token_store(&engine, &rows);
+            assert_eq!(
+                after, before,
+                "case {case:?} (attempt {attempt}): expected the refused seal to have written \
+                 nothing, got {after:?}"
+            );
+        }
+    }
+}
