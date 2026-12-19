@@ -70,6 +70,10 @@ hex = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The service that OWNS the bucket a publishing destination names: the suite that pins
+# how a destination's resource is resolved drives both services on one engine here,
+# rather than in the one test target that links every service crate of this workspace.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being there.
 automod = { workspace = true }
 # Draws the generated inputs of the property-based suites — seeded populations of

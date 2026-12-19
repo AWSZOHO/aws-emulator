@@ -50,7 +50,8 @@
 //! | omits a required member, or asks for a session outside the published duration range | `400 ValidationException` |
 //! | presents a certificate no enabled trust anchor's authority issued, or a signature that does not verify under it | `403 AccessDeniedException` |
 //! | names a DISABLED profile or trust anchor | `403 AccessDeniedException` |
-//! | names a role the profile does not list, that this account does not hold, or whose trust policy does not let this service assume it | `403 AccessDeniedException` |
+//! | names a role the profile does not list | `403 AccessDeniedException`, worded about that list ([`ROLE_OUTSIDE_PROFILE_MESSAGE`]) |
+//! | names a role this account does not hold, or whose trust policy does not let this service assume it for the trust anchor that admitted the identity | `403 AccessDeniedException` |
 //!
 //! "When disabled, temporary credential requests with this profile fail"
 //! (`DisableProfile`, this service's model) is the second of those rows: the kill switch an
@@ -151,6 +152,27 @@ const MAX_SESSION_NAME_LENGTH: usize = 64;
 /// service's own wording for the error class every refusal of an X.509 identity on this
 /// plane belongs to.
 const ACCESS_DENIED_MESSAGE: &str = "You do not have sufficient access to perform this action.";
+
+/// The sentence AWS refuses a request for a role the PROFILE does not list with.
+///
+/// The refusal is about the profile's own membership rather than about the identity, and
+/// AWS words it so: wholly fixed text, carrying no part of the request — the role it is
+/// about is the one the request named.
+const ROLE_OUTSIDE_PROFILE_MESSAGE: &str =
+    "Requested Role isn't one of those listed in the Profile.";
+
+/// The condition key naming the RESOURCE this service assumes a role for — here the trust
+/// anchor that admitted the presented identity — which is the key a trust policy scopes such
+/// a grant by.
+const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
+
+/// The condition key naming the ACCOUNT that resource belongs to, the other key such a grant
+/// is scoped by.
+const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+
+/// The condition key naming the role session an assume asks for, which this call determines
+/// from the request and the profile ([`NativeCreateSession::session_name`]).
+const ROLE_SESSION_NAME_CONDITION_KEY: &str = "sts:RoleSessionName";
 
 /// Whether the buffered request parts `Service::can_handle` is handed address this plane.
 ///
@@ -321,6 +343,13 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
             region: state::region_in_arn(&trust_anchor.trust_anchor_arn)
                 .unwrap_or(state::DEFAULT_REGION)
                 .to_string(),
+            // The account that trust anchor belongs to, read off that same minted ARN.
+            account: ::service_common::arn::parse(&trust_anchor.trust_anchor_arn)
+                .map(|parsed| parsed.account)
+                .filter(|account| !account.is_empty())
+                .unwrap_or_else(|| ::engine::emulator_account_id())
+                .to_string(),
+            trust_anchor_arn: trust_anchor.trust_anchor_arn.clone(),
             profile,
             role_arn,
         })
@@ -339,6 +368,7 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
             profile,
             role_arn,
             region,
+            ..
         } = admitted;
 
         // The session name, as the PROFILE admits it.
@@ -346,10 +376,13 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
 
         // WHAT MAY BE ASSUMED: an enabled profile that lists the role, a role this account
         // holds, and a trust policy that lets this service assume it.
-        if !profile.enabled || !profile.role_arns.iter().any(|named| named == role_arn) {
+        if !profile.enabled {
             return Err(Refusal::Denied);
         }
-        let role = self.role(role_arn, &session_name)?;
+        if !profile.role_arns.iter().any(|named| named == role_arn) {
+            return Err(Refusal::RoleOutsideProfile);
+        }
+        let role = self.role(admitted, role_arn, &session_name)?;
         // How long the session lasts: what the request asked for, capped by the profile
         // and by the role's own `MaxSessionDuration`, which is the ceiling IAM puts on any
         // session of it.
@@ -483,30 +516,61 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
     }
 
     /// The role `role_arn` names, as IAM holds it, when its trust policy lets this service
-    /// assume it for `session_name`.
+    /// assume it for `session_name` and for the work `admitted` describes.
     ///
     /// Both halves are the token service's own readers, so the role a native session is a
     /// session of is the very record `sts:AssumeRole` would resolve, and the trust policy
     /// is read by the one evaluation of an IAM document this workspace has. A role this
     /// account does not hold, or one that does not admit this service's principal, is
     /// refused: a session is never minted for a role nothing lets this service assume.
-    fn role(&self, role_arn: &str, session_name: &str) -> Result<sts::ResolvedRole, Refusal> {
+    ///
+    /// A service assuming a role to act FOR one of its own resources presents the
+    /// confused-deputy keys of that work beside the keys of the assume itself, and the
+    /// resource this assume is made for is the TRUST ANCHOR that admitted the identity: so
+    /// the request answers for [`SOURCE_ARN_CONDITION_KEY`], naming that anchor, and for
+    /// [`SOURCE_ACCOUNT_CONDITION_KEY`], naming the account holding it, and a trust policy
+    /// that narrows its grant to either of them decides this request rather than staying
+    /// undecided. Both values are read off the anchor record this account holds, never off
+    /// the request, so a caller cannot choose what its assume is judged as.
+    fn role(
+        &self,
+        admitted: &Admitted,
+        role_arn: &str,
+        session_name: &str,
+    ) -> Result<sts::ResolvedRole, Refusal> {
         let iam = sts::iam_state(&*self.engine).ok_or(Refusal::Unavailable)?;
         let role = {
             let iam = iam.lock();
             sts::resolve_role(&iam, role_arn)
         };
         let role = role.ok_or(Refusal::Denied)?;
-        let admitted = role.trust_policy_admits(
+        // The keys this assume ANSWERS for: the ones every role-session mint publishes,
+        // plus the two this service answers about the resource it assumes the role for —
+        // published so a clause over one of them is DECIDED, including the spellings that
+        // ask about an absent value.
+        let mut published = sts::ASSUME_ROLE_PUBLISHED_CONDITION_KEYS.to_vec();
+        published.push(SOURCE_ARN_CONDITION_KEY);
+        published.push(SOURCE_ACCOUNT_CONDITION_KEY);
+        let grants = role.trust_policy_admits(
             sts::ASSUME_ROLE_ACTION,
             &[state::SERVICE_PRINCIPAL.to_string()],
-            &[(
-                "sts:RoleSessionName".to_string(),
-                session_name.to_string(),
-            )],
-            sts::ASSUME_ROLE_PUBLISHED_CONDITION_KEYS,
+            &[
+                (
+                    ROLE_SESSION_NAME_CONDITION_KEY.to_string(),
+                    session_name.to_string(),
+                ),
+                (
+                    SOURCE_ARN_CONDITION_KEY.to_string(),
+                    admitted.trust_anchor_arn.clone(),
+                ),
+                (
+                    SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
+                    admitted.account.clone(),
+                ),
+            ],
+            &published,
         );
-        if !admitted {
+        if !grants {
             return Err(Refusal::Denied);
         }
         Ok(role)
@@ -575,7 +639,8 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
 }
 
 /// What this account admits about one request's identity: the profile and the role it
-/// names, and the Region the trust anchor that admitted the identity belongs to.
+/// names, and the trust anchor that admitted the identity — its ARN, and the Region and
+/// account it belongs to.
 ///
 /// Built only once the certificate is one an enabled trust anchor of this account issued,
 /// so holding one of these is what says a request may be recorded and may vend.
@@ -583,6 +648,12 @@ struct Admitted {
     profile: ProfileRecord,
     role_arn: String,
     region: String,
+    /// The ARN of the trust anchor that admitted the identity: the resource this assume is
+    /// made FOR, which is the value of [`SOURCE_ARN_CONDITION_KEY`].
+    trust_anchor_arn: String,
+    /// The account that trust anchor belongs to: the value of
+    /// [`SOURCE_ACCOUNT_CONDITION_KEY`].
+    account: String,
 }
 
 /// How this plane refuses a request, as the error class each refusal belongs to.
@@ -594,6 +665,10 @@ enum Refusal {
     /// One class, one sentence: a caller learns that it was refused, not which gate refused
     /// it.
     Denied,
+    /// The role the request asks for is not one the profile lists — the one refusal of this
+    /// class AWS words about the gate that refused it, because the profile's `roleArns` is
+    /// the caller's own list to correct.
+    RoleOutsideProfile,
     /// The request names a resource this account does not hold.
     NotFound(String),
     /// The emulator could not serve the request at all.
@@ -607,6 +682,11 @@ impl Refusal {
         let (status, code, message) = match self {
             Self::Invalid(message) => (400u16, "ValidationException", message.clone()),
             Self::Denied => (403, "AccessDeniedException", ACCESS_DENIED_MESSAGE.to_string()),
+            Self::RoleOutsideProfile => (
+                403,
+                "AccessDeniedException",
+                ROLE_OUTSIDE_PROFILE_MESSAGE.to_string(),
+            ),
             Self::NotFound(message) => (404, "ResourceNotFoundException", message.clone()),
             Self::Unavailable => (
                 500,

@@ -1760,3 +1760,364 @@ fn canonical_query_of(parameters: &[(&str, String)], encoded: bool) -> String {
     fields.sort();
     fields.join("&")
 }
+
+/// RULE: the roles a profile lists are the only ones it vends sessions of — a request for
+/// any other role is refused 403 `AccessDeniedException` worded about that list and vends
+/// nothing, whatever else about the request is in order, and a profile that is updated to
+/// list the role serves the identical request.
+///
+/// The rows differ along whether the profile lists the role the request asks for, how many
+/// roles it lists, and whether the role it asks for is one the account holds at all.
+#[tokio::test]
+async fn a_profile_vends_only_the_roles_it_lists() {
+    /// The sentence AWS refuses a role outside the profile's list with.
+    const OUTSIDE_THE_PROFILE: &str = "Requested Role isn't one of those listed in the Profile.";
+
+    /// Which role the request asks for, and which the profile lists.
+    struct Row {
+        case: &'static str,
+        /// Whether the profile lists the role the request asks for.
+        lists_the_asked_role: bool,
+        /// Whether the profile lists the OTHER role as well.
+        lists_the_other_role: bool,
+        /// Whether the role the request asks for is one this account holds.
+        asks_for_a_held_role: bool,
+        status: u16,
+    }
+
+    let rows: &[Row] = &[
+        Row {
+            case: "the profile lists the role the request asks for",
+            lists_the_asked_role: true,
+            lists_the_other_role: false,
+            asks_for_a_held_role: true,
+            status: 201,
+        },
+        Row {
+            case: "the profile lists that role beside another",
+            lists_the_asked_role: true,
+            lists_the_other_role: true,
+            asks_for_a_held_role: true,
+            status: 201,
+        },
+        Row {
+            case: "the profile lists only another role of the same account",
+            lists_the_asked_role: false,
+            lists_the_other_role: true,
+            asks_for_a_held_role: true,
+            status: 403,
+        },
+        Row {
+            case: "the request asks for a role the account does not hold either",
+            lists_the_asked_role: false,
+            lists_the_other_role: true,
+            asks_for_a_held_role: false,
+            status: 403,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let role_arn = emulator.given_role(ROLE, ROLE_ID, Some(trust_policy(SERVICE_PRINCIPAL)));
+        let other_role_arn =
+            emulator.given_role(OTHER_ROLE, OTHER_ROLE_ID, Some(trust_policy(SERVICE_PRINCIPAL)));
+        let authority = new_authority(KeyKind::EcdsaP256, "workload-authority");
+        let identity = new_identity(&authority, KeyKind::EcdsaP256, "workload-leaf", &[0x19]);
+        let (trust_anchor_arn, _) =
+            given_trust_anchor(&emulator, case, &authority.bundle, true).await;
+        let mut listed: Vec<&str> = Vec::new();
+        if row.lists_the_asked_role {
+            listed.push(&role_arn);
+        }
+        if row.lists_the_other_role {
+            listed.push(&other_role_arn);
+        }
+        let (profile_arn, profile_id) = given_profile(&emulator, case, &listed, json!({})).await;
+        let unheld_role = format!("arn:aws:iam::{}:role/never-created", account());
+        let asked_role = if row.asks_for_a_held_role {
+            role_arn.clone()
+        } else {
+            unheld_role
+        };
+
+        let body = session_body(&profile_arn, &asked_role, &trust_anchor_arn);
+        let answer = emulator
+            .create_session(&SessionCall::new(&identity, EMULATOR_HOST, &body))
+            .await;
+        assert_eq!(
+            answer.status, row.status,
+            "case {case:?}: expected HTTP {} from POST /sessions, got {answer:?}",
+            row.status
+        );
+        if row.status == 201 {
+            let vended = answer.credential_set(case);
+            assert_eq!(
+                vended.get("roleArn").and_then(Value::as_str),
+                Some(asked_role.as_str()),
+                "case {case:?}: expected a session of the listed role, got {vended:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            answer.error_code, "AccessDeniedException",
+            "case {case:?}: expected an AccessDeniedException, got {answer:?}"
+        );
+        let message = answer
+            .body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert_eq!(
+            message, OUTSIDE_THE_PROFILE,
+            "case {case:?}: expected the refusal to be worded about the profile's list, got \
+             {message:?}"
+        );
+        assert!(
+            answer.body.get("credentialSet").is_none(),
+            "case {case:?}: expected no credentialSet member, got {:?}",
+            answer.body
+        );
+
+        // The list is the whole of the rule: adding the role to the profile serves the
+        // identical request, for a role the account holds.
+        if !row.asks_for_a_held_role {
+            continue;
+        }
+        let mut now_listed = listed.clone();
+        now_listed.push(&role_arn);
+        let updated = emulator
+            .send(
+                "PATCH",
+                &format!("/profile/{profile_id}"),
+                Some(json!({ "roleArns": now_listed })),
+            )
+            .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: expected UpdateProfile to answer 200, got {updated:?}"
+        );
+        let served = emulator
+            .create_session(&SessionCall::new(&identity, EMULATOR_HOST, &body))
+            .await;
+        assert_eq!(
+            served.status, 201,
+            "case {case:?}: expected the identical request to vend once the profile lists \
+             the role, got {served:?}"
+        );
+        let vended = served.credential_set(case);
+        assert_eq!(
+            vended.get("roleArn").and_then(Value::as_str),
+            Some(role_arn.as_str()),
+            "case {case:?}: expected a session of the newly listed role, got {vended:?}"
+        );
+    }
+}
+
+/// The trust policy that lets `principal` assume a role only where `condition` holds, as
+/// `iam:CreateRole` stores one.
+fn conditioned_trust_policy(principal: &str, condition: Value) -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": principal },
+            "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+            "Condition": condition,
+        }],
+    })
+    .to_string()
+}
+
+/// The trust policy one row writes, from the trust anchor the identity is admitted by and
+/// the account that holds it.
+type TrustPolicyFor = fn(&str, &str) -> String;
+
+/// RULE: this service assumes the role FOR the trust anchor that admitted the presented
+/// identity, so the assume answers for the confused-deputy condition keys of that work —
+/// `aws:SourceArn` naming that trust anchor and `aws:SourceAccount` naming the account that
+/// holds it — and a trust policy narrowing its grant by either key is DECIDED against those
+/// values: a narrowing the anchor satisfies vends one credential set, one it does not is
+/// refused 403 `AccessDeniedException` with nothing vended. Both values come from the anchor
+/// record this account holds, never from the request.
+///
+/// The rows differ along which key the narrowing names, the operator it uses (an exact
+/// match, an ARN wildcard, a presence test), whether the value the anchor supplies satisfies
+/// it, and whether the grant is narrowed at all. Every request here is the form the AWS
+/// credential helper sends — every parameter in the signed canonical query string with a
+/// `{}` body — so the gate under test is the grant and nothing else.
+#[tokio::test]
+async fn a_trust_policy_narrowed_by_the_source_of_the_assume_decides_it() {
+    /// An account that is not the one this emulator serves.
+    const ANOTHER_ACCOUNT: &str = "210987654321";
+
+    let rows: &[(&str, TrustPolicyFor, u16)] = &[
+        (
+            "a grant narrowed by nothing at all",
+            |_anchor, _account| trust_policy(SERVICE_PRINCIPAL),
+            201,
+        ),
+        (
+            "a grant narrowed to the account that holds the trust anchor",
+            |_anchor, account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({ "StringEquals": { "aws:SourceAccount": account } }),
+                )
+            },
+            201,
+        ),
+        (
+            "a grant narrowed to another account",
+            |_anchor, _account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({ "StringEquals": { "aws:SourceAccount": ANOTHER_ACCOUNT } }),
+                )
+            },
+            403,
+        ),
+        (
+            "a grant narrowed to the trust anchor that admitted the identity",
+            |anchor, _account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({ "ArnEquals": { "aws:SourceArn": anchor } }),
+                )
+            },
+            201,
+        ),
+        (
+            "a grant narrowed to another trust anchor of the same account",
+            |anchor, _account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({ "ArnEquals": { "aws:SourceArn": format!("{anchor}-elsewhere") } }),
+                )
+            },
+            403,
+        ),
+        (
+            "a grant narrowed to every trust anchor of the account and Region",
+            |_anchor, account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({
+                        "ArnLike": {
+                            "aws:SourceArn":
+                                format!("arn:aws:rolesanywhere:{REGION}:{account}:trust-anchor/*"),
+                        },
+                    }),
+                )
+            },
+            201,
+        ),
+        (
+            "a grant narrowed by both keys at once",
+            |anchor, account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({
+                        "StringEquals": { "aws:SourceAccount": account },
+                        "ArnEquals": { "aws:SourceArn": anchor },
+                    }),
+                )
+            },
+            201,
+        ),
+        (
+            "a grant that holds only where the assume names a source ARN at all",
+            |_anchor, _account| {
+                conditioned_trust_policy(
+                    SERVICE_PRINCIPAL,
+                    json!({ "Null": { "aws:SourceArn": "false" } }),
+                )
+            },
+            201,
+        ),
+    ];
+
+    for (case, policy_for, status) in rows {
+        let emulator = Emulator::new();
+        let authority = new_authority(KeyKind::EcdsaP256, "workload-authority");
+        let identity = new_identity(
+            &authority,
+            KeyKind::EcdsaP256,
+            "workload-leaf",
+            &[0x3c, 0x0d],
+        );
+        let (trust_anchor_arn, _) =
+            given_trust_anchor(&emulator, case, &authority.bundle, true).await;
+        let role_arn = emulator.given_role(
+            ROLE,
+            ROLE_ID,
+            Some(policy_for(&trust_anchor_arn, &account())),
+        );
+        let (profile_arn, _) = given_profile(&emulator, case, &[&role_arn], json!({})).await;
+
+        let query = canonical_query_of(
+            &[
+                ("profileArn", profile_arn.clone()),
+                ("roleArn", role_arn.clone()),
+                ("trustAnchorArn", trust_anchor_arn.clone()),
+            ],
+            true,
+        );
+        let mut call = SessionCall::new(&identity, EMULATOR_HOST, &json!({}));
+        call.query = &query;
+        let answer = emulator.create_session(&call).await;
+        assert_eq!(
+            answer.status, *status,
+            "case {case:?}: expected HTTP {status} from POST /sessions?{query}, got {answer:?}"
+        );
+
+        if *status != 201 {
+            assert_eq!(
+                answer.error_code, "AccessDeniedException",
+                "case {case:?}: expected an AccessDeniedException, got {answer:?}"
+            );
+            assert!(
+                answer.body.get("credentialSet").is_none(),
+                "case {case:?}: expected no credentialSet member, got {:?}",
+                answer.body
+            );
+            continue;
+        }
+
+        // A served row vends a REAL session of the role, which the service that owns that
+        // question answers for.
+        let vended = answer.credential_set(case);
+        let expected_arn = format!(
+            "arn:aws:sts::{}:assumed-role/{ROLE}/{}",
+            account(),
+            identity.serial_hex
+        );
+        let assumed = vended
+            .pointer("/assumedRoleUser/arn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            assumed, expected_arn,
+            "case {case:?}: expected the session to be of the role the grant admits, got \
+             {assumed:?}"
+        );
+        let access_key_id = vended
+            .pointer("/credentials/accessKeyId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let (identity_status, document) = emulator.caller_identity(&access_key_id).await;
+        assert_eq!(
+            identity_status, 200,
+            "case {case:?}: expected GetCallerIdentity to answer 200 under the vended \
+             credential, got {identity_status} with {document}"
+        );
+        let named = element(&document, "Arn");
+        assert_eq!(
+            named, expected_arn,
+            "case {case:?}: expected GetCallerIdentity to name the assumed role, got {named:?}"
+        );
+    }
+}
