@@ -10,6 +10,12 @@
 //! space — and a deleted record, being gone from the store, is simply absent from every
 //! later page. The final page carries no `nextToken`.
 //!
+//! RECORDED, not modelled: beside the modelled page the recorded 200 carries the same page
+//! again as `agentInstancesSummaries` — the service's own store names an agent space an
+//! agent INSTANCE — and the full-record pair `agentSpaces`/`agentInstances`, empty because
+//! a listing resolves summaries only. Each summary carries `id` beside `agentSpaceId`, the
+//! same stored identifier under both names. See `super::types::ListAgentSpacesOutput`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -226,7 +232,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|(agent_space_id, _)| crate::state::encode_agent_space_page_token(agent_space_id));
 
         Ok(ListAgentSpacesOutput {
+            // RECORDED, not modelled: the page again under the agent-instance name the
+            // service's own store uses for an agent space, and the full-record pair
+            // beside it. Every one of them is present on every page — a caller iterates
+            // each without a null guard — and the full-record pair is EMPTY because this
+            // listing resolved no full record: it answers summaries, and the records
+            // themselves are read through `BatchGetAgentSpaces`.
+            agent_instances_summaries: agent_space_summaries.clone(),
             agent_space_summaries,
+            agent_spaces: Vec::new(),
+            agent_instances: Vec::new(),
             next_token,
         })
     }

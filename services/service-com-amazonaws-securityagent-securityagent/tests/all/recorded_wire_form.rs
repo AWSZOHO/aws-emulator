@@ -14,6 +14,8 @@
 //!   domains it is associated with RESOLVED;
 //! * a batch read always answers BOTH partition lists, beside the second pair the
 //!   recorded wire carries;
+//! * a listing answers its page under both the agent-space and the agent-instance name,
+//!   with every companion collection present as an array;
 //! * a pending target domain names the challenge AWS actually looks for: the
 //!   `_aws_securityagent-challenge` TXT record, or the one fixed, token-free HTTP route.
 //!
@@ -952,6 +954,122 @@ async fn create_agent_space_bounds_the_association_it_will_store() {
         "expected the {} accepted agent spaces to read back, got {found:?} and {missing:?}",
         minted.len()
     );
+}
+
+/// One page of `ListAgentSpaces`, as the whole 200 payload.
+async fn list_agent_spaces(router: &MultiServiceRouter, request: &Value, case: &str) -> Value {
+    let answer = call(router, "ListAgentSpaces", request).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected ListAgentSpaces to answer 200, got {} ({}) with {}",
+        answer.status, answer.error_code, answer.body
+    );
+    answer.body
+}
+
+/// RULE: the service's own store names an agent space an agent INSTANCE, so every
+/// agent-space collection a response carries is answered under BOTH names, and every one
+/// of them is present as an ARRAY — empty rather than absent when it holds nothing. On a
+/// listing that is the page (`agentSpaceSummaries` and `agentInstancesSummaries`, the
+/// same summaries) and the full-record pair (`agentSpaces` and `agentInstances`, empty
+/// because a listing resolves summaries only). Each summary, like the full record,
+/// reports the stored identifier under both `agentSpaceId` and `id`.
+#[tokio::test]
+async fn a_listing_answers_its_page_under_both_names_with_every_companion_list() {
+    let router = emulator();
+
+    // The rows differ along how many agent spaces the store holds — including none, the
+    // state on which a list could be omitted — and along the page size, which decides how
+    // many summaries one page carries and whether a cursor is due.
+    let page_sizes: Vec<(&str, Value)> = vec![
+        ("no maxResults", json!({})),
+        ("one per page", json!({"maxResults": 1})),
+        ("two per page", json!({"maxResults": 2})),
+        ("a page larger than the store", json!({"maxResults": 50})),
+    ];
+
+    let mut created: Vec<String> = Vec::new();
+    for stored in 0..=3usize {
+        // Grow the store one record at a time, so the rule is asserted on an account
+        // holding nothing, one agent space, and several.
+        if stored > 0 {
+            let space = create_agent_space(
+                &router,
+                "us-east-1",
+                &json!({"name": format!("companion-lists-{stored}")}),
+                "seeding the listing",
+            )
+            .await;
+            created.push(
+                member(&space, "agentSpaceId").expect("CreateAgentSpace mints an agentSpaceId"),
+            );
+        }
+
+        for (size_case, request) in &page_sizes {
+            let case = format!("{stored} stored, {size_case}");
+            let payload = list_agent_spaces(&router, request, &case).await;
+
+            // Both summary lists are present, and they are the SAME summaries: one page
+            // reported under two names cannot disagree with itself.
+            let page = array(&payload, "agentSpaceSummaries", &case);
+            let alias = array(&payload, "agentInstancesSummaries", &case);
+            assert_eq!(
+                alias, page,
+                "case {case:?}: agentInstancesSummaries must carry the same summaries as \
+                 agentSpaceSummaries, got {alias:?} and {page:?}"
+            );
+
+            // The full-record pair is present on every page and empty: a listing answers
+            // summaries, so it resolves no full agent-space record.
+            for name in ["agentSpaces", "agentInstances"] {
+                let records = array(&payload, name, &case);
+                assert!(
+                    records.is_empty(),
+                    "case {case:?}: a listing resolves no full record, so {name} is an empty \
+                     array, got {records:?}"
+                );
+            }
+
+            // Every summary reports the stored identifier under both names, and it is one
+            // of the ids the store actually minted — never a value made up per response.
+            for entry in &page {
+                let modelled = member(entry, "agentSpaceId")
+                    .unwrap_or_else(|| panic!("case {case:?}: no agentSpaceId on {entry}"));
+                assert_eq!(
+                    member(entry, "id").as_deref(),
+                    Some(modelled.as_str()),
+                    "case {case:?}: expected id to carry the summary's own agentSpaceId \
+                     {modelled:?}, got {entry}"
+                );
+                assert!(
+                    created.contains(&modelled),
+                    "case {case:?}: expected a listed id among the created {created:?}, got \
+                     {modelled:?}"
+                );
+            }
+        }
+    }
+
+    // And the id a listing reports is the one the record's own reader reports, so the two
+    // views of one stored agent space agree.
+    let listed = list_agent_spaces(&router, &json!({"maxResults": 50}), "every record").await;
+    for entry in array(&listed, "agentSpaceSummaries", "every record") {
+        let id = member(&entry, "id").expect("a summary carries its id");
+        let (found, missing) =
+            batch_get_agent_spaces(&router, std::slice::from_ref(&id), "every record").await;
+        assert!(
+            missing.is_empty(),
+            "case \"every record\": the listed id {id:?} must resolve, got {missing:?}"
+        );
+        let read = found
+            .first()
+            .unwrap_or_else(|| panic!("case \"every record\": {id:?} reads back"));
+        assert_eq!(
+            member(read, "id"),
+            Some(id.clone()),
+            "case \"every record\": expected the read of {id:?} to report the same id, got {read}"
+        );
+    }
 }
 
 /// The verification token a challenge carries: 64 lowercase hex characters, the

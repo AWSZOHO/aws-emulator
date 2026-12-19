@@ -21,18 +21,37 @@ pub struct ListAgentSpacesInput {
 /// `ListAgentSpacesOutput`, with its schema and serializer written out because its
 /// ELEMENT shape is: the derive's read path for the list member demands a
 /// `DeserializableStruct` on [`AgentSpaceSummary`], which an output-only shape has no
-/// caller for (see `super::wire_shape`). The wire form of this shape is otherwise exactly
-/// the model's.
+/// caller for (see `super::wire_shape`) — and because the recorded 200 carries three
+/// collections beside the modelled page that the model does not declare at all.
 ///
 /// `agentSpaceSummaries` is a plain `Vec`, so a page ALWAYS carries the list: a listing
 /// is a read of the store, and an account that holds no agent space is reported by an
 /// EMPTY array rather than by a missing member, so a caller iterates the page
 /// unconditionally. The final page carries no `nextToken`, which is what tells a paging
 /// client the walk is over.
+///
+/// RECORDED, not modelled: the service's own store names an agent space an agent
+/// INSTANCE (the resource type its ARN carries, and the name
+/// [`BatchGetAgentSpacesOutput`](super::BatchGetAgentSpacesOutput) answers its records
+/// under), so every agent-space collection a response carries is answered under BOTH
+/// names — here `agentSpaceSummaries` and `agentInstancesSummaries`, the SAME page, and
+/// the full-record pair `agentSpaces`/`agentInstances`. All four are plain `Vec`s: no
+/// state of this response omits one, so a caller iterates each without a null guard. A
+/// listing answers summaries only — it resolves no full agent-space record — so the
+/// full-record pair is an empty array on every page, and the records themselves are read
+/// through `BatchGetAgentSpaces`.
 #[derive(Debug, Clone, Default)]
 pub struct ListAgentSpacesOutput {
     pub agent_space_summaries: Vec<AgentSpaceSummary>,
     pub next_token: Option<String>,
+    /// Recorded, not modelled: the full agent-space records this listing resolved — none,
+    /// a listing being a page of summaries.
+    pub agent_spaces: Vec<AgentSpace>,
+    /// Recorded, not modelled: `agentSpaces` again under the agent-instance name.
+    pub agent_instances: Vec<AgentSpace>,
+    /// Recorded, not modelled: this page again under the agent-instance name, so the two
+    /// cannot report different summaries for the same stored records.
+    pub agent_instances_summaries: Vec<AgentSpaceSummary>,
 }
 
 sa_schema_and_codec!(
@@ -52,22 +71,48 @@ sa_schema_and_codec!(
         ),
         (M_NEXT_TOKEN, next_token, "nextToken", 1, opt, string),
     ],
-    recorded: [],
+    recorded: [
+        (M_AGENT_SPACES, agent_spaces, "agentSpaces", 2, req, list_of_struct(AgentSpace)),
+        (
+            M_AGENT_INSTANCES,
+            agent_instances,
+            "agentInstances",
+            3,
+            req,
+            list_of_struct(AgentSpace)
+        ),
+        (
+            M_AGENT_INSTANCES_SUMMARIES,
+            agent_instances_summaries,
+            "agentInstancesSummaries",
+            4,
+            req,
+            list_of_struct(AgentSpaceSummary)
+        ),
+    ],
 );
 
-/// `AgentSpaceSummary`, with its schema and serializer written out instead of derived:
-/// `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`
-/// (`smithy_query(query="shape", shape="AgentSpaceSummary",
-/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
-/// which the derive drops, so each one would go onto the wire as an epoch-second number
-/// where the model requires an RFC 3339 string. Same reason, same machinery as the other
-/// `date-time`-bearing shapes of this service — see `super::wire_shape`.
+/// `AgentSpaceSummary`, with its schema and serializer written out instead of derived,
+/// for the two reasons `super::wire_shape` spells out:
+///
+/// 1. `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`
+///    (`smithy_query(query="shape", shape="AgentSpaceSummary",
+///    model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+///    which the derive drops, so each one would go onto the wire as an epoch-second
+///    number where the model requires an RFC 3339 string.
+/// 2. The recorded summary carries `id` beside `agentSpaceId` — the agent space's own
+///    identifier again, under the name the service's own record uses for it, exactly as
+///    the full [`AgentSpace`](super::AgentSpace) record does. A derived struct cannot
+///    carry a field that matches no Smithy member at all.
 #[derive(Debug, Clone, Default)]
 pub struct AgentSpaceSummary {
     pub agent_space_id: String,
     pub name: String,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
+    /// Recorded, not modelled: the agent space's id again, under the name the service's
+    /// own record uses for it — the same value `agentSpaceId` carries.
+    pub id: String,
 }
 
 sa_schema_and_codec!(
@@ -82,5 +127,5 @@ sa_schema_and_codec!(
         (M_CREATED_AT, created_at, "createdAt", 2, opt, date_time),
         (M_UPDATED_AT, updated_at, "updatedAt", 3, opt, date_time),
     ],
-    recorded: [],
+    recorded: [(M_ID, id, "id", 4, req, string)],
 );

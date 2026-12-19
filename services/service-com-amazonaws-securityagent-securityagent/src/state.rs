@@ -857,19 +857,25 @@ impl AgentSpaceRecord {
     /// account's agent spaces answers: the four members the shape declares
     /// (`smithy_query(query="shape",shape="AgentSpaceSummary")` — `agentSpaceId` and
     /// `name`, both `@required`, plus `createdAt` and `updatedAt`), read off this stored
-    /// record.
+    /// record, and the recorded `id` beside them.
     ///
     /// A summary carries neither the association nor the settings an agent space holds:
     /// those are reported by a read of the agent space itself ([`Self::read_view`]), so a
     /// listing stays one page of identities and timestamps however large a record is. The
     /// values are the SAME stored ones that read reports, so the two cannot disagree about
     /// an id's name or when it was last written.
+    ///
+    /// `id` is a recorded-but-unmodelled member (see `crate::ops::types::wire_shape`):
+    /// this record's id again, under the name the service's own store uses for it —
+    /// projected from the one stored field, exactly as [`Self::modelled`] does for the
+    /// full record, so the summary's two id members cannot disagree.
     pub fn summary(&self) -> AgentSpaceSummary {
         AgentSpaceSummary {
             agent_space_id: self.agent_space_id.clone(),
             name: self.name.clone(),
             created_at: Some(timestamp(self.created_at)),
             updated_at: Some(timestamp(self.updated_at)),
+            id: self.agent_space_id.clone(),
         }
     }
 
