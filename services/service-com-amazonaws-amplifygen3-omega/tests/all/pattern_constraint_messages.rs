@@ -50,6 +50,9 @@ const HTTPS_URL_EXPRESSION: &str = "https://.*";
 const BRANCH_NAME_EXPRESSION: &str = "[a-z0-9]([a-z0-9-]*[a-z0-9])?";
 const ENVIRONMENT_VARIABLE_KEY_EXPRESSION: &str = "[a-zA-Z]([a-zA-Z0-9_])*";
 const DOMAIN_CONNECT_CALLBACK_URL_EXPRESSION: &str = r"https://[^\s\p{C}]+";
+/// `smithy_query(query="shape", shape="SourceUploadId,NetworkConnectorName")`.
+const SOURCE_UPLOAD_ID_EXPRESSION: &str = "[a-zA-Z0-9-]+";
+const NETWORK_CONNECTOR_NAME_EXPRESSION: &str = "[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?";
 
 /// An emulator holding only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -254,6 +257,35 @@ fn cases() -> Vec<Case> {
             value: "9THEME",
             at: "environmentVariables.1.member.key",
             expression: ENVIRONMENT_VARIABLE_KEY_EXPRESSION,
+        },
+        Case {
+            case: "GetSourceUpload: an identifier in a path label",
+            method: "GET",
+            path: "/source-uploads/upload_1".to_string(),
+            body: None,
+            value: "upload_1",
+            at: "sourceUploadId",
+            expression: SOURCE_UPLOAD_ID_EXPRESSION,
+        },
+        Case {
+            // The same shape reached through a DELETE, so the rendering is the member's,
+            // not one operation's.
+            case: "DeleteSourceUpload: the same identifier shape on a delete",
+            method: "DELETE",
+            path: "/source-uploads/upload.2".to_string(),
+            body: None,
+            value: "upload.2",
+            at: "sourceUploadId",
+            expression: SOURCE_UPLOAD_ID_EXPRESSION,
+        },
+        Case {
+            case: "GetNetworkConnector: a name in a path label",
+            method: "GET",
+            path: "/network-connectors/connector.one".to_string(),
+            body: None,
+            value: "connector.one",
+            at: "networkConnectorName",
+            expression: NETWORK_CONNECTOR_NAME_EXPRESSION,
         },
         Case {
             case: "GetDomainConnectUrl: a URL in a query parameter",

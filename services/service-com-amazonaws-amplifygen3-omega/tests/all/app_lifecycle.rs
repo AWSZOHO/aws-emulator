@@ -1043,6 +1043,72 @@ async fn a_name_that_resolves_to_nothing_is_refused() {
     }
 }
 
+/// RULE: the `ResourceNotFoundException` for an app name this account holds no app under
+/// states the resource class, the name the REQUEST carried, quoted, and that it was not
+/// found — one sentence, with the name as its only variable part — whichever operation
+/// addressed the app.
+///
+/// The rows differ along everything the rule generalises over: which operation addressed
+/// the missing app (a read, an update, a delete, and a create and a read of a
+/// subresource under it) and the name it carried (a one-character name, a name with
+/// digits and hyphens, one with an underscore, and one of `AppName`'s published maximum
+/// length of 40 — `smithy_query(query="shape", shape="AppName")`).
+#[tokio::test]
+async fn an_absent_app_is_named_in_the_refusal_message() {
+    let router = emulator();
+    // Present so the store is not empty: the refusal is about the name asked for, not
+    // about an empty account.
+    create_app(&router, &minimal_app("present"))
+        .await
+        .ok("the app that does exist");
+
+    let longest = "a".repeat(40);
+    let names: [&str; 5] = ["absent", "a", "app-2024-staging", "Mixed_Case_App", &longest];
+
+    for name in names {
+        let expected = format!("App with name '{name}' not found");
+        let rows: Vec<(String, Reply)> = vec![
+            (format!("GetApp {name}"), get_app(&router, name).await),
+            (
+                format!("UpdateApp {name}"),
+                send(
+                    &router,
+                    "PATCH",
+                    &format!("/apps/{name}"),
+                    REGION,
+                    Some(&json!({"Web": {"BuildConfig": default_build_config()}})),
+                )
+                .await,
+            ),
+            (format!("DeleteApp {name}"), delete_app(&router, name).await),
+            (
+                format!("CreateEnvironment under {name}"),
+                create_environment(
+                    &router,
+                    name,
+                    &json!({
+                        "EnvironmentName": "staging",
+                        "EnvironmentRoleArn": role_arn(name, "staging"),
+                    }),
+                )
+                .await,
+            ),
+            (
+                format!("GetEnvironment under {name}"),
+                get_environment(&router, name, PRODUCTION_ENVIRONMENT).await,
+            ),
+        ];
+        for (case, reply) in rows {
+            reply.refused(&case, 404, "ResourceNotFoundException");
+            let actual = reply.message();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
 /// `DeleteApp` removes the app AND the environments it holds, so the next caller finds
 /// none of it — and deleting it twice is refused the second time, because there is
 /// nothing left to address.

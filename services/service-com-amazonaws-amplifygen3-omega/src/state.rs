@@ -846,8 +846,11 @@ pub fn stored_tags(
 
 /// The `ResourceNotFoundException` message for an app name this service holds no app
 /// under — never created, or deleted since.
+///
+/// The sentence names the resource class, quotes the name the request carried and ends
+/// with the state it reports; the name is the only variable part.
 pub fn app_not_found_message(app_name: &str) -> String {
-    format!("There is no app named {app_name} in this account.")
+    format!("App with name '{app_name}' not found")
 }
 
 /// The `ResourceNotFoundException` message for an environment name the app that was
