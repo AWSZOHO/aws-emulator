@@ -8,14 +8,17 @@
 //!
 //! "Returns summary information about all extensions, including your private resource
 //! types, modules, and Hooks as well as all public extensions from Amazon Web Services and
-//! third-party publishers." So the listing is served from the same two sources every
+//! third-party publishers." So the listing is served from the same three sources every
 //! registry read is — the records this account's registry writers persist
-//! ([`crate::state::ComAmazonawsCloudformationCloudformationState::extensions_in`]) and
+//! ([`crate::state::ComAmazonawsCloudformationCloudformationState::extensions_in`]),
 //! the public extensions Amazon Web Services publishes, which are in every account's
 //! registry without anybody registering them
 //! ([`crate::state::registry::aws_published_all`]: the resource types it provides and the
 //! extensions it has PUBLISHED, which are Hooks as well as resource types, so the public
-//! catalogue is no more one KIND of extension than the private one is) — and nothing is
+//! catalogue is no more one KIND of extension than the private one is), and the Hooks the live
+//! stacks of this Region have ACTIVATED
+//! ([`crate::state::ComAmazonawsCloudformationCloudformationState::activated_hook_extensions`])
+//! — and nothing is
 //! invented: a request
 //! that matches no record answers an empty list rather than a fabricated one.
 //!
@@ -508,6 +511,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
             if !already_held {
                 records.push(published);
+            }
+        }
+        // The registry's third source: the HOOKS the live stacks of this Region have activated,
+        // which a template puts in this registry under the type-name alias it states. A single
+        // read reports them ([`crate::ops::describe_type`]), so this listing of what the
+        // registry HOLDS reports them too — the two cannot disagree about which extensions
+        // exist.
+        for activated in store.activated_hook_extensions(&region) {
+            let already_held = records.iter().any(|stored| {
+                stored.type_kind == activated.type_kind && stored.type_name == activated.type_name
+            });
+            if !already_held {
+                records.push(activated);
             }
         }
         // Ordered by what identifies an extension in this registry — its name, and its

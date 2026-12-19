@@ -32,10 +32,12 @@
 //! naming one of its versions still reports that version, since "to view the deprecation
 //! status of an extension or extension version, use DescribeType".
 //!
-//! The registry has two sources, and this handler reads them in that order: the records
-//! this account's registry writes persist, and the public extensions Amazon Web Services
+//! The registry has three sources, and this handler reads them in that order: the records
+//! this account's registry writes persist, the public extensions Amazon Web Services
 //! publishes, which are in every account's registry without anybody registering them
-//! ([`crate::state::registry::aws_published`]).
+//! ([`crate::state::registry::aws_published`]), and the Hooks the live stacks of this Region
+//! have ACTIVATED, which a template puts in this registry under the type-name alias it states
+//! ([`crate::state::provisioning::hooks::activated_hook_extension`]).
 //!
 //! Which members come back is gated on the record's VISIBILITY, member by member as the
 //! model documents it: the default version, the deprecation status, the logging
@@ -393,8 +395,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             ) => crate::state::registry::aws_published(&region, type_kind, type_name),
         };
+        // The registry holds one more thing: the HOOKS the live stacks of this Region have
+        // activated. A template that declares a Hook activates it in this account and Region
+        // under the type-name alias the declaration states, so that alias is a name this
+        // registry holds for as long as the stack holding the Hook does
+        // ([`crate::state::provisioning::hooks::activated_hook_extension`]) — a client that
+        // activated a Hook through a stack reads it back here, and `TypeNotFoundException`
+        // stays reserved for a name no record stands behind.
+        let activated_hook = match (stored.is_none() && published.is_none(), identifier) {
+            (false, _) => None,
+            (true, Identifier::Arn { extension, .. }) => {
+                store.activated_hook_extension_by_arn(&region, extension)
+            }
+            (
+                true,
+                Identifier::Name {
+                    type_kind,
+                    type_name,
+                },
+            ) => store.activated_hook_extension_named(&region, type_kind, type_name),
+        };
         let extension = stored
             .or(published.as_ref())
+            .or(activated_hook.as_ref())
             .ok_or_else(|| type_not_found(identifier.named()))?;
         // `PublisherId` is "the publisher ID of the extension publisher", so a record
         // some other publisher published — or one nobody did, as the extensions "provided

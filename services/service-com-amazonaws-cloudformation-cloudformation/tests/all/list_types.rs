@@ -60,8 +60,11 @@ const OTHER_REGION_RESOURCE: &str = "Other::Region::Resource";
 const OTHER_PUBLISHER_ID: &str = "fedcba654321";
 
 /// How many pages a walk of one listing may take before the case gives up: a page carries
-/// at least one item, so a walk longer than this is a cursor that is not advancing.
-const PAGE_LIMIT: usize = 512;
+/// at least one item, so a walk longer than this is a cursor that is not advancing. Generous
+/// against the number of records the registry holds — the public catalogue carries one record
+/// per published extension, and a walk at the smallest page the model admits takes one page
+/// per record.
+const PAGE_LIMIT: usize = 4096;
 
 /// The largest page `ListTypes` admits: `MaxResults` is `@range(min: 1, max: 100)`.
 const MAX_RESULTS: usize = 100;

@@ -1045,6 +1045,9 @@ impl crate::state::ComAmazonawsCloudformationCloudformationState {
 }
 
 mod guard;
+mod type_registry;
+
+pub use type_registry::activated_hook_extension;
 
 #[cfg(test)]
 mod tests;

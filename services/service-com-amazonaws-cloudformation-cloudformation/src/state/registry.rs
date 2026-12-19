@@ -1472,6 +1472,7 @@ pub fn aws_published_resource_types() -> impl Iterator<Item = &'static str> {
     crate::state::template::IMPLEMENTED_RESOURCE_TYPES
         .iter()
         .copied()
+        .chain(provisioned_resource_types())
         .chain(::service_common::cfn_provisioning::handler_catalogued_resource_types())
         .chain(
             ::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES
@@ -1479,6 +1480,26 @@ pub fn aws_published_resource_types() -> impl Iterator<Item = &'static str> {
                 .copied(),
         )
         .filter(move |type_name| seen.insert(type_name))
+}
+
+/// Every resource type Amazon Web Services publishes that this emulator PROVISIONS: the ones
+/// a stack deployment really creates, changes and deletes in the service that owns them
+/// ([`crate::state::provisioning`]'s owner catalogue), taken from the catalogue of the types a
+/// template may declare ([`crate::state::resource_types::AWS_RESOURCE_TYPES`]).
+///
+/// A type this emulator provisions is a type a client may provision, and the schema of a type
+/// it may provision is what the registry is read for — tooling that resolves the type before
+/// issuing a call resolves it here — so the registry holds a record for it whether or not the
+/// type publishes an `Fn::GetAtt` attribute of its own
+/// ([`crate::state::template::IMPLEMENTED_RESOURCE_TYPES`], which is the catalogue of published
+/// RETURN VALUES and so carries only the subset that publishes one). A resource type whose
+/// access policy is a type of its own — one that publishes nothing to read back — is exactly
+/// the case the two catalogues differ on.
+fn provisioned_resource_types() -> impl Iterator<Item = &'static str> {
+    crate::state::resource_types::AWS_RESOURCE_TYPES
+        .iter()
+        .copied()
+        .filter(|type_name| crate::state::provisioning::owner_for(type_name).is_some())
 }
 
 /// The provisioning behaviour the registry reports for the Amazon-Web-Services-published
@@ -1611,7 +1632,7 @@ pub struct PublishedExtension {
 pub const PUBLIC_EXTENSION_CATALOG: &[PublishedExtension] = &[
     PublishedExtension {
         type_kind: registry_type::HOOK,
-        type_name: "AWS::Hooks::GuardHook",
+        type_name: AWS_HOOKS_GUARD_HOOK,
         publisher_name: AWS_PUBLISHER_NAME,
         description: "Evaluates the targets of a stack operation against a set of \
                       CloudFormation Guard rules.",
@@ -1625,7 +1646,7 @@ pub const PUBLIC_EXTENSION_CATALOG: &[PublishedExtension] = &[
     },
     PublishedExtension {
         type_kind: registry_type::HOOK,
-        type_name: "AWS::Hooks::LambdaHook",
+        type_name: AWS_HOOKS_LAMBDA_HOOK,
         publisher_name: AWS_PUBLISHER_NAME,
         description: "Invokes a Lambda function to evaluate the targets of a stack \
                       operation.",
@@ -1662,6 +1683,14 @@ pub const PUBLIC_EXTENSION_CATALOG: &[PublishedExtension] = &[
         ],
     },
 ];
+
+/// The two Hook extensions Amazon Web Services PUBLISHES ([`PUBLIC_EXTENSION_CATALOG`]), named
+/// here so the catalogue and everything that activates one of them spell the same name: a Hook
+/// a template activates is an activation OF one of these, under the type-name alias the
+/// declaration states.
+pub const AWS_HOOKS_GUARD_HOOK: &str = "AWS::Hooks::GuardHook";
+/// See [`AWS_HOOKS_GUARD_HOOK`].
+pub const AWS_HOOKS_LAMBDA_HOOK: &str = "AWS::Hooks::LambdaHook";
 
 /// The public name of the publisher Amazon Web Services publishes its own extensions under.
 pub const AWS_PUBLISHER_NAME: &str = "Amazon Web Services";

@@ -341,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the public catalogue `DescribeType` and `ListTypes` report the extension ITSELF
         // from. The lookup is in the Region the request was served in: the registry is
         // regional.
-        let extension = match identifier {
+        let stored = match identifier {
             Identifier::Arn(arn) => store.extension_by_arn(&region, arn),
             Identifier::Name {
                 type_kind,
@@ -351,8 +351,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A record carrying no version at all is nothing this listing can summarise either,
         // so it is the same refusal: what makes an extension listable here is the version
         // record, not the name.
-        .filter(|extension| !extension.versions.is_empty())
-        .ok_or_else(type_not_found)?;
+        .filter(|extension| !extension.versions.is_empty());
+        // The HOOKS the live stacks of this Region have activated are in this registry too,
+        // each as this account's activation of the public Hook the declaration's type activates
+        // ([`crate::state::provisioning::hooks::activated_hook_extension`]) — so the version
+        // that activation installed is a version this registry holds, exactly as one
+        // `ActivateType` installed is.
+        let activated = stored
+            .is_none()
+            .then(|| match identifier {
+                Identifier::Arn(arn) => store.activated_hook_extension_by_arn(&region, arn),
+                Identifier::Name {
+                    type_kind,
+                    type_name,
+                } => store.activated_hook_extension_named(&region, type_kind, type_name),
+            })
+            .flatten();
+        let extension = stored
+            .or(activated.as_ref())
+            .ok_or_else(type_not_found)?;
         // "The publisher ID of the extension publisher. Extensions published by Amazon
         // aren't assigned a publisher ID": a record some other publisher published, or one
         // nobody did, is not the extension the request named.

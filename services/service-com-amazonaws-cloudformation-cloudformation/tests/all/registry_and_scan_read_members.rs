@@ -640,11 +640,17 @@ async fn a_public_record_nobody_published_reports_no_publisher_metadata() {
         "case {provided:?}: expected HTTP 200, got {status} with {body}"
     );
     let listed = summaries(&body);
-    assert_eq!(
-        listed.len(),
-        1,
-        "case {provided:?}: expected exactly one summary, got {listed:?} from {body}"
+    // The prefix admits every type name beginning with it — a resource type and the policy
+    // types under the same name are all in the registry — so the record this case is about is
+    // the one the prefix names exactly.
+    let summary = listed
+        .iter()
+        .find(|summary| xml_text(summary, "TypeName").as_deref() == Some(provided));
+    assert!(
+        summary.is_some(),
+        "case {provided:?}: expected the listing to carry the record, got {listed:?} from {body}"
     );
+    let summary = summary.expect("the record the prefix names");
     for tag in [
         "PublisherId",
         "PublisherName",
@@ -652,7 +658,7 @@ async fn a_public_record_nobody_published_reports_no_publisher_metadata() {
         "LatestPublicVersion",
         "IsActivated",
     ] {
-        let actual = xml_text(&listed[0], tag);
+        let actual = xml_text(summary, tag);
         assert_eq!(
             actual, None,
             "case {provided:?}: expected no <{tag}> on a record nobody published, got \
