@@ -41,7 +41,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 ///
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
-const CAP_WORK_SPANS: u32 = 10;
+const CAP_WORK_SPANS: u32 = 20;
 const FLOOR_WORK_SPANS: u32 = 1;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
@@ -129,7 +129,6 @@ const ROWS: &[Row] = &[
         spends_millis: 18_750,
     },
     Row {
-        // At the cap: four times the cap in seconds named.
         case: "a wait of two minutes",
         stated_millis: 120_000,
         spends_millis: 30_000,
@@ -137,17 +136,23 @@ const ROWS: &[Row] = &[
     Row {
         case: "a wait of three minutes",
         stated_millis: 180_000,
-        spends_millis: 30_000,
+        spends_millis: 45_000,
+    },
+    Row {
+        // At the cap: four times the cap in seconds named.
+        case: "a wait of four minutes",
+        stated_millis: 240_000,
+        spends_millis: 60_000,
     },
     Row {
         case: "a wait of an hour",
         stated_millis: 3_600_000,
-        spends_millis: 30_000,
+        spends_millis: 60_000,
     },
     Row {
         case: "a wait of a day",
         stated_millis: 86_400_000,
-        spends_millis: 30_000,
+        spends_millis: 60_000,
     },
 ];
 
@@ -240,7 +245,7 @@ fn the_reading_is_bounded_and_never_falls_as_the_wait_grows() {
     // A sweep from nothing to well past the cap, in steps far finer than the work span, so a
     // reading that fell anywhere inside the ordered band is caught.
     let mut previous = Duration::ZERO;
-    for step in 0..=1_000_u64 {
+    for step in 0..=2_000_u64 {
         let stated = Duration::from_millis(step * 200);
         let spends = wait_ceiling(stated);
         assert!(

@@ -361,7 +361,11 @@ const EXIT_SUCCESS: i32 = 0;
 ///   an hour cannot put a number in a request in charge of how long every client of this
 ///   emulator waits. A client whose own work is SERIALISED behind a handful of such containers
 ///   — one per unit of a scarce resource — reaches all of their verdicts inside one budget of
-///   its own, which a ceiling of minutes apiece would spend on the first one or two.
+///   its own, which a ceiling of minutes apiece would spend on the first one or two. The cap is
+///   still longer than the slowest launch verdict this service reaches
+///   ([`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`]), because a client that tells a placement
+///   which cannot fetch its images from one which can reads the RUNNING leg only once the other
+///   has stopped.
 ///
 /// It bounds the wall clock ONE wait spends, not what the program then does: past the ceiling
 /// the program carries on from the wait, to its next step or to its own end, so what the
@@ -471,7 +475,35 @@ const WAIT_DIVISOR: u32 = 4;
 const WAIT_FLOOR_WORK_SPANS: u32 = 1;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
-const WAIT_CEILING_WORK_SPANS: u32 = 10;
+///
+/// TWENTY, which is what it takes for this bound not to contradict the OTHER bound of this
+/// emulator a waiting container is read beside. The slowest verdict a launch of this service
+/// reaches is the one a placement with no path to its registry earns: nothing answers that fetch,
+/// so the agent spends [`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`] on it before the task is
+/// stopped. A client comparing two placements of one revision — a task placed where the registry
+/// is reachable beside one placed where it is not, which is how a client tells a networking
+/// failure from an application exit — has to wait that verdict out before it can read the first
+/// of them at all, and it reads it with round trips of its own on top. A cap at that verdict left
+/// the two spans equal, so which of them the comparison caught was decided by the calls the client
+/// happened to make in between: the waiting task's program would be given up on, its container
+/// reported exited and the task stopped as one whose essential container ended, at about the
+/// instant the other leg reached its own stop. Twice the verdict leaves the waiting container up
+/// for the whole of it and as long again for those reads, which the assertion below holds this
+/// constant to.
+const WAIT_CEILING_WORK_SPANS: u32 = 20;
+
+/// The relation the cap above exists to keep: one wait of a long-lived program outlasts the
+/// slowest launch verdict this emulator makes a client wait out, with as much again for the
+/// client's own reads of both legs.
+///
+/// Checked here rather than left to the prose, so lowering either span is a build failure instead
+/// of a comparison that silently stops telling a stopped launch from a running one.
+const _: () = assert!(
+    (CONTAINER_WORK_SPAN.as_secs() * WAIT_CEILING_WORK_SPANS as u64)
+        >= super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT.as_secs() * 2,
+    "one named wait has to outlast the slowest launch verdict of this service, and as much \
+     again for the reads a client comparing two placements makes"
+);
 
 /// How many PUBLISH PERIODS of the series a cluster reports its capacity's reservation on the
 /// longest wait of a container holding that capacity may spend
