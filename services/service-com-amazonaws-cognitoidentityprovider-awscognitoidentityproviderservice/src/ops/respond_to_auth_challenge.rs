@@ -693,6 +693,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 // A response to one of the sign-in's challenges is
                                 // what handed it out.
                                 issued_by: crate::state::SessionIssuer::SignIn,
+                                // This challenge serves no passkey ceremony.
+                                web_authn_challenge: None,
                             },
                         );
                         break 'answered Answered::Next {
@@ -890,6 +892,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 // A response to one of the sign-in's challenges is what
                                 // handed it out.
                                 issued_by: crate::state::SessionIssuer::SignIn,
+                                // This challenge serves no passkey ceremony.
+                                web_authn_challenge: None,
                             },
                         );
                         break 'answered Answered::Next {
@@ -1055,6 +1059,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                         // A response to one of the sign-in's challenges is what
                         // handed it out.
                         issued_by: crate::state::SessionIssuer::SignIn,
+                        // This challenge serves no passkey ceremony.
+                        web_authn_challenge: None,
                     },
                 );
                 // The selection answered the challenge it was outstanding for, so that
@@ -1259,6 +1265,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                     spent: false,
                                     code,
                                     issued_by: crate::state::SessionIssuer::SignIn,
+                                    // This challenge serves no passkey ceremony.
+                                    web_authn_challenge: None,
                                 },
                             );
                             guard.end_session(&session_token);
@@ -1315,6 +1323,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 // A response to one of the sign-in's challenges is
                                 // what handed it out.
                                 issued_by: crate::state::SessionIssuer::SignIn,
+                                // This challenge serves no passkey ceremony.
+                                web_authn_challenge: None,
                             },
                         );
                         guard.end_session(&session_token);
@@ -1352,6 +1362,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 spent: false,
                                 code: Some(code),
                                 issued_by: crate::state::SessionIssuer::SignIn,
+                                // This challenge serves no passkey ceremony.
+                                web_authn_challenge: None,
                             },
                         );
                         guard.end_session(&session_token);
@@ -1365,6 +1377,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 available_challenges: None,
                             }),
                             delivered: Some((username, delivered.0, delivered.1)),
+                        };
+                    }
+                    // The passkey factor was SELECTED without an assertion: the
+                    // caller cannot collect one before it holds the credential
+                    // request options, so the `WEB_AUTHN` challenge carrying them
+                    // is what this answer is served, on a session of its own —
+                    // "if an InitiateAuth or RespondToAuthChallenge API request
+                    // results in a determination that your application must pass
+                    // another challenge, Amazon Cognito returns a session with
+                    // other challenge parameters"
+                    // (`RespondToAuthChallenge.Session` in this service's model).
+                    // The ceremony those options publish is held against that
+                    // session, so the assertion answering it is the one collected
+                    // for this sign-in and no other.
+                    crate::state::AnsweredChoice::WebAuthnChallenge {
+                        challenge,
+                        challenge_parameters,
+                    } => {
+                        let next = guard.start_session(
+                            now,
+                            crate::state::AuthSession {
+                                user_pool_id: user_pool_id.clone(),
+                                client_id: input.client_id.clone(),
+                                username,
+                                challenge_name: crate::state::WEB_AUTHN_CHALLENGE.to_string(),
+                                expires_at: validity,
+                                // Outstanding: this session has answered nothing
+                                // yet.
+                                spent: false,
+                                // This challenge is answered with an assertion
+                                // the caller's authenticator signs, not with a
+                                // code anything delivered.
+                                code: None,
+                                // A response to one of the sign-in's challenges
+                                // is what handed it out.
+                                issued_by: crate::state::SessionIssuer::SignIn,
+                                web_authn_challenge: Some(challenge),
+                            },
+                        );
+                        guard.end_session(&session_token);
+                        break 'answered Answered::Next {
+                            user_pool_id,
+                            output: Box::new(RespondToAuthChallengeOutput {
+                                challenge_name: Some(
+                                    crate::state::WEB_AUTHN_CHALLENGE.to_string(),
+                                ),
+                                session: Some(next),
+                                challenge_parameters: Some(challenge_parameters),
+                                authentication_result: None,
+                                available_challenges: None,
+                            }),
+                            delivered: None,
                         };
                     }
                 }
@@ -1717,6 +1781,14 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::CredentialNotProved => {
             not_authorized(crate::state::INVALID_CREDENTIAL_MESSAGE)
         }
+        // An assertion collected for another ceremony than the one this session
+        // was served answers the wrong challenge, however well formed it is and
+        // whoever signed it: that is a parameter of the response, carrying the
+        // fixed sentence of its class
+        // ([`crate::state::CHALLENGE_DOES_NOT_MATCH_MESSAGE`]).
+        crate::state::ChoiceRefusal::ChallengeDoesNotMatch => invalid_parameter(
+            crate::state::CHALLENGE_DOES_NOT_MATCH_MESSAGE.to_string(),
+        ),
         crate::state::ChoiceRefusal::NotAnAvailableChallenge => invalid_parameter(
             crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
         ),

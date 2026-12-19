@@ -696,6 +696,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                                 // A response to one of the sign-in's challenges
                                 // is what handed it out.
                                 issued_by: crate::state::SessionIssuer::SignIn,
+                                // This challenge serves no passkey ceremony.
+                                web_authn_challenge: None,
                             },
                         );
                         break 'answered Answered::Next {
@@ -946,6 +948,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         // A response to one of the sign-in's challenges is what
                         // handed it out.
                         issued_by: crate::state::SessionIssuer::SignIn,
+                        // This challenge serves no passkey ceremony.
+                        web_authn_challenge: None,
                     },
                 );
                 // The selection answered the challenge it was outstanding for,
@@ -1153,6 +1157,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                             // A response to one of the sign-in's challenges is what
                             // handed it out.
                             issued_by: crate::state::SessionIssuer::SignIn,
+                            // This challenge serves no passkey ceremony.
+                            web_authn_challenge: None,
                         },
                     );
                     Answered::Next {

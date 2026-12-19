@@ -661,6 +661,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                         spent: false,
                         // The sign-in is what handed it out.
                         issued_by: crate::state::SessionIssuer::SignIn,
+                        // This challenge serves no passkey ceremony.
+                        web_authn_challenge: None,
                     },
                 );
                 let challenge_parameters =
@@ -708,6 +710,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                         code,
                         // The sign-in is what handed it out.
                         issued_by: crate::state::SessionIssuer::SignIn,
+                        // This challenge serves no passkey ceremony.
+                        web_authn_challenge: None,
                     },
                 );
                 // Whatever this pool's `LambdaConfig` puts over the message a one-time

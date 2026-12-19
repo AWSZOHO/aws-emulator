@@ -179,6 +179,17 @@ pub enum AnsweredChoice {
         challenge_parameters: HashMap<String, String>,
         code: VerificationCode,
     },
+    /// The passkey challenge is SERVED: the selection named the passkey factor
+    /// and presented no assertion, so what is outstanding is the `WEB_AUTHN`
+    /// challenge itself — the ceremony this answer minted
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::start_web_authn_challenge`]),
+    /// and the `ChallengeParameters` carrying the credential request options the
+    /// caller hands its passkey provider. The calling operation holds the
+    /// ceremony against the session that challenge is answered on.
+    WebAuthnChallenge {
+        challenge: String,
+        challenge_parameters: HashMap<String, String>,
+    },
 }
 
 /// The sentence a choice-based sign-in is refused with when the factor it SELECTS
@@ -205,6 +216,10 @@ pub enum ChoiceRefusal {
     /// user the challenge was served for
     /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_challenge`]).
     CredentialNotProved,
+    /// The assertion the response presented was collected for another ceremony
+    /// than the one the session it answers was served
+    /// ([`CHALLENGE_DOES_NOT_MATCH_MESSAGE`]).
+    ChallengeDoesNotMatch,
     /// The response names a challenge that is none of the choice-based sign-in's
     /// own, or one this user and pool do not offer as a first factor
     /// ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
@@ -246,6 +261,7 @@ impl ChoiceRefusal {
             Self::MissingResponse(entry) => *entry != ANSWER_RESPONSE,
             Self::IncorrectCredentials
             | Self::CredentialNotProved
+            | Self::ChallengeDoesNotMatch
             | Self::NotAnAvailableChallenge
             | Self::InvalidPublicValue
             | Self::NoVerifiedDestination(_)
@@ -342,10 +358,50 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_challenge`]),
             // so what completes this leg is a signature by a registered passkey
             // and nothing else.
+            //
+            // An assertion is collected FOR a ceremony the relying party minted,
+            // so a caller holds none before this service serves the credential
+            // request options of one. Completing the sign-in in the response that
+            // SELECTS this factor — `"ANSWER": "WEB_AUTHN", "CREDENTIAL":
+            // "[AuthenticationResponseJSON]"` — is therefore one option of that
+            // response and not its required form: a selection carrying no
+            // assertion is served the `WEB_AUTHN` challenge itself, whose own
+            // response is `{"USERNAME", "CREDENTIAL"}` (`ChallengeResponses`
+            // declares the two as separate challenges). A response to that served
+            // challenge has been handed the options already, so one carrying no
+            // assertion there is the missing entry it is.
             WEB_AUTHN_CHALLENGE => {
-                let presented = presented_entry(responses, CREDENTIAL_RESPONSE)?.to_string();
+                let carried = responses
+                    .get(CREDENTIAL_RESPONSE)
+                    .filter(|presented| !presented.is_empty())
+                    .cloned();
+                let Some(presented) = carried else {
+                    if session.challenge_name != SELECT_CHALLENGE {
+                        return Err(ChoiceRefusal::MissingResponse(CREDENTIAL_RESPONSE));
+                    }
+                    let served = self
+                        .start_web_authn_challenge(
+                            &session.user_pool_id,
+                            &session.client_id,
+                            &session.username,
+                            now,
+                        )
+                        // A pool that names no relying party has no passkey of
+                        // this user registered under one, so there is no passkey
+                        // challenge of this sign-in to serve.
+                        .ok_or(ChoiceRefusal::NotAnAvailableChallenge)?;
+                    return Ok(AnsweredChoice::WebAuthnChallenge {
+                        challenge: served.challenge,
+                        challenge_parameters: served.challenge_parameters,
+                    });
+                };
                 self.answer_web_authn_challenge(session, &presented, now)
-                    .ok_or(ChoiceRefusal::CredentialNotProved)?;
+                    .map_err(|refusal| match refusal {
+                        PresentedPasskeyRefusal::ChallengeDoesNotMatch => {
+                            ChoiceRefusal::ChallengeDoesNotMatch
+                        }
+                        PresentedPasskeyRefusal::NotProved => ChoiceRefusal::CredentialNotProved,
+                    })?;
                 let owed = self
                     .sign_in_after_passkey(&session.user_pool_id, &session.username, now)
                     .ok_or(ChoiceRefusal::CredentialNotProved)?;
@@ -440,15 +496,16 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
 
     /// Mint the passkey challenge of a choice-based sign-in of `username` in
     /// `user_pool_id`, started through the app client `client_id`, and answer the
-    /// `ChallengeParameters` the `WEB_AUTHN` challenge carrying it is served
-    /// with: the credential request options a passkey provider is given
-    /// ([`CredentialRequest::options`]).
+    /// ceremony it minted together with the `ChallengeParameters` the `WEB_AUTHN`
+    /// challenge carrying it is served with: the credential request options a
+    /// passkey provider is given ([`CredentialRequest::options`]).
     ///
     /// The challenge is the sign-in's own, held for the window those options
     /// advertise ([`WEB_AUTHN_AUTHENTICATION_TIMEOUT`]) and answered by the
     /// assertion collected for it alone
     /// ([`Self::answer_web_authn_challenge`]), so two sign-ins of one user never
-    /// share one.
+    /// share one — which is why the caller holds the ceremony against the session
+    /// the challenge is answered on ([`AuthSession::web_authn_challenge`]).
     ///
     /// `None` for a pool or user this service does not hold, and for a pool that
     /// names no relying party a passkey could belong to
@@ -460,7 +517,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         client_id: &str,
         username: &str,
         now: SystemTime,
-    ) -> Option<HashMap<String, String>> {
+    ) -> Option<ServedWebAuthnChallenge> {
         let (authentication, request) = {
             let pool = self.pool(user_pool_id)?;
             let user = pool.user(username)?;
@@ -499,8 +556,24 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             CREDENTIAL_REQUEST_OPTIONS_PARAMETER.to_string(),
             request.options(&challenge).to_string(),
         );
-        Some(challenge_parameters)
+        Some(ServedWebAuthnChallenge {
+            challenge,
+            challenge_parameters,
+        })
     }
+}
+
+/// A passkey challenge a sign-in just SERVED: the ceremony it minted, and the
+/// `ChallengeParameters` the challenge carrying it travels in.
+///
+/// The ceremony is answered by the assertion collected for it alone, so the
+/// caller holds it against the session the challenge is answered on
+/// ([`AuthSession::web_authn_challenge`]) rather than publishing it and
+/// forgetting which sign-in it belongs to.
+#[derive(Debug, Clone)]
+pub struct ServedWebAuthnChallenge {
+    pub challenge: String,
+    pub challenge_parameters: HashMap<String, String>,
 }
 
 /// The value of the `ChallengeResponses` entry `entry`, or the refusal naming it

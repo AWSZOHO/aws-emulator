@@ -42,6 +42,33 @@ use super::*;
 /// sentence.
 pub const INVALID_CREDENTIAL_MESSAGE: &str = "Invalid credential";
 
+/// The sentence a presented passkey assertion that was collected for another
+/// ceremony than the one the session it answers was served is refused with.
+///
+/// Entirely fixed text: the defect is that the assertion answers a ceremony this
+/// session is not waiting on, so the sentence interpolates neither the challenge
+/// the assertion carries, the challenge the session serves, nor the credential
+/// the response presents.
+pub const CHALLENGE_DOES_NOT_MATCH_MESSAGE: &str = "Challenge does not match";
+
+/// Why a presented `AuthenticationResponseJSON` does not answer the passkey
+/// challenge it arrived on ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_challenge`]).
+///
+/// The two are different defects with different answers: an assertion collected
+/// for ANOTHER ceremony is a well-formed credential answering the wrong
+/// challenge, while everything else amounts to a credential that proves no
+/// registered passkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentedPasskeyRefusal {
+    /// The `challenge` of the presented collected client data is not the
+    /// ceremony the answered session was served
+    /// ([`CHALLENGE_DOES_NOT_MATCH_MESSAGE`]).
+    ChallengeDoesNotMatch,
+    /// The assertion proves no passkey registered to the session's own user
+    /// ([`INVALID_CREDENTIAL_MESSAGE`]).
+    NotProved,
+}
+
 /// The only `PublicKeyCredentialType` the Web Authentication API defines, which
 /// every credential of these ceremonies reports as its `type` (W3C Web
 /// Authentication Level 2 §5.10.3, `PublicKeyCredentialType`: "public-key").
@@ -419,13 +446,22 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// Answer the passkey challenge the sign-in of `session` is waiting on with
     /// the `AuthenticationResponseJSON` `presented`, as of `now`.
     ///
-    /// The credential is proved by its SIGNATURE and by nothing the response
-    /// says about itself: the assertion has to be collected for a challenge THIS
-    /// sign-in minted and has not answered yet, at an origin of the pool's
-    /// relying party, over authenticator data naming that relying party, and
-    /// signed by the key a registration of the session's own user attested for
-    /// the credential id it presents. A response that misses any of those proves
-    /// no registered passkey and is refused as the credential it is.
+    /// The assertion has to be collected for the ceremony THIS session was
+    /// served ([`AuthSession::web_authn_challenge`]): a WebAuthn assertion is
+    /// signed over the collected client data of ONE ceremony (W3C Web
+    /// Authentication Level 2 §7.2, step 11 verifies the challenge it carries
+    /// against the one the relying party issued for this request), so an
+    /// assertion naming any other challenge — another sign-in's, or one nothing
+    /// issued — answers this session for nobody
+    /// ([`PresentedPasskeyRefusal::ChallengeDoesNotMatch`]).
+    ///
+    /// The credential is then proved by its SIGNATURE and by nothing the response
+    /// says about itself: the ceremony has to be one this sign-in minted and has
+    /// not answered yet, at an origin of the pool's relying party, over
+    /// authenticator data naming that relying party, and signed by the key a
+    /// registration of the session's own user attested for the credential id it
+    /// presents. A response that misses any of those proves no registered passkey
+    /// and is refused as the credential it is.
     ///
     /// The challenge is CONSUMED by the response that proves it: one assertion
     /// answers one ceremony, so a replay of the same assertion resolves nothing.
@@ -438,9 +474,18 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         session: &AuthSession,
         presented: &str,
         now: SystemTime,
-    ) -> Option<ProvedPasskey> {
-        let assertion = PresentedAssertion::read(presented)?;
-        let authentication = self.web_authn_authentication(&assertion.challenge, now)?;
+    ) -> Result<ProvedPasskey, PresentedPasskeyRefusal> {
+        let assertion =
+            PresentedAssertion::read(presented).ok_or(PresentedPasskeyRefusal::NotProved)?;
+        // The ceremony the session was served is the one its response answers:
+        // an assertion collected for another challenge is a credential of
+        // another ceremony, whoever signed it.
+        if session.web_authn_challenge.as_deref() != Some(assertion.challenge.as_str()) {
+            return Err(PresentedPasskeyRefusal::ChallengeDoesNotMatch);
+        }
+        let authentication = self
+            .web_authn_authentication(&assertion.challenge, now)
+            .ok_or(PresentedPasskeyRefusal::NotProved)?;
         // The challenge names a ceremony of ONE sign-in: a response presenting
         // another sign-in's challenge answers this session's challenge for
         // nobody.
@@ -448,13 +493,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             || authentication.client_id != session.client_id
             || authentication.username != session.username
         {
-            return None;
+            return Err(PresentedPasskeyRefusal::NotProved);
         }
         let relying_party_id = authentication.relying_party_id.clone();
         // "Verify that the value of C.origin is an origin expected by the
         // Relying Party" (W3C Web Authentication Level 2 §7.2, step 9).
         if !origin_matches_relying_party(&assertion.origin, &relying_party_id) {
-            return None;
+            return Err(PresentedPasskeyRefusal::NotProved);
         }
         // "Verify that the rpIdHash in authData is the SHA-256 hash of the RP ID
         // expected by the Relying Party" (§7.2, step 13): the authenticator
@@ -462,7 +507,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         if assertion.authenticator_data.get(..SHA_256_DIGEST)
             != Some(&relying_party_id_hash(&relying_party_id)[..])
         {
-            return None;
+            return Err(PresentedPasskeyRefusal::NotProved);
         }
         // The credential has to be one the SESSION's user registered under that
         // relying party, and the key it was registered with is what the
@@ -477,12 +522,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     .find(|credential| credential.credential_id == assertion.credential_id)
             })
             .filter(|credential| credential.relying_party_id == relying_party_id)
-            .and_then(|credential| credential.credential_public_key.clone())?;
+            .and_then(|credential| credential.credential_public_key.clone())
+            .ok_or(PresentedPasskeyRefusal::NotProved)?;
         if !web_authn_assertion_proves(&public_key, &assertion) {
-            return None;
+            return Err(PresentedPasskeyRefusal::NotProved);
         }
         self.web_authn_authentications.remove(&assertion.challenge);
-        Some(ProvedPasskey {
+        Ok(ProvedPasskey {
             credential_id: assertion.credential_id,
         })
     }

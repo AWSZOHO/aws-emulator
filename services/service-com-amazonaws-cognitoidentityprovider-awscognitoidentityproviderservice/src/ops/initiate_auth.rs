@@ -953,6 +953,8 @@ async fn password_sign_in(
                     // This challenge is answered with a password the user chooses,
                     // not with a code anything delivered.
                     code: None,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
                 },
             );
             let challenge_parameters = crate::state::new_password_required_challenge_parameters(
@@ -1000,6 +1002,8 @@ async fn password_sign_in(
                     // delivered as a message, and none for a factor the user
                     // reads its code off itself.
                     code,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
                 },
             );
             // Whatever this pool's `LambdaConfig` puts over the message a one-time
@@ -1665,14 +1669,17 @@ fn choice_sign_in(
         // travels in. A choice between factors that include no passkey has nothing
         // outstanding ABOUT the choice itself: what the caller may choose between is
         // the response's own `AvailableChallenges` member below.
-        let challenge_parameters = available
+        let served = available
             .iter()
             .any(|challenge| challenge == crate::state::WEB_AUTHN_CHALLENGE)
             .then(|| {
                 state.start_web_authn_challenge(&user_pool_id, client_id, &stored_username, now)
             })
-            .flatten()
-            .unwrap_or_else(crate::state::completed_challenge_parameters);
+            .flatten();
+        let (challenge, challenge_parameters) = served.map_or_else(
+            || (None, crate::state::completed_challenge_parameters()),
+            |served| (Some(served.challenge), served.challenge_parameters),
+        );
         let session = state.start_session(
             now,
             crate::state::AuthSession {
@@ -1688,6 +1695,9 @@ fn choice_sign_in(
                 spent: false,
                 // The sign-in is what handed it out.
                 issued_by: crate::state::SessionIssuer::SignIn,
+                // The ceremony the options this choice carries publish, which an
+                // assertion presented in the response to it answers.
+                web_authn_challenge: challenge,
             },
         );
         return Ok(ChoiceServed::Challenge {
@@ -1766,6 +1776,8 @@ fn choice_sign_in(
                     code: None,
                     spent: false,
                     issued_by: crate::state::SessionIssuer::SignIn,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
                 },
             );
             Ok(ChoiceServed::Challenge {
@@ -1841,6 +1853,8 @@ fn choice_sign_in(
                     code: Some(code),
                     spent: false,
                     issued_by: crate::state::SessionIssuer::SignIn,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
                 },
             );
             Ok(ChoiceServed::Challenge {
@@ -1864,7 +1878,7 @@ fn choice_sign_in(
         // The assertion itself is checked by `RespondToAuthChallenge` against the
         // key the presented passkey was REGISTERED with.
         crate::state::WEB_AUTHN_CHALLENGE => {
-            let challenge_parameters = state
+            let served = state
                 .start_web_authn_challenge(&user_pool_id, client_id, &stored_username, now)
                 // A pool that names no relying party has no passkey of this user
                 // registered under one, so there is no passkey challenge of this
@@ -1888,13 +1902,16 @@ fn choice_sign_in(
                     code: None,
                     spent: false,
                     issued_by: crate::state::SessionIssuer::SignIn,
+                    // The ceremony this challenge's options publish, which the
+                    // assertion answering it is held to.
+                    web_authn_challenge: Some(served.challenge),
                 },
             );
             Ok(ChoiceServed::Challenge {
                 answer: Box::new(InitiateAuthOutput {
                     challenge_name: Some(crate::state::WEB_AUTHN_CHALLENGE.to_string()),
                     session: Some(session),
-                    challenge_parameters: Some(challenge_parameters),
+                    challenge_parameters: Some(served.challenge_parameters),
                     authentication_result: None,
                     available_challenges: None,
                 }),

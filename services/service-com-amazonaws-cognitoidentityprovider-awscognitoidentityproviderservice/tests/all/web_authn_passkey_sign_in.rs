@@ -9,15 +9,22 @@
 //! serves the `WEB_AUTHN` challenge with credential request options carrying a
 //! single-use challenge of that sign-in, and the response answering it completes
 //! the sign-in only when its assertion is signed by a passkey REGISTERED to that
-//! user under the pool's relying party, over that challenge, at an origin of that
-//! relying party; any other assertion is refused `NotAuthorizedException`
-//! `Invalid credential` and completes nothing.** The signature is what separates a
-//! registered passkey from any other key, so every row of the refusal table
-//! presents a well-formed assertion and differs only along what makes it prove
-//! nothing — the key that signed it, the credential it names, the origin it was
-//! collected at, the relying party its authenticator data names, the ceremony its
-//! client data was collected for, the challenge it answers, and bytes changed
-//! after it was signed.
+//! user under the pool's relying party, over the challenge THAT session was
+//! served, at an origin of that relying party; an assertion collected for any
+//! other ceremony is refused `InvalidParameterException` `Challenge does not
+//! match`, and any other assertion `NotAuthorizedException` `Invalid credential`
+//! — both completing nothing.** The signature is what separates a registered
+//! passkey from any other key, so every row of the refusal table presents a
+//! well-formed assertion and differs only along what makes it prove nothing — the
+//! key that signed it, the credential it names, the origin it was collected at,
+//! the relying party its authenticator data names, the ceremony its client data
+//! was collected for, and bytes changed after it was signed — while the
+//! challenge-binding table differs only along WHERE the challenge it answers came
+//! from.
+//!
+//! The passkey factor SELECTED at the choice between factors is served that same
+//! challenge when the selection carries no assertion: a caller cannot collect one
+//! before it holds the credential request options.
 //!
 //! Everything here is real: the pool, the app client and the user come from
 //! `CreateUserPool`, `SetUserPoolMfaConfig`, `CreateUserPoolClient`,
@@ -75,6 +82,10 @@ const CREDENTIAL_REQUEST_OPTIONS: &str = "CREDENTIAL_REQUEST_OPTIONS";
 
 /// The sentence an assertion that proves no registered passkey is refused with.
 const INVALID_CREDENTIAL: &str = "Invalid credential";
+
+/// The sentence an assertion collected for another ceremony than the one the
+/// answered session was served is refused with.
+const CHALLENGE_DOES_NOT_MATCH: &str = "Challenge does not match";
 
 /// One emulator with just this service mounted, and the engine its state lives
 /// in, so a suite can read what a call persisted.
@@ -660,8 +671,18 @@ async fn a_registered_passkey_signs_the_user_in_and_the_challenge_is_spent() {
         "case {case:?}: the issued token reads its own user back, got {status} with {read}"
     );
 
-    // The challenge answered ONE ceremony: a second sign-in replaying the same
-    // assertion proves nothing.
+    // The challenge answered ONE ceremony: it is gone from the store, and a
+    // second sign-in — which is served a ceremony of its own — is not answered by
+    // an assertion collected for the first one.
+    {
+        let service_state = state::service_state(&*engine).expect("this service's state");
+        let guard = service_state.lock();
+        assert!(
+            !guard.web_authn_authentications.contains_key(&challenge),
+            "case {case:?}: the answered ceremony is retired, got {:?}",
+            guard.web_authn_authentications.keys().collect::<Vec<_>>()
+        );
+    }
     let case = "the same assertion, replayed on a second sign-in";
     let (session, _) =
         start_passkey_sign_in(&router, &enrolled.client_id, &enrolled.username, case).await;
@@ -675,8 +696,13 @@ async fn a_registered_passkey_signs_the_user_in_and_the_challenge_is_spent() {
     .await;
     assert_eq!(
         (status, error_code(&payload), error_message(&payload)),
-        (400, "NotAuthorizedException", INVALID_CREDENTIAL),
-        "case {case:?}: a replayed assertion proves nothing, got {status} with {payload}"
+        (400, "InvalidParameterException", CHALLENGE_DOES_NOT_MATCH),
+        "case {case:?}: a replayed assertion answers this session's ceremony for nobody, got \
+         {status} with {payload}"
+    );
+    assert!(
+        payload.get("AuthenticationResult").is_none(),
+        "case {case:?}: a refused assertion issues no token, got {payload}"
     );
 }
 
@@ -742,17 +768,6 @@ fn a_registration_ceremony(
     })
 }
 
-/// An assertion collected for a challenge this emulator never handed out.
-fn for_an_unknown_challenge(
-    _challenge: &str,
-    registered: &Authenticator,
-    _other: &Authenticator,
-) -> String {
-    registered.assertion(&Assertion::well_formed(
-        "bm90LWEtY2hhbGxlbmdlLXRoaXMtZW11bGF0b3ItaGFuZGVkLW91dA",
-    ))
-}
-
 /// An assertion whose authenticator data was CHANGED after it was signed: the
 /// signature no longer covers the bytes the response publishes.
 fn tampered_after_signing(
@@ -781,7 +796,7 @@ fn not_a_credential(
 
 /// Each row is one well-formed-looking assertion that proves no registered
 /// passkey, differing along WHAT makes it prove nothing.
-const FORGED: [(&str, ForgedCase); 8] = [
+const FORGED: [(&str, ForgedCase); 7] = [
     (
         "an assertion signed by a key the user never registered",
         signed_by_an_unregistered_key,
@@ -801,10 +816,6 @@ const FORGED: [(&str, ForgedCase); 8] = [
     (
         "client data collected for a registration ceremony",
         a_registration_ceremony,
-    ),
-    (
-        "an assertion collected for a challenge this emulator never handed out",
-        for_an_unknown_challenge,
     ),
     (
         "authenticator data changed after the assertion was signed",
@@ -846,23 +857,30 @@ async fn an_assertion_that_proves_no_registered_passkey_is_refused() {
             payload.get("AuthenticationResult").is_none(),
             "case {case:?}: a refused assertion issues no token, got {payload}"
         );
-        let service_state = state::service_state(&*engine).expect("this service's state");
-        let held: Vec<String> = service_state
-            .lock()
-            .pool(&enrolled.user_pool_id)
-            .expect("the created pool")
-            .user(&enrolled.username)
-            .expect("the created user")
-            .web_authn_credentials
-            .iter()
-            .map(|credential| credential.credential_id.clone())
-            .collect();
+        let held = registered_passkeys(&engine, &enrolled);
         assert_eq!(
             held,
             vec![enrolled.authenticator.credential_id.clone()],
             "case {case:?}: the user still holds exactly its registered passkey, got {held:?}"
         );
     }
+}
+
+/// The credential ids of the passkeys `enrolled`'s user holds, read from the
+/// store this service persists them in, in registration order.
+fn registered_passkeys(engine: &Arc<engine::InMemoryEngine>, enrolled: &Enrolled) -> Vec<String> {
+    let service_state = state::service_state(&**engine).expect("this service's state");
+    let held = service_state
+        .lock()
+        .pool(&enrolled.user_pool_id)
+        .expect("the created pool")
+        .user(&enrolled.username)
+        .expect("the created user")
+        .web_authn_credentials
+        .iter()
+        .map(|credential| credential.credential_id.clone())
+        .collect();
+    held
 }
 
 /// A response carrying no `CREDENTIAL` at all presents nothing to check, so it is
@@ -942,14 +960,7 @@ async fn the_choice_between_factors_carries_the_passkey_options_it_offers() {
         "case {case:?}: the factors this user can present, got {}",
         payload["AvailableChallenges"]
     );
-    let options = payload["ChallengeParameters"][CREDENTIAL_REQUEST_OPTIONS]
-        .as_str()
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: the choice carries credential request options, got {payload}")
-        });
-    let options: Value = serde_json::from_str(options)
-        .unwrap_or_else(|error| panic!("case {case:?}: the options are JSON ({error})"));
-    let session = payload["Session"].as_str().unwrap_or_default().to_string();
+    let (session, options) = choice_session(&payload, case);
     let challenge = options["challenge"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the options carry a challenge, got {options}"))
@@ -986,5 +997,351 @@ async fn the_choice_between_factors_carries_the_passkey_options_it_offers() {
         ),
         (200, None, true),
         "case {case:?}: the chosen passkey completes the sign-in, got {status} with {payload}"
+    );
+}
+
+/// The `Session` and the parsed credential request options a served challenge's
+/// `payload` carries.
+fn choice_session(payload: &Value, case: &str) -> (String, Value) {
+    let options = payload["ChallengeParameters"][CREDENTIAL_REQUEST_OPTIONS]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the challenge carries credential request options, got {payload}")
+        });
+    let options: Value = serde_json::from_str(options)
+        .unwrap_or_else(|error| panic!("case {case:?}: the options are JSON ({error})"));
+    let session = payload["Session"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the challenge carries a session, got {payload}"))
+        .to_string();
+    (session, options)
+}
+
+/// Start a choice-based sign-in that names NO preference, so the caller is asked
+/// to choose, and return its `Session` and the credential request options the
+/// choice carries.
+async fn start_choice_sign_in(
+    router: &MultiServiceRouter,
+    client_id: &str,
+    username: &str,
+    case: &str,
+) -> (String, Value) {
+    let (status, payload) = dispatch(
+        router,
+        "InitiateAuth",
+        &json!({
+            "ClientId": client_id,
+            "AuthFlow": "USER_AUTH",
+            "AuthParameters": { "USERNAME": username },
+        }),
+        false,
+    )
+    .await;
+    assert_eq!(
+        (status, payload["ChallengeName"].as_str()),
+        (200, Some("SELECT_CHALLENGE")),
+        "case {case:?}: the sign-in asks the caller to choose, got {status} with {payload}"
+    );
+    let offered: Vec<&str> = payload["AvailableChallenges"]
+        .as_array()
+        .map(|challenges| challenges.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        offered.contains(&"WEB_AUTHN"),
+        "case {case:?}: the choice offers the passkey factor, got {offered:?}"
+    );
+    choice_session(&payload, case)
+}
+
+/// What a response selecting the passkey factor carries as its `CREDENTIAL`
+/// entry, for a row of [`SELECTIONS_WITHOUT_AN_ASSERTION`]: none at all, or one
+/// with no text in it, which presents no assertion either.
+const SELECTIONS_WITHOUT_AN_ASSERTION: [(&str, Option<&str>); 2] = [
+    ("no `CREDENTIAL` entry at all", None),
+    ("a `CREDENTIAL` entry carrying no text", Some("")),
+];
+
+/// Selecting the passkey factor at `SELECT_CHALLENGE` WITHOUT presenting an
+/// assertion advances the sign-in to the `WEB_AUTHN` challenge, which carries the
+/// credential request options of a ceremony of its own; the assertion collected
+/// for THAT ceremony then completes the sign-in.
+///
+/// The model declares `SELECT_CHALLENGE` as `{"USERNAME", "ANSWER"}` and
+/// `WEB_AUTHN` as a challenge of its own answered with `{"USERNAME",
+/// "CREDENTIAL"}`, listing the inline credential as one way to "complete
+/// authentication in the `SELECT_CHALLENGE` response"
+/// (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`),
+/// so the assertion is OPTIONAL there — a caller holds none until this challenge
+/// serves it the options.
+#[tokio::test]
+async fn selecting_the_passkey_factor_without_an_assertion_serves_the_passkey_challenge() {
+    let Emulator { router, .. } = emulator();
+    let enrolled = enrolled(&router, "select-web-authn").await;
+
+    for (case, credential) in SELECTIONS_WITHOUT_AN_ASSERTION {
+        let (session, offered) =
+            start_choice_sign_in(&router, &enrolled.client_id, &enrolled.username, case).await;
+        let offered_challenge = offered["challenge"].as_str().unwrap_or_default().to_string();
+
+        let mut responses = serde_json::Map::new();
+        responses.insert("USERNAME".to_string(), json!(enrolled.username));
+        responses.insert("ANSWER".to_string(), json!("WEB_AUTHN"));
+        if let Some(credential) = credential {
+            responses.insert("CREDENTIAL".to_string(), json!(credential));
+        }
+        let (status, payload) = dispatch(
+            &router,
+            "RespondToAuthChallenge",
+            &json!({
+                "ClientId": enrolled.client_id,
+                "ChallengeName": "SELECT_CHALLENGE",
+                "Session": session,
+                "ChallengeResponses": Value::Object(responses),
+            }),
+            false,
+        )
+        .await;
+        assert_eq!(
+            (status, payload["ChallengeName"].as_str()),
+            (200, Some("WEB_AUTHN")),
+            "case {case:?}: the selection is served the passkey challenge, got {status} with \
+             {payload}"
+        );
+        assert!(
+            payload.get("AuthenticationResult").is_none(),
+            "case {case:?}: a challenge is outstanding, so no token is issued yet, got {payload}"
+        );
+        let (next_session, options) = choice_session(&payload, case);
+        assert_ne!(
+            next_session, session,
+            "case {case:?}: the served challenge carries a session of its own, got \
+             {next_session:?}"
+        );
+        let challenge = options["challenge"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the options carry a challenge, got {options}")
+            })
+            .to_string();
+        assert_ne!(
+            challenge, offered_challenge,
+            "case {case:?}: the served challenge is a ceremony of its own, got {challenge:?}"
+        );
+        assert_eq!(
+            options["rpId"].as_str(),
+            Some(RELYING_PARTY),
+            "case {case:?}: the options name the pool's relying party, got {options}"
+        );
+        let allowed: Vec<&str> = options["allowCredentials"]
+            .as_array()
+            .map(|credentials| {
+                credentials
+                    .iter()
+                    .filter_map(|credential| credential["id"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            allowed,
+            vec![enrolled.authenticator.credential_id.as_str()],
+            "case {case:?}: the options list the user's registered passkey, got {allowed:?}"
+        );
+
+        // The assertion collected for the SERVED ceremony answers the challenge
+        // it was served with, and the sign-in completes there.
+        let assertion = enrolled
+            .authenticator
+            .assertion(&Assertion::well_formed(&challenge));
+        let (status, payload) = respond(
+            &router,
+            &enrolled.client_id,
+            &enrolled.username,
+            &next_session,
+            &assertion,
+        )
+        .await;
+        let access_token = payload["AuthenticationResult"]["AccessToken"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            (status, payload["ChallengeName"].as_str(), access_token.is_empty()),
+            (200, None, false),
+            "case {case:?}: the served challenge is answered by its own assertion, got {status} \
+             with {payload}"
+        );
+        // READ BACK through an implemented reader: the token names the user that
+        // presented the passkey.
+        let (status, read) = dispatch(
+            &router,
+            "GetUser",
+            &json!({ "AccessToken": access_token }),
+            false,
+        )
+        .await;
+        assert_eq!(
+            (status, read["Username"].as_str()),
+            (200, Some(enrolled.username.as_str())),
+            "case {case:?}: the issued token reads its own user back, got {status} with {read}"
+        );
+    }
+}
+
+/// Where the challenge an assertion of [`a_stale_challenge_answers_nothing`] was
+/// collected for comes from. None of them is the ceremony the answered session
+/// was served, which is the only thing each row varies.
+#[derive(Debug, Clone, Copy)]
+enum ForeignChallenge {
+    /// The ceremony of an earlier sign-in of the same user, left outstanding.
+    AnEarlierSignIn,
+    /// The ceremony of a sign-in that already completed on its own assertion.
+    ASignInThatCompleted,
+    /// The ceremony served beside the choice between factors of another sign-in.
+    TheChoiceOfAnotherSignIn,
+    /// A value no ceremony of this emulator was ever minted for.
+    NothingHandedOut,
+}
+
+/// A challenge value this emulator hands out for no ceremony at all: base64url
+/// text of the shape the options publish, minted by nothing.
+const NEVER_HANDED_OUT: &str = "bm90LWEtY2hhbGxlbmdlLXRoaXMtZW11bGF0b3ItaGFuZGVkLW91dA";
+
+/// Each row is a ceremony the presented assertion was collected for instead of
+/// the one the answered session was served.
+const FOREIGN_CHALLENGES: [(&str, ForeignChallenge); 4] = [
+    (
+        "the ceremony of an earlier sign-in of the same user",
+        ForeignChallenge::AnEarlierSignIn,
+    ),
+    (
+        "the ceremony of a sign-in that already completed",
+        ForeignChallenge::ASignInThatCompleted,
+    ),
+    (
+        "the ceremony served beside another sign-in's choice between factors",
+        ForeignChallenge::TheChoiceOfAnotherSignIn,
+    ),
+    (
+        "a challenge this emulator handed out for no ceremony",
+        ForeignChallenge::NothingHandedOut,
+    ),
+];
+
+/// An assertion is collected FOR one ceremony and names it in its collected
+/// client data, so an assertion correctly signed by the registered passkey over
+/// ANY ceremony other than the one the answered session was served is refused
+/// `InvalidParameterException` `Challenge does not match`, issues no token and
+/// leaves the user's registered passkeys untouched — while the assertion
+/// collected for that session's OWN ceremony signs the user in.
+#[tokio::test]
+async fn a_stale_challenge_answers_nothing() {
+    let Emulator { engine, router } = emulator();
+    let enrolled = enrolled(&router, "challenge-binding").await;
+
+    for (case, source) in FOREIGN_CHALLENGES {
+        let foreign = match source {
+            ForeignChallenge::AnEarlierSignIn => {
+                let (_, options) =
+                    start_passkey_sign_in(&router, &enrolled.client_id, &enrolled.username, case)
+                        .await;
+                options["challenge"].as_str().unwrap_or_default().to_string()
+            }
+            ForeignChallenge::ASignInThatCompleted => {
+                let (session, options) =
+                    start_passkey_sign_in(&router, &enrolled.client_id, &enrolled.username, case)
+                        .await;
+                let challenge = options["challenge"].as_str().unwrap_or_default().to_string();
+                let assertion = enrolled
+                    .authenticator
+                    .assertion(&Assertion::well_formed(&challenge));
+                let (status, payload) = respond(
+                    &router,
+                    &enrolled.client_id,
+                    &enrolled.username,
+                    &session,
+                    &assertion,
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the earlier sign-in completes on its own assertion, got \
+                     {status} with {payload}"
+                );
+                challenge
+            }
+            ForeignChallenge::TheChoiceOfAnotherSignIn => {
+                let (_, options) =
+                    start_choice_sign_in(&router, &enrolled.client_id, &enrolled.username, case)
+                        .await;
+                options["challenge"].as_str().unwrap_or_default().to_string()
+            }
+            ForeignChallenge::NothingHandedOut => NEVER_HANDED_OUT.to_string(),
+        };
+
+        // The session that is answered is served a ceremony of its own, which is
+        // the one its response has to carry.
+        let (session, options) =
+            start_passkey_sign_in(&router, &enrolled.client_id, &enrolled.username, case).await;
+        let own = options["challenge"].as_str().unwrap_or_default().to_string();
+        assert_ne!(
+            own, foreign,
+            "case {case:?}: the sign-in is served a ceremony of its own, got {own:?}"
+        );
+
+        let credential = enrolled
+            .authenticator
+            .assertion(&Assertion::well_formed(&foreign));
+        let (status, payload) = respond(
+            &router,
+            &enrolled.client_id,
+            &enrolled.username,
+            &session,
+            &credential,
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (400, "InvalidParameterException", CHALLENGE_DOES_NOT_MATCH),
+            "case {case:?}: the assertion answers another ceremony, got {status} with {payload}"
+        );
+        assert!(
+            payload.get("AuthenticationResult").is_none(),
+            "case {case:?}: a refused assertion issues no token, got {payload}"
+        );
+        let held = registered_passkeys(&engine, &enrolled);
+        assert_eq!(
+            held,
+            vec![enrolled.authenticator.credential_id.clone()],
+            "case {case:?}: the user still holds exactly its registered passkey, got {held:?}"
+        );
+    }
+
+    // The refusal is about the CEREMONY and nothing else: the same authenticator,
+    // signing over the challenge the answered session was served, signs in.
+    let case = "an assertion collected for the answered session's own ceremony";
+    let (session, options) =
+        start_passkey_sign_in(&router, &enrolled.client_id, &enrolled.username, case).await;
+    let own = options["challenge"].as_str().unwrap_or_default().to_string();
+    let credential = enrolled
+        .authenticator
+        .assertion(&Assertion::well_formed(&own));
+    let (status, payload) = respond(
+        &router,
+        &enrolled.client_id,
+        &enrolled.username,
+        &session,
+        &credential,
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            payload["ChallengeName"].as_str(),
+            payload["AuthenticationResult"]["AccessToken"]
+                .as_str()
+                .is_some_and(|token| !token.is_empty()),
+        ),
+        (200, None, true),
+        "case {case:?}: the session's own ceremony signs the user in, got {status} with {payload}"
     );
 }

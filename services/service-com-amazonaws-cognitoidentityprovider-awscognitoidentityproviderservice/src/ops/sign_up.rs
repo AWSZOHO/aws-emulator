@@ -891,6 +891,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
                     // Outstanding: nothing has been answered on it yet.
                     spent: false,
                     issued_by: crate::state::SessionIssuer::SignUp,
+                    // This stage serves no passkey ceremony.
+                    web_authn_challenge: None,
                 },
             )
         });

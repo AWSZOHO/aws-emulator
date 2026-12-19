@@ -961,6 +961,7 @@ fn planted_expired_session(
             // software-token operations take, so each row's refusal is about the
             // window that closed and nothing else.
             issued_by: state::SessionIssuer::SoftwareTokenAssociation,
+            web_authn_challenge: None,
         },
     )
 }

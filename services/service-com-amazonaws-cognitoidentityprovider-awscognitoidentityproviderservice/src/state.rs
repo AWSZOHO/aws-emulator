@@ -2674,6 +2674,17 @@ pub struct AuthSession {
     /// so this is what tells a session of THIS request apart from a live
     /// session of another exchange ([`SESSIONS_OF_AN_ASSOCIATION`]).
     pub issued_by: SessionIssuer,
+    /// The passkey ceremony this session serves, for a session whose challenge
+    /// was handed out with credential request options
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::start_web_authn_challenge`]),
+    /// and `None` for a session that served none.
+    ///
+    /// An assertion is collected FOR one ceremony and names it in its collected
+    /// client data, so this is what an assertion presented on this session is
+    /// held to ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_challenge`]):
+    /// the challenge travels with the session it was served beside, so one
+    /// sign-in's assertion answers no other sign-in.
+    pub web_authn_challenge: Option<String>,
 }
 
 /// What resolving a `Session` token found

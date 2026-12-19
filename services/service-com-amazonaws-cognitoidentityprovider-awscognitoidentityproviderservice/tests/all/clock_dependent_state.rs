@@ -424,6 +424,7 @@ async fn storing_a_session_sweeps_only_what_the_clock_expired() {
                 code: None,
                 spent: false,
                 issued_by: state::SessionIssuer::SignIn,
+                web_authn_challenge: None,
             },
         );
     }
@@ -439,6 +440,7 @@ async fn storing_a_session_sweeps_only_what_the_clock_expired() {
             code: None,
             spent: false,
             issued_by: state::SessionIssuer::SignIn,
+            web_authn_challenge: None,
         },
     );
 

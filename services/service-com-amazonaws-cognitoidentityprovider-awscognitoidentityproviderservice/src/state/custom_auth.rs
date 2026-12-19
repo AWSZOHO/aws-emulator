@@ -303,6 +303,8 @@ pub async fn start_custom_auth(
                     spent: false,
                     // The sign-in is what handed it out.
                     issued_by: SessionIssuer::SignIn,
+                    // This challenge serves no passkey ceremony.
+                    web_authn_challenge: None,
                 },
             );
             guard.start_custom_auth_exchange(
