@@ -171,6 +171,13 @@ impl ProfileTemplateQuestionEntry {
 /// workloads represent, then what the organization and its workloads are, and last where
 /// those workloads sit and what their review is prioritized for.
 ///
+/// A profile is the published questionnaire answered, and a read of one reports its rows in
+/// this order ([`super::profile_questions_of`]), so a client that walks a profile beside
+/// the template it fetched meets the same question at the same position in both. The
+/// questions a create has to answer are published in this order too, which is the order the
+/// service's own refusal of an incomplete create names them in
+/// ([`super::answerable_template_questions`]).
+///
 /// The ids, the order and the published wording this emulator carries are the service's own
 /// (see this module's docs); every value sits
 /// inside the bounds the modelled shapes publish, which a test pins.

@@ -13,12 +13,14 @@
 //!    `$SelectedChoiceIds`, so a client built against the published catalog has to be able to
 //!    send exactly these. The ids, the order, the first question's title and its choices are
 //!    written out below rather than read back out of the table under test.
-//! 2. A PROFILE ANSWERS THAT TEMPLATE. A read of a profile reports one row per question the
-//!    profile answers, in the published order, carrying that question's own title,
-//!    description, choice catalog and selection bounds — the very values
-//!    `GetProfileTemplate` serves for it — beside the choices selected. Each row's text is
-//!    cross-checked against the template response rather than against a constant, so a
-//!    projection that invented text for one reader and not the other cannot pass.
+//! 2. A PROFILE IS THAT TEMPLATE, ANSWERED. A read of a profile reports one row per question
+//!    the template asks — every one of them, answered or not — in the published order,
+//!    carrying that question's own title, description, choice catalog and selection bounds
+//!    — the very values `GetProfileTemplate` serves for it — beside the choices this
+//!    profile selected for it, which is nothing at all for a question it has not answered.
+//!    Each row's text is cross-checked against the template response rather than against a
+//!    constant, so a projection that invented text for one reader and not the other cannot
+//!    pass.
 //! 3. SELECTION BOUNDS ARE PER QUESTION. A question published as asking for exactly one of
 //!    its choices refuses a larger selection, while a question whose published bound admits
 //!    several records every choice selected and reports them all on a later read.
@@ -246,7 +248,7 @@ async fn the_template_publishes_its_questions_and_choices_in_the_published_order
 /// choices each answer selects, so the reported catalog is pinned over a set of profiles
 /// rather than over one.
 #[tokio::test]
-async fn a_profile_reports_the_published_row_of_every_question_it_answers() {
+async fn a_profile_reports_the_published_row_of_every_question_the_template_asks() {
     let client = Client::new();
     let served = template_questions(&client).await;
     let required: Vec<&str> = PUBLISHED_QUESTIONS
@@ -309,11 +311,11 @@ async fn a_profile_reports_the_published_row_of_every_question_it_answers() {
             .cloned()
             .unwrap_or_default();
 
-        // The rows are the questions the profile answers, in the PUBLISHED order — not the
-        // order the request listed them in, and not the order their ids sort in.
+        // The rows are the questions the TEMPLATE asks, in the PUBLISHED order — every one
+        // of them, not only the ones this profile answers, and not in the order the request
+        // listed them in or the order their ids sort in.
         let expected_ids: Vec<String> = PUBLISHED_QUESTIONS
             .iter()
-            .filter(|(question_id, _)| answered.contains(question_id))
             .map(|(question_id, _)| (*question_id).to_string())
             .collect();
         let reported_ids: Vec<String> = reported
@@ -322,7 +324,7 @@ async fn a_profile_reports_the_published_row_of_every_question_it_answers() {
             .collect();
         assert_eq!(
             reported_ids, expected_ids,
-            "case {case:?}: expected the answered questions in the published order, got \
+            "case {case:?}: expected every published question in the published order, got \
              {reported:?}"
         );
 

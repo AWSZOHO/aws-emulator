@@ -425,15 +425,18 @@ impl ProfileRecord {
     /// shape declares them so, and nothing is invented for a row a later revision of the
     /// template no longer carries.
     ///
-    /// The ORDER is the published template's own ([`PROFILE_TEMPLATE_QUESTIONS`]), the
-    /// order `GetProfileTemplate` lists the questions in: a profile's answers are answers
-    /// TO that template, so the question a profile reports at a position is the question
-    /// the template asks at that position, and a client that reads the answers positionally
-    /// — or renders the n-th answer beside the n-th question of the template it fetched —
-    /// sees each selection against the question it answers. The map a profile stores is
-    /// keyed by `QuestionId`, so that key order is the store's own and not an order to
-    /// report; a stored answer the template no longer asks has no position in it and
-    /// follows after, in key order, rather than being dropped.
+    /// A profile IS the published questionnaire, so the rows are the questions that
+    /// questionnaire asks — every one of them, in the published order
+    /// ([`PROFILE_TEMPLATE_QUESTIONS`], the order `GetProfileTemplate` lists them in) —
+    /// each carrying the choices this profile selected for it, and no selection at all for
+    /// one it has not answered. A client renders or walks a profile against the template it
+    /// fetched, so the question a profile reports at a position is the question the template
+    /// asks at that position whatever the profile has answered, and a question a profile
+    /// may answer in a later revision is a row a client can see and answer rather than one
+    /// that appears only once answered. The map a profile stores is keyed by `QuestionId`,
+    /// so that key order is the store's own and not an order to report; a stored answer the
+    /// template no longer asks has no position in it and follows after, in key order,
+    /// rather than being dropped.
     pub fn profile_questions(&self) -> Vec<ProfileQuestion> {
         profile_questions_of(&self.questions)
     }
@@ -458,21 +461,28 @@ impl ProfileRecord {
 /// [`ProfileRecord::profile_questions`] documents, written over a question map rather than
 /// over a record so a read of the version a profile is AT and a read of an earlier one
 /// ([`ProfileRecord::to_profile_at`]) report their answers the same way.
+///
+/// Every question the published template asks is a row, whether `answered` answers it or
+/// not: an unanswered question is reported with the published text, the choice catalog and
+/// the selection bounds a client needs to answer it, and with its selection empty — "the
+/// selected choices" of a question nothing has selected a choice of are none.
 pub fn profile_questions_of(answered: &BTreeMap<String, BTreeSet<String>>) -> Vec<ProfileQuestion> {
-    let asked = PROFILE_TEMPLATE_QUESTIONS.iter().filter_map(|question| {
-        answered
-            .get_key_value(question.question_id)
-            .map(|(question_id, selected)| (question_id, selected, Some(question)))
+    let asked = PROFILE_TEMPLATE_QUESTIONS.iter().map(|question| {
+        let selected = answered
+            .get(question.question_id)
+            .cloned()
+            .unwrap_or_default();
+        (question.question_id.to_string(), selected, Some(question))
     });
     let unasked = answered
         .iter()
         .filter(|(question_id, _)| profile_template_question(question_id).is_none())
-        .map(|(question_id, selected)| (question_id, selected, None));
+        .map(|(question_id, selected)| (question_id.clone(), selected.clone(), None));
     asked
         .chain(unasked)
         .map(|(question_id, selected, published)| ProfileQuestion {
-            question_id: Some(question_id.clone()),
-            selected_choice_ids: Some(selected.iter().cloned().collect()),
+            question_id: Some(question_id),
+            selected_choice_ids: Some(selected.into_iter().collect()),
             question_title: published.map(|question| question.title.to_string()),
             question_description: published.map(|question| question.description.to_string()),
             question_choices: published.map(ProfileTemplateQuestionEntry::choice_catalog),

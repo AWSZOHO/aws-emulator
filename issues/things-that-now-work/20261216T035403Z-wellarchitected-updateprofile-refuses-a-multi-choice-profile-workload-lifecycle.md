@@ -23,6 +23,41 @@ Issue-Commit: 669e23d02bb7f9e09fdef4cf6e0ae4c72e2eecab
 
 > _Note: this issue was identified against the code base at commit `669e23d02bb7f9e09fdef4cf6e0ae4c72e2eecab`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+A revision of a profile is recorded and reaches every reader of that profile, and a read of a
+profile reports the whole published questionnaire.
+
+* Cause 1 (the refused multi-choice answer): the published template admits more than one choice
+  for the lifecycle question at HEAD (`MaxSelectedChoices` 3), so a selection of two is recorded
+  and answered 200. The drift came in with the profile-questionnaire catalog of
+  `20261215T075919Z-…`; what was missing was a test pinning it, which
+  `tests/all/profile_revision_reaches_every_reader.rs` now carries over a table of revisions
+  (one choice, two, and the published maximum).
+* Causes 2-4 (the stale description and version at `GetProfile`, `ListProfiles` and
+  `GetWorkload`): they follow cause 1 and hold at HEAD — the same suite drives create → revise →
+  read back through all three readers for every row.
+* Cause 2's second half (a question row absent from `Profile.ProfileQuestions`): a profile now
+  reports one row per question the published template asks, answered or not, so the question a
+  create leaves unanswered is a row carrying its published text, choice catalog and selection
+  bounds with no selected choice (`state/profiles.rs::profile_questions_of`).
+
+RESIDUE, for whoever picks these keys up next: the fixture's `GetProfile` steps still differ at
+`$.Profile.ProfileQuestions[3]`, and a wire replay withholds the recorded row, so the difference
+cannot be read off it. Two findings that narrow it:
+
+1. The replay resolves the recorded `CreateProfile`'s `QuestionId`s against the served template by
+   POSITION: reordering `PROFILE_TEMPLATE_QUESTIONS` so the lifecycle question is published fourth
+   made the replayed create answer the first four questions under the new order and fail with
+   "All questions must be answered", which puts the published order of the four questions a create
+   must answer beyond doubt — the order this catalog already carries — and shows the recorded
+   create answers those four and leaves the lifecycle question unanswered.
+2. What is left at that path is therefore the question ROW's content, which is the published
+   question text this emulator does not carry (the same residue
+   `20261215T075919Z-wellarchitected-serves-invented-lens-and-profile-question-catalogs.md`
+   records, and the open `20261217T021345Z-wellarchitected-getprofiletemplate-serves-a-profile-template-without-the-published.md`
+   owns for the template itself).
+
 ## Operation
 UpdateProfile
 
