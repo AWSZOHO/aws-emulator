@@ -3,9 +3,10 @@
 //! @op ListUpdates
 //!
 //! Lists the changes a gateway has accepted, from the ledger each accepting call
-//! records them in (`crate::state`), filtered by the link, the rule, the kind and
-//! the status the caller states, and paged by the one page walk this service's
-//! listings share.
+//! records them in (`crate::state`), for the resource the caller addresses — the
+//! gateway's own changes when it states neither a link nor a rule — filtered
+//! further by the kind and the status it states, and paged by the one page walk
+//! this service's listings share.
 //!
 //! ## Shape of an operation
 //!
@@ -192,10 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The listing is addressed to a gateway, so a gateway this service never
         // stored is the not-found every other read of this service answers with —
         // not an empty page, which would claim the gateway exists and has accepted
-        // no change. `linkId`, `ruleId`, `type` and `status` are filters over that
-        // gateway's ledger rather than resources the request addresses: the ledger
-        // retains the changes accepted on resources that have since been released,
-        // so a filter naming one of them reports its changes rather than refusing.
+        // no change. `linkId` and `ruleId` name the resource WITHIN that gateway
+        // whose changes are listed, and `type` and `status` filter what that
+        // address selects; neither is a resource the request addresses in the
+        // sense a not-found is owed for, because the ledger retains the changes
+        // accepted on resources that have since been released, so naming one of
+        // them reports its changes rather than refusing.
         if !store.gateway_exists(&input.gateway_id) {
             return Err(ListUpdatesErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -247,6 +250,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::DEFAULT_PAGE_SIZE`]).
         let page_size = crate::state::page_size(input.max_results, Some(MAX_STATED_PAGE_SIZE));
 
+        // The records this gateway's ledger holds for the resource the caller
+        // addressed: the gateway's own changes when it stated neither member,
+        // which is what the `linkId` member documents an absent filter pair to
+        // list, that link's when it stated one, and that rule's when it stated
+        // both.
+        //
         // Ordered by `updateId`, which is what this listing pages by: an update id
         // is unique and minted in the order the changes were accepted, so that
         // order is total, a page boundary is stable across calls, and the oldest

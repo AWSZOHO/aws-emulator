@@ -93,10 +93,18 @@ impl Update {
         }
     }
 
-    /// Whether the stated filters select this update. A filter the caller left
-    /// out selects every update; one it stated selects the updates whose record
-    /// names exactly that value, so a change to a gateway itself is not one of a
-    /// link's changes.
+    /// Whether the listing a caller addressed with these members reports this
+    /// update.
+    ///
+    /// `link_id` ADDRESSES the resource whose changes are listed rather than
+    /// narrowing a listing of everything under the gateway: a request that states
+    /// no link addresses the gateway itself, so it reports the gateway's own
+    /// changes — the records naming no link — and a request that states one
+    /// addresses that link, so it reports the records naming it, the link's own
+    /// changes and those of its routing rules. `rule_id` narrows that address to
+    /// one rule of the link. `update_type` and `status` are filters over what the
+    /// address selects, so one the caller left out selects every kind, or every
+    /// status.
     pub fn selected_by(
         &self,
         link_id: Option<&str>,
@@ -104,7 +112,7 @@ impl Update {
         update_type: Option<&str>,
         status: Option<&str>,
     ) -> bool {
-        link_id.is_none_or(|id| self.link_id.as_deref() == Some(id))
+        self.link_id.as_deref() == link_id
             && rule_id.is_none_or(|id| self.rule_id.as_deref() == Some(id))
             && update_type.is_none_or(|kind| self.update_type == kind)
             && status.is_none_or(|status| self.status == status)

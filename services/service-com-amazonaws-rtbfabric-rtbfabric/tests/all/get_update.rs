@@ -72,6 +72,11 @@ struct Accepted {
     update_type: &'static str,
     /// The member of `UpdateTarget` the record names, as the read must render it.
     target: Value,
+    /// The resource the sibling listing is addressed to for this record, as its
+    /// query members state it: a change accepted on a rule is addressed through
+    /// its link and that rule, one accepted on a link through that link, and one
+    /// accepted on the gateway itself by stating neither member.
+    scope: String,
 }
 
 /// The one emulated service, behind the same `MultiServiceRouter` the production
@@ -268,9 +273,10 @@ impl Fabric {
             .clone()
     }
 
-    /// The summary the sibling listing reports for `update_id`, if it reports it.
-    async fn listed(&self, gateway_id: &str, update_id: &str) -> Option<Value> {
-        let path = format!("/gateway/{gateway_id}/updates?maxResults=100");
+    /// The summary the sibling listing reports for `update_id`, if the listing
+    /// addressing `scope` reports it.
+    async fn listed(&self, gateway_id: &str, scope: &str, update_id: &str) -> Option<Value> {
+        let path = format!("/gateway/{gateway_id}/updates?maxResults=100{scope}");
         let (status, _, body) = self.send("GET", &path, None).await;
         assert_eq!(
             status, 200,
@@ -327,6 +333,7 @@ async fn every_accepted_change_is_read_back_through_the_id_the_call_answered_wit
         update_id: text(&answered, "updateId"),
         update_type: UPDATE_TYPE_LINK_CONFIG,
         target: json!({ "link": { "linkId": link_id } }),
+        scope: format!("&linkId={link_id}"),
     });
 
     let answered = fabric
@@ -343,6 +350,7 @@ async fn every_accepted_change_is_read_back_through_the_id_the_call_answered_wit
         update_id: text(&answered, "updateId"),
         update_type: UPDATE_TYPE_LINK_FLOW,
         target: json!({ "link": { "linkId": link_id } }),
+        scope: format!("&linkId={link_id}"),
     });
 
     // The precondition `PutLinkFlows` presents back, read here rather than
@@ -377,6 +385,7 @@ async fn every_accepted_change_is_read_back_through_the_id_the_call_answered_wit
         update_id: text(&answered, "updateId"),
         update_type: UPDATE_TYPE_LINK_FLOW,
         target: json!({ "link": { "linkId": link_id } }),
+        scope: format!("&linkId={link_id}"),
     });
 
     let answered = fabric
@@ -397,6 +406,7 @@ async fn every_accepted_change_is_read_back_through_the_id_the_call_answered_wit
         update_id: text(&answered, "updateId"),
         update_type: UPDATE_TYPE_ROUTING_RULE,
         target: json!({ "routingRule": { "linkId": link_id, "ruleId": rule_id } }),
+        scope: format!("&linkId={link_id}&ruleId={rule_id}"),
     });
 
     let answered = fabric
@@ -420,6 +430,9 @@ async fn every_accepted_change_is_read_back_through_the_id_the_call_answered_wit
         // `smithy.api#Unit`: the target is the gateway itself, so the member
         // carries no value of its own.
         target: json!({ "gateway": {} }),
+        // The change was accepted on the gateway itself, which is the resource a
+        // listing stating neither member addresses.
+        scope: String::new(),
     });
 
     for change in &accepted {
@@ -474,7 +487,7 @@ async fn every_accepted_change_is_read_back_through_the_id_the_call_answered_wit
         // One update, not two renderings of one: what this read reports and what
         // the listing summarises agree member for member.
         let listed = fabric
-            .listed(&change.gateway_id, &change.update_id)
+            .listed(&change.gateway_id, &change.scope, &change.update_id)
             .await
             .unwrap_or(Value::Null);
         for member in ["updateId", "type", "status", "createdAt"] {

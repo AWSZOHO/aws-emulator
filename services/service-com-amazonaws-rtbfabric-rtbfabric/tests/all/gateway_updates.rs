@@ -9,17 +9,20 @@
 //! the gateway it was addressed to — whether or not the call's own output carries
 //! that id; the change is `IN_PROGRESS` while it is in
 //! flight and `SUCCESSFUL` once the clock has made its commit due. `ListUpdates`
-//! reports those records, filtered by the link, the rule, the kind and the status
-//! the caller states — a filter the caller leaves out selects every record — and
-//! paged by the one page walk this service's listings share. A `ruleId` without a
-//! `linkId` addresses nothing, so it is refused; a gateway this service never
-//! stored is not found rather than an empty page.
+//! reports the records of the resource the call ADDRESSES — the gateway's own
+//! changes when it states neither a `linkId` nor a `ruleId`, a link's when it
+//! states that link, a rule's when it states both — filtered further by the kind
+//! and the status it states, and paged by the one page walk this service's
+//! listings share. A `ruleId` without a `linkId` addresses nothing, so it is
+//! refused; a gateway this service never stored is not found rather than an empty
+//! page.
 //!
 //! The tables span what those rules generalise over: every operation of this
-//! service that records an update, every member of the modelled `UpdateType` and
-//! of `UpdateStatus` as a filter, both kinds of resource a change is recorded
-//! against (a link, and the gateway itself), and each published bound of the
-//! modelled `maxResults` range.
+//! service that records an update, every scope a caller can address (the gateway
+//! itself, a link, a rule of that link), every member of the modelled
+//! `UpdateType` and of `UpdateStatus` as a filter, both kinds of resource a change
+//! is recorded against (a link, and the gateway itself), and each published bound
+//! of the modelled `maxResults` range.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -102,6 +105,20 @@ struct Accepted {
     link_id: Option<String>,
     /// The rule the change was accepted on.
     rule_id: Option<String>,
+}
+
+impl Accepted {
+    /// The scope a listing reports this record under, as the query members state
+    /// it: a change accepted on a rule is addressed through its link and that
+    /// rule, one accepted on a link through that link, and one accepted on the
+    /// gateway itself by stating neither member.
+    fn scope(&self) -> String {
+        match (&self.link_id, &self.rule_id) {
+            (Some(link_id), Some(rule_id)) => format!("&linkId={link_id}&ruleId={rule_id}"),
+            (Some(link_id), None) => format!("&linkId={link_id}"),
+            _ => String::new(),
+        }
+    }
 }
 
 /// The one emulated service, behind the same `MultiServiceRouter` the production
@@ -257,12 +274,24 @@ impl Fabric {
         body
     }
 
-    /// Read the listing until the update `update_id` reports `expected`.
-    async fn poll_update_status(&self, gateway_id: &str, update_id: &str, expected: &str) -> Value {
+    /// Read the listing the record of `update_id` is reported by — the one
+    /// addressing the resource its change was accepted on, as `scope` states it —
+    /// until that record reports `expected`.
+    async fn poll_update_status(
+        &self,
+        gateway_id: &str,
+        scope: &str,
+        update_id: &str,
+        expected: &str,
+    ) -> Value {
         let deadline = Instant::now() + POLL_DEADLINE;
         loop {
             let body = self
-                .updates("polling for a commit", gateway_id, "?maxResults=100")
+                .updates(
+                    "polling for a commit",
+                    gateway_id,
+                    &format!("?maxResults=100{scope}"),
+                )
                 .await;
             let found = entries(&body, "updates")
                 .into_iter()
@@ -533,9 +562,15 @@ async fn every_accepted_change_is_recorded_and_then_commits() {
             "case {case:?}: expected the clock to owe the change its commit"
         );
 
-        // And what the listing reports once the clock has made that commit due.
+        // And what the listing addressing that resource reports once the clock
+        // has made that commit due.
         let committed = fabric
-            .poll_update_status(&change.gateway_id, &change.update_id, UPDATE_STATUS_SUCCESSFUL)
+            .poll_update_status(
+                &change.gateway_id,
+                &change.scope(),
+                &change.update_id,
+                UPDATE_STATUS_SUCCESSFUL,
+            )
             .await;
         assert_eq!(
             text(&committed, "type"),
@@ -547,8 +582,8 @@ async fn every_accepted_change_is_recorded_and_then_commits() {
             "case {case:?}: expected the record to carry the instant it was accepted, got {committed:?}"
         );
 
-        // The record names the resource the change was accepted on, which is
-        // what the link and rule filters select by.
+        // The record names the resource the change was accepted on, which is the
+        // resource whose listing reports it.
         if let Some(link_id) = &change.link_id {
             let selected = fabric
                 .updates(
@@ -578,26 +613,44 @@ async fn every_accepted_change_is_recorded_and_then_commits() {
         }
     }
 
-    // The updates of each gateway are the changes accepted on it, each reported
-    // exactly once, oldest first — which is the order their ids were minted in.
+    // The updates a listing reports are the changes accepted on the resource it
+    // ADDRESSES, each reported exactly once, oldest first — which is the order
+    // their ids were minted in. Stating neither member addresses the gateway
+    // itself, so a change accepted on one of its links is not on that page;
+    // stating the link addresses the link, and its rules' changes with it.
     for gateway_id in [&requester_id, &responder_id] {
-        let case = format!("the ledger of {gateway_id}");
-        let body = fabric.updates(&case, gateway_id, "?maxResults=100").await;
-        let reported = reported_ids(&body);
-        let expected: Vec<String> = accepted
-            .iter()
-            .filter(|change| change.gateway_id == *gateway_id)
-            .map(|change| change.update_id.clone())
-            .collect();
-        assert_eq!(
-            reported, expected,
-            "case {case:?}: expected exactly that gateway's changes, oldest first"
-        );
+        for addressed in [None, Some(link_id.clone())] {
+            let (case, scope) = match &addressed {
+                Some(link) => (
+                    format!("the changes of {link} on {gateway_id}"),
+                    format!("&linkId={link}"),
+                ),
+                None => (
+                    format!("the own changes of {gateway_id}"),
+                    String::new(),
+                ),
+            };
+            let body = fabric
+                .updates(&case, gateway_id, &format!("?maxResults=100{scope}"))
+                .await;
+            let reported = reported_ids(&body);
+            let expected: Vec<String> = accepted
+                .iter()
+                .filter(|change| {
+                    change.gateway_id == *gateway_id && change.link_id == addressed
+                })
+                .map(|change| change.update_id.clone())
+                .collect();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected exactly the changes accepted on that resource, oldest first"
+            );
+        }
     }
 }
 
-/// A filter the caller states selects exactly the records it names; one it leaves
-/// out selects every record.
+/// A listing reports the records of the resource it addresses, and the kind and
+/// status filters select among exactly those.
 #[tokio::test]
 async fn a_stated_filter_selects_exactly_the_records_it_names() {
     let fabric = Fabric::new();
@@ -651,20 +704,27 @@ async fn a_stated_filter_selects_exactly_the_records_it_names() {
         "updateId",
     );
     // Both changes have committed before the status filters below are read, so
-    // what each filter selects does not depend on the host's speed.
+    // what each filter selects does not depend on the host's speed. Each is
+    // polled through the listing that addresses the resource it was accepted on.
     fabric
-        .poll_update_status(&responder_id, &rule_update, UPDATE_STATUS_SUCCESSFUL)
+        .poll_update_status(
+            &responder_id,
+            &format!("&linkId={link_id}&ruleId={rule_id}"),
+            &rule_update,
+            UPDATE_STATUS_SUCCESSFUL,
+        )
         .await;
     fabric
-        .poll_update_status(&responder_id, &gateway_update, UPDATE_STATUS_SUCCESSFUL)
+        .poll_update_status(&responder_id, "", &gateway_update, UPDATE_STATUS_SUCCESSFUL)
         .await;
 
-    // Each row is a filter and the records it must select.
+    // Each row is the resource a call addresses, with the filters it states, and
+    // the records that listing must report.
     let rows: Vec<(&str, String, Vec<String>)> = vec![
         (
-            "no filter at all",
+            "neither member, so the gateway's own changes",
             String::new(),
-            vec![rule_update.clone(), gateway_update.clone()],
+            vec![gateway_update.clone()],
         ),
         (
             "the link the rule routes for",
@@ -699,58 +759,88 @@ async fn a_stated_filter_selects_exactly_the_records_it_names() {
         );
     }
 
-    // Every member of the modelled `UpdateType`, and of `UpdateStatus`: a filter
-    // selects the records in that kind or status, and none of the others.
-    for wanted in UPDATE_TYPE_VALUES {
-        let body = fabric
-            .updates(wanted, &responder_id, &format!("?maxResults=100&type={wanted}"))
-            .await;
-        for update in entries(&body, "updates") {
+    // Every member of the modelled `UpdateType`, and of `UpdateStatus`, under
+    // each resource this gateway's ledger holds a change for: a filter selects
+    // the records in that kind or status among the ones the address selects, and
+    // none of the others.
+    let addressed: Vec<(&str, String, &str, String)> = vec![
+        (
+            "the gateway itself",
+            String::new(),
+            UPDATE_TYPE_GATEWAY_CONFIG,
+            gateway_update.clone(),
+        ),
+        (
+            "the link",
+            format!("&linkId={link_id}"),
+            UPDATE_TYPE_ROUTING_RULE,
+            rule_update.clone(),
+        ),
+    ];
+    for (scope_case, scope, held_kind, held) in &addressed {
+        for wanted in UPDATE_TYPE_VALUES {
+            let case = format!("{wanted} on {scope_case}");
+            let body = fabric
+                .updates(
+                    &case,
+                    &responder_id,
+                    &format!("?maxResults=100{scope}&type={wanted}"),
+                )
+                .await;
+            for update in entries(&body, "updates") {
+                assert_eq!(
+                    text(&update, "type"),
+                    *wanted,
+                    "case {case:?}: expected every selected record to be of that kind"
+                );
+            }
+            let expected: Vec<String> = if wanted == held_kind {
+                vec![held.clone()]
+            } else {
+                Vec::new()
+            };
             assert_eq!(
-                text(&update, "type"),
-                *wanted,
-                "case {wanted:?}: expected every selected record to be of that kind"
+                reported_ids(&body),
+                expected,
+                "case {case:?}: expected the kind filter to select exactly the records of that kind the address selects"
             );
         }
-        let expected: Vec<String> = match *wanted {
-            UPDATE_TYPE_ROUTING_RULE => vec![rule_update.clone()],
-            UPDATE_TYPE_GATEWAY_CONFIG => vec![gateway_update.clone()],
-            _ => Vec::new(),
-        };
-        assert_eq!(
-            reported_ids(&body),
-            expected,
-            "case {wanted:?}: expected the kind filter to select exactly those records"
-        );
-    }
-    for wanted in UPDATE_STATUS_VALUES {
-        let body = fabric
-            .updates(wanted, &responder_id, &format!("?maxResults=100&status={wanted}"))
-            .await;
-        let reported = reported_ids(&body);
-        if *wanted == UPDATE_STATUS_SUCCESSFUL {
-            assert_eq!(
-                reported,
-                vec![rule_update.clone(), gateway_update.clone()],
-                "case {wanted:?}: expected the committed changes to be selected"
-            );
-        } else {
-            assert!(
-                reported.is_empty(),
-                "case {wanted:?}: no change stands in that status, got {reported:?}"
-            );
+        for wanted in UPDATE_STATUS_VALUES {
+            let case = format!("{wanted} on {scope_case}");
+            let body = fabric
+                .updates(
+                    &case,
+                    &responder_id,
+                    &format!("?maxResults=100{scope}&status={wanted}"),
+                )
+                .await;
+            let reported = reported_ids(&body);
+            if *wanted == UPDATE_STATUS_SUCCESSFUL {
+                assert_eq!(
+                    reported,
+                    vec![held.clone()],
+                    "case {case:?}: expected the committed change to be selected"
+                );
+            } else {
+                assert!(
+                    reported.is_empty(),
+                    "case {case:?}: no change stands in that status, got {reported:?}"
+                );
+            }
         }
     }
 }
 
-/// The walk over one gateway's ledger reports every record exactly once, in
-/// order, whatever page size the caller asks for.
+/// The walk over the records a listing addresses reports every one of them
+/// exactly once, in order, whatever page size the caller asks for.
 #[tokio::test]
 async fn a_walk_over_the_ledger_reports_every_record_once() {
     let fabric = Fabric::new();
     let (requester_id, _, link_id) = fabric.active_link("ledger-paging").await;
 
-    // Several changes to one link, so there is more than one page to walk.
+    // Several changes to one link, so there is more than one page to walk. The
+    // walk addresses that link, which is the resource those changes were accepted
+    // on.
     let mut minted: Vec<String> = Vec::new();
     for timeout in [200, 300, 400, 500, 600] {
         let answered = fabric
@@ -776,8 +866,10 @@ async fn a_walk_over_the_ledger_reports_every_record_once() {
         let mut pages = 0usize;
         loop {
             let query = match &next_token {
-                Some(token) => format!("?maxResults={per_page}&nextToken={token}"),
-                None => format!("?maxResults={per_page}"),
+                Some(token) => {
+                    format!("?maxResults={per_page}&linkId={link_id}&nextToken={token}")
+                }
+                None => format!("?maxResults={per_page}&linkId={link_id}"),
             };
             let body = fabric.updates(&case, &requester_id, &query).await;
             let page = reported_ids(&body);
@@ -835,7 +927,11 @@ async fn the_ledger_of_one_gateway_is_bounded() {
     );
     let reported = reported_ids(
         &fabric
-            .updates("the bounded ledger", &requester_id, "?maxResults=100")
+            .updates(
+                "the bounded ledger",
+                &requester_id,
+                &format!("?maxResults=100&linkId={link_id}"),
+            )
             .await,
     );
     assert_eq!(
@@ -908,5 +1004,197 @@ async fn a_listing_that_addresses_nothing_is_refused() {
         text(&body, "message"),
         RESOURCE_NOT_FOUND_MESSAGE,
         "expected this service's one not-found wording, got {body:?}"
+    );
+}
+
+/// A listing reports the changes accepted on the resource its members ADDRESS:
+/// stating neither a `linkId` nor a `ruleId` addresses the gateway itself, so the
+/// page carries that gateway's own changes and not the ones its links and their
+/// routing rules accepted — those are reported by the listing that addresses the
+/// link, or the rule through its link.
+#[tokio::test]
+async fn a_listing_that_states_no_link_reports_the_gateways_own_changes() {
+    let fabric = Fabric::new();
+    let (requester_id, responder_id, link_id) = fabric.active_link("ledger-scope").await;
+    let rule = fabric
+        .accepted(
+            "CreateLinkRoutingRule",
+            "POST",
+            &format!("/responder-gateway/{responder_id}/link/{link_id}/routing-rule"),
+            json!({
+                "clientToken": "scope-rule",
+                "priority": 10,
+                "conditions": { "pathPrefix": "/bid" },
+            }),
+        )
+        .await;
+    let rule_id = text(&rule, "ruleId");
+
+    // One change on each kind of resource a record can name, on both kinds of
+    // gateway: a routing rule of the link, the link itself from either end, and
+    // each gateway's own configuration — the responder's twice, so its own page
+    // carries more than one record.
+    let rule_change = text(
+        &fabric
+            .accepted(
+                "UpdateLinkRoutingRule",
+                "PUT",
+                &format!("/responder-gateway/{responder_id}/link/{link_id}/routing-rule/{rule_id}"),
+                json!({
+                    "priority": 20,
+                    "conditions": { "pathPrefix": "/bid/openrtb" },
+                    "clientToken": "scope-rule-change",
+                }),
+            )
+            .await,
+        "updateId",
+    );
+    let responder_link_change = text(
+        &fabric
+            .accepted(
+                "UpdateLink",
+                "PATCH",
+                &format!("/gateway/{responder_id}/link/{link_id}"),
+                json!({ "timeoutInMillis": 1_500, "clientToken": "scope-responder-link" }),
+            )
+            .await,
+        "updateId",
+    );
+    let requester_link_change = text(
+        &fabric
+            .accepted(
+                "UpdateLink",
+                "PATCH",
+                &format!("/gateway/{requester_id}/link/{link_id}"),
+                json!({ "timeoutInMillis": 2_000, "clientToken": "scope-requester-link" }),
+            )
+            .await,
+        "updateId",
+    );
+    let mut responder_own: Vec<String> = Vec::new();
+    for (at, description) in ["the first change", "the second change"].iter().enumerate() {
+        responder_own.push(text(
+            &fabric
+                .accepted(
+                    "UpdateResponderGateway",
+                    "POST",
+                    &format!("/responder-gateway/{responder_id}/update"),
+                    json!({
+                        "clientToken": format!("scope-responder-gateway-{at}"),
+                        "port": 443,
+                        "protocol": "HTTPS",
+                        "description": description,
+                    }),
+                )
+                .await,
+            "updateId",
+        ));
+    }
+    fabric
+        .accepted(
+            "UpdateRequesterGateway",
+            "POST",
+            &format!("/requester-gateway/{requester_id}/update"),
+            json!({
+                "clientToken": "scope-requester-gateway",
+                "description": "a changed description",
+            }),
+        )
+        .await;
+    // This operation answers no `updateId`, so the record it appended is
+    // addressed through the ledger it was appended to.
+    let requester_own = fabric.newest_recorded(&requester_id, UPDATE_TYPE_GATEWAY_CONFIG);
+
+    // Each row is the resource a listing addresses and the records it must
+    // report, oldest first.
+    let rows: Vec<(&str, &String, String, Vec<String>)> = vec![
+        (
+            "the responder gateway itself",
+            &responder_id,
+            String::new(),
+            responder_own.clone(),
+        ),
+        (
+            "the requester gateway itself",
+            &requester_id,
+            String::new(),
+            vec![requester_own.clone()],
+        ),
+        (
+            "the link, through its responder end",
+            &responder_id,
+            format!("&linkId={link_id}"),
+            vec![rule_change.clone(), responder_link_change.clone()],
+        ),
+        (
+            "the link, through its requester end",
+            &requester_id,
+            format!("&linkId={link_id}"),
+            vec![requester_link_change.clone()],
+        ),
+        (
+            "the rule, through its link",
+            &responder_id,
+            format!("&linkId={link_id}&ruleId={rule_id}"),
+            vec![rule_change.clone()],
+        ),
+    ];
+
+    for (case, gateway_id, scope, expected) in &rows {
+        let body = fabric
+            .updates(case, gateway_id, &format!("?maxResults=100{scope}"))
+            .await;
+        assert_eq!(
+            &reported_ids(&body),
+            expected,
+            "case {case:?}: expected exactly the changes accepted on that resource, oldest first"
+        );
+    }
+
+    // The kind filter selects among the records the address selects; it does not
+    // widen the address, so a change accepted on a link is not reported on the
+    // gateway's own page even when its kind is the kind asked for.
+    for kind in [UPDATE_TYPE_LINK_CONFIG, UPDATE_TYPE_ROUTING_RULE] {
+        let case = format!("{kind} on the responder gateway itself");
+        let body = fabric
+            .updates(
+                &case,
+                &responder_id,
+                &format!("?maxResults=100&type={kind}"),
+            )
+            .await;
+        assert!(
+            reported_ids(&body).is_empty(),
+            "case {case:?}: expected no change of a link or of its rules on the gateway's own page, got {body:?}"
+        );
+    }
+
+    // And the walk pages over exactly those records: the gateway's own page holds
+    // its own changes however small a page the caller asks for.
+    let mut walked: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        let query = match &next_token {
+            Some(token) => format!("?maxResults=1&nextToken={token}"),
+            None => "?maxResults=1".to_string(),
+        };
+        let body = fabric
+            .updates("the gateway's own changes, one per page", &responder_id, &query)
+            .await;
+        walked.extend(reported_ids(&body));
+        pages += 1;
+        assert!(
+            pages <= 32,
+            "case \"the gateway's own changes, one per page\": the walk did not terminate, {walked:?} so far"
+        );
+        match body["nextToken"].as_str() {
+            Some(token) => next_token = Some(token.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(
+        walked, responder_own,
+        "case \"the gateway's own changes, one per page\": expected the walk to report the gateway's own changes once each, oldest first"
     );
 }
