@@ -2492,7 +2492,8 @@ pub fn is_known_metadata_feature(name: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// The third-party token surface: the access token `RefreshToken` hands back.
+// The third-party token surface: the access token a refresh and an exchange hand
+// back.
 // ---------------------------------------------------------------------------
 
 /// How long an access token this service hands back stays live, and so the
@@ -2511,12 +2512,15 @@ pub const PROVIDER_ACCESS_TOKEN_LIFETIME: Duration = Duration::from_secs(3600);
 /// cannot be guessed inside [`PROVIDER_ACCESS_TOKEN_LIFETIME`].
 pub const PROVIDER_ACCESS_TOKEN_CHARS: usize = 32;
 
-/// How many live token sessions the store holds before a refresh that would
-/// start another one is refused.
+/// How many live token sessions the store holds before a token request that
+/// would start another one is refused: an exchange, which always starts one, and
+/// a refresh naming a session this store does not hold.
 ///
 /// A session is keyed by request-supplied values, so without a bound every
-/// request naming a fresh refresh token would add an entry. Amplify UI Builder
-/// publishes no quota this emulator can quote, so — exactly like
+/// request that names a session the store holds none of — an access code
+/// exchanged for a fresh pair, a refresh token this service has not been
+/// presented before — would add an entry. Amplify UI Builder publishes no quota
+/// this emulator can quote, so — exactly like
 /// [`COMPONENT_QUOTA`] — this is the emulator's OWN bound on the store, set far
 /// above any workflow an emulator serves. Each entry is released by
 /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::expire_provider_token_sessions`]
@@ -2563,7 +2567,9 @@ pub enum ProviderTokenRefusal {
 pub struct ProviderTokenSession {
     /// The provider the session's tokens belong to (`TokenProviders`).
     pub provider: String,
-    /// The `clientId` the refreshing request named, if it named one.
+    /// The `clientId` the request that named this session carried, if it carried
+    /// one: an exchange's as much as a refresh's, since both name their session
+    /// through the [`ProviderTokenKey`] this field is copied from.
     pub client_id: Option<String>,
     /// The access token currently live for the session. Minted by the emulator's
     /// credential store (see [`mint_provider_token`]), never constructed
