@@ -313,10 +313,13 @@ const UNUSED_NOT_REGISTERED: (&str, &str, &str) = (
     "Target.NotRegistered",
     "Target is not registered to the target group",
 );
+/// The registration of a target group whose health checking is OFF: the state, the reason
+/// code and the whole of the description, which is fixed text about the TARGET whose health
+/// nothing is checking rather than about the group that turned the checking off.
 const UNAVAILABLE: (&str, &str, &str) = (
     "unavailable",
     "Target.HealthCheckDisabled",
-    "Health checks are not enabled for this target group",
+    "Health checks are not enabled for this target",
 );
 const UNHEALTHY_TIMED_OUT: (&str, &str, &str) =
     (UNHEALTHY_STATE, "Target.Timeout", "Request timed out");
@@ -1163,6 +1166,15 @@ impl TargetGroupRecord {
 mod tests {
     use super::*;
 
+    /// The three members one reported health carries, which is what the suites below compare.
+    fn members(health: &TargetHealth) -> (&str, &str, &str) {
+        (
+            health.state.as_deref().unwrap_or_default(),
+            health.reason.as_deref().unwrap_or_default(),
+            health.description.as_deref().unwrap_or_default(),
+        )
+    }
+
     /// A target group carrying `configured` as its deregistration delay.
     fn group_with(configured: Option<&str>) -> TargetGroupRecord {
         let mut group = TargetGroupRecord {
@@ -1442,14 +1454,6 @@ mod tests {
     /// the target really answered rather than a constant.
     #[test]
     fn an_unhealthy_verdict_is_worded_by_the_condition_its_checks_found() {
-        /// The three members one reported health carries, which is what a row compares.
-        fn members(health: &TargetHealth) -> (&str, &str, &str) {
-            (
-                health.state.as_deref().unwrap_or_default(),
-                health.reason.as_deref().unwrap_or_default(),
-                health.description.as_deref().unwrap_or_default(),
-            )
-        }
         let families = [
             (
                 "an application load balancer",
@@ -1506,6 +1510,111 @@ mod tests {
         }
     }
 
+    /// RULE: the description reported beside a `TargetHealth$Reason` is the FIXED text Elastic
+    /// Load Balancing words that condition with — only the response-code mismatch names
+    /// something it observed — so every registration of a target group whose health checking is
+    /// off is reported with one and the same `unavailable` wording, about the target whose
+    /// health nothing is checking, and nothing in it is taken from the request or from state.
+    ///
+    /// The rows span what the rule generalises over: the group's target type, whether a caller
+    /// configured its health check at all, what its checks had found before the checking was
+    /// turned off, and whether the registration's own span has passed.
+    #[test]
+    fn a_target_whose_checks_are_off_is_described_with_one_fixed_wording() {
+        // What Elastic Load Balancing reports for such a registration, written out rather than
+        // read from the catalog this module keeps, so the wording itself is what is pinned.
+        let expected = (
+            "unavailable",
+            "Target.HealthCheckDisabled",
+            "Health checks are not enabled for this target",
+        );
+        let failed = Observed::Failed(CheckFailure::ResponseCode(404));
+        let passed = Observed::Passed;
+        // Each row: the case, the group's target type, whether a cadence was asked for, the
+        // checks taken before the checking was turned off, and whether the registration span
+        // has passed by the time the health is read.
+        type Row<'a> = (&'a str, &'a str, bool, &'a [Observed], bool);
+        let rows: [Row<'_>; 6] = [
+            ("a lambda target nothing ever checked", LAMBDA_TARGET_TYPE, false, &[], true),
+            (
+                "a lambda target still being registered",
+                LAMBDA_TARGET_TYPE,
+                false,
+                &[],
+                false,
+            ),
+            ("an instance target nothing ever checked", "instance", false, &[], true),
+            (
+                "an ip target whose checks had reached an unhealthy verdict",
+                "ip",
+                true,
+                &[failed, failed],
+                true,
+            ),
+            (
+                "an instance target whose checks had found it healthy",
+                "instance",
+                true,
+                &[passed, passed],
+                true,
+            ),
+            (
+                "an ip target with one undecided failing check",
+                "ip",
+                true,
+                &[failed],
+                true,
+            ),
+        ];
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (case, target_type, asked_for, checks, span_passed) in rows {
+            let mut group = group_with(None);
+            group.target_type = target_type.to_string();
+            group.port = Some(80);
+            // Checking is ON while the checks below are taken, and the caller turns it off
+            // afterwards, so each row reaches the reading with a different history behind it.
+            group.health_check.enabled = true;
+            group.health_check.interval_configured = asked_for;
+            group.health_check.interval_seconds = 5;
+            group.health_check.healthy_threshold = 2;
+            group.health_check.unhealthy_threshold = 2;
+            let key: TargetKey = ("10.0.0.21".to_string(), Some(80));
+            group.targets.insert(
+                key.clone(),
+                RegisteredTarget {
+                    id: key.0.clone(),
+                    port: key.1,
+                    availability_zone: None,
+                    registered_at: now,
+                    healthy_at: if span_passed {
+                        now
+                    } else {
+                        due_at(now, SETTLE_AFTER)
+                    },
+                    draining_until: None,
+                    checks_due_at: now,
+                    probe: TargetProbe::default(),
+                    registered_for: None,
+                    serves_ports: Vec::new().into(),
+                    guarded_by: Vec::new().into(),
+                },
+            );
+            for observed in checks {
+                group.observed_check(&key, Some(*observed), now);
+            }
+            group.health_check.enabled = false;
+
+            let target = group.targets.get(&key).expect("the registration is held");
+            let reported = group.health_of(target, now);
+            assert_eq!(
+                members(&reported),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                members(&reported)
+            );
+        }
+    }
+
     /// RULE: a registration leaves `initial` only once the CHECKS have determined its health —
     /// `healthy` once one of them has found it passing, `unhealthy` once as many consecutive
     /// checks failed as the group's threshold takes — so a registration no check has been made
@@ -1521,10 +1630,8 @@ mod tests {
     fn a_registration_is_healthy_only_once_a_check_has_found_it_so() {
         /// The pair a row compares: the state and the reason it is reported under.
         fn reported_pair(health: &TargetHealth) -> (&str, &str) {
-            (
-                health.state.as_deref().unwrap_or_default(),
-                health.reason.as_deref().unwrap_or_default(),
-            )
+            let (state, reason, _) = members(health);
+            (state, reason)
         }
         let failed = Observed::Failed(CheckFailure::ResponseCode(500));
         let passed = Observed::Passed;

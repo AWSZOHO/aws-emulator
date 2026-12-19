@@ -87,9 +87,14 @@ const UNAVAILABLE: &str = "unavailable";
 const REGISTRATION_IN_PROGRESS: &str = "Elb.RegistrationInProgress";
 const INITIAL_HEALTH_CHECKING: &str = "Elb.InitialHealthChecking";
 
-/// The reason a registration of a group whose health checks are off is reported under:
-/// "`Target.HealthCheckDisabled` - Health checks are disabled for the target group".
+/// The reason a registration of a group whose health checks are off is reported under, the
+/// `TargetHealthReasonEnum` value for the condition, and the description Elastic Load Balancing
+/// words it with — fixed text about the TARGET whose health nothing is checking, every character
+/// of which is the service's own (the reason's own entry in `TargetHealth$Reason` words the
+/// condition as the checks being disabled for the target group; what the answer CARRIES is the
+/// sentence below).
 const HEALTH_CHECK_DISABLED: &str = "Target.HealthCheckDisabled";
+const HEALTH_CHECK_DISABLED_DESCRIPTION: &str = "Health checks are not enabled for this target";
 
 /// One reading of a registration's health: the three members `TargetHealth` carries, each read
 /// as empty where the answer carries none.
@@ -134,7 +139,7 @@ impl Row {
             Checks::AreOff => (
                 UNAVAILABLE.to_string(),
                 HEALTH_CHECK_DISABLED.to_string(),
-                "Health checks are not enabled for this target group".to_string(),
+                HEALTH_CHECK_DISABLED_DESCRIPTION.to_string(),
             ),
         }
     }
