@@ -52,7 +52,7 @@ const NOT_AUTHORIZED_MESSAGE: &str = "Caller is not authorized for this organiza
 
 /// The fixed sentence AWS Organizations states for a request made while the calling
 /// account belongs to no organization.
-const NOT_IN_USE_MESSAGE: &str = "Your account isn't a member of an organization. To make this request, you must use the credentials of an account that belongs to an organization.";
+const NOT_IN_USE_MESSAGE: &str = "Your account is not a member of an organization.";
 
 /// The fixed sentence AWS SignIn states for a target that has no console-authorization
 /// configuration.

@@ -91,12 +91,11 @@ async fn register(emulator: &Emulator, team_id: &str) -> Reply {
 /// an account comes to belong to one.
 ///
 /// Organizations reaches that state by invitation (`InviteAccountToOrganization` then
-/// `AcceptHandshake`), and both of those operations are still stubs in the Organizations
-/// emulator mounted here — and the invitation could only come from the OTHER
-/// organization's management account, which this single-account emulator never presents —
-/// so there is no wire path to it: the membership is recorded through that service's OWN
-/// state methods, the very state its handlers answer from, and every row that does this
-/// reads the effect back over the wire with `DescribeOrganization`.
+/// `AcceptHandshake`), and the invitation could only come from the OTHER organization's
+/// management account, which this single-account emulator never presents — so the
+/// membership is recorded here through that service's OWN state methods, the very state its
+/// handlers answer from, and every row that does this reads the effect back over the wire
+/// with `DescribeOrganization`.
 ///
 /// Returns the account that manages the joined organization, which is never the account
 /// the emulator presents.
@@ -403,40 +402,19 @@ async fn the_role_follows_the_organization_the_account_currently_belongs_to() {
 }
 
 #[tokio::test]
-async fn the_router_as_mounted_presents_an_account_in_an_organization_it_does_not_manage() {
+async fn the_router_as_mounted_records_no_organization_and_each_membership_is_read_back() {
     // No state is arranged at all: both services are mounted on one fresh engine, exactly
     // as the production router mounts them. Mounting the Organizations control plane
-    // presents the environment it serves — the emulated account a MEMBER of an
-    // organization another account manages — and Support App must read THAT through the
-    // same accessor, not a slot of the store it happens to find empty.
+    // records NO membership — Organizations is opt-in per account, so belonging to one is
+    // what a request to that service records — and Support App must read THAT through the
+    // same accessor, not a slot of the store it happens to find filled.
     let label = "the router as mounted";
     let emulator = Emulator::as_mounted();
 
-    let management = described_management_account(&emulator, label)
-        .await
-        .unwrap_or_else(|| {
-            panic!(
-                "case {label:?}: a mounted control plane presents the organization this \
-                 account belongs to"
-            )
-        });
-    assert_eq!(
-        expected_account_type(&management),
-        ACCOUNT_TYPE_MEMBER,
-        "case {label:?}: the organization a mounted control plane presents is managed by \
-         another account, which makes the caller a member of it; it reported {management}"
-    );
-    let refused = register(&emulator, &team_ids()[0]).await;
-    assert_not_refused_as_outside_an_organization(label, &refused);
-    assert_member_conflict(label, &team_ids()[0], &refused);
-
-    // Leaving that organization is what takes the account out of every organization, and
-    // the very same request is then refused as one made from outside an organization.
-    leave_every_organization(&emulator);
     assert_eq!(
         described_management_account(&emulator, label).await,
         None,
-        "case {label:?}: the account that left every organization belongs to none"
+        "case {label:?}: a mounted control plane records no organization for this account"
     );
     assert_refused_as_outside_an_organization(label, &register(&emulator, &team_ids()[0]).await);
 

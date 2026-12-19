@@ -15,18 +15,17 @@
 //!
 //! The three states this suite asserts over:
 //!
-//! * what a mounted control plane presents — a membership of an organization ANOTHER
-//!   account manages, which is the position an account created inside an organization
-//!   holds without a request of its own;
+//! * what a mounted control plane records — no organization at all, because belonging to
+//!   one is what a REQUEST records;
 //! * an account that belongs to an organization ANOTHER account manages, so the
 //!   management account it reports is an account other than the caller. That is the state
 //!   in which every organization-scoped service can be asked what it answers a member
 //!   account, and in which the account the emulator presents is never the management
 //!   account;
-//! * a GENUINELY STANDALONE account, which belongs to no organization at all — the state
-//!   its own `LeaveOrganization` takes it to: every organization-scoped call of the
-//!   implemented slice is refused, and the account may create an organization of its own,
-//!   which it then manages.
+//! * a GENUINELY STANDALONE account, which belongs to no organization at all — the state a
+//!   mount leaves, and the one its own `LeaveOrganization` takes it back to: every
+//!   organization-scoped call of the implemented slice is refused, and the account may
+//!   create an organization of its own, which it then manages.
 //!
 //! Asserted over sets rather than over one call: every read of the implemented slice,
 //! each read taken twice (a read must not change what the next caller sees), over several
@@ -75,6 +74,10 @@ pub(crate) fn organization_scoped_calls() -> Vec<(&'static str, Value)> {
     vec![
         ("DescribeOrganization", json!({})),
         ("ListRoots", json!({})),
+        ("ListAccounts", json!({})),
+        // The caller's OWN account id: an account of the organization it would belong to,
+        // so this read too is refused for the MEMBERSHIP it needs and not for its input.
+        ("DescribeAccount", json!({ "AccountId": account_id() })),
         (
             "CreateOrganizationalUnit",
             json!({ "ParentId": WELL_FORMED_ROOT_ID, "Name": "Sandbox" }),

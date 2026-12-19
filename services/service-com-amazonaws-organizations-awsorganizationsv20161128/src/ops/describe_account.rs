@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeAccount
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeAccount`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the persisted record of one account of the organization this account manages.
+//! This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeAccount::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The roster is the management account's to read ("You can only call this operation from
+//! the management account or a member account that is a delegated administrator"), so which
+//! refusal a caller that is not one earns is decided where every membership-dependent
+//! refusal of this service is decided
+//! ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::management_account_refusal`]):
+//! an account that belongs to NO organization is `AWSOrganizationsNotInUseException` (404),
+//! and one that belongs to an organization it does not manage is `AccessDeniedException`
+//! (403). Past that gate an id the organization holds no account for is
+//! `AccountNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +176,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeAccount` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeAccountErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeAccount"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // A pure read: it reports the stored account and writes nothing.
+        let store = state.lock();
+        // The organization's account roster is the management account's to read, and which
+        // refusal that earns a caller that is not one is decided from the caller's
+        // MEMBERSHIP, in one place for this whole service.
+        if let Some(refusal) = store.management_account_refusal() {
+            return Err(match refusal {
+                crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                    DescribeAccountErrorModeled::AWSOrganizationsNotInUseException(error)
+                }
+                crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                    DescribeAccountErrorModeled::AccessDeniedException(error)
+                }
+            }
+            .into());
+        }
+
+        let record = store.accounts.get(&input.account_id).ok_or_else(|| {
+            DescribeAccountError::from(DescribeAccountErrorModeled::AccountNotFoundException(
+                AccountNotFoundException {
+                    message: Some(crate::state::ACCOUNT_NOT_FOUND_MESSAGE.to_string()),
+                },
+            ))
+        })?;
+        Ok(DescribeAccountOutput {
+            account: Some(record.to_modelled(store.account_paths(&record.id))),
+        })
     }
 }

@@ -16,15 +16,14 @@
 //! plus one past it, pagination over the modelled `MaxResults` bounds plus one outside
 //! each, and "not in use" over every operation of the slice.
 //!
-//! Every case here starts from the store of a STANDALONE account — one a mounted control
-//! plane's own membership has been left behind by, the way that member account's
-//! `LeaveOrganization` leaves it — in which the account belongs to NO organization, so the
-//! create each case makes is what establishes the organization THIS account manages. The
-//! membership in an organization another account manages is what a mount presents
-//! ([`member_router`]), and is reached by a REQUEST too — accepting the invitation this
-//! account received, which the `joining_an_organization_by_invitation` suite drives end to
-//! end. What a mount presents is asserted by the `mount_records_no_membership` suite, and
-//! what each topology answers by the `default_organization_membership` one.
+//! Every case here starts from the store of a STANDALONE account — one that belongs to NO
+//! organization, which is what a mounted control plane leaves — so the create each case
+//! makes is what establishes the organization THIS account manages. The membership in an
+//! organization another account manages is a REQUEST's too ([`member_router`]): accepting
+//! the invitation this account received, which the `joining_an_organization_by_invitation`
+//! suite drives end to end. What a mount records is asserted by the
+//! `mount_records_no_membership` suite, and what each topology answers by the
+//! `default_organization_membership` one.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -59,19 +58,17 @@ pub(crate) fn account_id() -> &'static str {
 /// A router carrying only this service, over one shared engine — what
 /// `core/router/src/lib.rs` builds, narrowed to the service under test, over the store
 /// mounting it leaves: the one a freshly booted emulator presents, in which the account
-/// this emulator presents is a MEMBER of an organization another account manages and holds
-/// one unanswered invitation to join a different one. Request authentication is off so the
-/// suite needs no signing keys; routing still goes through the SigV4 credential scope on
-/// the `authorization` header below.
+/// this emulator presents belongs to NO organization and holds one unanswered invitation to
+/// join one. Request authentication is off so the suite needs no signing keys; routing
+/// still goes through the SigV4 credential scope on the `authorization` header below.
 ///
 /// `pub(crate)` so a sibling suite drives the booted emulator through this harness.
 pub(crate) fn mounted_router() -> MultiServiceRouter {
     router_over(Arc::new(engine::InMemoryEngine::new()))
 }
 
-/// A freshly mounted control plane the account has been taken OUT of the organization it
-/// belongs to on, which is the state every case below that CREATES an organization of its
-/// own is driven from.
+/// A freshly mounted control plane, which is the state every case below that CREATES an
+/// organization of its own is driven from.
 fn router() -> MultiServiceRouter {
     standalone_router()
 }
@@ -82,34 +79,32 @@ fn router() -> MultiServiceRouter {
 ///
 /// That is the state every organization-scoped read answers
 /// `AWSOrganizationsNotInUseException` in, and the state in which an account may create an
-/// organization of its own. A mounted control plane presents a member account, so the
-/// membership is cleared in the same store the handlers answer from, which is the shortest
-/// way to the TOPOLOGY these cases are about; the REQUEST a client reaches it with is that
-/// member account's own `LeaveOrganization`, asserted end to end by the
-/// `membership_writers` suite.
+/// organization of its own — and it is exactly what mounting the control plane leaves,
+/// because belonging to an organization is what a REQUEST records.
 ///
 /// `pub(crate)` so a sibling suite asserts that arm over the same wire path.
 pub(crate) fn standalone_router() -> MultiServiceRouter {
-    let engine = Arc::new(engine::InMemoryEngine::new());
-    let router = router_over(Arc::clone(&engine));
-    let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
-    state.lock().clear_membership();
-    router
+    mounted_router()
 }
 
 /// A router over the store of an account that belongs to an organization ANOTHER account
 /// manages, so the management account it reports is never the caller's own.
 ///
-/// That is the topology a mounted control plane presents — an account the organization's
-/// management account created inside the organization belongs to it without a request of
-/// its own — so this is [`mounted_router`] under the name the topology goes by. The
-/// REQUEST a client reaches the same topology with, once it has left that organization, is
-/// `AcceptHandshake` on the invitation this account received, asserted end to end by the
+/// The membership is recorded through the Organizations crate's own one definition of it
+/// (`join_member_organization`), in the very store the handlers answer from, which is the
+/// shortest way to the TOPOLOGY these cases are about; the REQUEST a client reaches it with
+/// is `AcceptHandshake` on the invitation this account received, asserted end to end by the
 /// `joining_an_organization_by_invitation` suite.
 ///
 /// `pub(crate)` so a sibling suite asserts that topology over the same wire path.
 pub(crate) fn member_router() -> MultiServiceRouter {
-    mounted_router()
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_over(Arc::clone(&engine));
+    let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
+    state.lock().join_member_organization(
+        service_com_amazonaws_organizations_awsorganizationsv20161128::state::DEFAULT_FEATURE_SET,
+    );
+    router
 }
 
 /// This service mounted on a router over `engine`, the way `core/router/src/lib.rs`

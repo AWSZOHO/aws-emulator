@@ -30,15 +30,15 @@ use crate::organization_hierarchy_lifecycle::{
 };
 
 /// The two modelled refusals of the rule, as `(HTTP status, error code, the error's own
-/// sentence)` — from `smithy_query(query="shape",
+/// sentence)` — the statuses from `smithy_query(query="shape",
 /// shape="AWSOrganizationsNotInUseException,AccessDeniedException")` and the operations'
-/// own `httpError`. Spelled out here rather than imported from the crate, because the
-/// wording IS the requirement: a wrong constant in the implementation must not be able to
-/// make this suite pass.
+/// own `httpError`, and each sentence as the service answers that error class. Spelled out
+/// here rather than imported from the crate, because the wording IS the requirement: a
+/// wrong constant in the implementation must not be able to make this suite pass.
 const NOT_IN_USE: (u16, &str, &str) = (
     404,
     "AWSOrganizationsNotInUseException",
-    "Your account isn't a member of an organization. To make this request, you must use the credentials of an account that belongs to an organization.",
+    "Your account is not a member of an organization.",
 );
 const ACCESS_DENIED: (u16, &str, &str) = (
     403,

@@ -8,21 +8,20 @@
 //! belongs to the organization it created, which makes it that organization's management
 //! account, or to one another account created and it joined — so an account that belongs to
 //! NEITHER answers every organization-scoped read with the modelled HTTP 404
-//! `AWSOrganizationsNotInUseException` ("Your account isn't a member of an organization. To
-//! make this request, you must use the credentials of an account that belongs to an
-//! organization.", all fixed text), and only such an account may create an organization of
+//! `AWSOrganizationsNotInUseException` ("Your account is not a member of an organization.",
+//! all fixed text), and only such an account may create an organization of
 //! its own; and in that standalone account an Account Management operation whose account-id
 //! member names the CALLER'S OWN account is refused the modelled HTTP 403
 //! `AccessDeniedException` and writes nothing, the caller's own account being reached by the
 //! standalone call that omits the member.
 //!
-//! The member-account store is the one a mount presents ([`Emulator::member_account`]):
-//! mounting the AWS Organizations control plane presents the environment it serves, in which
-//! the account this emulator presents is a member of an organization another account
-//! manages. The standalone store is the one that member account's own `LeaveOrganization`
-//! leaves ([`Emulator::standalone`]), through the Organizations crate's own definition of
-//! belonging to no organization. The REQUEST that moves an account between the two
-//! topologies is asserted by the sibling suite
+//! The standalone store is the one a mount leaves ([`Emulator::standalone`]): mounting the
+//! AWS Organizations control plane records no membership, because belonging to an
+//! organization is what a REQUEST records. The member-account store is the one that
+//! organization's own invitation, accepted, records
+//! ([`Emulator::member_account`]), through the Organizations crate's own definition of
+//! belonging to an organization another account manages. The REQUEST that moves an account
+//! between the two topologies is asserted by the sibling suite
 //! `organization_membership_exit_reaches_the_standalone_account_plane`, which drives this
 //! same pair of control planes.
 //!
@@ -68,11 +67,12 @@ pub(crate) const GET_PRIMARY_EMAIL_UPDATE_STATUS: &str = "/getPrimaryEmailUpdate
 const PUT_ACCOUNT_NAME: &str = "/putAccountName";
 
 /// The modelled refusal of an organization-scoped read made from an account that belongs to
-/// no organization, from `smithy_query(query="shape",
-/// shape="AWSOrganizationsNotInUseException")`: HTTP 404, and the error's own sentence,
-/// spelled out here rather than imported because the wording IS the requirement.
+/// no organization: HTTP 404 from `smithy_query(query="shape",
+/// shape="AWSOrganizationsNotInUseException")`, and the sentence the service answers that
+/// error class with, spelled out here rather than imported because the wording IS the
+/// requirement.
 const NOT_IN_USE: (u16, &str) = (404, "AWSOrganizationsNotInUseException");
-const NOT_IN_USE_MESSAGE: &str = "Your account isn't a member of an organization. To make this request, you must use the credentials of an account that belongs to an organization.";
+const NOT_IN_USE_MESSAGE: &str = "Your account is not a member of an organization.";
 
 /// The modelled refusal an Account Management operation answers a request it may not serve
 /// for the account it names with: HTTP 403 `AccessDeniedException`.
@@ -152,17 +152,10 @@ pub(crate) struct Emulator {
 }
 
 impl Emulator {
-    /// Both services mounted on one fresh engine, and nothing else: the environment the
-    /// mounted AWS Organizations control plane presents, in which the account this emulator
-    /// presents is a MEMBER of an organization another account manages.
-    pub(crate) fn mounted() -> Self {
-        Self::over(Arc::new(engine::InMemoryEngine::new()))
-    }
-
     /// Both services on one engine whose Organizations store records NO membership for this
     /// account: it belongs to neither an organization of its own nor one another account
-    /// manages, which is the standalone account this suite is about — the state the member
-    /// account a mount presents reaches with its own `LeaveOrganization`.
+    /// manages, which is the standalone account this suite is about — and what a mount
+    /// leaves, held here whatever else has touched the store.
     ///
     /// `pub(crate)` so a sibling suite reaches the same topology through this harness.
     pub(crate) fn standalone() -> Self {
@@ -174,12 +167,18 @@ impl Emulator {
 
     /// Both services on one engine whose Organizations store records a membership in an
     /// organization ANOTHER account manages, so the management account the probe reports is
-    /// never the caller's own — which is the environment a mount presents
-    /// ([`Emulator::mounted`]), under the name the topology goes by.
+    /// never the caller's own — the topology `AcceptHandshake` on the invitation this
+    /// account received reaches, recorded here through the Organizations crate's own
+    /// definition of it.
     ///
     /// `pub(crate)` so a sibling suite reaches the same topology through this harness.
     pub(crate) fn member_account() -> Self {
-        Self::mounted()
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let emulator = Self::over(Arc::clone(&engine));
+        crate::organizations_presented_membership::become_a_member_of_another_accounts_organization(
+            &engine,
+        );
+        emulator
     }
 
     /// Both services mounted on `engine`, exactly as `core/router/src/lib.rs` mounts them.

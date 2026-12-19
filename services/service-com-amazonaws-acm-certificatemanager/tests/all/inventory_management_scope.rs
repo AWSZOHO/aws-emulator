@@ -19,11 +19,11 @@
 //! (`ListInventoryUsages` doc).
 //!
 //! WHERE the account stands is AWS Organizations' own record of it, so every standing here
-//! is established through THAT service's own operations over the same router: the account
-//! this emulator presents belongs to an organization another account manages, its own
-//! `LeaveOrganization` takes it out of one, and `CreateOrganization` makes it the
-//! management account of one it creates. Nothing here writes either service's store by
-//! hand, and every ACM answer is read back over the wire.
+//! is established through THAT service's own operations over the same router: mounting that
+//! control plane leaves the account in no organization, accepting the invitation it has
+//! received makes it a member of an organization another account manages, and
+//! `CreateOrganization` makes it the management account of one it creates. Nothing here
+//! writes either service's store by hand, and every ACM answer is read back over the wire.
 //!
 //! The rows span the three standings an account can hold, each before and after the
 //! organization has a configuration.
@@ -52,8 +52,8 @@ const NOT_IN_AN_ORGANIZATION_MESSAGE: &str =
 /// Where the account stands in an organization when a case begins.
 #[derive(Debug, Clone, Copy)]
 enum Standing {
-    /// Belongs to an organization ANOTHER account manages — the standing the AWS
-    /// Organizations control plane presents for the account this emulator serves.
+    /// Belongs to an organization ANOTHER account manages — the standing accepting the
+    /// invitation the AWS Organizations control plane presents reaches.
     MemberAccount,
     /// Belongs to no organization at all: a standalone account.
     Standalone,
@@ -82,11 +82,10 @@ async fn router_with_standing(standing: Standing) -> MultiServiceRouter {
 /// Take the account to `standing` through AWS Organizations' own operations.
 async fn place_in_standing(router: &MultiServiceRouter, standing: Standing) {
     match standing {
-        // What mounting that control plane presents, so there is nothing to call.
-        Standing::MemberAccount => {}
-        Standing::Standalone => leave_organization(router).await,
+        Standing::MemberAccount => accept_the_invitation(router).await,
+        // What mounting that control plane leaves, so there is nothing to call.
+        Standing::Standalone => {}
         Standing::ManagementAccount => {
-            leave_organization(router).await;
             let (status, body) =
                 call_organizations(router, "CreateOrganization", &json!({ "FeatureSet": "ALL" }))
                     .await;
@@ -99,13 +98,30 @@ async fn place_in_standing(router: &MultiServiceRouter, standing: Standing) {
     }
 }
 
-/// The member account's own `LeaveOrganization`, which is how an account comes to belong
-/// to no organization.
-async fn leave_organization(router: &MultiServiceRouter) {
-    let (status, body) = call_organizations(router, "LeaveOrganization", &json!({})).await;
+/// Accept the invitation to join an organization this account has received, which is how an
+/// account comes to belong to an organization ANOTHER account manages.
+async fn accept_the_invitation(router: &MultiServiceRouter) {
+    let (status, listed) = call_organizations(router, "ListHandshakesForAccount", &json!({})).await;
     assert_eq!(
         status, 200,
-        "case \"leaving the organization\": LeaveOrganization must succeed, got {status} {body:?}"
+        "case \"joining an organization\": ListHandshakesForAccount must succeed, got {status} \
+         {listed:?}"
+    );
+    let handshake_id = listed["Handshakes"][0]["Id"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case \"joining an organization\": expected a received invitation, got {listed:?}")
+        })
+        .to_owned();
+    let (status, body) = call_organizations(
+        router,
+        "AcceptHandshake",
+        &json!({ "HandshakeId": handshake_id }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"joining an organization\": AcceptHandshake must succeed, got {status} {body:?}"
     );
 }
 

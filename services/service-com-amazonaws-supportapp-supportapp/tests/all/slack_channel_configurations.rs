@@ -118,11 +118,11 @@ impl Emulator {
     /// Both services on one fresh engine, with their stores left exactly as MOUNTING
     /// them leaves them: nothing is cleared and nothing is arranged.
     ///
-    /// Mounting the Organizations control plane presents the environment it serves — the
-    /// emulated account a MEMBER of an organization another account manages — so this is
-    /// the state the emulated account is in on the production router before any request,
-    /// and a suite whose rule is about that state starts here
-    /// (see [`crate::joined_organization_membership`]).
+    /// Mounting the Organizations control plane records NO organization for the emulated
+    /// account — Organizations is opt-in per account, so belonging to one is what a request
+    /// to that service records — so this is the state the emulated account is in on the
+    /// production router before any request, and a suite whose rule is about that state
+    /// starts here (see [`crate::joined_organization_membership`]).
     pub(crate) fn as_mounted() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
@@ -153,9 +153,9 @@ impl Emulator {
     /// it — the other role an Organizations-scoped call can read for the caller.
     ///
     /// Organizations only reaches that state by invitation
-    /// (`InviteAccountToOrganization` then `AcceptHandshake`), and both of those
-    /// operations are still stubs in the Organizations emulator mounted here, so there is
-    /// no wire path to it: the organization's own stored record is edited through that
+    /// (`InviteAccountToOrganization` then `AcceptHandshake`), and the invitation could only
+    /// come from the OTHER organization's management account, which this single-account
+    /// emulator never presents: the organization's own stored record is edited through that
     /// service's state module, which is the very state its handlers answer from — the
     /// management account the arrangement installs is what `DescribeOrganization` reports
     /// afterwards, so a test confirms the arrangement over the wire rather than assuming

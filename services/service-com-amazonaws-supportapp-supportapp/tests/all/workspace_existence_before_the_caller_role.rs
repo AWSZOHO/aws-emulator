@@ -365,29 +365,20 @@ async fn a_workspace_that_exists_for_nobody_is_the_miss_for_every_caller_role() 
 #[tokio::test]
 async fn the_default_mounted_topology_answers_the_miss_rather_than_a_conflict() {
     // Nothing is arranged at all: both services are mounted on one fresh engine exactly as
-    // the production router mounts them, which leaves the emulated account a MEMBER of an
-    // organization another account manages — the environment mounting the Organizations
-    // control plane presents. A drawn `teamId` nothing authorized is the miss in that
-    // topology too — the role the organization gives the caller does not decide whether the
-    // workspace the request names exists.
+    // the production router mounts them, which leaves the emulated account in NO
+    // organization — Organizations is opt-in per account, so belonging to one is what a
+    // request to that service records. A drawn `teamId` nothing authorized is the miss in
+    // that topology too — the standing the organization gives the caller does not decide
+    // whether the workspace the request names exists.
     let emulator = Emulator::as_mounted();
     let described = emulator
         .organizations("DescribeOrganization", json!({}))
         .await;
     assert_eq!(
-        described.status, 200,
-        "a mounted router presents the organization this account belongs to, it reported \
+        described.status, 404,
+        "a mounted router records no organization for this account, it reported \
          {} / {:?} / {}",
         described.status, described.error_type, described.body
-    );
-    let management = described.body["Organization"]["MasterAccountId"]
-        .as_str()
-        .unwrap_or_default();
-    assert_ne!(
-        management,
-        engine::emulator_account_id(),
-        "a mounted router presents an organization ANOTHER account manages, it reported {}",
-        described.body
     );
 
     for (index, team_id) in drawn_team_ids().into_iter().enumerate() {
@@ -400,8 +391,16 @@ async fn the_default_mounted_topology_answers_the_miss_rather_than_a_conflict() 
 
     // And the one workspace a fresh account's console authorizations DO hold is answered
     // by what a member account's call turns on, not by the miss: the two refusals are
-    // told apart in this topology, which is already a membership of an organization
-    // another account manages — no arrangement needed.
+    // told apart once the account is a member of an organization another account manages,
+    // which this topology reaches through the same create and hand-over every row above
+    // uses.
+    emulator.ensure_organization().await;
+    organization_managed_by(
+        &emulator,
+        "the router as mounted",
+        OTHER_MANAGEMENT_ACCOUNT,
+    )
+    .await;
     for team_id in CONSOLE_AUTHORIZED_SLACK_WORKSPACES {
         assert_member_conflict(
             &format!("the router as mounted, documented workspace {team_id}"),

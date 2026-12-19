@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for what the management-account-only gate answers on a BOOTED
-//! emulator: every control plane mounted, no request sent and no store seeded.
+//! End-to-end tests for what the management-account-only gate answers on an emulator whose
+//! account belongs to an organization ANOTHER account manages: every control plane mounted,
+//! and no store seeded by hand.
 //!
-//! RULE: the organization an account belongs to is part of the environment the control
-//! planes present, not something that account's own write has to establish — an account
-//! created inside an organization is a member of it without ever having called AWS
-//! Organizations — so the single account this emulator serves is a member of an
-//! organization ANOTHER account manages, and every Firewall Manager call the model
-//! reserves to the organization's management account is refused for it with the modelled
-//! `InvalidOperationException` naming the calling account and that management account.
-//! The management account named is the one AWS Organizations itself reports as
+//! RULE: the organization an account belongs to is recorded by a REQUEST to AWS
+//! Organizations — a mounted control plane records none, and accepting the invitation to
+//! join one that this account has received is what makes it a member of an organization
+//! another account manages — so once that request is served, every Firewall Manager call the
+//! model reserves to the organization's management account is refused for this caller with
+//! the modelled `InvalidOperationException` naming the calling account and that management
+//! account. The management account named is the one AWS Organizations itself reports as
 //! `Organization$MasterAccountId` (`DescribeOrganization`, "This operation can be called
 //! from any account in the organization"), read here over the wire, so the two control
 //! planes can never contradict each other.
@@ -29,7 +29,8 @@
 //! one-shot a repeat turns into a success — and several independent boots.
 //!
 //! The parent suite [`super`] asserts the same gate over every membership topology a
-//! store can be seeded into; this one asserts what the BOOTED emulator itself presents.
+//! store can be seeded into; this one asserts it over the membership a CLIENT establishes
+//! over the wire.
 
 use std::sync::Arc;
 
@@ -46,10 +47,12 @@ const OTHER_SIGNING_REGION: &str = "eu-central-1";
 /// right once cannot carry the assertion.
 const BOOTS: usize = 2;
 
-/// A booted emulator: one shared engine with BOTH control planes mounted on one router,
-/// the way `core/router/src/lib.rs` assembles them, and nothing else — no request has been
-/// served and no store has been seeded.
-fn booted_emulator() -> MultiServiceRouter {
+/// A booted emulator the account has JOINED an organization on: one shared engine with
+/// BOTH control planes mounted on one router, the way `core/router/src/lib.rs` assembles
+/// them, and the invitation to join an organization that this account received accepted
+/// over AWS Organizations' own wire — which is what makes it a member of an organization
+/// another account manages. No store is written by hand.
+async fn emulator_in_a_member_account() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router
@@ -61,19 +64,33 @@ fn booted_emulator() -> MultiServiceRouter {
                 engine,
             ),
         );
+
+    let listed = organizations(&router, "ListHandshakesForAccount", &json!({})).await;
+    let handshake_id = listed["Handshakes"][0]["Id"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("setup: the environment presents one invitation to answer, got {listed:?}")
+        })
+        .to_owned();
+    organizations(
+        &router,
+        "AcceptHandshake",
+        &json!({ "HandshakeId": handshake_id }),
+    )
+    .await;
     router
 }
 
-/// `Organization$MasterAccountId` as AWS Organizations reports it to this caller, read
-/// over the wire: the account the refusals below have to name.
-async fn management_account_reported_by_organizations(router: &MultiServiceRouter) -> String {
+/// One AWS Organizations call over that service's own wire (`POST /` with an
+/// `X-Amz-Target`, `awsJson1_1`), required to be served.
+async fn organizations(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
         .header("content-type", "application/x-amz-json-1.1")
         .header(
             "x-amz-target",
-            "AWSOrganizationsV20161128.DescribeOrganization",
+            format!("AWSOrganizationsV20161128.{operation}"),
         )
         .header(
             "authorization",
@@ -81,29 +98,37 @@ async fn management_account_reported_by_organizations(router: &MultiServiceRoute
              Credential=AKIDEXAMPLE/20260101/us-east-1/organizations/aws4_request, \
              SignedHeaders=host;x-amz-date, Signature=deadbeef",
         )
-        .body(bytes::Bytes::from("{}"))
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(body).expect("the request body serializes"),
+        ))
         .expect("a valid request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    let answered: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     assert_eq!(
         status, 200,
-        "case DescribeOrganization on a booted emulator: the account this emulator serves \
-         belongs to an organization, got {status} with {body:?}"
+        "case AWS Organizations {operation}: expected 200, got {status} with {answered:?}"
     );
+    answered
+}
+
+/// `Organization$MasterAccountId` as AWS Organizations reports it to this caller, read
+/// over the wire: the account the refusals below have to name.
+async fn management_account_reported_by_organizations(router: &MultiServiceRouter) -> String {
+    let body = organizations(router, "DescribeOrganization", &json!({})).await;
     let management = body["Organization"]["MasterAccountId"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
     assert!(
         management.len() == 12 && management.chars().all(|digit| digit.is_ascii_digit()),
-        "case DescribeOrganization on a booted emulator: expected a MasterAccountId \
-         matching ^\\d{{12}}$, got {body:?}"
+        "case DescribeOrganization: expected a MasterAccountId matching ^\\d{{12}}$, got \
+         {body:?}"
     );
     assert_ne!(
         management, ACCOUNT,
-        "case DescribeOrganization on a booted emulator: the account this emulator serves \
-         is a member of an organization it does not manage, got {body:?}"
+        "case DescribeOrganization: the account this emulator serves is a member of an \
+         organization it does not manage, got {body:?}"
     );
     management
 }
@@ -172,14 +197,15 @@ fn management_account_only_calls() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// On a booted emulator the account this emulator serves is a member of an organization it
-/// does not manage, so every call reserved to that organization's management account is
-/// refused with the modelled `InvalidOperationException` naming the caller and the
-/// management account AWS Organizations reports — in either Region, twice over.
+/// On an emulator the account has joined an organization on, it is a member of an
+/// organization it does not manage, so every call reserved to that organization's
+/// management account is refused with the modelled `InvalidOperationException` naming the
+/// caller and the management account AWS Organizations reports — in either Region, twice
+/// over.
 #[tokio::test]
 async fn a_booted_emulator_refuses_every_management_account_only_call() {
     for boot in 1..=BOOTS {
-        let router = booted_emulator();
+        let router = emulator_in_a_member_account().await;
         let management = management_account_reported_by_organizations(&router).await;
         let expected = management_account_refusal(ACCOUNT, &management);
 
@@ -226,7 +252,7 @@ async fn a_booted_emulator_refuses_every_management_account_only_call() {
 #[tokio::test]
 async fn a_booted_emulator_answers_a_callers_own_reads_from_its_own_lookup() {
     for boot in 1..=BOOTS {
-        let router = booted_emulator();
+        let router = emulator_in_a_member_account().await;
         let management = management_account_reported_by_organizations(&router).await;
         let refusal = management_account_refusal(ACCOUNT, &management);
 

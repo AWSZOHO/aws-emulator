@@ -25,16 +25,17 @@
 //! way the organization a client creates is part of what a REQUEST records.
 //!
 //! What an invitation is NOT is membership. It is `REQUESTED` — "Handshake awaiting a
-//! response from the recipient" (`Handshake$State`) — until a request answers it, and an
-//! account belongs to at most one organization, so the answer it can be given depends on
-//! the organization the account belongs to when it answers: while it belongs to one,
-//! accepting is refused with the `ALREADY_IN_AN_ORGANIZATION` reason, and once its own
+//! response from the recipient" (`Handshake$State`) — until a request answers it, so while
+//! it stands unanswered the account it was sent to belongs to no organization and every
+//! organization-scoped read is refused (`AWSOrganizationsNotInUseException`). An account
+//! belongs to at most one organization, so the answer it can be given depends on the
+//! organization the account belongs to when it answers: while it belongs to one, accepting
+//! is refused with the `ALREADY_IN_AN_ORGANIZATION` reason, and once its own
 //! `LeaveOrganization` has taken it out of that organization the same invitation is the
 //! way back into a membership of an organization another account manages. Which of the
 //! topologies this account stands in is therefore the client's to choose in either
-//! direction: leave the organization it belongs to and be in none — every
-//! organization-scoped read then refused (`AWSOrganizationsNotInUseException`) — then
-//! create one and manage it, or answer the invitation and be a member again.
+//! direction: accept the invitation and be a member, or create an organization and manage
+//! it, and leave either and be in none again.
 //!
 //! One concern in one file: a handshake's own vocabulary — the record, its parties, its
 //! states and its resources — is [`super::responsibility_transfers`]'s, because a
