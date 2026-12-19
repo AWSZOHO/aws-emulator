@@ -146,6 +146,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A tag of the namespace AWS manages itself is not the caller's to write: the
+        // request is refused before any state is written, so nothing of it is recorded.
+        if crate::state::writes_system_tag(input.tags.keys()) {
+            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::SYSTEM_TAG_MUTATION_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
         // The ARN of "the bot, bot alias, or bot channel to tag", read the way every tagging
         // call of this service reads one: a value naming neither a bot nor a bot alias names
         // no resource this control plane can tag.
@@ -154,7 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if tagged.is_none() {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // A tagging call states the absence of its target as a tagging failure,
+                    // not as the read failure a describe of this service states.
+                    message: Some(crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

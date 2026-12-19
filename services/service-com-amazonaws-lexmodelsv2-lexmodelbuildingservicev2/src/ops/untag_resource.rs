@@ -145,6 +145,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A tag of the namespace AWS manages itself is not the caller's to remove either:
+        // the request is refused before any state is written.
+        if crate::state::writes_system_tag(&input.tag_keys) {
+            return Err(UntagResourceErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::SYSTEM_TAG_MUTATION_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
         // The ARN of "the resource to remove the tags from", read the way every tagging call
         // of this service reads one: a value naming neither a bot nor a bot alias names no
         // resource this control plane holds tags for.
@@ -156,7 +165,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if removed.is_none() {
             return Err(UntagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // A tagging call states the absence of its target as a tagging failure,
+                    // not as the read failure a describe of this service states.
+                    message: Some(crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

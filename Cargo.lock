@@ -11183,6 +11183,7 @@ dependencies = [
  "http",
  "rand 0.9.5",
  "serde_json",
+ "service-com-amazonaws-agentregistry-agentregistry",
  "service-common",
  "sha2 0.10.9",
  "tokio",

@@ -13,7 +13,14 @@
 //! `TagResource` adds its entries and replaces the value of a key already carried, an
 //! `UntagResource` removes the keys it names and ignores a key the resource does not carry —
 //! and an `AmazonResourceName` naming no bot or bot alias of this control plane is refused
-//! with the modelled `ResourceNotFoundException`.
+//! with the modelled `ResourceNotFoundException`, stated with the TAGGING plane's own
+//! not-found sentence rather than the read-failure sentence a describe of this service
+//! states.
+//!
+//! THE SECOND RULE UNDER TEST: the tags AWS manages itself are not the caller's to mutate, so
+//! a request of the TAGGING plane naming a tag key of that reserved namespace is refused with
+//! the modelled `ValidationException` before anything is written — while the tag map a CREATE
+//! takes is stamped as the resource is provisioned and carries whatever key it was given.
 //!
 //! The tables span what the rule generalises over: the KIND of resource (a bot, and the alias
 //! Amazon Lex keeps for testing it, which carries the `testBotAliasTags` the bot was created
@@ -27,7 +34,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::bot_lifecycle::{call, create_bot, create_body, emulator, error_code, member};
+use crate::bot_lifecycle::{call, create_bot, create_body, emulator, error_code, member, text};
 
 /// The Region the suite's credential scope names, and so the Region the ARNs it builds carry
 /// (`crate::bot_lifecycle::AUTHORIZATION`).
@@ -357,10 +364,146 @@ async fn an_arn_naming_no_resource_of_this_control_plane_is_refused() {
                 "case {case:?}: {operation} must report the resource it cannot find, got \
                  {status} {body:?}"
             );
+            // A tagging call states its target's absence as a tagging failure, not as the
+            // read failure a describe of this service states.
+            let message = text(&body, "message");
+            assert_eq!(
+                message,
+                state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE,
+                "case {case:?}: {operation} must state the tagging plane's sentence, got \
+                 {message:?}"
+            );
+            // The sentence is wholly fixed text: nothing the request carried reaches it.
+            assert!(
+                !message.contains(resource_arn.as_str()) && !message.contains(&bot_id),
+                "case {case:?}: {operation} states no value of the request, got {message:?}"
+            );
         }
     }
 
     // Nothing a refused call carried was recorded: the bot still reports the tags it was
     // created with.
     assert_tags(&router, "the created bot", &bot_arn(&bot_id), &[]).await;
+}
+
+/// Tag keys of the namespace AWS keeps for the tags it manages itself. The rows span what the
+/// rule generalises over: the prefix as AWS writes it, the prefix in another case, a key that
+/// is nothing but the prefix, and a longer key of that namespace.
+const RESERVED_KEYS: [&str; 4] = [
+    "aws:cloudformation:stack-name",
+    "AWS:CreatedBy",
+    "aws:",
+    "Aws:autoscaling:groupName",
+];
+
+/// Tag keys that only look like the reserved namespace and are the caller's own: the prefix
+/// without its colon, the prefix as the opening of a longer word, a key with the colon
+/// elsewhere, and a plain key.
+const ALLOWED_KEYS: [&str; 4] = ["aws", "awsome", "team:aws:owner", "env"];
+
+/// The refusal every system-tag write is answered with, asserted the same way wherever the
+/// request carried the key.
+fn assert_system_tag_refusal(case: &str, status: u16, body: &Value) {
+    assert_eq!(
+        (status, error_code(body)),
+        (400, "ValidationException"),
+        "case {case:?}: a system-tag write must be refused, got {status} {body:?}"
+    );
+    let message = text(body, "message");
+    assert_eq!(
+        message,
+        state::SYSTEM_TAG_MUTATION_MESSAGE,
+        "case {case:?}: expected the system-tag sentence, got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_system_tag_key_is_refused_on_the_tagging_plane_and_the_caller_s_own_keys_are_not() {
+    let router = emulator();
+    let bot_id = create_bot(&router, &create_body("SystemTagBot", 300, json!({}))).await;
+    let bot = bot_arn(&bot_id);
+    let alias = bot_alias_arn(&bot_id, state::TEST_BOT_ALIAS_ID);
+
+    for key in RESERVED_KEYS {
+        // Writing one, on either kind of resource the tagging plane addresses.
+        for resource_arn in [&bot, &alias] {
+            let case = format!("TagResource {key:?} on {resource_arn}");
+            let (status, body) = tag(&router, resource_arn, &json!({ key: "set-by-a-caller" })).await;
+            assert_system_tag_refusal(&case, status, &body);
+        }
+        // Removing one is as much a mutation of a system tag as writing one.
+        let case = format!("UntagResource {key:?}");
+        let (status, body) = untag(&router, &bot, &[key]).await;
+        assert_system_tag_refusal(&case, status, &body);
+    }
+
+    // A map carrying one reserved key beside the caller's own writes NEITHER: the request is
+    // refused before anything is written.
+    let reserved = RESERVED_KEYS[0];
+    let (status, body) = tag(
+        &router,
+        &bot,
+        &json!({ "env": "test", reserved: "set-by-a-caller" }),
+    )
+    .await;
+    assert_system_tag_refusal("a map mixing a reserved key with the caller's own", status, &body);
+    assert_tags(&router, "the bot after the refused writes", &bot, &[]).await;
+    assert_tags(&router, "the alias after the refused writes", &alias, &[]).await;
+
+    // A key that is not of that namespace is the caller's own: it is written, read back and
+    // removed like any other.
+    for key in ALLOWED_KEYS {
+        let case = format!("TagResource {key:?}");
+        let (status, body) = tag(&router, &bot, &json!({ key: "mine" })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the caller's own key must be written, got {status} {body:?}"
+        );
+        assert_tags(&router, &case, &bot, &[(key, "mine")]).await;
+
+        let (status, body) = untag(&router, &bot, &[key]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the caller's own key must be removable, got {status} {body:?}"
+        );
+        assert_tags(&router, &case, &bot, &[]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_create_stamps_the_tag_map_it_is_given_and_the_tagging_plane_still_refuses_to_mutate_it() {
+    let router = emulator();
+
+    // The tag maps a CREATE takes are not the end user's tagging surface: they are stamped as
+    // the resource is provisioned, which is how a provisioning service of AWS puts its own
+    // metadata on what it creates. So the key is stored, read back, and still refused to the
+    // caller that reaches for it through the tagging plane.
+    for (index, &key) in RESERVED_KEYS.iter().enumerate() {
+        let bot_id = create_bot(
+            &router,
+            &create_body(
+                &format!("ProvisionedTagBot{index}"),
+                300,
+                json!({
+                    "botTags": { key: "set-by-the-provisioner" },
+                    "testBotAliasTags": { key: "set-by-the-provisioner" },
+                }),
+            ),
+        )
+        .await;
+        let bot = bot_arn(&bot_id);
+        let alias = bot_alias_arn(&bot_id, state::TEST_BOT_ALIAS_ID);
+        let case = format!("a bot created with {key:?}");
+
+        assert_tags(&router, &case, &bot, &[(key, "set-by-the-provisioner")]).await;
+        assert_tags(&router, &case, &alias, &[(key, "set-by-the-provisioner")]).await;
+
+        let (status, body) = tag(&router, &bot, &json!({ key: "set-by-a-caller" })).await;
+        assert_system_tag_refusal(&case, status, &body);
+        let (status, body) = untag(&router, &bot, &[key]).await;
+        assert_system_tag_refusal(&case, status, &body);
+
+        // The stamped value stands, whole: a refused call changed nothing.
+        assert_tags(&router, &case, &bot, &[(key, "set-by-the-provisioner")]).await;
+    }
 }

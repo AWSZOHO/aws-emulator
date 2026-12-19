@@ -133,6 +133,7 @@ pub use import_archive::*;
 pub use imported_resources::*;
 pub use imports::*;
 pub use resource_policies::*;
+pub use resource_tags::*;
 pub use test_execution_run::*;
 pub use test_executions::*;
 pub use test_set_records::*;

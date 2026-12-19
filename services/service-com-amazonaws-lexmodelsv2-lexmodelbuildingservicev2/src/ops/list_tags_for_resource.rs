@@ -156,7 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(tags) = tags else {
             return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    // A tagging call states the absence of its target as a tagging failure,
+                    // not as the read failure a describe of this service states.
+                    message: Some(crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());

@@ -41,6 +41,11 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so the crate's suites are one test
 # target and a new suite needs no declaration.
 automod = { workspace = true }
+# The Agent Registry DATA plane, for the suites that mount it beside this control plane on
+# one router over one shared engine: a discovery read reports the registries and records
+# this plane owns, so the pair is what those rules are observable on. Test-only — nothing
+# in `src/` reaches for the data plane.
+service-com-amazonaws-agentregistry-agentregistry = { workspace = true }
 # `rand`: the generator the property-based curation-workflow suite draws its walks over the
 # record lifecycle from, seeded so a run is reproducible. Test-only: nothing in `src/` draws
 # random values.

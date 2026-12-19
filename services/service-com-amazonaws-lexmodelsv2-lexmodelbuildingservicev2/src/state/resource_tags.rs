@@ -20,6 +20,53 @@
 
 use super::*;
 
+/// What the tagging plane says when the ARN a request carries names a resource this control
+/// plane does not hold.
+///
+/// A tagging call reports its target's absence as a TAGGING failure — the call could not be
+/// performed because the resource it addresses is gone — and not as the read failure every
+/// describe of this service states ([`super::RESOURCE_NOT_FOUND_MESSAGE`]), so the three
+/// operations bound to `/tags/{resourceARN}` state it with this sentence instead. Like the
+/// read sentence it is wholly fixed text: it names neither the kind of resource nor the ARN
+/// the request carried.
+pub const TAGGING_RESOURCE_NOT_FOUND_MESSAGE: &str =
+    "Cannot perform tagging operation on resource since it does not exist";
+
+/// The prefix of the tag-key namespace AWS keeps for the tags it manages itself.
+///
+/// Keys in this namespace are AWS's own to write, so the TAGGING plane — the surface a
+/// caller reaches to add, replace or remove the tags of a resource that already exists —
+/// refuses a request naming one ([`SYSTEM_TAG_MUTATION_MESSAGE`]). The tag maps a CREATE
+/// takes are not that surface: they are stamped as the resource is provisioned, which is how
+/// a provisioning service of AWS puts its own metadata on what it creates, so a create
+/// stores whatever key it was given. The model constrains a `TagKey` only by length
+/// (`smithy_query(query="shape",shape="TagKey")`: a string of 1..128 with no `@pattern`), so
+/// this namespace is service behaviour rather than a modelled constraint.
+pub const SYSTEM_TAG_KEY_PREFIX: &str = "aws:";
+
+/// What this service says when a caller's request would write a tag of that namespace.
+///
+/// The whole sentence is fixed text: it names neither the key the request carried nor the
+/// resource it addressed.
+pub const SYSTEM_TAG_MUTATION_MESSAGE: &str =
+    "Caller is an end user and not allowed to mutate system tags";
+
+/// Whether `key` names a tag AWS manages itself, i.e. one in [`SYSTEM_TAG_KEY_PREFIX`].
+///
+/// The comparison of the prefix ignores case, the way a reserved namespace is matched: a key
+/// shorter than the prefix, or one whose bytes do not open with it, is the caller's own.
+pub fn is_system_tag_key(key: &str) -> bool {
+    key.as_bytes()
+        .get(..SYSTEM_TAG_KEY_PREFIX.len())
+        .is_some_and(|opening| opening.eq_ignore_ascii_case(SYSTEM_TAG_KEY_PREFIX.as_bytes()))
+}
+
+/// Whether any key a request would write names a system tag — what every tagging write is
+/// checked for before it changes anything.
+pub fn writes_system_tag<'a>(keys: impl IntoIterator<Item = &'a String>) -> bool {
+    keys.into_iter().any(|key| is_system_tag_key(key))
+}
+
 impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// The tags the resource `resource` names carries, or `None` when this store holds no
     /// such resource — which is what separates "this bot has no tags" (an empty set) from
