@@ -406,7 +406,7 @@ async fn a_performance_monitor_token_names_one_only_in_the_region_that_minted_it
     );
     assert_eq!(
         minted.text("monitorArn"),
-        arn(REGION, "performance-monitor", "home-perf"),
+        arn(REGION, "performancemonitor", "home-perf"),
         "expected the ARN of the minting Region, got {:?}",
         minted.text("monitorArn")
     );
@@ -432,7 +432,7 @@ async fn a_performance_monitor_token_names_one_only_in_the_region_that_minted_it
     );
     assert_eq!(
         created.text("monitorArn"),
-        arn(elsewhere, "performance-monitor", "other-perf"),
+        arn(elsewhere, "performancemonitor", "other-perf"),
         "case {:?}: expected the ARN of the Region the request was made in, got {:?}",
         "the same token in another Region",
         created.text("monitorArn")
@@ -445,7 +445,7 @@ async fn a_performance_monitor_token_names_one_only_in_the_region_that_minted_it
     );
     assert_eq!(
         read.text("monitorArn"),
-        arn(elsewhere, "performance-monitor", "other-perf"),
+        arn(elsewhere, "performancemonitor", "other-perf"),
         "case {:?}: expected the stored ARN of that Region, got {:?}",
         "the same token in another Region",
         read.text("monitorArn")

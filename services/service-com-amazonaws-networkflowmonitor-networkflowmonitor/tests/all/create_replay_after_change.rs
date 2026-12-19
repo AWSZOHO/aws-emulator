@@ -66,7 +66,7 @@ impl Plane {
         match self {
             Self::Scope => "scope",
             Self::Monitor => "monitor",
-            Self::PerformanceMonitor => "performance-monitor",
+            Self::PerformanceMonitor => "performancemonitor",
         }
     }
 

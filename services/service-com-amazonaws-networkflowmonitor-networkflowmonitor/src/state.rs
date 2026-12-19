@@ -1703,27 +1703,17 @@ fn capitalized(word: &str) -> String {
 /// alone, and a caller holding a batch of names learns WHICH resource was absent.
 ///
 /// The fixed words around the ARN are this service's own wording for a missing
-/// MONITOR. A missing scope is worded differently ([`scope_not_found`]), which is
-/// why the two are separate renderers rather than one template parameterized by a
-/// resource type.
-pub fn monitor_not_found(region: &str, monitor_name: &str) -> ResourceNotFoundException {
-    missing_monitor(region, MONITOR_RESOURCE, monitor_name)
-}
-
-/// The sentence a monitor of either kind is reported missing with, over the ARN its
-/// own resource type gives it: one wording for the condition, one ARN builder for
-/// the resource ([`performance_monitor_not_found`] is the other caller).
+/// MONITOR. A missing scope is worded differently ([`scope_not_found`]), and so is a
+/// missing PERFORMANCE monitor ([`performance_monitor_not_found`]), which is why
+/// each is its own renderer rather than one template parameterized by a resource
+/// type.
 ///
 /// The monitor a request addresses by name is resolved behind the front door, so the
 /// answer closes with the envelope of the call that decided it
 /// ([`surfaced_refusal_message`]) — wherever that condition is reported, which is every
 /// operation that has to resolve a monitor by name before it can answer.
-pub fn missing_monitor(
-    region: &str,
-    resource_type: &str,
-    monitor_name: &str,
-) -> ResourceNotFoundException {
-    monitor_absent(&resource_arn(region, resource_type, monitor_name))
+pub fn monitor_not_found(region: &str, monitor_name: &str) -> ResourceNotFoundException {
+    monitor_absent(&resource_arn(region, MONITOR_RESOURCE, monitor_name))
 }
 
 /// The SAME condition for an operation that addresses the monitor by ARN rather than by
@@ -1733,7 +1723,7 @@ pub fn missing_monitor(
 /// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::monitor_by_arn`]), so the
 /// condition it reports is that no monitor of this store carries THAT ARN, and an ARN of
 /// the form this service mints is byte for byte the [`resource_arn`] the name-addressed
-/// sites report ([`missing_monitor`]). Minting one from an identifier that resolves to
+/// sites report ([`monitor_not_found`]). Minting one from an identifier that resolves to
 /// nothing would instead state the absence of a monitor the request never named — and,
 /// for an identifier carrying the name of a monitor this store DOES hold, would name an
 /// ARN that resolves.
@@ -1806,11 +1796,14 @@ pub fn add_remove_overlap() -> ValidationException {
     }
 }
 
-/// The modelled 409 for a create of a name the store already holds.
+/// The modelled 409 for a MONITOR create of a name the store already holds.
 ///
 /// The text is a constant for the condition, carrying no value from the request:
 /// the caller already named the resource, and the condition is the same whichever
-/// one it was.
+/// one it was. The PERFORMANCE MONITOR family words the same condition in its own
+/// sentence, which DOES name the colliding name
+/// ([`performance_monitor_name_taken`]), so the two are separate renderers rather
+/// than one template over a resource type.
 pub fn already_exists(resource_type: &str) -> ConflictException {
     ConflictException {
         message: Some(refusal_message(format!(

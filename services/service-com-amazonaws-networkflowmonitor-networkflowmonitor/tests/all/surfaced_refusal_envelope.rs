@@ -18,11 +18,13 @@
 //!
 //! Every OTHER refusal of this service closes at its sentence: the front door decided it, so
 //! there is no surfaced call to report. The second suite pins that half, so the rule is a rule
-//! about which conditions are surfaced and not a trailer appended to everything.
+//! about which conditions are surfaced and not a trailer appended to everything — the
+//! PERFORMANCE MONITOR a request addresses by name is one of its rows, that family wording an
+//! absent monitor in its own sentence and closing at it.
 //!
 //! The rows span what the rule generalises over: the condition, the modelled class and status
-//! it is refused under, EVERY operation that reports that condition (both monitor kinds'
-//! readers, deletes and updates, the one reader that addresses a monitor by ARN, both creates
+//! it is refused under, EVERY operation that reports that condition (the monitor's reader,
+//! delete and update, the one reader that addresses a monitor by ARN, both creates
 //! that take a scope reference, and all three scope-resource operations), the HTTP method, the
 //! Region the request is signed for (which the sentence's own ARN is built from) and the form
 //! of the identifier that cannot be one.
@@ -39,12 +41,22 @@ use crate::harness::{
 /// The ARN resource type of a monitor, and of a PERFORMANCE monitor
 /// (`state::MONITOR_RESOURCE`, `state::PERFORMANCE_MONITOR_RESOURCE`).
 const MONITOR_RESOURCE: &str = "monitor";
-const PERFORMANCE_MONITOR_RESOURCE: &str = "performance-monitor";
+const PERFORMANCE_MONITOR_RESOURCE: &str = "performancemonitor";
 
 /// How a monitor of either kind is reported missing: the fixed prefix, the ARN the monitor
-/// would carry, and the fixed close.
+/// would carry, and the fixed close. The two families close the sentence differently
+/// ([`performance_monitor_absent`] is the other one).
 fn monitor_absent(region: &str, resource_type: &str, name: &str) -> String {
     format!("Monitor [arn:aws:{SIGNING_NAME}:{region}:{ACCOUNT_ID}:{resource_type}/{name}] doesn't exist")
+}
+
+/// How a PERFORMANCE monitor is reported missing: this family's own sentence, over the ARN the
+/// monitor would carry.
+fn performance_monitor_absent(region: &str, name: &str) -> String {
+    format!(
+        "Monitor [arn:aws:{SIGNING_NAME}:{region}:{ACCOUNT_ID}:{PERFORMANCE_MONITOR_RESOURCE}/\
+         {name}] does not exist"
+    )
 }
 
 /// The sentence a create is refused with when the scope its body refers to resolves to
@@ -184,29 +196,6 @@ async fn every_surfaced_refusal_closes_with_the_call_that_decided_it() {
                         "arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:{MONITOR_RESOURCE}/{absent}"
                     ))
                 ))
-                .await,
-        },
-        SurfacedRow {
-            case: "GetPerformanceMonitor on a name the store holds nothing under".to_string(),
-            status: 404,
-            class: "ResourceNotFoundException",
-            sentence: monitor_absent(REGION, PERFORMANCE_MONITOR_RESOURCE, absent),
-            answer: emulator.get_performance_monitor(absent).await,
-        },
-        SurfacedRow {
-            case: "DeletePerformanceMonitor on that same name".to_string(),
-            status: 404,
-            class: "ResourceNotFoundException",
-            sentence: monitor_absent(REGION, PERFORMANCE_MONITOR_RESOURCE, absent),
-            answer: emulator.delete_performance_monitor(absent).await,
-        },
-        SurfacedRow {
-            case: "UpdatePerformanceMonitor on that same name".to_string(),
-            status: 404,
-            class: "ResourceNotFoundException",
-            sentence: monitor_absent(REGION, PERFORMANCE_MONITOR_RESOURCE, absent),
-            answer: emulator
-                .update_performance_monitor(absent, json!({ "targetsToAdd": [vpc_target(1)] }))
                 .await,
         },
         SurfacedRow {
@@ -421,6 +410,8 @@ async fn a_refusal_the_front_door_decides_closes_at_its_sentence() {
     // A well-formed `scopeId` the store holds no scope under: the scope control plane's own
     // not-found, which the front door answers out of its own directory.
     let unheld_scope = "00000000-0000-4000-8000-0000000000fd";
+    // A `monitorName` of the modelled form this store holds no PERFORMANCE monitor under.
+    let unheld_performance_monitor = "front-door-absent-perf";
     let rows: Vec<FrontDoorRow> = vec![
         FrontDoorRow {
             case: "GetScope on a well-formed id the store holds nothing under",
@@ -487,6 +478,30 @@ async fn a_refusal_the_front_door_decides_closes_at_its_sentence() {
             sentence: format!(
                 "Maximum limit of [1] for resource [scope] exceeded for account [{ACCOUNT_ID}]."
             ),
+        },
+        FrontDoorRow {
+            case: "GetPerformanceMonitor on a name the store holds nothing under",
+            method: "GET",
+            uri: format!("/performance-monitors/{unheld_performance_monitor}"),
+            body: None,
+            status: 404,
+            sentence: performance_monitor_absent(REGION, unheld_performance_monitor),
+        },
+        FrontDoorRow {
+            case: "DeletePerformanceMonitor on that same name",
+            method: "DELETE",
+            uri: format!("/performance-monitors/{unheld_performance_monitor}"),
+            body: None,
+            status: 404,
+            sentence: performance_monitor_absent(REGION, unheld_performance_monitor),
+        },
+        FrontDoorRow {
+            case: "UpdatePerformanceMonitor on that same name",
+            method: "PATCH",
+            uri: format!("/performance-monitors/{unheld_performance_monitor}"),
+            body: Some(json!({ "targetsToAdd": [vpc_target(1)] })),
+            status: 404,
+            sentence: performance_monitor_absent(REGION, unheld_performance_monitor),
         },
         FrontDoorRow {
             case: "a monitor name the store already holds",

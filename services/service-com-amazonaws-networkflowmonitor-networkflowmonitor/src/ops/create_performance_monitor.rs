@@ -236,10 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A performance monitor is addressed by name, so one name is one monitor: a
         // second create of a name the store holds is the modelled conflict rather
-        // than a silent overwrite of the first.
+        // than a silent overwrite of the first. The refusal names the colliding name,
+        // so a caller reconciling several creates reads which one was taken.
         if state.performance_monitors.contains_key(&input.monitor_name) {
             return Err(CreatePerformanceMonitorErrorModeled::ConflictException(
-                crate::state::already_exists(crate::state::PERFORMANCE_MONITOR_RESOURCE),
+                crate::state::performance_monitor_name_taken(&input.monitor_name),
             )
             .into());
         }

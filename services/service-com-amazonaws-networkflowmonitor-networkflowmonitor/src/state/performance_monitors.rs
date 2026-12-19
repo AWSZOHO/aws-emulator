@@ -22,7 +22,14 @@ use crate::ops::types::{
     ConflictException, PerformanceMonitorTarget, UpdatePerformanceMonitorInput,
 };
 
-/// The ARN resource type of a performance monitor.
+/// The ARN resource type of a performance monitor: this service's own single,
+/// unhyphenated, singular token for the resource.
+///
+/// It is NOT the HTTP collection segment the operations are routed under
+/// (`/performance-monitors`, which is plural and hyphenated): a resource's ARN
+/// resource type is the service's own name for the resource type and is unrelated to
+/// the URI a request reaches it through, so it is stated here rather than derived
+/// from the route.
 ///
 /// Distinct from [`MONITOR_RESOURCE`], so a monitor and a performance monitor
 /// created under one name are two resources with two ARNs, each resolvable on its
@@ -30,7 +37,7 @@ use crate::ops::types::{
 /// [`arn_index`](ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::arn_index)
 /// — which is also what makes both of them taggable through the one `resourceArn`
 /// member the tagging operations address every resource of this service by.
-pub const PERFORMANCE_MONITOR_RESOURCE: &str = "performance-monitor";
+pub const PERFORMANCE_MONITOR_RESOURCE: &str = "performancemonitor";
 
 /// The most performance monitors this emulator holds at once, refused with the
 /// modelled `ServiceQuotaExceededException` (HTTP 402) — the performance-monitor
@@ -253,15 +260,43 @@ pub fn update_token_conflict(resource_type: &str, id: &str) -> ConflictException
     }
 }
 
+/// The modelled 409 for a `CreatePerformanceMonitor` naming a `monitorName` this
+/// store already holds a performance monitor under.
+///
+/// A performance monitor is addressed by name, so the caller is told WHICH name
+/// collided: the one variable part is the `monitorName` the request carried, and the
+/// words around it are this family's own wording for the condition. The MONITOR
+/// family words the same condition differently ([`already_exists`]), which is why
+/// the two are separate renderers rather than one template over a resource type.
+pub fn performance_monitor_name_taken(monitor_name: &str) -> ConflictException {
+    ConflictException {
+        message: Some(refusal_message(format!(
+            "A monitor with name [{monitor_name}] already exists for this account"
+        ))),
+    }
+}
+
 /// The modelled 404 for a `monitorName` this store holds no PERFORMANCE monitor
-/// under: the same sentence a missing monitor is worded with
-/// ([`monitor_not_found`]), carrying this resource's own ARN, so a caller holding a
-/// batch of names learns WHICH performance monitor was absent.
+/// under, carrying this resource's own ARN ([`PERFORMANCE_MONITOR_RESOURCE`]), so a
+/// caller holding a batch of names learns WHICH performance monitor was absent.
+///
+/// This family words the condition in its OWN sentence and closes at it: recorded
+/// behaviour shows a performance monitor reported absent as `Monitor [<arn>] does
+/// not exist`, with none of the relayed call envelope the MONITOR family's absence
+/// carries ([`monitor_not_found`]) — so the two are separate renderers rather than
+/// one sentence over a resource type. Every name-addressed operation of this family
+/// (the reader, the update, the delete and its query interface) reports it through
+/// here, so one condition reads one way whichever of them resolved the monitor.
 pub fn performance_monitor_not_found(
     region: &str,
     monitor_name: &str,
 ) -> ResourceNotFoundException {
-    missing_monitor(region, PERFORMANCE_MONITOR_RESOURCE, monitor_name)
+    ResourceNotFoundException {
+        message: Some(refusal_message(format!(
+            "Monitor [{}] does not exist",
+            resource_arn(region, PERFORMANCE_MONITOR_RESOURCE, monitor_name)
+        ))),
+    }
 }
 
 /// What an `UpdatePerformanceMonitor` request asks for, as ONE fixed-size value a

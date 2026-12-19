@@ -1678,7 +1678,7 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
         assert_eq!(
             created.text("monitorArn"),
             format!(
-                "arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performance-monitor/{}",
+                "arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performancemonitor/{}",
                 row.name
             ),
             "case {:?}: expected the ARN of this resource type in the request's Region, got {:?}",
@@ -2108,8 +2108,8 @@ async fn a_refused_performance_monitor_update_leaves_the_record_as_it_was() {
     assert_eq!(
         missing.sentence(),
         format!(
-            "Monitor [arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performance-monitor/\
-             perf-never-created] doesn't exist"
+            "Monitor [arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performancemonitor/\
+             perf-never-created] does not exist"
         ),
         "the refusal names the absent performance monitor by its own ARN, got {:?}",
         missing.sentence()
@@ -2441,7 +2441,7 @@ async fn deleting_a_performance_monitor_is_observable_by_every_later_reader() {
         );
         assert_eq!(
             read.sentence(),
-            format!("Monitor [{arn}] doesn't exist"),
+            format!("Monitor [{arn}] does not exist"),
             "case {case:?}: expected the missing-monitor sentence, got {:?}",
             read.sentence()
         );
@@ -2451,9 +2451,8 @@ async fn deleting_a_performance_monitor_is_observable_by_every_later_reader() {
             "case {case:?}: the delete repeated is 404, got {} with body {}",
             repeated.status, repeated.body
         );
-        // One condition, one sentence: the monitor is resolved behind the front door, so each
-        // answer closes with the envelope of its OWN call (`surfaced_refusal_envelope.rs`),
-        // which is why the sentence rather than the whole body is what two refusals share.
+        // One condition, one sentence: this family words an absent monitor its own way and
+        // closes at that sentence (`surfaced_refusal_envelope.rs`).
         assert_eq!(
             repeated.sentence(),
             read.sentence(),
@@ -2820,8 +2819,8 @@ async fn every_performance_monitor_query_refusal_names_its_condition() {
     let unminted = "00000000-0000-4000-9000-0000000000fe";
     let absent = "perf-never-created";
     let absent_sentence = format!(
-        "Monitor [arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performance-monitor/{absent}] \
-         doesn't exist"
+        "Monitor [arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performancemonitor/{absent}] \
+         does not exist"
     );
     let no_such_query = format!("There's no query with id {{{unminted}}}");
 

@@ -91,7 +91,7 @@ impl Dependent {
     fn arn(&self) -> String {
         let (resource_type, name) = match self {
             Dependent::Monitor(name) => ("monitor", name),
-            Dependent::Performance(name) => ("performance-monitor", name),
+            Dependent::Performance(name) => ("performancemonitor", name),
         };
         format!("arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:{resource_type}/{name}")
     }
