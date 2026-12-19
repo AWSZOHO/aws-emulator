@@ -889,10 +889,10 @@ pub(super) fn counted_behind_door<Eng, O>(
     operation: O,
     engine: &Arc<Eng>,
     kind: RequestKind,
-) -> Metered<Eng, FrontDoor<O>>
+) -> Metered<Eng, FrontDoor>
 where
     Eng: Send + Sync + 'static,
-    O: Operation + ErasedOperation,
+    O: Operation + ErasedOperation + 'static,
 {
     Metered::new(
         FrontDoor::worded(operation, super::submitted_value_wording)

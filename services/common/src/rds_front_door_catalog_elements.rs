@@ -1659,6 +1659,110 @@ where
     }
 }
 
+/// One modelled operation served with BOTH renderings an RDS-family front door applies to
+/// every response: the catalog elements this module publishes on a record
+/// ([`CatalogElementsOperation`]) and the fractional part an XML protocol's floating-point
+/// members carry ([`crate::query_decimal_floats::DecimalFloats`]).
+///
+/// ONE layer rather than the two stacked, because each layer that implements [`Operation`]
+/// drives the framework's whole per-request sequence with ITSELF as the operation
+/// ([`smithy_server_runtime::run_operation_http`]) — so stacking two puts a second copy of
+/// that sequence in the binary for every operation of every service that wraps one, and the
+/// one integration-test binary of this workspace links every service crate at once,
+/// unoptimised. Composing the two renderings in a single output type costs one copy
+/// instead, and renders exactly what the stack rendered: the elements are written around
+/// the record's own members, and the decimal text is the writer that then spells each
+/// floating-point member.
+pub struct CatalogElementsInDecimalText<O> {
+    /// The operation that serves the call.
+    operation: O,
+    /// The protocol envelope the framework renders a pre-dispatch failure of this operation
+    /// in — the same value the generated shim passes.
+    pre_dispatch: PreDispatchProtocol<'static>,
+    /// The reader of the serving service's own store, for the one element a record carries
+    /// that the response does not ([`DoorRecordState`]).
+    state: Option<Arc<dyn DoorRecordState>>,
+}
+
+impl<O> CatalogElementsInDecimalText<O> {
+    /// Wrap one operation, already constructed from the shared engine, whose pre-dispatch
+    /// failures render in `pre_dispatch`.
+    pub fn new(operation: O, pre_dispatch: PreDispatchProtocol<'static>) -> Self {
+        Self {
+            operation,
+            pre_dispatch,
+            state: None,
+        }
+    }
+
+    /// The same, with the reader the serving service answers the one element that is not on
+    /// the record from ([`DoorRecordState`]).
+    pub fn with_state(
+        operation: O,
+        pre_dispatch: PreDispatchProtocol<'static>,
+        state: Arc<dyn DoorRecordState>,
+    ) -> Self {
+        Self {
+            operation,
+            pre_dispatch,
+            state: Some(state),
+        }
+    }
+}
+
+impl<O: Operation> Operation for CatalogElementsInDecimalText<O> {
+    type Input = O::Input;
+    type Output = crate::query_decimal_floats::DecimalFloats<CatalogElements<O::Output>>;
+    type Error = O::Error;
+
+    const NAME: &'static str = O::NAME;
+    const INPUT_SCHEMA: &'static Schema = O::INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static Schema = O::OUTPUT_SCHEMA;
+    const SUCCESS_STATUS: u16 = O::SUCCESS_STATUS;
+
+    async fn handle(
+        &self,
+        input: Self::Input,
+        ctx: &OperationContext<'_>,
+    ) -> Result<Self::Output, Self::Error> {
+        // The handler's own answer, untouched: only how it is RENDERED changes, and the two
+        // renderings compose in the order the stacked layers applied them — the elements
+        // inside, the decimal text outside.
+        self.operation.handle(input, ctx).await.map(|output| {
+            crate::query_decimal_floats::DecimalFloats(CatalogElements {
+                output,
+                schema: O::OUTPUT_SCHEMA,
+                state: self.state.clone(),
+            })
+        })
+    }
+}
+
+impl<O> ErasedOperation for CatalogElementsInDecimalText<O>
+where
+    O: Operation + ErasedOperation,
+{
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            // The framework's own per-request sequence, driven with THIS wrapper as the
+            // operation: the handler it calls is the wrapped one, so the only difference is
+            // the serializer the output is written with.
+            smithy_server_runtime::run_operation_http(self, svc, req, ctx, self.pre_dispatch).await
+        })
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // The wrapped operation's modelled schemes: wrapping must not change which
+        // credentials sign a call.
+        self.operation.auth_schemes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

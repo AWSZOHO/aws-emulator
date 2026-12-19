@@ -29,9 +29,10 @@ use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{
     AuditedResource, ManagementEventLog, RecordedSession, ServedApiCall,
 };
-use service_common::query_decimal_floats::DecimalFloatsOperation;
-use service_common::rds_front_door_catalog_elements::DoorRecordState;
-use crate::service::recorded_response_members::{CatalogElementsOperation, DoorRecords};
+use crate::service::recorded_response_members::DoorRecords;
+use service_common::rds_front_door_catalog_elements::{
+    CatalogElementsInDecimalText, DoorRecordState,
+};
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries: this service's endpoint prefix
@@ -215,9 +216,11 @@ const fn mutates() -> CallKind {
 /// for an operation that only REPORTS state, `mutates` for one that CHANGES the account's
 /// resources — which is the event's `readOnly`, and what a lookup can filter on.
 ///
-/// Each operation is served behind two more wrappers, OUTSIDE the audited call, both of
-/// which rewrite only how the response is RENDERED — so the record the audited call writes
-/// still reports the operation's own output:
+/// Each operation is served behind ONE more wrapper, OUTSIDE the audited call, which
+/// rewrites only how the response is RENDERED — so the record the audited call writes still
+/// reports the operation's own output. It carries both of this door's renderings
+/// ([`CatalogElementsInDecimalText`], one layer rather than two stacked, for the reason that
+/// type states):
 ///
 /// * this front door speaks an XML protocol, whose floating-point members carry a
 ///   fractional part that the framework's writer drops for a whole value (see
@@ -243,13 +246,10 @@ macro_rules! audited {
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                     $kind(),
                     move |operation, pre_dispatch| {
-                        DecimalFloatsOperation::new(
-                            CatalogElementsOperation::with_state(
-                                operation,
-                                pre_dispatch,
-                                records,
-                            ),
+                        CatalogElementsInDecimalText::with_state(
+                            operation,
                             pre_dispatch,
+                            records,
                         )
                     },
                 );

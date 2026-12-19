@@ -604,8 +604,16 @@ pub struct AppliedBodyClass {
 /// operation's own sequence, because the framework hands no already-built input to an
 /// operation. Two parses of the same bytes, bounded by the body limits the framework
 /// already enforces, buy the per-operation placement no other seam can make.
-pub struct FrontDoor<O> {
-    operation: O,
+pub struct FrontDoor {
+    /// The operation behind the door, held ERASED: what the door does with it is `run` it,
+    /// which [`ErasedOperation`] already states without naming its type, so the door holds
+    /// no operation type and its own body is ONE copy rather than one per operation of
+    /// every service that wraps one — the reason [`OperationWalks`] hands the operation's
+    /// three reads over as function pointers.
+    operation: Box<dyn ErasedOperation>,
+    /// The reads of the request that are the OPERATION's, taken once when the door is built
+    /// ([`OperationWalks::of`]).
+    walks: OperationWalks,
     /// How this service's front door words a refused body, or `None` for the fixed
     /// sentence [`INVALID_REQUEST_BODY`].
     wording: Option<BodyWording>,
@@ -630,12 +638,13 @@ pub struct FrontDoor<O> {
     uri_answer: Option<UriAnswer>,
 }
 
-impl<O> FrontDoor<O> {
+impl FrontDoor {
     /// Wrap one operation, already constructed from the shared engine. Its front door
     /// answers the fixed sentence.
-    pub fn new(operation: O) -> Self {
+    pub fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
         Self {
-            operation,
+            operation: Box::new(operation),
+            walks: OperationWalks::of::<O>(),
             wording: None,
             applied: None,
             answer: None,
@@ -647,9 +656,13 @@ impl<O> FrontDoor<O> {
 
     /// Wrap one operation whose front door states `wording`'s clauses instead of the
     /// fixed sentence.
-    pub fn worded(operation: O, wording: BodyWording) -> Self {
+    pub fn worded<O: Operation + ErasedOperation + 'static>(
+        operation: O,
+        wording: BodyWording,
+    ) -> Self {
         Self {
-            operation,
+            operation: Box::new(operation),
+            walks: OperationWalks::of::<O>(),
             wording: Some(wording),
             applied: None,
             answer: None,
@@ -662,9 +675,13 @@ impl<O> FrontDoor<O> {
     /// Wrap one operation whose front door words a refused body with `report`, which reads
     /// the request and this operation's input schema as well as the violations
     /// ([`BodyReport`]).
-    pub fn reporting(operation: O, report: BodyReport) -> Self {
+    pub fn reporting<O: Operation + ErasedOperation + 'static>(
+        operation: O,
+        report: BodyReport,
+    ) -> Self {
         Self {
-            operation,
+            operation: Box::new(operation),
+            walks: OperationWalks::of::<O>(),
             wording: None,
             applied: None,
             answer: None,
@@ -686,9 +703,13 @@ impl<O> FrontDoor<O> {
     /// Wrap one operation whose front door answers a refused body with `answer`'s own
     /// response ([`BodyAnswer`]), for a layer that states such a refusal in a body of its
     /// own rather than in the protocol's error envelope.
-    pub fn answering(operation: O, answer: BodyAnswer) -> Self {
+    pub fn answering<O: Operation + ErasedOperation + 'static>(
+        operation: O,
+        answer: BodyAnswer,
+    ) -> Self {
         Self {
-            operation,
+            operation: Box::new(operation),
+            walks: OperationWalks::of::<O>(),
             wording: None,
             applied: None,
             answer: Some(answer),
@@ -723,10 +744,7 @@ impl<O> FrontDoor<O> {
     }
 }
 
-impl<O> ErasedOperation for FrontDoor<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for FrontDoor {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -752,14 +770,15 @@ where
     }
 }
 
-impl<O: Operation> FrontDoor<O> {
+impl FrontDoor {
     /// This door's answer to `req`, or `None` when it breaks nothing the door refuses —
     /// in which case the operation behind it is served.
     ///
     /// The decision itself is [`door_refusal`], which is not generic: what the OPERATION
-    /// decides is the three reads of the request, which travel to it as [`OperationWalks`].
+    /// decides is the three reads of the request, which travel to it as [`OperationWalks`],
+    /// taken when the door was built.
     fn refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-        door_refusal(self.wordings(), OperationWalks::of::<O>(), svc, req)
+        door_refusal(self.wordings(), self.walks, svc, req)
     }
 
     /// The wordings this door carries, without the operation behind it: the half of the
