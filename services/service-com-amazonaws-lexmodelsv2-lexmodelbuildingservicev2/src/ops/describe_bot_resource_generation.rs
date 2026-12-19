@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeBotResourceGeneration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeBotResourceGeneration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeBotResourceGeneration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE generation request of one locale of one bot version, read off the record
+//! `StartBotResourceGeneration` wrote for it ([`crate::state::BotResourceGeneration`]): the
+//! status it carries once the transition the clock owes has been applied, the prompt it was
+//! given, the model the locale's builder named, and the instants it was created and last
+//! updated at. An id the triple holds no request under is answered with the sentence this
+//! service states for a resource it does not hold
+//! ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +173,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeBotResourceGeneration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeBotResourceGenerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeBotResourceGeneration"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeBotResourceGenerationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        // A generation request belongs to ONE locale of one bot version, so the whole triple
+        // the URI carries identifies it alongside the id: a request recorded elsewhere is not
+        // this read's. `settled_bot_resource_generation` applies the status transition the
+        // clock already made due, which is a change that was owed at that instant whether or
+        // not anybody read the request.
+        let Some(generation) = store.settled_bot_resource_generation(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &input.generation_id,
+        ) else {
+            return Err(
+                DescribeBotResourceGenerationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service states for a read of a resource it does
+                        // not hold, whatever the resource and whatever identified it.
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeBotResourceGenerationOutput {
+            generation_id: Some(generation.generation_id.clone()),
+            bot_id: Some(generation.bot_id.clone()),
+            bot_version: Some(generation.bot_version.clone()),
+            locale_id: Some(generation.locale_id.clone()),
+            generation_input_prompt: Some(generation.generation_input_prompt.clone()),
+            generation_status: Some(generation.generation_status.clone()),
+            failure_reasons: generation.wire_failure_reasons(),
+            // The model the LOCALE's descriptive bot builder named when the request was
+            // recorded, absent where it named none: never a model this read chose.
+            model_arn: generation.model_arn.clone(),
+            // "The Amazon S3 location of the generated bot locale configuration" — announced
+            // only by a record that HOLDS a generated configuration. A request of this control
+            // plane produces none, which is what the status and the reasons beside it state
+            // (`crate::state::GENERATION_NOT_PERFORMED_REASON`), so there is no location to
+            // announce and the member is absent rather than an address leading nowhere.
+            generated_bot_locale_url: None,
+            creation_date_time: Some(crate::state::to_date_time(generation.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                generation.last_updated_date_time,
+            )),
+        })
     }
 }

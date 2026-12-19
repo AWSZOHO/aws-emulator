@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the Lex Models V2 bot resource generation slice:
-//! `StartBotResourceGeneration` and `ListBotResourceGenerations`.
+//! `StartBotResourceGeneration`, `DescribeBotResourceGeneration` and
+//! `ListBotResourceGenerations`.
 //!
 //! Every request goes through the same `MultiServiceRouter::dispatch` the emulator serves on
 //! its socket, so the restJson1 routing, the modelled constraints and the error envelopes are
@@ -13,6 +14,9 @@
 //! * a generation request is made FOR one locale of one bot version: a start records one
 //!   against the locale the request names and the listing of that locale reports it back,
 //!   every member read off the stored record;
+//! * the per-request read reports that same record: the prompt it was given, the model the
+//!   locale's builder named, the status the clock has made due and the reasons beside it, and
+//!   no address for a configuration nothing generated;
 //! * a recorded request is `InProgress` until the terminal status the clock owes falls due,
 //!   which is the modelled FAILED state carrying the reason the configuration was not
 //!   generated,
@@ -49,6 +53,10 @@ const DRAFT: &str = "DRAFT";
 /// was ever created under: the syntactically valid id of a bot that is not there.
 const UNCREATED_BOT_ID: &str = "Zq7Lm4Xb2P";
 
+/// A `generationId` of the same modelled `Id` shape that no start ever minted: the
+/// syntactically valid id of a generation request that is not there.
+const UNRECORDED_GENERATION_ID: &str = "Wf3Kp8Rt1N";
+
 /// How long a poll for a due status transition may run before the test gives up. Generous on
 /// purpose: the loop waits for the CONDITION, and only a host that never applies the
 /// transition at all runs it out.
@@ -72,6 +80,20 @@ fn start_uri(bot_id: &str, bot_version: &str, locale_id: &str) -> String {
 /// `POST /bots/{botId}/botversions/{botVersion}/botlocales/{localeId}/generations`.
 fn generations_uri(bot_id: &str, bot_version: &str, locale_id: &str) -> String {
     format!("{}/generations", locale_uri(bot_id, bot_version, locale_id))
+}
+
+/// `DescribeBotResourceGeneration`'s URI:
+/// `GET /bots/{botId}/botversions/{botVersion}/botlocales/{localeId}/generations/{generationId}`.
+fn generation_uri(
+    bot_id: &str,
+    bot_version: &str,
+    locale_id: &str,
+    generation_id: &str,
+) -> String {
+    format!(
+        "{}/{generation_id}",
+        generations_uri(bot_id, bot_version, locale_id)
+    )
 }
 
 /// A prompt of exactly `len` characters, which is how a row names a `generationInputPrompt`
@@ -230,6 +252,66 @@ async fn settled_listing(
 fn is_generation_id(generation_id: &str) -> bool {
     generation_id.chars().count() == 10
         && generation_id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Read ONE generation request back.
+async fn describe(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    bot_version: &str,
+    locale_id: &str,
+    generation_id: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "GET",
+        &generation_uri(bot_id, bot_version, locale_id, generation_id),
+        None,
+    )
+    .await
+}
+
+/// Read ONE generation request back, asserting the read was served.
+async fn described(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    locale_id: &str,
+    generation_id: &str,
+) -> Value {
+    let (status, response) = describe(router, bot_id, DRAFT, locale_id, generation_id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeBotResourceGeneration to answer 200, got {status} \
+         {response:?}"
+    );
+    response
+}
+
+/// Read ONE request back until it has left the transient status, or the deadline passes.
+///
+/// The transition the clock owes is materialised by the next read, so this looks AGAIN rather
+/// than waiting a fixed time for it.
+async fn settled_description(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    locale_id: &str,
+    generation_id: &str,
+) -> Value {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let response = described(router, case, bot_id, locale_id, generation_id).await;
+        if text(&response, "generationStatus") != state::GENERATION_STATUS_IN_PROGRESS {
+            return response;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the generation request to leave {}, got {response:?}",
+            state::GENERATION_STATUS_IN_PROGRESS
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The table every round-trip assertion runs over: rows differ in the locale the generation is
@@ -1109,5 +1191,272 @@ async fn a_generation_request_cannot_outlive_the_locale_it_was_made_for() {
         listed_ids(&response).len(),
         1,
         "the locale that stayed keeps its own request, got {response:?}"
+    );
+}
+
+/// A started generation request is read back through its own describe, every member off the
+/// record the start wrote.
+///
+/// RULE: a per-request read of a generation request reports the record that request IS — the
+/// locale it was made for, the prompt it was given, the model the locale's builder named, the
+/// status the clock has made due and the reasons that status reports — and announces a
+/// location for a generated bot locale configuration only where one was generated.
+#[tokio::test]
+async fn a_started_generation_is_read_back_through_its_own_describe() {
+    let router = emulator();
+    let locales: Vec<(&str, Option<&str>)> = generation_cases()
+        .iter()
+        .map(|(_, locale_id, model, _)| (*locale_id, *model))
+        .collect();
+    let bot_id = bot_with_builder_locale(&router, "GenerationDescribeBot", &locales).await;
+
+    for (case, locale_id, model, prompts) in generation_cases() {
+        for length in prompts {
+            let case = format!("{case}, a prompt of {length} characters");
+            let prompt = prompt_of_length(length);
+            let started = start(&router, &case, &bot_id, locale_id, &prompt).await;
+            let generation_id = text(&started, "generationId");
+
+            let settled =
+                settled_description(&router, &case, &bot_id, locale_id, &generation_id).await;
+            assert_eq!(
+                (
+                    text(&settled, "botId"),
+                    text(&settled, "botVersion"),
+                    text(&settled, "localeId"),
+                    text(&settled, "generationId"),
+                    text(&settled, "generationInputPrompt"),
+                ),
+                (
+                    bot_id.clone(),
+                    DRAFT.to_string(),
+                    locale_id.to_string(),
+                    generation_id.clone(),
+                    prompt.clone(),
+                ),
+                "case {case:?}: the read must report the request the start recorded, got \
+                 {settled:?}"
+            );
+            // The model is the LOCALE's — the one its builder names, absent where it names
+            // none — so a read reports no model of its own.
+            assert_eq!(
+                member(&settled, "modelArn"),
+                model.map_or(Value::Null, |arn| json!(arn)),
+                "case {case:?}: the read must report the model the locale's builder named, \
+                 got {settled:?}"
+            );
+            assert_eq!(
+                (
+                    text(&settled, "generationStatus"),
+                    member(&settled, "failureReasons"),
+                    member(&settled, "generatedBotLocaleUrl"),
+                ),
+                (
+                    state::GENERATION_STATUS_FAILED.to_string(),
+                    json!([state::GENERATION_NOT_PERFORMED_REASON]),
+                    Value::Null,
+                ),
+                "case {case:?}: a settled request must state why no configuration was \
+                 generated and announce no location for one, got {settled:?}"
+            );
+
+            let created = seconds(&started, "creationDateTime");
+            assert!(
+                (seconds(&settled, "creationDateTime") - created).abs() < 1e-2,
+                "case {case:?}: expected the stored creationDateTime {created}, got {settled:?}"
+            );
+            // The transition fell due a span after the start, and that instant is what the
+            // request reports as last updated — not the instant somebody read it.
+            let due = created + state::GENERATION_SETTLES_AFTER.as_secs_f64();
+            assert!(
+                (seconds(&settled, "lastUpdatedDateTime") - due).abs() < 1e-2,
+                "case {case:?}: expected lastUpdatedDateTime at the instant the transition \
+                 fell due ({due}), got {settled:?}"
+            );
+
+            // Reading the request again reports the same stored record: nothing a caller
+            // sees moves because it looked.
+            let again = described(&router, &case, &bot_id, locale_id, &generation_id).await;
+            assert_eq!(
+                again, settled,
+                "case {case:?}: a second read must report the same stored request, got \
+                 {again:?}"
+            );
+
+            // The listing of the locale is built from that same record, so it reports the
+            // same status and the same instants for it.
+            let entry = entry_of(
+                &listed(&router, &case, &bot_id, locale_id).await,
+                &generation_id,
+            );
+            assert_eq!(
+                text(&entry, "generationStatus"),
+                text(&settled, "generationStatus"),
+                "case {case:?}: the listing and the read must report one record, got {entry:?}"
+            );
+            for member_name in ["creationDateTime", "lastUpdatedDateTime"] {
+                assert!(
+                    (seconds(&entry, member_name) - seconds(&settled, member_name)).abs() < 1e-2,
+                    "case {case:?}: the listing and the read must report the same \
+                     {member_name}, got {entry:?} and {settled:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A read of ONE request reports the status the clock has made due, and reading it does not
+/// make a transition that is still owed fall due.
+#[tokio::test]
+async fn a_read_of_one_request_reports_the_status_the_clock_has_made_due() {
+    let (router, bot_id, seeded_at) = seeded().await;
+
+    for row in seeded_rows() {
+        let case = row.generation_id;
+        let response = described(&router, case, &bot_id, SEEDED_LOCALE, row.generation_id).await;
+        let (expected_status, expected_reasons, expected_updated) = match row.due_ago {
+            Some(due_ago) => (
+                state::GENERATION_STATUS_FAILED,
+                json!([state::GENERATION_NOT_PERFORMED_REASON]),
+                epoch_seconds(seeded_at - due_ago),
+            ),
+            // A request whose transition is still owed carries no reason yet, so the wire
+            // shape reports none rather than an empty list.
+            None => (
+                state::GENERATION_STATUS_IN_PROGRESS,
+                Value::Null,
+                epoch_seconds(seeded_at - row.created_ago),
+            ),
+        };
+        assert_eq!(
+            (
+                text(&response, "generationStatus"),
+                member(&response, "failureReasons"),
+                member(&response, "generatedBotLocaleUrl"),
+            ),
+            (expected_status.to_string(), expected_reasons, Value::Null),
+            "case {case:?}: a read reports the status the clock has made due, got {response:?}"
+        );
+        assert!(
+            (seconds(&response, "lastUpdatedDateTime") - expected_updated).abs() < 1e-2,
+            "case {case:?}: expected lastUpdatedDateTime {expected_updated}, got {response:?}"
+        );
+        let created = epoch_seconds(seeded_at - row.created_ago);
+        assert!(
+            (seconds(&response, "creationDateTime") - created).abs() < 1e-2,
+            "case {case:?}: expected the stored creationDateTime {created}, got {response:?}"
+        );
+
+        // Reading it again reports the same record, so a request whose transition is still
+        // owed is still in the transient status after a read.
+        let again = described(&router, case, &bot_id, SEEDED_LOCALE, row.generation_id).await;
+        assert_eq!(
+            again, response,
+            "case {case:?}: a read must not move the request it reports, got {again:?}"
+        );
+    }
+}
+
+/// A read addressed at a request the triple holds none of is refused.
+///
+/// RULE: a generation request belongs to one locale of one bot version, so the whole address a
+/// read names identifies it; any part of that address naming something the store does not hold
+/// is a read of a resource this service does not hold, refused with the modelled
+/// `ResourceNotFoundException` (HTTP 404).
+#[tokio::test]
+async fn a_read_of_a_request_the_triple_holds_none_of_is_refused() {
+    let router = emulator();
+    let bot_id = bot_with_builder_locale(
+        &router,
+        "GenerationDescribeMissingBot",
+        &[("en_US", None), ("de_DE", None)],
+    )
+    .await;
+    let recorded = text(
+        &start(
+            &router,
+            "a request in en_US",
+            &bot_id,
+            "en_US",
+            &prompt_of_length(150),
+        )
+        .await,
+        "generationId",
+    );
+
+    // Rows differ in which part of the address names nothing the store holds: the id, the
+    // locale (a locale of the same version that holds no such request), the bot version, the
+    // bot, and a locale the bot version never had.
+    let rows: Vec<(&str, String, String, String, String)> = vec![
+        (
+            "an id no start ever minted",
+            bot_id.clone(),
+            DRAFT.to_string(),
+            "en_US".to_string(),
+            UNRECORDED_GENERATION_ID.to_string(),
+        ),
+        (
+            "a request of another locale of the same version",
+            bot_id.clone(),
+            DRAFT.to_string(),
+            "de_DE".to_string(),
+            recorded.clone(),
+        ),
+        (
+            "a version of that bot nothing created",
+            bot_id.clone(),
+            "7".to_string(),
+            "en_US".to_string(),
+            recorded.clone(),
+        ),
+        (
+            "a bot nothing was created under",
+            UNCREATED_BOT_ID.to_string(),
+            DRAFT.to_string(),
+            "en_US".to_string(),
+            recorded.clone(),
+        ),
+        (
+            "a locale of the draft nothing created",
+            bot_id.clone(),
+            DRAFT.to_string(),
+            "ja_JP".to_string(),
+            recorded.clone(),
+        ),
+    ];
+
+    for (case, bot, version, locale, generation) in &rows {
+        let (status, refused) = describe(&router, bot, version, locale, generation).await;
+        assert_eq!(
+            (status, error_code(&refused), text(&refused, "message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            ),
+            "case {case:?}: the read must be refused for a request that is not there, got \
+             {status} {refused:?}"
+        );
+        assert_eq!(
+            member(&refused, "generationStatus"),
+            Value::Null,
+            "case {case:?}: a refused read reports no request, got {refused:?}"
+        );
+    }
+
+    // The request IS served at the address it was recorded at, which is what makes the rows
+    // above about the address rather than about the read.
+    let served = described(
+        &router,
+        "the address it was recorded at",
+        &bot_id,
+        "en_US",
+        &recorded,
+    )
+    .await;
+    assert_eq!(
+        text(&served, "generationId"),
+        recorded,
+        "a request must be served at the address it was recorded at, got {served:?}"
     );
 }

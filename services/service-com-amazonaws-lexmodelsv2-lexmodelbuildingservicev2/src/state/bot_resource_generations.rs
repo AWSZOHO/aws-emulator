@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The generation requests this control plane holds for a bot locale: what
-//! `StartBotResourceGeneration` records, and what `ListBotResourceGenerations` reads back off
-//! those records.
+//! `StartBotResourceGeneration` records, and what `DescribeBotResourceGeneration` and
+//! `ListBotResourceGenerations` read back off those records.
 //!
 //! A generation request is a JOB over one locale of one bot version, so the locale the request
 //! names is resolved against the stored locales BEFORE any record is written, and a request
@@ -24,14 +24,15 @@
 //! emulator does not do, so no request of it produces a configuration and none reaches the
 //! status that says one is ready to retrieve. The record states that outcome where the
 //! service states it — the status and the reasons beside it — rather than reporting work
-//! that nothing performed; `generatedBotLocaleUrl` is announced by nothing here, and the read
-//! that would announce it (`src/ops/describe_bot_resource_generation.rs`) is a scaffold that
-//! stays one.
+//! that nothing performed, so the per-request read
+//! (`src/ops/describe_bot_resource_generation.rs`) reports those reasons through the
+//! `failureReasons` member documented for them and announces no `generatedBotLocaleUrl`:
+//! there is no generated configuration for such an address to lead to.
 //!
-//! Every member a listing entry reports is read off the record
-//! ([`BotResourceGeneration::summary`]) — the id the start minted, the status the record
-//! carries, and the instants it was created and last updated at — so a listing states what the
-//! store holds and nothing a read invented.
+//! Every member a per-request read or a listing entry reports is read off the record
+//! ([`BotResourceGeneration::summary`]) — the id the start minted, the prompt it was given,
+//! the status the record carries, and the instants it was created and last updated at — so
+//! both reads state what the store holds and nothing a read invented.
 //!
 //! The map is bounded by [`GENERATIONS_PER_LOCALE_QUOTA`] requests per locale, and a
 //! generation cannot outlive the locale it was requested for, so it goes when that locale
@@ -238,6 +239,14 @@ impl BotResourceGeneration {
         self.bot_id == bot_id && self.bot_version == bot_version && self.locale_id == locale_id
     }
 
+    /// The stored `failureReasons`, as the wire shape renders them: absent rather than an empty
+    /// list while the request has reached no status that reports one — the same contract as
+    /// [`BotRecommendation::wire_failure_reasons`].
+    #[must_use]
+    pub fn wire_failure_reasons(&self) -> Option<Vec<String>> {
+        (!self.failure_reasons.is_empty()).then(|| self.failure_reasons.clone())
+    }
+
     /// This request as a `ListBotResourceGenerations` summary entry.
     #[must_use]
     pub fn summary(&self) -> GenerationSummary {
@@ -277,6 +286,29 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .values()
             .filter(|generation| generation.is_in_locale(bot_id, bot_version, locale_id))
             .count()
+    }
+
+    /// The stored generation request the triple and the id name, with any due status transition
+    /// applied first — the same contract as
+    /// [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::settled_bot_recommendation`], so
+    /// a per-request read reports the status a listing of its locale would.
+    ///
+    /// A request is made FOR one locale of one bot version, so the triple is part of what
+    /// identifies it: an id recorded against another locale is not this locale's request and is
+    /// answered as a request this read holds none of.
+    pub fn settled_bot_resource_generation(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        generation_id: &str,
+    ) -> Option<&BotResourceGeneration> {
+        let generation = self.bot_resource_generations.get_mut(generation_id)?;
+        if !generation.is_in_locale(bot_id, bot_version, locale_id) {
+            return None;
+        }
+        generation.settle();
+        Some(generation)
     }
 
     /// Every generation request of one locale, each with any due status transition applied
