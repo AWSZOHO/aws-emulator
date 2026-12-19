@@ -536,47 +536,43 @@ fn sub_type_member(sub_type: &str) -> String {
     }
 }
 
-/// The search key naming a match group by the id of a profile that belongs to it.
+/// The search key naming a match group by the id of a profile that belongs to it, spelled
+/// as the member a group's answer reports that id under (`Profile$ProfileId`).
 ///
 /// `GetSimilarProfiles` "returns a set of profiles that belong to the same matching group
 /// using the matchId or profileId" (`smithy_query(query="operation",
-/// operation="GetSimilarProfiles")`), so these two are the keys a group is addressed by.
-pub const SEARCH_KEY_PROFILE_ID: &str = "profileId";
+/// operation="GetSimilarProfiles")`), so these two are the keys a group is addressed by;
+/// the operation's prose names them in the lower-camel form, while a request carries the
+/// key as the MEMBER of that name is spelled.
+pub const SEARCH_KEY_PROFILE_ID: &str = "ProfileId";
 
-/// The search key naming a match group by its own `MatchId`.
-pub const SEARCH_KEY_MATCH_ID: &str = "matchId";
+/// The search key naming a match group by its own id, spelled as the member a group's
+/// answer reports that id under (`GetSimilarProfilesOutput$MatchId`).
+pub const SEARCH_KEY_MATCH_ID: &str = "MatchId";
 
 /// Which of the two documented search keys a `GetSimilarProfiles` request names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimilarProfilesSearchKey {
-    /// `profileId`: the group is the one holding the profile of that id.
+    /// `ProfileId`: the group is the one holding the profile of that id.
     ProfileId,
-    /// `matchId`: the group is the one of that id.
+    /// `MatchId`: the group is the one of that id.
     MatchId,
 }
 
 /// The search key `search_key` names, or `None` for a name that is neither of the two.
 ///
-/// A key is named as the API SPELLS it — the lower-camel form the operation documents
-/// (`profileId`, `matchId`) or the member name a response reports it as (`ProfileId`,
-/// `MatchId`) — and is matched exactly: the name is an identifier of a search key rather
-/// than prose about one, so a spelling of it in another case names no key, and neither does
-/// a profile search key ([`super::PREDEFINED_SEARCH_KEYS`]), which addresses a PROFILE
-/// rather than a match group.
+/// A key is named as the API SPELLS it — the member name an answer reports it under
+/// ([`SEARCH_KEY_PROFILE_ID`], [`SEARCH_KEY_MATCH_ID`]) — and is matched exactly,
+/// case-sensitively: the name is an IDENTIFIER of a search key rather than prose about one,
+/// so a spelling of it in any other case names no key, and neither does a profile search key
+/// ([`super::PREDEFINED_SEARCH_KEYS`]), which addresses a PROFILE rather than a match group.
 pub fn similar_profiles_search_key(search_key: &str) -> Option<SimilarProfilesSearchKey> {
     match search_key {
-        SEARCH_KEY_PROFILE_ID | MEMBER_PROFILE_ID => Some(SimilarProfilesSearchKey::ProfileId),
-        SEARCH_KEY_MATCH_ID | MEMBER_MATCH_ID => Some(SimilarProfilesSearchKey::MatchId),
+        SEARCH_KEY_PROFILE_ID => Some(SimilarProfilesSearchKey::ProfileId),
+        SEARCH_KEY_MATCH_ID => Some(SimilarProfilesSearchKey::MatchId),
         _ => None,
     }
 }
-
-/// `ProfileIds`' own member name, as a response reports a profile's id
-/// (`Profile$ProfileId`): the other spelling a request addresses a group's profile by.
-const MEMBER_PROFILE_ID: &str = "ProfileId";
-
-/// `MatchId`'s own member name, as a response reports a group's id.
-const MEMBER_MATCH_ID: &str = "MatchId";
 
 /// The `BadRequestException` message for a domain whose rule-based matching is not enabled,
 /// as the service words that refusal: this service's operation-named form

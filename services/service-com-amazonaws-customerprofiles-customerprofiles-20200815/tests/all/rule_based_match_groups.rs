@@ -7,8 +7,9 @@
 //! configured with holds to be one customer — for rule-based matching, the profiles that
 //! agree on every attribute of one of the domain's `MatchingRules`, reported with the lowest
 //! rule level that put them together — and `GetSimilarProfiles` answers with the group the
-//! `profileId` or `matchId` the request names belongs to, computed from the profiles the
-//! domain holds at that instant. A `SearchKey` that is neither of those two keys is refused.
+//! `ProfileId` or `MatchId` the request names belongs to, computed from the profiles the
+//! domain holds at that instant. A `SearchKey` that is not exactly one of those two keys is
+//! refused, including one differing from a key only in case.
 //!
 //! Each rule is asserted over a SET of inputs — which attributes a rule names, how many
 //! levels it has, how a value is written, which sub-types are compared, whether the rule is
@@ -308,9 +309,10 @@ async fn a_group_is_the_profiles_that_agree_on_every_attribute_of_a_rule() {
     );
 }
 
-/// A group is addressed by `profileId` or `matchId`, spelled as the API spells them, and by
-/// nothing else — over a table spanning both keys in both spellings, the profile search key
-/// of the same name, and names differing from a key only in case.
+/// A group is addressed by `ProfileId` or `MatchId`, spelled exactly as the members an
+/// answer reports them under, and by nothing else — over a table spanning both keys, the
+/// profile search key of the same name, and names differing from a key only in case,
+/// including the lower-camel form the operation's prose names them in.
 #[tokio::test]
 async fn only_a_documented_search_key_addresses_a_group() {
     let emulator = Emulator::new();
@@ -331,10 +333,9 @@ async fn only_a_documented_search_key_addresses_a_group() {
 
     // (case, the key, the value it is written with)
     let accepted: Vec<(&str, &str, &str)> = vec![
-        ("the profile key as the response member spells it", "ProfileId", &first),
-        ("the profile key as the operation documents it", "profileId", &second),
-        ("the match key as the response member spells it", "MatchId", &group_id),
-        ("the match key as the operation documents it", "matchId", &group_id),
+        ("the profile key on one member of the group", "ProfileId", &first),
+        ("the profile key on the other member", "ProfileId", &second),
+        ("the match key on the group's own id", "MatchId", &group_id),
     ];
     for (case, key, value) in accepted {
         let body = group_of(&emulator, "keydom", key, value).await;
@@ -349,13 +350,17 @@ async fn only_a_documented_search_key_addresses_a_group() {
 
     let refused: Vec<(&str, &str, &str)> = vec![
         ("the profile search key of the same name", "_profileId", &first),
+        ("the profile key in lower camel case", "profileId", &first),
         ("the profile key in lower case", "profileid", &first),
         ("the profile key in upper case", "PROFILEID", &first),
         ("the profile key with its id capitalised", "ProfileID", &first),
+        ("the match key in lower camel case", "matchId", &group_id),
         ("the match key in lower case", "matchid", &group_id),
+        ("the match key in upper case", "MATCHID", &group_id),
         ("the match key with an underscore", "_matchId", &group_id),
         ("a profile attribute name", "EmailAddress", "pair@example.com"),
         ("a predefined profile search key", "_email", "pair@example.com"),
+        ("a key with trailing whitespace", "ProfileId ", &first),
     ];
     for (case, key, value) in refused {
         let (status, body) = similar(
@@ -385,6 +390,60 @@ async fn only_a_documented_search_key_addresses_a_group() {
         (members(&group), group_id.clone()),
         "after the refusals: expected the group to read as before, got {after:?}"
     );
+}
+
+/// The search key is read the same way whatever matching the request asks for: under either
+/// `MatchType` the exact key is answered and a key differing from it only in case is refused,
+/// so no match type turns the key into something the read ignores.
+#[tokio::test]
+async fn the_search_key_is_read_the_same_way_under_either_match_type() {
+    let emulator = Emulator::new();
+    create_matching_domain(
+        &emulator,
+        "bothdom",
+        json!({ "Enabled": true, "MatchingRules": [{ "Rule": ["EmailAddress"] }] }),
+    )
+    .await;
+    let profile_id = emulator
+        .create_profile("bothdom", json!({ "EmailAddress": "both@example.com" }))
+        .await;
+
+    // Both modelled match types (`smithy_query(query="shape", shape="MatchType")`), each with
+    // the key as the API spells it and the same key differing only in case.
+    for match_type in [RULE_BASED, "ML_BASED_MATCHING"] {
+        for (case, key, expected) in [
+            ("the key as the API spells it", "ProfileId", 200),
+            ("the key in lower camel case", "profileId", 400),
+            ("the key in upper case", "PROFILEID", 400),
+        ] {
+            let (status, body) = similar(
+                &emulator,
+                "bothdom",
+                json!({
+                    "MatchType": match_type,
+                    "SearchKey": key,
+                    "SearchValue": profile_id.clone(),
+                }),
+                "",
+            )
+            .await;
+            assert_eq!(
+                status, expected,
+                "case {case:?} ({match_type}, {key}): expected {expected}, got {status} {body:?}"
+            );
+            if expected == 400 {
+                assert_eq!(
+                    (error_code(&body), error_message(&body)),
+                    (
+                        "BadRequestException",
+                        "GetSimilarProfiles failed due to invalid input"
+                    ),
+                    "case {case:?} ({match_type}, {key}): expected the service's refusal, got \
+                     {body:?}"
+                );
+            }
+        }
+    }
 }
 
 /// What a rule compares is the value as the matching reads it, and the sub-types the domain's

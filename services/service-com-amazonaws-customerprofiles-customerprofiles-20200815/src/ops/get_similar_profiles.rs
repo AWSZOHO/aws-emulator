@@ -161,11 +161,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
-        // A group is addressed by `matchId` or `profileId` — the two keys this operation
-        // documents ("using the matchId or profileId") — and nothing else. A profile search
-        // key names a PROFILE rather than a match group, and a spelling of a key in another
-        // case names no key at all, so a request carrying either is refused before any
-        // matching runs, never answered as a group nobody belongs to.
+        // A group is addressed by `ProfileId` or `MatchId` — the two keys this operation
+        // documents ("using the matchId or profileId"), spelled as the members a group's
+        // answer reports them under — and by nothing else. The key is an identifier, so it
+        // is matched exactly and case-sensitively: a profile search key names a PROFILE
+        // rather than a match group, and a spelling of a key in any other case names no key
+        // at all, so a request carrying either is refused before any matching runs, never
+        // answered as a group nobody belongs to.
         let search_key = crate::state::similar_profiles_search_key(&input.search_key)
             .ok_or_else(|| bad_request(crate::state::invalid_input(Self::NAME)))?;
 
