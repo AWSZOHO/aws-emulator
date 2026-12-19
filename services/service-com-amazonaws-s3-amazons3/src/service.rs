@@ -3068,6 +3068,14 @@ fn refusal_status(code: &str) -> u16 {
     }
 }
 
+/// This service, built for the one engine every crate that mounts it shares: compiled once
+/// here, so each of those crates links this copy instead of compiling the operation set again.
+pub fn emulated_service(
+    engine: Arc<::engine::InMemoryEngine>,
+) -> EmulatedService<::engine::InMemoryEngine> {
+    EmulatedService::new(engine)
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing

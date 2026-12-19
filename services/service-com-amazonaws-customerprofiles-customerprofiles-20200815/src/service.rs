@@ -231,6 +231,14 @@ fn plane_error(status: u16, code: &str, message: &str) -> RtResponse {
     resp
 }
 
+/// This service, built for the one engine every crate that mounts it shares: compiled once
+/// here, so each of those crates links this copy instead of compiling the operation set again.
+pub fn emulated_service(
+    engine: Arc<::engine::InMemoryEngine>,
+) -> EmulatedService<::engine::InMemoryEngine> {
+    EmulatedService::new(engine)
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing

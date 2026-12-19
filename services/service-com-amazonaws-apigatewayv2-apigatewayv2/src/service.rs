@@ -618,6 +618,14 @@ impl<Eng: Send + Sync + 'static> std::fmt::Debug for EmulatedService<Eng> {
 // ahead of and declines. An invoke the front door would refuse before a named operation is
 // reached is left unnamed and answered by `override_routing_error` below; the module docs
 // state the whole rule.
+/// This service, built for the one engine every crate that mounts it shares: compiled once
+/// here, so each of those crates links this copy instead of compiling the operation set again.
+pub fn emulated_service(
+    engine: Arc<::engine::InMemoryEngine>,
+) -> EmulatedService<::engine::InMemoryEngine> {
+    EmulatedService::new(engine)
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
