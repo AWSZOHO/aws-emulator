@@ -32,6 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, cell, create_bucket, csv_rows, emulator, export_destination, get_object, opt_in,
+    reported_millis,
 };
 
 /// The operation under test.
@@ -200,14 +201,7 @@ fn stated_millis(cell: &str) -> Option<i64> {
         ::aws_smithy_types::date_time::Format::DateTime,
     )
     .ok()?;
-    Some(millis_of(at))
-}
-
-/// One `DateTime` as a count of whole milliseconds since the epoch.
-fn millis_of(at: ::aws_smithy_types::DateTime) -> i64 {
-    at.secs()
-        .saturating_mul(1_000)
-        .saturating_add(i64::from(at.subsec_nanos() / 1_000_000))
+    Some(reported_millis(at.as_secs_f64()))
 }
 
 /// A figure as the export file states it: at the two decimal places every figure this service
@@ -528,7 +522,7 @@ async fn the_export_file_holds_the_recommendations_the_reader_reports() {
                     // [`stated_millis`] gives.
                     let reported = recommendation["lastRefreshTimestamp"]
                         .as_f64()
-                        .map(|at| millis_of(::aws_smithy_types::DateTime::from_secs_f64(at)));
+                        .map(reported_millis);
                     assert_eq!(
                         stated_millis(held),
                         reported,

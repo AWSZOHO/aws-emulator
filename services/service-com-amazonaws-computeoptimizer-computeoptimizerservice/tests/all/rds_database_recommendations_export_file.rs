@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, cell, create_bucket, csv_rows, emulator_with_engine, export_destination, get_object,
-    opt_in,
+    opt_in, reported_millis,
 };
 
 /// The operation under test.
@@ -605,14 +605,7 @@ fn stated_millis(cell: &str) -> Option<i64> {
         ::aws_smithy_types::date_time::Format::DateTime,
     )
     .ok()?;
-    Some(millis_of(at))
-}
-
-/// One `DateTime` as a count of whole milliseconds since the epoch.
-fn millis_of(at: ::aws_smithy_types::DateTime) -> i64 {
-    at.secs()
-        .saturating_mul(1_000)
-        .saturating_add(i64::from(at.subsec_nanos() / 1_000_000))
+    Some(reported_millis(at.as_secs_f64()))
 }
 
 /// The instant this account's analysis was generated, as another reader of the same analysis
@@ -870,9 +863,7 @@ async fn the_export_file_holds_what_the_database_reader_reports() {
                         .unwrap_or(generated);
                     assert_eq!(
                         stated_millis(held),
-                        Some(millis_of(::aws_smithy_types::DateTime::from_secs_f64(
-                            expected
-                        ))),
+                        Some(reported_millis(expected)),
                         "case {case:?}: column {column} of {database} must state the instant the \
                          analysis was generated ({expected}), got {held:?} in {row:?}"
                     );

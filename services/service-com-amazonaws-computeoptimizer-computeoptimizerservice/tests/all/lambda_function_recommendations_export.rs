@@ -45,7 +45,7 @@ use crate::harness::{
     call, call_in_region, call_lambda, cell, create_bucket, emulator, emulator_with_engine,
     error_code, exported_recommendation_rows, exported_recommendation_rows_selecting,
     make_analysis_due, opt_in, publish_function_runs, publish_function_version,
-    register_analysed_functions, ObservedRuns, ACCOUNT, LATEST_VERSION, REGION,
+    register_analysed_functions, reported_millis, ObservedRuns, ACCOUNT, LATEST_VERSION, REGION,
 };
 
 /// The destination bucket these fixtures export to. Compute Optimizer does not create it;
@@ -981,14 +981,7 @@ fn stated_millis(cell: &str) -> Option<i64> {
         ::aws_smithy_types::date_time::Format::DateTime,
     )
     .ok()?;
-    Some(millis_of(at))
-}
-
-/// One `DateTime` as a count of whole milliseconds since the epoch.
-fn millis_of(at: ::aws_smithy_types::DateTime) -> i64 {
-    at.secs()
-        .saturating_mul(1_000)
-        .saturating_add(i64::from(at.subsec_nanos() / 1_000_000))
+    Some(reported_millis(at.as_secs_f64()))
 }
 
 /// The catalog above is the model's: every `ExportableLambdaFunctionField` has an expectation —
@@ -1134,9 +1127,7 @@ async fn the_export_file_holds_what_the_function_reader_reports() {
                         });
                     assert_eq!(
                         stated_millis(held),
-                        Some(millis_of(::aws_smithy_types::DateTime::from_secs_f64(
-                            expected
-                        ))),
+                        Some(reported_millis(expected)),
                         "case {case:?}: column {column} of {function} must state the instant the \
                          reader reports ({expected}), got {held:?} in {row:?}"
                     );

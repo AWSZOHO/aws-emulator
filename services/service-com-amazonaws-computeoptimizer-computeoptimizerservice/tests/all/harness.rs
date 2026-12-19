@@ -1178,6 +1178,21 @@ pub(crate) fn csv_rows(document: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// An instant stated as a count of SECONDS carrying a fraction, as a count of whole
+/// milliseconds since the epoch — the resolution a modelled timestamp of this service is
+/// compared at, rounded to the nearest millisecond.
+///
+/// Applied to BOTH sides of such a comparison, which is what makes it about the INSTANT: an
+/// `awsJson` timestamp crosses the wire as a binary float, so an instant whose fraction is
+/// `.509` arrives as `…986.5089998` and one whose fraction is `.73753` as `…635.737531`.
+/// Reducing each side by truncating its nanosecond part puts those two on different sides of a
+/// millisecond from the same instant rendered in the export file, so such a comparison passes
+/// or fails by the fraction the clock happened to hand the recommendation; rounding both sides
+/// from the same representation cannot.
+pub(crate) fn reported_millis(timestamp_seconds: f64) -> i64 {
+    (timestamp_seconds * 1_000.0).round() as i64
+}
+
 /// The cell of `row` under `column`, by the header the document carries.
 pub(crate) fn cell<'a>(header: &[String], row: &'a [String], column: &str) -> &'a str {
     header

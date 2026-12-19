@@ -13,8 +13,8 @@
 //! Agent Registry is the case where that matters most: the DATA plane (`AgentRegistry`,
 //! endpointPrefix `agent-registry`) and the CONTROL plane (`AgentRegistryControl`,
 //! endpointPrefix `agent-registry-control`) both sign as `agent-registry`, so every request
-//! of either plane resolves one shared routing key. The sibling suites
-//! `agent_registry_signing_name_routing` and `agent_registry_discovery_routes_probe` pin
+//! of either plane resolves one shared routing key. The sibling suite
+//! `agent_registry_signing_name_routing` pins
 //! WHICH service claims a request; these suites pin what the claimed request is then
 //! ANSWERED with, which is the surface a pre-dispatch refusal hides: the whole of each
 //! read's authorization, its input validation, its not-found refusal and its success.
