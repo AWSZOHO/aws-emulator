@@ -20,7 +20,10 @@
 //!
 //! The second test here is the other transition the clock owes the data plane: the refusal
 //! a withdrawn triple owes a session, which a client converges on by looking again rather
-//! than by anything it does.
+//! than by anything it does. The third is that same refusal for the token a client was
+//! HOLDING when the deletion happened — one its own earlier poll was answered from — which
+//! keeps resolving for its lifetime and so converges on the withdrawal rather than on a
+//! verdict about the request.
 
 use std::time::{Duration, Instant};
 
@@ -265,6 +268,238 @@ async fn a_session_opened_before_a_deletion_converges_on_the_refusal() {
         "a refused poll serves nothing, so it must rotate no token, got {}",
         refusal.text()
     );
+}
+
+/// One row of [`a_token_the_client_holds_from_before_a_deletion_converges_on_the_refusal`]:
+/// how deep the poll chain had been walked when the environment was deleted, WHICH of the
+/// tokens that chain had minted the client keeps presenting, how the session spelled its
+/// triple and what it was being served.
+#[derive(Debug, Clone, Copy)]
+struct HeldTokenCase {
+    name: &'static str,
+    /// Polls the session made BEFORE the deletion, each presenting the token the one before
+    /// it handed back — so a row with none holds the token the session was started with and
+    /// a row with several holds one a poll minted.
+    polls_before: usize,
+    /// Which token of the chain the client holds and keeps presenting afterwards: `0` is
+    /// the one `StartConfigurationSession` minted, `n` the successor the `n`th poll rotated.
+    /// A row whose held token is not the chain's last has already ANSWERED a poll.
+    held: usize,
+    /// Whether the session spelled its triple by id rather than by name — each identifier is
+    /// "the ID or the name" of its level, and `ReferencedBy` echoes the spelling used.
+    by_id: bool,
+    content: &'static [u8],
+    content_type: &'static str,
+}
+
+const HELD_TOKEN_CASES: &[HeldTokenCase] = &[
+    HeldTokenCase {
+        name: "the token the session was started with, which has answered no poll yet",
+        polls_before: 0,
+        held: 0,
+        by_id: true,
+        content: br#"{"shared":"between-both-environments"}"#,
+        content_type: "application/json",
+    },
+    HeldTokenCase {
+        name: "the token the session was started with, which answered its one poll before \
+               the deletion",
+        polls_before: 1,
+        held: 0,
+        by_id: true,
+        content: b"on",
+        content_type: "text/plain",
+    },
+    HeldTokenCase {
+        name: "a successor two polls deep, which answered the poll before the deletion",
+        polls_before: 3,
+        held: 2,
+        by_id: false,
+        content: &[0x01, 0x02, 0x03, 0x04],
+        content_type: "application/octet-stream",
+    },
+];
+
+/// RULE: answering a poll does not use a configuration token up — the one thing that stops
+/// a token resolving is its own lifetime running out — so the token a client is HOLDING
+/// when its environment is deleted is still a live capability, and what it is answered is
+/// the verdict the session's withdrawal owes: served from the configuration the session is
+/// bound to until the refusal the deletion made due has fallen due on the CLOCK, and the
+/// modelled `ResourceNotFoundException` (404) naming the resource that is gone from then
+/// on. A client that keeps presenting that one token therefore converges on the withdrawal
+/// refusal, and is never told instead that its REQUEST was malformed.
+///
+/// This is the half [`a_session_opened_before_a_deletion_converges_on_the_refusal`] above
+/// does not reach: that client follows the rotation its polls hand back, while this one
+/// re-presents a token its own earlier poll was answered from. WHICH level of the hierarchy
+/// is removed is the table in `super::deletion_does_not_break_a_bound_session`; the rows
+/// here differ along which token of the chain is held, how deep the chain was walked,
+/// whether that token had already answered a poll, the spelling of the triple and the form
+/// and content type of the configuration. Nothing is written into either store: the deletion
+/// goes through AppConfig's own operation and the deadline is reached by looking again.
+#[tokio::test]
+async fn a_token_the_client_holds_from_before_a_deletion_converges_on_the_refusal() {
+    for case in HELD_TOKEN_CASES {
+        let name = case.name;
+        let emulator = Emulator::new();
+        let hierarchy = emulator
+            .create_hierarchy("held-token-app", "production", "flags")
+            .await;
+        emulator
+            .deploy(
+                &hierarchy,
+                &hierarchy.profile_id,
+                case.content,
+                case.content_type,
+                None,
+            )
+            .await;
+
+        let (application, environment, profile) = if case.by_id {
+            (
+                &hierarchy.application_id,
+                &hierarchy.environment_id,
+                &hierarchy.profile_id,
+            )
+        } else {
+            (
+                &hierarchy.application_name,
+                &hierarchy.environment_name,
+                &hierarchy.profile_name,
+            )
+        };
+
+        // The chain as the store holds it: the token the session was started with, plus one
+        // for each poll it made before the deletion.
+        let mut chain = vec![emulator.session_token(application, environment, profile).await];
+        for poll in 0..case.polls_before {
+            let holding = chain
+                .last()
+                .expect("the chain always holds the token it was started with")
+                .clone();
+            let served = emulator.get_latest_configuration(&holding).await;
+            assert_eq!(
+                served.status,
+                200,
+                "case {name}: poll {poll} before the deletion expected 200, got {} body {}",
+                served.status,
+                served.text()
+            );
+            chain.push(served.next_token());
+        }
+        let held = chain
+            .get(case.held)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {name}: the chain must hold token {} after {} poll(s)",
+                    case.held, case.polls_before
+                )
+            })
+            .clone();
+
+        let application_id = &hierarchy.application_id;
+        let environment_id = &hierarchy.environment_id;
+        let deleted = emulator
+            .send(
+                "DELETE",
+                &format!("/applications/{application_id}/environments/{environment_id}"),
+                "application/json",
+                &[],
+                Bytes::new(),
+            )
+            .await;
+        assert_eq!(
+            deleted.status,
+            204,
+            "case {name}: DeleteEnvironment expected 204, got {} body {}",
+            deleted.status,
+            deleted.text()
+        );
+
+        // THE RULE: the client presents the ONE token it is holding, over and over, and
+        // looks again until the refusal has fallen due rather than waiting a fixed time for
+        // it. Every answer before the deadline is served from the session's binding — the
+        // configuration it is bound to, or nothing for a client that already holds it — and
+        // presenting the same token again is answered again, so the only non-200 that can
+        // end this loop is the withdrawal's.
+        let give_up_at = Instant::now() + CONVERGENCE_DEADLINE;
+        let refusal = loop {
+            let poll = emulator.get_latest_configuration(&held).await;
+            if poll.status != 200 {
+                break poll;
+            }
+            assert!(
+                poll.body.is_empty() || poll.body.as_ref() == case.content,
+                "case {name}: a poll served from the session's binding must serve the \
+                 configuration it is bound to, got {:?}",
+                String::from_utf8_lossy(&poll.body)
+            );
+            assert!(
+                Instant::now() < give_up_at,
+                "case {name}: a token minted before the environment was deleted must stop \
+                 serving, and its polls were still answered 200 for the whole poll window"
+            );
+            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        };
+
+        assert_eq!(
+            refusal.status,
+            404,
+            "case {name}: the poll expected 404 once the withdrawal had fallen due, got {} \
+             body {}",
+            refusal.status,
+            refusal.text()
+        );
+        assert_eq!(
+            refusal.error_code(),
+            "ResourceNotFoundException",
+            "case {name}: a token the client holds from before the deletion must be answered \
+             the withdrawal's refusal rather than a verdict about the request, got {}",
+            refusal.text()
+        );
+        let body = refusal.json();
+        assert_eq!(
+            body["ResourceType"].as_str(),
+            Some("Environment"),
+            "case {name}: expected the ResourceType of the level that is gone, got {}",
+            refusal.text()
+        );
+        assert_eq!(
+            body["Message"].as_str(),
+            Some("Environment not found"),
+            "case {name}: expected the level's fixed not-found sentence, got {}",
+            refusal.text()
+        );
+        assert_eq!(
+            body["ReferencedBy"]["EnvironmentIdentifier"].as_str(),
+            Some(environment.as_str()),
+            "case {name}: expected ReferencedBy to name the environment the session \
+             referenced, got {}",
+            refusal.text()
+        );
+        assert!(
+            refusal.header("next-poll-configuration-token").is_none(),
+            "case {name}: a refused poll serves nothing, so it must rotate no token, got {}",
+            refusal.text()
+        );
+
+        // And that refusal is the STABLE answer the client's loop converges on: the same
+        // held token presented again is refused the same way.
+        let again = emulator.get_latest_configuration(&held).await;
+        assert_eq!(
+            again.status,
+            404,
+            "case {name}: the held token presented again expected 404, got {} body {}",
+            again.status,
+            again.text()
+        );
+        assert_eq!(
+            again.error_code(),
+            "ResourceNotFoundException",
+            "case {name}: the held token presented again expected the same refusal, got {}",
+            again.text()
+        );
+    }
 }
 
 /// Open one session over the triple, poll it once, and answer the bytes it was served.
