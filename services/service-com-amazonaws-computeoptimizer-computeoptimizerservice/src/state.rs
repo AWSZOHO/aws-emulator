@@ -17,6 +17,10 @@
 //! [`decode_resource_page_token`] says where to start, [`boundary_page_tail`] for a reader
 //! whose page reports only some of the items it reaches, and [`ordered_boundary_page`] for one
 //! whose token names the last record it reported rather than the first it did not).
+//! The rule EVERY projected-metrics reader of this service applies to the window a request
+//! names — the granularity, the direction of the window and the data points it covers — lives
+//! here for the same reason ([`projected_metric_series`]), so no two of them can admit a window
+//! the others refuse or word the same refusal differently.
 //! The ORGANIZATION's member accounts are NOT recorded here: AWS Organizations records which
 //! accounts an organization holds, so no operation of this API creates one and the roster a
 //! request is answered against is read from that service's store when the request asks for it
@@ -114,6 +118,11 @@ pub use preferred_resources::*;
 // rightsizing-recommendation option has to carry.
 mod utilization_preferences;
 pub use utilization_preferences::*;
+// How the `period`, `startTime` and `endTime` of a projected-metrics request resolve into the
+// data points of a series — the one question every projected-metrics reader of this service
+// asks of its request.
+mod projected_metrics;
+pub use projected_metrics::*;
 pub use auto_scaling_groups::*;
 pub use auto_scaling_inventory::*;
 pub use rds_inventory::*;
@@ -3669,41 +3678,6 @@ fn rds_savings_figures(resource: &AnalysedResource) -> (f64, f64) {
         percentage_of(savings, resource.current_monthly_cost),
         round_hundredths(savings),
     )
-}
-
-/// The most data points one projected-metrics response carries, whatever window and
-/// granularity a request names: a ceiling applied in the handler, so no number a request
-/// carries can size a response or the allocation that builds it — the same rule
-/// [`MAX_PAGE_SIZE`] states for a paged reader. A request that would cross it is refused
-/// with the parameter named, because a coarser period or a shorter window asks for a
-/// response this service can build.
-pub const MAX_PROJECTED_METRIC_DATA_POINTS: usize = 1_440;
-
-/// The timestamps of the projected metric data points of the window `[start, end)` at a
-/// granularity of `period` seconds: one data point per period that BEGINS inside the window,
-/// the first at `start`.
-///
-/// `None` for a window and granularity that is not a series at all (an empty or backwards
-/// window, a period that is not positive) or that would carry more than
-/// [`MAX_PROJECTED_METRIC_DATA_POINTS`] data points — both of which a caller refuses rather
-/// than answer with a series the request did not ask for.
-pub fn projected_metric_timestamps(start: f64, end: f64, period: f64) -> Option<Vec<DateTime>> {
-    if !period.is_finite() || period <= 0.0 || !start.is_finite() || !end.is_finite() {
-        return None;
-    }
-    if end <= start {
-        return None;
-    }
-    let mut timestamps = Vec::new();
-    let mut at = start;
-    while at < end {
-        if timestamps.len() >= MAX_PROJECTED_METRIC_DATA_POINTS {
-            return None;
-        }
-        timestamps.push(DateTime::from_secs_f64(at));
-        at += period;
-    }
-    Some(timestamps)
 }
 
 // ===========================================================================

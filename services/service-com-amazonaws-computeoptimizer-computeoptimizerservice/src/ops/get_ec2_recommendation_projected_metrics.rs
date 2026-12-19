@@ -246,42 +246,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::CROSS_ACCOUNT_MESSAGE.to_string(),
             ));
         }
-        // `period` is "The granularity, in seconds, of the projected metrics data points", so
-        // it is a span of time: the member's modelled default `0` — which a request omitting
-        // it carries — divides the window into no data points at all.
-        if input.period <= 0 {
-            return Err(invalid_parameter(format!(
-                "The value supplied for parameter period is not valid: the granularity of the \
-                 projected metrics data points must be a positive number of seconds, not {}.",
-                input.period
-            )));
-        }
-        // `startTime` is "the first projected metrics data point to return" and `endTime`
-        // "the last", so the window runs forwards and holds at least one data point.
-        let start = input.start_time.as_secs_f64();
-        let end = input.end_time.as_secs_f64();
-        if end <= start {
-            return Err(invalid_parameter(
-                "The value supplied for parameter startTime is not valid: it must be earlier \
-                 than endTime."
-                    .to_string(),
-            ));
-        }
-        // The data points of the window, at the requested granularity. Capped at
+        // The data points of the window the request names, at the granularity it names: turning
+        // `period`, `startTime` and `endTime` into a series is the rule EVERY projected-metrics
+        // operation of this service applies, so it lives once in
+        // [`crate::state::projected_metric_series`] — a granularity that is a positive span of
+        // time, a window that runs forwards, and a series no longer than
         // `MAX_PROJECTED_METRIC_DATA_POINTS`, so no number a request carries can size the
-        // response or the allocation that builds it.
-        let Some(timestamps) =
-            crate::state::projected_metric_timestamps(start, end, f64::from(input.period))
-        else {
-            return Err(invalid_parameter(format!(
-                "The value supplied for parameter period is not valid: a window of {} seconds \
-                 at a granularity of {} seconds covers more than {} projected metrics data \
-                 points; ask for a coarser period or a shorter window.",
-                end - start,
-                input.period,
-                crate::state::MAX_PROJECTED_METRIC_DATA_POINTS
-            )));
-        };
+        // response or the allocation that builds it. This operation supplies only its own error
+        // channel for the reason the rule hands back.
+        let timestamps = crate::state::projected_metric_series(
+            &input.start_time,
+            &input.end_time,
+            input.period,
+        )
+        .map_err(invalid_parameter)?;
         // `cpuVendorArchitectures` selects which candidate instance types are projected:
         // "when you specify AWS_ARM64 with a GetEC2RecommendationProjectedMetrics request,
         // Compute Optimizer returns projected utilization metrics for Graviton instance type
