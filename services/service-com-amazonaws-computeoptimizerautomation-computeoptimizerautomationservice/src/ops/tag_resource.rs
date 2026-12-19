@@ -267,11 +267,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // revision is the rule's optimistic-concurrency token, so a request
         // carrying another one is refused rather than applied to whatever the
         // rule has become. The rejection states the CURRENT revision, which is
-        // what a caller needs to re-read and retry.
-        if rule.rule_revision != input.rule_revision {
-            return Err(invalid_parameter(crate::state::revision_mismatch_message(
-                rule.rule_revision,
-            )));
+        // what a caller needs to re-read and retry. Decided by
+        // `crate::state::revision_violation`, the one home of that comparison,
+        // so every mutation of a rule refuses the same requests with the same
+        // report.
+        if let Some(report) =
+            crate::state::revision_violation(rule.rule_revision, input.rule_revision)
+        {
+            return Err(invalid_parameter(report));
         }
 
         // Computed off the STORED list before anything is written, so a request

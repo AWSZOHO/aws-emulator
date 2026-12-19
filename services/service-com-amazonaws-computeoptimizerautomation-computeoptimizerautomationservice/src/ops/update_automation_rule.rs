@@ -369,11 +369,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carrying a revision other than the stored one is refused rather than
         // applied over whatever the rule has become. The rejection reports the
         // rule's CURRENT revision, so the loser of the race can retry without
-        // re-reading the rule.
-        if stored_revision != input.rule_revision {
-            return Err(invalid_parameter(crate::state::revision_mismatch_message(
-                stored_revision,
-            )));
+        // re-reading the rule. Decided by `crate::state::revision_violation`,
+        // the one home of that comparison, so every mutation of a rule refuses
+        // the same requests with the same report.
+        if let Some(report) = crate::state::revision_violation(stored_revision, input.rule_revision)
+        {
+            return Err(invalid_parameter(report));
         }
         // The merged rule must still satisfy the rules a create does: its
         // `ruleType` and its organization configuration have to go together,

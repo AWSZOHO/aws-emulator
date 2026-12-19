@@ -1114,6 +1114,31 @@ pub fn revision_mismatch_message(current_revision: i64) -> String {
     format!("Rule revision does not match the current revision number {current_revision}")
 }
 
+/// Why a request may not be applied to the rule it names, if it may not: the
+/// `ruleRevision` it carries (`requested`) is not the revision the store holds
+/// (`stored`).
+///
+/// The WHOLE optimistic-concurrency decision of this service, for every
+/// operation that takes the token — the update, the delete and the two tag
+/// writes. What is compared is the revision of the rule the handler ALREADY
+/// resolved from the store, so the refusal reports that same rule's current
+/// revision ([`revision_mismatch_message`]) and never a value re-read after the
+/// comparison; a request that matches it is applied and one that does not is
+/// refused rather than written over whatever the rule has become.
+///
+/// Homing the comparison here rather than in each handler is this module's
+/// convention for a rule more than one handler applies, for the reason
+/// [`rule_form_violation`] gives: four handlers deciding the same thing
+/// separately can drift apart over WHICH revision they compare and which they
+/// report, and a caller that lost a race would then be told different facts by
+/// different operations. The error class each handler raises the returned report
+/// as is the one `InvalidParameterValueException` every value this service
+/// refuses past the protocol boundary is carried by, exactly as for
+/// [`tag_list_violation`] and [`rule_form_violation`].
+pub fn revision_violation(stored: i64, requested: i64) -> Option<String> {
+    (stored != requested).then(|| revision_mismatch_message(stored))
+}
+
 /// The `InvalidParameterValueException` message for a tag addition that would
 /// leave the resource holding more than [`MAX_TAGS_PER_RESOURCE`] tags.
 ///

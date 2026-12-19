@@ -228,12 +228,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ruleRevision` is the rule's optimistic-concurrency token here too: a
         // delete carrying a stale revision is refused rather than applied to a
         // rule that has changed since the caller read it, and the rejection
-        // reports the rule's CURRENT revision.
-        if rule.rule_revision != input.rule_revision {
+        // reports the rule's CURRENT revision. The comparison and the revision
+        // it reports are the service's own
+        // (`crate::state::revision_violation`), so this delete decides it
+        // exactly as the update and the two tag writes do.
+        if let Some(report) =
+            crate::state::revision_violation(rule.rule_revision, input.rule_revision)
+        {
             return Err(
                 DeleteAutomationRuleErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
-                        message: Some(crate::state::revision_mismatch_message(rule.rule_revision)),
+                        message: Some(report),
                     },
                 )
                 .into(),
