@@ -278,8 +278,9 @@ pub fn burst_ceiling(units_per_second: i64, window: Duration) -> f64 {
     units_as_f64(units_per_second) * window.as_secs_f64()
 }
 
-/// How far AHEAD of its own refill a table lends for a single write larger than one second of
-/// its rate ([`draw_past_the_rate`]): one burst window's worth of that rate.
+/// How far AHEAD of its own refill a table lends for a single write of `units` larger than one
+/// second of its rate ([`draw_past_the_rate`]): a burst window's worth of that rate, and never
+/// less than the one draw being admitted.
 ///
 /// Such a draw is the one case the accrued credit cannot decide. What a budget holds is the
 /// capacity that WENT UNUSED, accumulated over the time the table has existed
@@ -291,8 +292,21 @@ pub fn burst_ceiling(units_per_second: i64, window: Duration) -> f64 {
 /// ([`CapacityBudget::take_borrowing`]). So a stream of such writes is served while that lending
 /// lasts and refused from then on until the rate has paid it back, which holds the sustained
 /// rate to the rate the table is provisioned for.
-pub fn table_lending_allowance(units_per_second: i64) -> f64 {
-    burst_ceiling(units_per_second, BURST_CAPACITY_WINDOW)
+///
+/// WHY THE DRAW ITSELF IS A FLOOR under the window's worth. The capacity a table is provisioned
+/// for is "the maximum amount of capacity that an application can consume from a table" per
+/// SECOND (Developer Guide, "Read/write capacity mode") — a sustained rate, not a ceiling on one
+/// request — so no single legal request is refused for its SIZE. A table provisioned for a few
+/// units a second accrues less over the whole window than one legal write of a large item costs
+/// (an item of up to the documented 400 KB, charged twice over on the transactional surfaces),
+/// so a window's worth on its own would leave such a table in a deficit deeper than its own
+/// allowance after one such write and refuse everything larger than its rate from then on — a
+/// request a caller could never get through rather than one it is sending too fast. Lending one
+/// draw at a time instead means a table runs at most one such write ahead of its refill: the
+/// write that arrives on a table that has not yet been lent one is served and charged what it
+/// consumed, and the next one of its size waits for the rate to pay the first back.
+pub fn table_lending_allowance(units_per_second: i64, units: f64) -> f64 {
+    burst_ceiling(units_per_second, BURST_CAPACITY_WINDOW).max(units)
 }
 
 /// Whether ONE draw of `units` asks for more capacity than a rate of `units_per_second`
@@ -322,11 +336,22 @@ pub struct KeyWriteBudgets {
 }
 
 impl KeyWriteBudgets {
-    /// Whether the key's own ceiling covers `units` at `now`, without taking them.
+    /// Whether the key's own ceiling admits ONE draw of `units` at `now`, without taking them.
     ///
     /// `window` is how much credit the partition behind that key accrues, which follows the
     /// table's capacity mode ([`Table::partition_burst_window`]).
-    pub(super) fn covers(
+    ///
+    /// What the ceiling bounds is a RATE — "a single partition can support a maximum of 3,000
+    /// read capacity units or 1,000 write capacity units" per second (Developer Guide,
+    /// "Designing partition keys to distribute your workload evenly") — and not the cost of one
+    /// request, so a draw the credit behind the key does not cover is not refused FOR its size,
+    /// exactly as the table's own ceiling does not refuse one ([`table_lending_allowance`]): it
+    /// is served while that partition has not already been drawn PAST its own refill, and the
+    /// units it consumed are charged in full against the key ([`Self::take_borrowing`]), so the
+    /// next draw waits for the rate to repay them. That is what lets a client write one large
+    /// item and then write it again — transactionally, at twice the units — at the same
+    /// partition key, while a RUN of such writes is still held to the partition's rate.
+    pub(super) fn admits_draw(
         &self,
         partition: &AttributeValueKey,
         units: f64,
@@ -334,30 +359,8 @@ impl KeyWriteBudgets {
         window: Duration,
     ) -> bool {
         self.budgets.get(partition).is_none_or(|budget| {
-            budget.covers_within(PARTITION_WRITE_UNITS_PER_SECOND, window, units, now)
+            budget.covers_borrowing(PARTITION_WRITE_UNITS_PER_SECOND, window, units, now, units)
         })
-    }
-
-    /// Take `units` from that key's budget, reporting whether it covered them.
-    ///
-    /// The map is held at [`MAX_TRACKED_WRITE_KEYS`] entries BEFORE a new one is added,
-    /// so the bookkeeping one table carries is a constant of this store and not a
-    /// function of how many keys have been written: the budgets that have refilled go
-    /// first (they hold no more than a key never written to), and if every entry is
-    /// still live the least recently spent from gives way, because it is the closest to
-    /// having refilled.
-    pub(super) fn take(
-        &mut self,
-        partition: &AttributeValueKey,
-        units: f64,
-        now: SystemTime,
-        window: Duration,
-    ) -> bool {
-        self.make_room_for(partition, now, window);
-        self.budgets
-            .entry(partition.clone())
-            .or_insert_with(|| CapacityBudget::new(now))
-            .take_within(PARTITION_WRITE_UNITS_PER_SECOND, window, units, now)
     }
 
     /// Whether that key's budget can serve `units` by borrowing against its own refill,
@@ -383,6 +386,12 @@ impl KeyWriteBudgets {
 
     /// Take `units` from that key's budget, leaving it in deficit by whatever it was
     /// short of ([`CapacityBudget::take_borrowing`]).
+    ///
+    /// The map is held at [`MAX_TRACKED_WRITE_KEYS`] entries BEFORE a new one is added, so the
+    /// bookkeeping one table carries is a constant of this store and not a function of how many
+    /// keys have been written: the budgets that have refilled go first (they hold no more than a
+    /// key never written to), and if every entry is still live the least recently spent from
+    /// gives way, because it is the closest to having refilled.
     pub(super) fn take_borrowing(
         &mut self,
         partition: &AttributeValueKey,

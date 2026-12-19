@@ -13,6 +13,33 @@ Issue-Commit: ab451926bfd9e39d98cd660d6e3e6a2e4cfe83e5
 
 # dynamodb: 2 net-new causes — a freshly created PROVISIONED table carries no accumulated burst credit (so a write whose billed cost exceeds the per-second rate can never be admitted), and an index-bearing table still never settles ACTIVE with its GSI
 
+> _Resolution. Cause 1 is FIXED and both of its checks replay green. Neither the capacity a
+> table PROVISIONS nor the per-partition-key ceiling beneath it refuses one write for its
+> SIZE any more: a draw larger than one second of the rate in force is served while that
+> ceiling has not already been lent, ahead of its own refill, more than the greater of the
+> documented burst window's worth of its rate and this one draw's billed cost
+> (`state::capacity::table_lending_allowance`), and the partition behind a key admits one such
+> draw while it has not been drawn past its own refill and is charged it in full
+> (`state::capacity::KeyWriteBudgets::admits_draw`). So the ~372 KB item the item API writes to
+> a table seconds old can be rewritten TRANSACTIONALLY at twice the units — 744 on a 1-WCU
+> table — and is charged what it consumed, while a RUN of such draws still runs the lending out
+> and is refused with the quota's own sentence and `ThrottlingReasons`. Pinned by
+> `tests/all/draws_past_the_rate_in_succession.rs` beside the first-write half in
+> `tests/all/large_write_on_a_table_seconds_old.rs`.
+> Cause 2 is DECLINED as not a defect of this emulator, for the fifth time: a `CreateTable`
+> that declares its indexes answers the table `CREATING` with every global secondary index
+> `CREATING`, and the FIRST `DescribeTable` poll after it reports the table `ACTIVE` with every
+> one of those indexes `ACTIVE` — for the very shape these two checks build — pinned over the
+> wire by `tests/all/index_bearing_table_capacity_arms.rs` (which also drives the per-index
+> `INDEXES` arms and the `UpdateItem` key-vs-projected ladder behind the wait),
+> `tests/all/secondary_index_first_poll.rs` and `tests/all/new_table_polling.rs`;
+> `LocalSecondaryIndexDescription` declares no `IndexStatus` member at all, so the report's
+> claim that both index lists carry one holds only for the global list. The attempt recorded on
+> `issues/things-that-now-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`
+> logged the COMPLETE request stream of these same two check ids and found no `DescribeTable`
+> in it — `CreateTable` and, 8–9 ms later, the cleanup `DeleteTable` — so the wait raises
+> before one poll of its loop, and no answer this emulator gives can change it._
+
 > _Note: this issue was identified against the code base at commit `ab451926bfd9e39d98cd660d6e3e6a2e4cfe83e5`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

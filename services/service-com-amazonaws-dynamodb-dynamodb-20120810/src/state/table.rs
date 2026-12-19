@@ -2118,11 +2118,13 @@ impl Table {
     /// a unit back. The SIZE of one draw exempts it from nothing, but neither is a write
     /// refused FOR its size: a draw larger than one second of the rate
     /// ([`draw_past_the_rate`]) is one the credit a table has accrued was never going to
-    /// cover, so it is served while the table has not already lent a window's worth ahead of
+    /// cover, so it is served while the table has not already lent that much ahead of
     /// its own refill ([`table_lending_allowance`]) and charged the units it consumed, which
     /// leaves the credit in deficit until the rate repays it. That is what lets a client write
-    /// a large item to a table it has just created, while a stream of such writes runs the
-    /// lending out and is refused from then on.
+    /// a large item to a table it has just created and then write it again — transactionally,
+    /// at twice the units — while a stream of such writes runs the lending out and is refused
+    /// from then on. The per-partition-key ceiling bounds a rate too, so it does not refuse one
+    /// write for its size either ([`KeyWriteBudgets::admits_draw`]).
     pub fn admit_item_write(
         &mut self,
         partition: &AttributeValueKey,
@@ -2198,7 +2200,7 @@ impl Table {
             // A draw larger than one second of the rate is the case the accrued credit cannot
             // decide, because refusing it would mean an item of that size could not be written
             // to a freshly created table at all: it is served while the table has not already
-            // LENT a window's worth ahead of its own refill ([`table_lending_allowance`]) and
+            // LENT that much ahead of its own refill ([`table_lending_allowance`]) and
             // charged the units it consumed, which leaves the credit in deficit — so what such
             // a draw costs the writes after it is the capacity it took, and a stream of them
             // runs the lending out and is refused from then on.
@@ -2208,7 +2210,7 @@ impl Table {
                     BURST_CAPACITY_WINDOW,
                     0.0,
                     now,
-                    table_lending_allowance(rate),
+                    table_lending_allowance(rate, total),
                 )
             } else {
                 table_has_capacity
@@ -2219,10 +2221,11 @@ impl Table {
         }
         // The partition holds the TABLE's items: an index entry this write fans out to
         // is a write to that index's own partitions, so the key's ceiling is measured
-        // against the units the table itself took.
+        // against the units the table itself took. That ceiling is a RATE too, so it does not
+        // refuse ONE write for its size either ([`KeyWriteBudgets::admits_draw`]).
         if !self
             .key_write_budgets
-            .covers(partition, capacity.table, now, partition_window)
+            .admits_draw(partition, capacity.table, now, partition_window)
         {
             // A table that is out of capacity reports its OWN ceiling rather than blaming the
             // key, which is the rule the order of the two checks states: a write the
@@ -2249,8 +2252,11 @@ impl Table {
                 }
             }
         }
+        // Charged in full, whether or not the partition's credit covered it: capacity a write
+        // consumed is never capacity the key is admitted again from, and the deficit repays at
+        // the ceiling's own rate ([`KeyWriteBudgets::take_borrowing`]).
         self.key_write_budgets
-            .take(partition, capacity.table, now, partition_window);
+            .take_borrowing(partition, capacity.table, now, partition_window);
         Ok(())
     }
 
@@ -2436,7 +2442,7 @@ impl Table {
     /// covers the whole draw, exactly as a single item write's admission asks
     /// ([`Self::admit_item_write`]) — and a draw larger than one second of the rate
     /// ([`draw_past_the_rate`]) is answered there the same way too: served while the table has
-    /// not already lent a window's worth ahead of its own refill
+    /// not already lent that much ahead of its own refill
     /// ([`table_lending_allowance`]), which is all `units` is asked, so a bound the caller can
     /// settle before the writes land is enough.
     pub fn write_admits(&mut self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
@@ -2449,7 +2455,7 @@ impl Table {
                 BURST_CAPACITY_WINDOW,
                 0.0,
                 now,
-                table_lending_allowance(rate),
+                table_lending_allowance(rate, units),
             )
         } else {
             self.write_budget
@@ -2500,7 +2506,8 @@ impl Table {
     /// a stream of writes aimed at one key is bounded by that partition's own ceiling
     /// ([`PARTITION_WRITE_UNITS_PER_SECOND`]) whatever the capacity its table has — and a
     /// write that reaches the storage layer through a transaction reaches the same partition
-    /// as one that arrives on the item API.
+    /// as one that arrives on the item API. What that ceiling bounds is a RATE, so it does not
+    /// refuse ONE write for its size either ([`KeyWriteBudgets::admits_draw`]).
     ///
     /// Nothing is debited here, so a call held to the ceilings of several tables at once
     /// debits none of them when any one refuses it; what a transaction consumed is charged
@@ -2517,7 +2524,10 @@ impl Table {
         now: SystemTime,
     ) -> Result<(), WriteThrottle> {
         let window = self.partition_burst_window();
-        if self.key_write_budgets.covers(partition, units, now, window) {
+        if self
+            .key_write_budgets
+            .admits_draw(partition, units, now, window)
+        {
             return Ok(());
         }
         let refused = match self.write_ceiling() {
