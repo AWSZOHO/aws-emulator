@@ -9,9 +9,11 @@
 //! model reader is `response_member_wire_form`'s; only the rows live here.
 //!
 //! RULE 1 — every member one of these reads reports is a member the shipped model declares
-//! for that read's own output shape. The member set is read off the model rather than off a
-//! copied list, so a model refresh that renames or drops a member is reported here instead
-//! of being served as a member no client's model knows.
+//! for that read's own output shape, or one of the few the API itself answers that this
+//! on-disk model declares no member for ([`RECORDED_MEMBERS`]). The member set is read off
+//! the model rather than off a copied list, so a model refresh that renames or drops a member
+//! is reported here instead of being served as a member no client's model knows, and a
+//! recorded member the refresh DOES declare is reported here too.
 //!
 //! RULE 2 — a member naming a resource another service owns is reported only when that
 //! resource exists. A run's `logLocation` names the CloudWatch Logs streams the run's logs
@@ -54,6 +56,13 @@ const GET_RUN: &str = "GetRunResponse";
 const RUN_LIST_ITEM: &str = "RunListItem";
 const GET_RUN_TASK: &str = "GetRunTaskResponse";
 const TASK_LIST_ITEM: &str = "TaskListItem";
+
+/// The members these reads report that this on-disk model declares no member for, each with
+/// the shape that reports it: the API answers `runMode` — the dispatch the run was started in
+/// — on a run read, while `GetRunResponse` declares no such member
+/// (`smithy_query(query="operation",operation="GetRun")`), so the answer follows the service
+/// and this names the one member that stands outside the model.
+const RECORDED_MEMBERS: &[(&str, &str)] = &[(GET_RUN, "runMode")];
 
 /// The member of a run report that names the run's log streams, the one of those streams that
 /// is the run's OWN event log, and the member of a task report that names the task's stream.
@@ -252,7 +261,7 @@ fn assert_table_spans_the_class(rows: &[Reported]) {
 }
 
 /// RULE 1: every member these reads report is one the shipped model declares for the
-/// read's own output shape.
+/// read's own output shape, or one of the recorded members the API answers beside them.
 #[tokio::test]
 async fn every_member_a_run_read_reports_is_one_the_model_declares() {
     let router = emulator();
@@ -260,12 +269,29 @@ async fn every_member_a_run_read_reports_is_one_the_model_declares() {
     assert_table_spans_the_class(&rows);
 
     let model = model();
+    // Each recorded member really is one the model declares NO member for, so a refresh that
+    // declares one is reported here instead of being carried as an exception for ever.
+    for (shape, member) in RECORDED_MEMBERS {
+        let declared = declared_members(&model, shape);
+        assert!(
+            !declared.contains(*member),
+            "case {shape:?}: {member} is declared by the model now, so it is no longer a \
+             recorded member"
+        );
+    }
     let mut declared: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
     for row in &rows {
         let shape = row.shape;
-        let members = declared
-            .entry(shape)
-            .or_insert_with(|| declared_members(&model, shape));
+        let members = declared.entry(shape).or_insert_with(|| {
+            let mut members = declared_members(&model, shape);
+            members.extend(
+                RECORDED_MEMBERS
+                    .iter()
+                    .filter(|(reported_by, _)| *reported_by == shape)
+                    .map(|(_, member)| (*member).to_string()),
+            );
+            members
+        });
         let reported: BTreeSet<String> = row
             .document
             .as_object()
@@ -282,7 +308,7 @@ async fn every_member_a_run_read_reports_is_one_the_model_declares() {
         let undeclared: Vec<&String> = reported.difference(members).collect();
         assert!(
             undeclared.is_empty(),
-            "case {:?}: expected every reported member to be declared by {shape}, \
+            "case {:?}: expected every reported member to be declared by {shape} or recorded, \
              got {undeclared:?} in {:?}",
             row.case,
             row.document

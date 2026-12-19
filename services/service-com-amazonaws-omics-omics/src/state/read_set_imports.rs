@@ -229,7 +229,13 @@ impl ReadSetImportJob {
             .map(|source| ImportReadSetSourceItem {
                 source_files: SourceFiles {
                     source1: source.source1.clone(),
-                    source2: source.source2.clone(),
+                    // Both file slots a source holds are reported: the second one carries
+                    // the location of the second mate for a paired-end source, and is
+                    // PRESENT AND EMPTY for a source imported from one file — the slot the
+                    // job holds nothing in, stated rather than left out, so a client that
+                    // reads it to decide whether an import was paired-end gets the
+                    // service's own answer instead of nothing at all.
+                    source2: Some(source.source2.clone().unwrap_or_default()),
                 },
                 source_file_type: source.source_file_type.clone(),
                 status: source.status.clone(),

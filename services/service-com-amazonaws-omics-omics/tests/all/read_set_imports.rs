@@ -318,12 +318,14 @@ impl SourceCase {
     /// The source entry `GetReadSetImportJob` must report for this row, minus the
     /// `readSetId` a source that imported carries.
     fn expected_entry(&self) -> Value {
-        let mut source_files = json!({ "source1": self.source1() });
-        if let Some(source2) = self.source2() {
-            source_files["source2"] = json!(source2);
-        }
         let mut expected = json!({
-            "sourceFiles": source_files,
+            // Both file slots the job holds for the source are reported: the second mate's
+            // location for a paired-end row, and the empty value for a row that named one
+            // file — present either way, so absent and empty cannot be confused.
+            "sourceFiles": {
+                "source1": self.source1(),
+                "source2": self.source2().unwrap_or_default(),
+            },
             "sourceFileType": self.file_type,
             "subjectId": format!("subject-{}", self.case),
             "sampleId": format!("sample-{}", self.case),

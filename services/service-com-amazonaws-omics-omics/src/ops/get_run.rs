@@ -12,6 +12,11 @@
 //! member unset would report success for an export nobody performed, so an `export`
 //! request gets the scaffold's HTTP 501 instead.
 //!
+//! The success this answers with is [`super::types::GetRunAnswer`]: every member the model
+//! declares on `GetRunResponse`, plus the `runMode` the API reports on a run read and this
+//! on-disk model declares no member for — the dispatch the run was started in, read off the
+//! batch the run belongs to.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -226,12 +231,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetRun<Eng>
 {
     type Input = GetRunInput;
-    type Output = GetRunOutput;
+    type Output = GetRunAnswer;
     type Error = GetRunError;
 
     const NAME: &'static str = "GetRun";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_RUN_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_RUN_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_RUN_ANSWER_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -302,7 +307,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(&run.id),
         );
 
-        Ok(GetRunOutput {
+        // The dispatch this run was started in, which the API reports on a run read
+        // although this on-disk model declares no member for it
+        // (`super::types::GetRunAnswer`): a run that belongs to no batch is reported in the
+        // standard mode, and one a batch submitted in the batch mode.
+        let run_mode = run.run_mode().to_string();
+        let reported = GetRunOutput {
             arn: Some(run.arn.clone()),
             id: Some(run.id.clone()),
             cache_id: run.cache_id.clone(),
@@ -388,6 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_config: None,
             engine_settings: run.engine_settings.clone(),
             session_policy: run.session_policy.clone(),
+        };
+
+        Ok(GetRunAnswer {
+            run: reported,
+            run_mode,
         })
     }
 }

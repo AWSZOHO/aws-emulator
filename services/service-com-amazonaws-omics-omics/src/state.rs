@@ -742,6 +742,21 @@ pub const WORKFLOW_DIGEST_ALGORITHM_PREFIX: &str = "sha256:";
 /// Source: `smithy_query(query="shape",shape="NetworkingMode")` -> RESTRICTED | VPC.
 pub const DEFAULT_RUN_NETWORKING_MODE: &str = "RESTRICTED";
 
+/// How a run read names a run that was dispatched on its own, outside any batch.
+///
+/// The on-disk model declares NO `runMode` member on any run shape
+/// (`smithy_query(query="operation",operation="GetRun")`), yet the API answers one on a run
+/// read, so the value follows the recorded service, exactly as
+/// [`WORKFLOW_DIGEST_ALGORITHM_PREFIX`] does: a run `StartRun` started belongs to no batch
+/// and is reported in this mode.
+pub const RUN_MODE_STANDARD: &str = "STANDARD";
+
+/// How that same read names a run a `StartRunBatch` submitted: the dispatch this API calls a
+/// batch run throughout its batch half ("Batch runs are not supported with `READY2RUN`
+/// workflows", `DefaultRunSetting$workflowType`), told apart from the standard dispatch by
+/// the batch the run belongs to and by nothing else.
+pub const RUN_MODE_BATCH: &str = "BATCH";
+
 /// Why `StartRun` refuses a request that carries both an inline parameters document and
 /// a parameters file URI.
 ///
@@ -1846,6 +1861,19 @@ impl Run {
     /// `tags` as the wire shape wants it: omitted when none were ever set.
     pub fn tags_output(&self) -> Option<HashMap<String, String>> {
         tags_output(&self.tags)
+    }
+
+    /// The mode this run was dispatched in, as a run read reports it: the batch dispatch
+    /// for a run a `StartRunBatch` submitted — the run carries that batch's id — and the
+    /// standard one for a run started on its own.
+    ///
+    /// Read off the run's own record rather than stored beside it, so the mode a read
+    /// reports and the batch the same read reports cannot disagree.
+    pub fn run_mode(&self) -> &'static str {
+        match self.batch_id {
+            Some(_) => RUN_MODE_BATCH,
+            None => RUN_MODE_STANDARD,
+        }
     }
 }
 
