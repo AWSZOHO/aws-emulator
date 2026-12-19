@@ -130,12 +130,12 @@ const REGISTRATIONS: &[Registration] = &[
         databases: &["HDB", "SYSTEMDB", "TNT2"],
     },
     // An ABAP registration whose connected HANA database is named by ARN alone: it has
-    // no credential and no component, and it is still the DBMS the stop reaches.
+    // no credential of its own, and that database is still the DBMS the stop reaches.
     Registration {
         name: "an ABAP application whose database is named by ARN only",
         application_id: "ABAP-DB",
         application_type: "SAP_ABAP",
-        sid: None,
+        sid: Some("ABD"),
         sap_instance_number: None,
         credentials: &[],
         database_arn: Some("arn:aws:ssm-sap:us-east-1:000000000000:database/HDB-SOURCE/HDB"),

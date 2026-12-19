@@ -26,10 +26,12 @@
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::COMPONENT_TYPE_VALUES;
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    DECLARABLE_COMPONENT_TYPE_VALUES, MAX_DECLARED_COMPONENTS,
+    DECLARABLE_COMPONENT_TYPE_VALUES, MAX_COMPONENTS_PER_APPLICATION,
 };
 
-use crate::application_lifecycle::{settle, string_list, valid_registration, Emulator, Reply};
+use crate::application_lifecycle::{
+    settle, string_list, valid_registration, Emulator, Reply, VALID_REGISTRATION_SID,
+};
 use crate::validation_message_rendering::VALIDATION_EXCEPTION;
 
 /// The regional endpoint every row signs for.
@@ -482,10 +484,17 @@ async fn a_declared_component_is_discovered_rather_than_declared_whatever_the_mo
 
         settle().await;
         let after = list(&emulator, application_id).await;
+        let mut expected = vec![format!("ABC-{component_type}")];
+        let own_component = format!("{VALID_REGISTRATION_SID}-HANA");
+        if !expected.contains(&own_component) {
+            expected.push(own_component);
+        }
+        expected.sort();
         assert_eq!(
             listed(&after),
-            vec![format!("ABC-{component_type}")],
-            "case {component_type:?}: expected the discovered component, got {after:?}"
+            expected,
+            "case {component_type:?}: expected the discovered component beside the SAP HANA \
+             component of the application's own system, got {after:?}"
         );
     }
 }
@@ -511,8 +520,9 @@ async fn a_discovery_produces_at_most_the_declared_components_and_the_systems_ow
     let discovered = listed(&list(&emulator, case.application_id).await);
     assert_eq!(
         discovered.len(),
-        MAX_DECLARED_COMPONENTS,
-        "case {:?}: expected one component per declaration, got {discovered:?}",
+        MAX_COMPONENTS_PER_APPLICATION,
+        "case {:?}: expected one component per declaration beside the SAP HANA component of \
+         the application's own system, got {discovered:?}",
         case.name
     );
     assert_eq!(

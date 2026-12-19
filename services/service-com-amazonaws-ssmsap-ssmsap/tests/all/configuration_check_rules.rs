@@ -357,9 +357,17 @@ fn rule_cases() -> Vec<RuleCase> {
                 "ApplicationId": "ABAP-MINIMAL",
                 "ApplicationType": "SAP_ABAP",
                 "Instances": [REGISTERED_INSTANCE],
+                "Sid": "ABC",
+                // An ABAP application runs on a SAP HANA database of the HANA
+                // application that manages it, which it names by ARN; the last segment of
+                // a database ARN is the database's own name, so this names a tenant
+                // database of that other registration.
+                "DatabaseArn":
+                    "arn:aws:ssm-sap:us-east-1:123456789012:database/HDB-SOURCE/HDB",
             }),
             expected: vec![
-                (ConfigurationRule::SystemIdDeclared, RULE_RESULT_STATUS_FAILED),
+                (ConfigurationRule::SystemIdDeclared, RULE_RESULT_STATUS_PASSED),
+                // The type requires no instance number, so the registration names none.
                 (
                     ConfigurationRule::SapInstanceNumberDeclared,
                     RULE_RESULT_STATUS_FAILED,
@@ -372,44 +380,51 @@ fn rule_cases() -> Vec<RuleCase> {
                     ConfigurationRule::HostOperatingSystemSupported,
                     RULE_RESULT_STATUS_UNKNOWN,
                 ),
-                // An application of a type that is not a HANA database and names none
-                // has no database for these rules to judge.
                 (
                     ConfigurationRule::HanaDatabaseRegistered,
-                    RULE_RESULT_STATUS_INFO,
+                    RULE_RESULT_STATUS_PASSED,
                 ),
+                // The one database the ARN names is a tenant.
                 (
                     ConfigurationRule::SystemDatabaseRegistered,
-                    RULE_RESULT_STATUS_INFO,
+                    RULE_RESULT_STATUS_WARNING,
                 ),
+                // An ABAP registration carries no credentials of its own, so nothing
+                // reaches the database it names.
                 (
                     ConfigurationRule::DatabaseCredentialsPresent,
-                    RULE_RESULT_STATUS_INFO,
+                    RULE_RESULT_STATUS_WARNING,
                 ),
                 (
                     ConfigurationRule::CredentialSecretsNamed,
                     RULE_RESULT_STATUS_INFO,
                 ),
+                // Naming a System ID describes the SAP HANA component of that system, so
+                // the application has one even without `ComponentsInfo`.
                 (
                     ConfigurationRule::ComponentsDeclared,
-                    RULE_RESULT_STATUS_WARNING,
+                    RULE_RESULT_STATUS_PASSED,
                 ),
                 (
                     ConfigurationRule::ComponentsOnRegisteredInstances,
-                    RULE_RESULT_STATUS_INFO,
+                    RULE_RESULT_STATUS_PASSED,
                 ),
                 (
                     ConfigurationRule::ComponentsCarrySystemId,
-                    RULE_RESULT_STATUS_INFO,
+                    RULE_RESULT_STATUS_PASSED,
                 ),
             ],
         },
         RuleCase {
-            label: "SAP_ABAP, a component but no System ID to compare it with",
+            label: "SAP_ABAP, a declared component and an ARN that names no database",
             registration: json!({
-                "ApplicationId": "ABAP-NO-SID",
+                "ApplicationId": "ABAP-NO-DATABASE",
                 "ApplicationType": "SAP_ABAP",
                 "Instances": [REGISTERED_INSTANCE],
+                "Sid": "ABC",
+                // An ARN names the resource its own resource type identifies, so this one
+                // names a registered application and no database at all.
+                "DatabaseArn": "arn:aws:ssm-sap:us-east-1:123456789012:application/HDB-SOURCE",
                 "ComponentsInfo": [{
                     "ComponentType": "WD",
                     "Sid": "ABC",
@@ -417,7 +432,7 @@ fn rule_cases() -> Vec<RuleCase> {
                 }],
             }),
             expected: vec![
-                (ConfigurationRule::SystemIdDeclared, RULE_RESULT_STATUS_FAILED),
+                (ConfigurationRule::SystemIdDeclared, RULE_RESULT_STATUS_PASSED),
                 (
                     ConfigurationRule::SapInstanceNumberDeclared,
                     RULE_RESULT_STATUS_FAILED,
@@ -430,6 +445,8 @@ fn rule_cases() -> Vec<RuleCase> {
                     ConfigurationRule::HostOperatingSystemSupported,
                     RULE_RESULT_STATUS_UNKNOWN,
                 ),
+                // An application of a type that is not a HANA database, whose ARN names
+                // none, has no database for these rules to judge.
                 (
                     ConfigurationRule::HanaDatabaseRegistered,
                     RULE_RESULT_STATUS_INFO,
@@ -454,10 +471,10 @@ fn rule_cases() -> Vec<RuleCase> {
                     ConfigurationRule::ComponentsOnRegisteredInstances,
                     RULE_RESULT_STATUS_PASSED,
                 ),
-                // Nothing to compare the component's System ID with.
+                // The declared component belongs to the System ID the registration named.
                 (
                     ConfigurationRule::ComponentsCarrySystemId,
-                    RULE_RESULT_STATUS_UNKNOWN,
+                    RULE_RESULT_STATUS_PASSED,
                 ),
             ],
         },

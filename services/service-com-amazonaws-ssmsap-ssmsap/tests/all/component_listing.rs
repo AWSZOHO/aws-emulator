@@ -518,9 +518,11 @@ async fn the_listing_is_scoped_to_the_named_application_and_to_its_region() {
         reply.status, 200,
         "case {OTHER_REGION:?}: expected 200 from ListComponents, got {reply:?}"
     );
+    let mut expected_other = expected_summaries(OTHER_REGION, shared.id, shared.app_type, &[("WD", "QAS")]);
+    expected_other.sort();
     assert_eq!(
         listed(&reply),
-        vec![expected_summary(OTHER_REGION, shared.id, "WD", "QAS")],
+        expected_other,
         "case {OTHER_REGION:?}: expected only this Region's component, got {reply:?}"
     );
 
@@ -692,15 +694,17 @@ async fn a_registration_declaring_more_components_than_allowed_is_refused() {
                  {reply:?}"
             );
             // The declared components are the application's once the discovery the
-            // registration runs has produced them.
+            // registration runs has produced them, beside the SAP HANA component of the
+            // SAP system the registration's own System ID names.
             settle().await;
             let listed_components = emulator
                 .send_in_region(REGION, "/list-components", json!({"ApplicationId": id}))
                 .await;
+            let expected = expected_summaries(REGION, id, "SAP_ABAP", &declared).len();
             assert_eq!(
                 listed(&listed_components).len(),
-                count,
-                "case {count} components: expected {count} listed, got \
+                expected,
+                "case {count} components: expected {expected} listed, got \
                  {listed_components:?}"
             );
             continue;
@@ -758,9 +762,7 @@ async fn paging_walks_every_component_exactly_once() {
              {MAX_COMPONENTS_PER_REGISTRATION} components, the row declares {count}"
         );
         register(&emulator, REGION, &id, "SAP_ABAP", &declared, &[]).await;
-        for (component_type, sid) in &declared {
-            expected_all.push(expected_summary(REGION, &id, component_type, sid));
-        }
+        expected_all.extend(expected_summaries(REGION, &id, "SAP_ABAP", &declared));
     }
     expected_all.sort();
     let total = expected_all.len();

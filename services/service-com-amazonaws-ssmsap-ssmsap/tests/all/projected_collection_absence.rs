@@ -23,8 +23,7 @@
 //! The rows span what the rule generalises over: which projected member is read, how many
 //! entries the record holds for it (none, one, several), the entry's own shape (a list of
 //! ids, a list of structures, a map), the application type, and the reason a record holds
-//! nothing — a discovery still running, a discovery that FAILED, and a discovery that
-//! completed and produced nothing.
+//! nothing — a discovery still running and a discovery that FAILED.
 
 use std::time::Instant;
 
@@ -34,7 +33,7 @@ use crate::application_lifecycle::{settle, valid_registration, Emulator, Reply, 
 use crate::ec2_instance_shutdown::{
     registration, Emulator as WithEc2, POLL_INTERVAL, SETTLE_BUDGET, UNHELD_INSTANCE,
 };
-use crate::list_databases::{expected_arn, read_database};
+use crate::list_databases::read_database;
 
 /// The Amazon EC2 instance a registration of this suite names, in the 17-character form
 /// the modelled `InstanceId` admits — the same instance the shared registration builder
@@ -61,9 +60,6 @@ struct Row {
     application_id: &'static str,
     /// An `ApplicationType` value the registration carries.
     application_type: &'static str,
-    /// Whether the registration names the System ID of an SAP system of its own, which is
-    /// what gives the application its SAP HANA component.
-    names_a_system: bool,
     /// The `Sid` of each declared `ComponentsInfo` entry.
     declared: &'static [&'static str],
     /// The `ComponentId`s the discovery must produce, sorted; empty for a registration
@@ -71,14 +67,12 @@ struct Row {
     discovered: &'static [&'static str],
 }
 
-/// The rows: 0, 1, 2 and 4 components held, over both application types, including one
-/// application whose discovery completes holding no component whatsoever.
+/// The rows: 0, 1, 2 and 4 components held, over both application types.
 const ROWS: &[Row] = &[
     Row {
         name: "a HANA registration declaring nothing, whose own SAP system is discovered",
         application_id: "absent-collections-one",
         application_type: "HANA",
-        names_a_system: true,
         declared: &[],
         discovered: &["HDB-HANA"],
     },
@@ -86,7 +80,6 @@ const ROWS: &[Row] = &[
         name: "a HANA registration declaring one component beside its own SAP system",
         application_id: "absent-collections-two",
         application_type: "HANA",
-        names_a_system: true,
         declared: &["WD1"],
         discovered: &["HDB-HANA", "WD1-WD"],
     },
@@ -94,18 +87,15 @@ const ROWS: &[Row] = &[
         name: "a HANA registration declaring three components beside its own SAP system",
         application_id: "absent-collections-four",
         application_type: "HANA",
-        names_a_system: true,
         declared: &["AB1", "AS1", "DI1"],
         discovered: &["AB1-WD", "AS1-WD", "DI1-WD", "HDB-HANA"],
     },
     Row {
-        name: "an ABAP registration naming no SAP system of its own, so discovery produces \
-               no component at all",
+        name: "an ABAP registration naming the SAP HANA database it runs on by ARN",
         application_id: "absent-collections-none",
         application_type: "SAP_ABAP",
-        names_a_system: false,
         declared: &[],
-        discovered: &[],
+        discovered: &["HDB-HANA"],
     },
 ];
 
@@ -117,15 +107,6 @@ impl Row {
                 .as_object()
                 .cloned()
                 .expect("a registration body is a JSON object");
-        if !self.names_a_system {
-            body.remove("Sid");
-            // An application that runs on the SAP HANA database of another registration
-            // names that database instead of carrying an SAP system of its own.
-            body.insert(
-                "DatabaseArn".into(),
-                json!(expected_arn(self.application_id, "HDB")),
-            );
-        }
         if !self.declared.is_empty() {
             body.insert(
                 "ComponentsInfo".into(),
@@ -426,13 +407,21 @@ async fn every_projected_collection_member_follows_the_same_rule() {
         .unwrap_or_default()
         .to_string();
 
-    // An application that names another registration's HANA database instead of carrying
-    // an SAP system of its own: its database has no credential and no component.
+    // An application that runs on the SAP HANA database of another registration, which it
+    // names by ARN: that database has no credential of its own, and while the registration
+    // is still running it belongs to no component either, the discovery that produces the
+    // application's SAP HANA component not having completed yet.
     let abap = &ROWS[3];
     let registered_abap = emulator.send("/register-application", abap.request()).await;
     assert_eq!(
         registered_abap.status, 200,
         "case {:?}: expected 200 from RegisterApplication, got {registered_abap:?}",
+        abap.name
+    );
+    let abap_database_during = read_database(&emulator, abap.application_id, "HDB").await;
+    assert_eq!(
+        abap_database_during.status, 200,
+        "case {:?}: expected 200 from GetDatabase, got {abap_database_during:?}",
         abap.name
     );
     settle().await;
@@ -507,7 +496,7 @@ async fn every_projected_collection_member_follows_the_same_rule() {
         },
         Projection {
             case: "Database$ConnectedComponentArns of a database that belongs to none".into(),
-            reported: database(&abap_database, "ConnectedComponentArns"),
+            reported: database(&abap_database_during, "ConnectedComponentArns"),
             held: Vec::new(),
         },
         Projection {
@@ -541,12 +530,13 @@ async fn every_projected_collection_member_follows_the_same_rule() {
         held: Vec::new(),
     });
 
-    // The application whose completed discovery produced no component at all reports its
-    // own projected collection absent, read through the same body.
+    // The application whose registration named its SAP HANA database by ARN alone holds no
+    // credential for it, read through the same body.
     let abap_read = get_application(&emulator, abap.name, abap.application_id).await;
     assert_rule(&Projection {
-        case: "Application$Components of an application whose discovery produced none".into(),
-        reported: abap_read.app("Components"),
+        case: "Application$AssociatedApplicationArns of an application associated with none"
+            .into(),
+        reported: abap_read.app("AssociatedApplicationArns"),
         held: Vec::new(),
     });
 }

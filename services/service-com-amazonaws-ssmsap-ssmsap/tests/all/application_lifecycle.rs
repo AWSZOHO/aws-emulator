@@ -433,8 +433,34 @@ pub(crate) fn conditional_value(member: ConditionalMember) -> Value {
             "CredentialType": "ADMIN",
             "SecretId": "sap/hdb/admin",
         }]),
+        // `SsmSapArn` is modelled `^arn:(.+:){2,4}.+$|^arn:(.+:){1,3}.+\/.+$`; the ARN
+        // names the SAP HANA database of the HANA application that manages it.
+        ConditionalMember::DatabaseArn => json!(valid_registration_database_arn()),
     }
 }
+
+/// The `DatabaseArn` a [`valid_registration`] body carries for a type that requires one:
+/// the SAP HANA database of ANOTHER application — the HANA application that manages that
+/// database — which is what an ABAP registration names its database by.
+///
+/// `pub(crate)` so a suite that expects that database back reads the one spelling of it.
+pub(crate) fn valid_registration_database_arn() -> String {
+    format!(
+        "arn:aws:ssm-sap:{REGION}:{ACCOUNT}:database/{VALID_REGISTRATION_DATABASE_SOURCE}/{VALID_REGISTRATION_DATABASE_NAME}"
+    )
+}
+
+/// The `ApplicationId` of the application whose SAP HANA database a
+/// [`valid_registration`] names by ARN.
+pub(crate) const VALID_REGISTRATION_DATABASE_SOURCE: &str = "hdb-source";
+
+/// The `DatabaseName` of the SAP HANA database a [`valid_registration`] names by ARN: the
+/// last segment of that ARN is the database's own name, so this is the database such a
+/// registration derives, under the `DatabaseId` that name's canonical form is.
+///
+/// `pub(crate)` so a suite that expects that database back names it without respelling
+/// the ARN.
+pub(crate) const VALID_REGISTRATION_DATABASE_NAME: &str = "HDB";
 
 /// The ARN `RegisterApplication` must mint for `id`.
 fn expected_arn(id: &str) -> String {
@@ -640,15 +666,16 @@ const REGISTER_CASES: &[RegisterCase] = &[
         database_arn: None,
         credentials: &[("HDB", "ADMIN", "sap/hdb/admin")],
     },
-    // The other application type, no optional member at all.
+    // The other application type, carrying only what that type requires: the System ID
+    // of its SAP system and the ARN of the SAP HANA database it runs on.
     RegisterCase {
         id: "A",
         app_type: "SAP_ABAP",
-        sid: None,
+        sid: Some("ABC"),
         sap_instance_number: None,
         components_info: &[],
         tags: &[],
-        database_arn: None,
+        database_arn: Some("arn:aws:ssm-sap:us-east-1:000000000000:database/hdb-source/HDB"),
         credentials: &[],
     },
     // One component, several tags, a database ARN and credentials.
@@ -700,7 +727,7 @@ const REGISTER_CASES: &[RegisterCase] = &[
             ("WD", "AB4", "i-00000000000000009"),
         ],
         tags: &[("k", "v")],
-        database_arn: None,
+        database_arn: Some("arn:aws:ssm-sap:us-east-1:000000000000:database/hdb-source/SYSTEMDB"),
         credentials: &[],
     },
 ];
@@ -959,18 +986,18 @@ async fn a_declared_component_type_becomes_a_component_id_only_where_the_member_
     // which the issue never cites, is one row like any other.
     for component_type in COMPONENT_TYPE_VALUES {
         let emulator = Emulator::new();
-        let reply = emulator
-            .register(json!({
-                "ApplicationId": "comp-app",
-                "ApplicationType": "SAP_ABAP",
-                "Instances": ["i-0123456789abcdef0"],
-                "ComponentsInfo": [{
+        let mut body = valid_registration("comp-app", "SAP_ABAP");
+        body.as_object_mut()
+            .expect("the body is a JSON object")
+            .insert(
+                "ComponentsInfo".to_string(),
+                json!([{
                     "ComponentType": component_type,
                     "Sid": "ABC",
                     "Ec2InstanceId": "i-0123456789abcdef0",
-                }],
-            }))
-            .await;
+                }]),
+            );
+        let reply = emulator.register(body).await;
         if !DECLARABLE_COMPONENT_TYPE_VALUES.contains(component_type) {
             assert_eq!(
                 reply.status, 400,
@@ -1000,15 +1027,22 @@ async fn a_declared_component_type_becomes_a_component_id_only_where_the_member_
             "case {component_type:?}: expected 200 from RegisterApplication, got {reply:?}"
         );
         // The declared component is the application's once the discovery the
-        // registration runs has produced it.
+        // registration runs has produced it — beside the SAP HANA component of the SAP
+        // system the registration's own `Sid` names, which every registration describes.
         settle().await;
         let fetched = emulator
             .get_application(json!({"ApplicationId": "comp-app"}))
             .await;
+        let mut expected = vec![format!("ABC-{component_type}")];
+        let own_component = format!("{VALID_REGISTRATION_SID}-HANA");
+        if !expected.contains(&own_component) {
+            expected.push(own_component);
+        }
         assert_eq!(
             string_list(fetched.app("Components")),
-            vec![format!("ABC-{component_type}")],
-            "case {component_type:?}: expected one component id, got {fetched:?}"
+            expected,
+            "case {component_type:?}: expected the declared component and the SAP system's \
+             own, got {fetched:?}"
         );
     }
 }
@@ -1018,13 +1052,13 @@ async fn re_registering_an_application_id_conflicts() {
     for id in ["HDB-TEST", "a", "dup.app-1"] {
         let emulator = Emulator::new();
         emulator.register_settled(id).await;
-        let again = emulator
-            .register(json!({
-                "ApplicationId": id,
-                "ApplicationType": "SAP_ABAP",
-                "Instances": ["i-0123456789abcdef1"],
-            }))
-            .await;
+        // A complete registration of the OTHER type, so what the second call runs into is
+        // the id already taken rather than anything about its own members.
+        let mut body = valid_registration(id, "SAP_ABAP");
+        body.as_object_mut()
+            .expect("the body is a JSON object")
+            .insert("Instances".to_string(), json!(["i-0123456789abcdef1"]));
+        let again = emulator.register(body).await;
         assert_eq!(
             again.status, 409,
             "case {id:?}: re-registering conflicts, got {again:?}"
@@ -1899,13 +1933,7 @@ async fn deregistering_removes_the_application_from_every_reader() {
         );
 
         // The id is free again, and the re-registration is a new record.
-        let reregistered = emulator
-            .register(json!({
-                "ApplicationId": id,
-                "ApplicationType": "SAP_ABAP",
-                "Instances": ["i-0123456789abcdef0"],
-            }))
-            .await;
+        let reregistered = emulator.register(valid_registration(id, "SAP_ABAP")).await;
         assert_eq!(
             reregistered.status, 200,
             "case {id:?}: a deregistered id can be registered again, got {reregistered:?}"

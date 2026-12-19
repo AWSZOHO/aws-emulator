@@ -3759,6 +3759,10 @@ pub enum ConditionalMember {
     /// the application's database. An EMPTY list specifies none, which is what the
     /// member's modelled `[]` default leaves behind when a request omits it.
     Credentials,
+    /// `RegisterApplication$DatabaseArn` — the Amazon Resource Name of the SAP HANA
+    /// database the application runs on, which is how a registration names a database
+    /// that belongs to another application rather than to this one.
+    DatabaseArn,
 }
 
 impl ConditionalMember {
@@ -3768,6 +3772,7 @@ impl ConditionalMember {
             Self::Sid => "Sid",
             Self::SapInstanceNumber => "SapInstanceNumber",
             Self::Credentials => "Credentials",
+            Self::DatabaseArn => "DatabaseArn",
         }
     }
 
@@ -3778,6 +3783,7 @@ impl ConditionalMember {
             Self::Sid => "SID",
             Self::SapInstanceNumber => "instance number",
             Self::Credentials => "credentials",
+            Self::DatabaseArn => "database ARN",
         }
     }
 }
@@ -3827,7 +3833,14 @@ pub struct TypeMemberRule {
 /// Credentials therefore describe a HANA registration, and one carried on an ABAP
 /// registration is the registration's own account of what it is contradicting its
 /// `ApplicationType` — which is why the refusal states what an ABAP registration has to
-/// specify instead.
+/// specify instead: the System ID of the SAP system the ABAP server belongs to and the ARN
+/// of that database, without which the service has neither the system to manage nor the
+/// database it runs on.
+///
+/// A row's [`TypeMemberRule::requirement`] is the service's own statement of the rule the
+/// row applies, so the two halves say the same thing: every member the phrase names is a
+/// member [`TypeMemberRule::required`] holds, and the service enforces exactly what its
+/// refusal states.
 pub const CONDITIONALLY_REQUIRED_MEMBERS: &[TypeMemberRule] = &[
     TypeMemberRule {
         application_type: HANA_APPLICATION_TYPE,
@@ -3841,7 +3854,7 @@ pub const CONDITIONALLY_REQUIRED_MEMBERS: &[TypeMemberRule] = &[
     },
     TypeMemberRule {
         application_type: ABAP_APPLICATION_TYPE,
-        required: &[],
+        required: &[ConditionalMember::Sid, ConditionalMember::DatabaseArn],
         excluded: &[ConditionalMember::Credentials],
         requirement: "The SID and database ARN of ASCS or Application Server",
     },
@@ -3886,6 +3899,7 @@ pub fn conditional_requirements_met(
     sid: Option<&str>,
     sap_instance_number: Option<&str>,
     credentials: &[ApplicationCredential],
+    database_arn: Option<&str>,
 ) -> Result<(), ValidationException> {
     let Some(rule) = type_member_rule(application_type) else {
         return Ok(());
@@ -3897,6 +3911,7 @@ pub fn conditional_requirements_met(
         ConditionalMember::Sid => sid.is_some(),
         ConditionalMember::SapInstanceNumber => sap_instance_number.is_some(),
         ConditionalMember::Credentials => !credentials.is_empty(),
+        ConditionalMember::DatabaseArn => database_arn.is_some(),
     };
     if rule.required.iter().copied().all(carried)
         && !rule.excluded.iter().copied().any(carried)

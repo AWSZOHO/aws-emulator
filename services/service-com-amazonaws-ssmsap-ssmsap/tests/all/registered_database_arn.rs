@@ -20,8 +20,8 @@
 //! another application, of this one, one whose resource is `:`-separated, one with a
 //! trailing separator, one whose last segment carries characters the modelled
 //! `DatabaseId` does not admit), whether credentials name the same database or another
-//! one or none at all, the application type, and whether the registration named a System
-//! ID. The issue's `ABAP-DB` registration is ONE row.
+//! one or none at all, and the application type. The issue's `ABAP-DB` registration is ONE
+//! row.
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::DATABASE_TYPE_VALUES;
@@ -70,10 +70,10 @@ fn cases() -> Vec<Case> {
             name: "an ABAP application whose registration named its HANA database by ARN only",
             application_id: "ABAP-DB",
             application_type: "SAP_ABAP",
-            sid: None,
+            sid: Some("ABD"),
             database_names: &[],
             database_arn: expected_arn("HDB-TEST", "HDB"),
-            expected_component: None,
+            expected_component: Some("ABD-HANA"),
             expected: vec![("HDB", "TENANT", ArnSource::AsRegistered)],
         },
         // The ARN names the HANA SYSTEM database, and the registration names a System ID
@@ -106,10 +106,10 @@ fn cases() -> Vec<Case> {
             name: "an ARN whose last segment is not of the DatabaseId form",
             application_id: "abap-punctuated-arn",
             application_type: "SAP_ABAP",
-            sid: None,
+            sid: Some("ABP"),
             database_names: &[],
             database_arn: expected_arn("abap-punctuated-arn", "prod db.1"),
-            expected_component: None,
+            expected_component: Some("ABP-HANA"),
             expected: vec![("PROD_DB_1", "TENANT", ArnSource::AsRegistered)],
         },
         // A trailing separator leaves the database named by the last NON-EMPTY segment.
@@ -117,10 +117,10 @@ fn cases() -> Vec<Case> {
             name: "an ARN with a trailing separator",
             application_id: "abap-trailing-separator",
             application_type: "SAP_ABAP",
-            sid: None,
+            sid: Some("ABT"),
             database_names: &[],
             database_arn: format!("{}/", expected_arn("abap-trailing-separator", "TNT9")),
-            expected_component: None,
+            expected_component: Some("ABT-HANA"),
             expected: vec![("TNT9", "TENANT", ArnSource::AsRegistered)],
         },
         // The ARN and a credential name the SAME database: one database, reported under

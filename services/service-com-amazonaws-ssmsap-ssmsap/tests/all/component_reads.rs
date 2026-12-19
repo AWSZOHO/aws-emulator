@@ -43,6 +43,15 @@ const OTHER_REGION: &str = "us-west-2";
 /// The account every emulated ARN carries, from the core's single source of truth.
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
+/// A `DatabaseArn` of THIS service that names an application rather than a database, so
+/// the registration carrying it derives no database from it: an ARN names the resource its
+/// own resource type identifies, whatever the member that carried it says it is.
+///
+/// A registration of a type that must name its SAP HANA database by ARN therefore reaches
+/// an application with NO database through this value, which is what the rows about a
+/// component holding no database need.
+const NO_DATABASE_ARN: &str = "arn:aws:ssm-sap:us-east-1:000000000000:application/hdb-source";
+
 /// The `ComponentStatus` a component of an application that is up must report, and the
 /// one every row of the table below expects once the clock has settled the registration.
 /// One of the model's `ComponentStatus` values
@@ -98,6 +107,8 @@ struct Case {
     components_info: &'static [(&'static str, &'static str, &'static str)],
     /// The `DatabaseName` of each `ApplicationCredential` the registration carries.
     database_names: &'static [&'static str],
+    /// The `DatabaseArn` the registration carries, when it names its database by ARN.
+    database_arn: Option<&'static str>,
     /// The `Tags` the registration carries, which are the APPLICATION's tags.
     tags: &'static [(&'static str, &'static str)],
     expected: &'static [Expected],
@@ -149,6 +160,9 @@ impl Case {
                 ),
             );
         }
+        if let Some(arn) = self.database_arn {
+            body.insert("DatabaseArn".into(), json!(arn));
+        }
         if !self.tags.is_empty() {
             body.insert(
                 "Tags".into(),
@@ -177,6 +191,7 @@ const CASES: &[Case] = &[
         sap_instance_number: Some("00"),
         components_info: &[],
         database_names: &["HDB"],
+        database_arn: None,
         tags: &[],
         expected: &[Expected {
             component_id: "HDB-HANA",
@@ -197,6 +212,7 @@ const CASES: &[Case] = &[
         sap_instance_number: Some("00"),
         components_info: &[("WD", "HDB", "i-0123456789abcdef0")],
         database_names: &["HDB", "SYSTEMDB"],
+        database_arn: None,
         tags: &[("env", "dev")],
         expected: &[
             Expected {
@@ -232,6 +248,7 @@ const CASES: &[Case] = &[
             ("WD", "QAS", "i-00000000000000002"),
         ],
         database_names: &["PRD"],
+        database_arn: None,
         tags: &[("owner", "sap-team"), ("tier", "1")],
         expected: &[
             Expected {
@@ -276,6 +293,7 @@ const CASES: &[Case] = &[
             ("WD", "HD2", "i-00000000000000005"),
         ],
         database_names: &["HDB", "HDB"],
+        database_arn: None,
         tags: &[],
         expected: &[
             Expected {
@@ -322,6 +340,7 @@ const CASES: &[Case] = &[
             ("WD", "AB4", "i-00000000000000010"),
         ],
         database_names: &[],
+        database_arn: Some(NO_DATABASE_ARN),
         tags: &[],
         expected: &[
             Expected {
@@ -578,6 +597,7 @@ async fn a_declared_component_is_readable_only_where_the_member_accepts_its_type
             sap_instance_number: Some("07"),
             components_info: &[],
             database_names: &[],
+            database_arn: Some(NO_DATABASE_ARN),
             tags: &[],
             expected: &[],
         };

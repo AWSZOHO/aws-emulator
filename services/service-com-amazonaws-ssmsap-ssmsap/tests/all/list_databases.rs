@@ -19,7 +19,7 @@
 //!
 //! The table spans what that rule generalises over: database count, name form (plain,
 //! dotted, spaced, non-ASCII, mixed case, repeated, at the modelled length bound),
-//! application type, and whether the registration named a System ID at all.
+//! application type, and whether the registration's `DatabaseArn` names a database at all.
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::DATABASE_TYPE_VALUES;
@@ -56,6 +56,8 @@ struct Case {
     application_type: &'static str,
     /// The `Sid` the registration carries, or `None` for a registration that names none.
     sid: Option<&'static str>,
+    /// The `DatabaseArn` the registration carries, or `None` for one that names none.
+    database_arn: Option<&'static str>,
     /// The `DatabaseName` of each `ApplicationCredential` the registration carries.
     database_names: &'static [&'static str],
     /// The `ComponentId` every reported database must carry, or `None` when the listing
@@ -75,13 +77,14 @@ pub(crate) const NAME_AT_LENGTH_BOUND: &str =
     "D000000001000000000200000000030000000004000000000500000000060000000007000000000800000000090000000";
 
 /// The rows: one registration each, spanning database count, name form, application
-/// type and whether a System ID was named.
+/// type and whether the registration's own ARN names a database.
 fn cases() -> Vec<Case> {
     vec![
         Case {
             name: "one HANA database",
             application_id: "hdb-single",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["HDB"],
             expected_component: Some("HDB-HANA"),
@@ -91,6 +94,7 @@ fn cases() -> Vec<Case> {
             name: "the system database and two tenants, in database id order",
             application_id: "hdb-multi",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("PRD"),
             database_names: &["TNT2", SYSTEM_DATABASE_NAME, "HDB"],
             expected_component: Some("PRD-HANA"),
@@ -104,6 +108,7 @@ fn cases() -> Vec<Case> {
             name: "the system database named in lower case",
             application_id: "hdb-lowercase-system",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["systemdb"],
             expected_component: Some("HDB-HANA"),
@@ -113,6 +118,7 @@ fn cases() -> Vec<Case> {
             name: "two credentials naming one database are one database",
             application_id: "hdb-repeated-credential",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["HDB", "HDB"],
             expected_component: Some("HDB-HANA"),
@@ -122,6 +128,7 @@ fn cases() -> Vec<Case> {
             name: "a name carrying characters the DatabaseId pattern does not admit",
             application_id: "hdb-punctuated-name",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["prod db.1"],
             expected_component: Some("HDB-HANA"),
@@ -131,6 +138,7 @@ fn cases() -> Vec<Case> {
             name: "a name carrying characters outside ASCII",
             application_id: "hdb-non-ascii-name",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["datenbankü"],
             expected_component: Some("HDB-HANA"),
@@ -140,6 +148,7 @@ fn cases() -> Vec<Case> {
             name: "a name at the top of the modelled length bound",
             application_id: "hdb-long-name",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &[NAME_AT_LENGTH_BOUND],
             expected_component: Some("HDB-HANA"),
@@ -149,6 +158,7 @@ fn cases() -> Vec<Case> {
             name: "a HANA application whose registration named the system database",
             application_id: "hdb-with-system-database",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("ABC"),
             database_names: &[SYSTEM_DATABASE_NAME],
             expected_component: Some("ABC-HANA"),
@@ -156,13 +166,16 @@ fn cases() -> Vec<Case> {
         },
         // The other modelled type runs on the SAP HANA database of such an application
         // and names it by ARN, so its registration carries no credentials at all
-        // (`service_com_amazonaws_ssmsap_ssmsap::state::CONDITIONALLY_REQUIRED_MEMBERS`):
-        // it therefore derives no database from credentials, which is this row.
+        // (`service_com_amazonaws_ssmsap_ssmsap::state::CONDITIONALLY_REQUIRED_MEMBERS`).
+        // Its ARN names an application rather than a database — an ARN names the resource
+        // its own resource type identifies — so this registration derives no database from
+        // either place, which is this row.
         Case {
-            name: "an ABAP application registered with no credentials has no databases",
+            name: "an ABAP application whose ARN names no database has no databases",
             application_id: "abap-no-credentials",
             application_type: "SAP_ABAP",
-            sid: None,
+            sid: Some("ABD"),
+            database_arn: Some("arn:aws:ssm-sap:us-east-1:000000000000:application/hdb-source"),
             database_names: &[],
             expected_component: None,
             expected: &[],
@@ -324,6 +337,14 @@ fn registration(case: &Case) -> Value {
         }
         None => {
             body.remove("Sid");
+        }
+    }
+    match case.database_arn {
+        Some(arn) => {
+            body.insert("DatabaseArn".into(), json!(arn));
+        }
+        None => {
+            body.remove("DatabaseArn");
         }
     }
     body.insert("Credentials".into(), credentials(case.database_names));
@@ -513,6 +534,7 @@ async fn a_listing_names_every_application_of_the_region_when_the_request_names_
                 name: application_id,
                 application_id,
                 application_type: "HANA",
+                database_arn: None,
                 sid: Some("HDB"),
                 database_names: names,
                 expected_component: Some("HDB-HANA"),
@@ -625,6 +647,7 @@ async fn a_token_this_service_did_not_issue_is_refused() {
             name: "hdb-token",
             application_id: "hdb-token",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["HDB"],
             expected_component: Some("HDB-HANA"),
@@ -672,6 +695,7 @@ async fn an_application_not_registered_here_is_not_found() {
             name: "hdb-present",
             application_id: "hdb-present",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["HDB"],
             expected_component: Some("HDB-HANA"),
@@ -735,6 +759,7 @@ async fn a_listing_reports_only_the_signed_region_and_changes_nothing() {
             name: "hdb-regional",
             application_id: "hdb-regional",
             application_type: "HANA",
+            database_arn: None,
             sid: Some("HDB"),
             database_names: &["SYSTEMDB", "HDB"],
             expected_component: Some("HDB-HANA"),
@@ -790,6 +815,7 @@ async fn the_tags_of_an_application_are_not_the_tags_of_its_databases() {
         name: "hdb-tagged",
         application_id: "hdb-tagged",
         application_type: "HANA",
+        database_arn: None,
         sid: Some("HDB"),
         database_names: &["HDB"],
         expected_component: Some("HDB-HANA"),

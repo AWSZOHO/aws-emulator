@@ -308,6 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             application.sid.as_deref(),
             application.sap_instance_number.as_deref(),
             &credentials,
+            // The SAP HANA connection the update would leave the application with: the one
+            // this call names, and otherwise the one the application already holds.
+            input
+                .database_arn
+                .as_deref()
+                .or(application.database_arn.as_deref()),
         )
         .map_err(UpdateApplicationSettingsErrorModeled::ValidationException)?;
 

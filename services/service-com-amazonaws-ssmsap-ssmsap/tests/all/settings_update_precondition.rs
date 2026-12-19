@@ -41,7 +41,9 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
     HANA_APPLICATION_TYPE,
 };
 
-use crate::application_lifecycle::{valid_registration, Reply, REGION};
+use crate::application_lifecycle::{
+    valid_registration, Reply, REGION, VALID_REGISTRATION_DATABASE_NAME,
+};
 use crate::database_status_discovery::wait_until;
 use crate::ec2_instance_shutdown::{registration, Emulator as WithEc2, UNHELD_INSTANCE};
 use crate::registration_outcome::records_of_type;
@@ -455,8 +457,9 @@ async fn a_settings_update_needs_a_registration_that_completed_successfully() {
             // A HANA registration declares one credential, which derives one database.
             BTreeSet::from([REGISTERED_DATABASE_NAME.to_string()])
         } else {
-            // An ABAP registration declares no credential and names no database.
-            BTreeSet::new()
+            // An ABAP registration declares no credential and names the SAP HANA database
+            // it runs on by ARN, which derives that one database.
+            BTreeSet::from([VALID_REGISTRATION_DATABASE_NAME.to_string()])
         };
         nothing_was_applied(
             &emulator,

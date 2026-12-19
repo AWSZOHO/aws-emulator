@@ -25,7 +25,7 @@
 //! registration (by credential, by `DatabaseArn`, by both), how the request names it (by
 //! id under its application, by id alone, by ARN, narrowed by component), database count
 //! and type, how many declarations name one database, application type, and whether the
-//! registration named a System ID or declared the HANA component at all.
+//! registration declared the HANA component at all.
 
 use std::collections::BTreeMap;
 
@@ -248,14 +248,14 @@ const CASES: &[Case] = &[
             connected_components: &["TWO-HANA"],
         }],
     },
-    // An ABAP registration that named its HANA database by ARN alone and declared no
-    // System ID: the database is read under the ARN it was registered with, and belongs
-    // to no component, so it reports no component and no connected component.
+    // An ABAP registration that named its HANA database by ARN alone: the database is read
+    // under the ARN it was registered with, and belongs to the SAP HANA component of the
+    // SAP system the registration's own System ID names.
     Case {
         name: "an ABAP application whose database is named by ARN only",
         application_id: "ABAP-DB",
         application_type: "SAP_ABAP",
-        sid: None,
+        sid: Some("ABD"),
         sap_instance_number: None,
         components_info: &[],
         credentials: &[],
@@ -265,9 +265,9 @@ const CASES: &[Case] = &[
             database_name: "HDB",
             database_type: "TENANT",
             arn: Some("arn:aws:ssm-sap:us-east-1:000000000000:database/HDB-SOURCE/HDB"),
-            component_id: None,
+            component_id: Some("ABD-HANA"),
             credentials: &[],
-            connected_components: &[],
+            connected_components: &["ABD-HANA"],
         }],
     },
     // A registration that named a System ID but declared no `ComponentsInfo`: its

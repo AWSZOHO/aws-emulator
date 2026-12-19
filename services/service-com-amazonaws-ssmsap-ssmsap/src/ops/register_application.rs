@@ -245,14 +245,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // application types, and some describe an application another type is
         // (`crate::state::CONDITIONALLY_REQUIRED_MEMBERS`): a HANA application cannot be
         // managed without the SID and instance number that name the HANA instance and the
-        // credentials that reach it, and an SAP_ABAP application has no credentials of its
-        // own because the SAP HANA database it runs on is named by ARN. The check runs
+        // credentials that reach it, and an SAP_ABAP application has to name the System ID
+        // of the SAP system its server belongs to and the ARN of the SAP HANA database it
+        // runs on — a database of the HANA application that manages it — so it has no
+        // credentials of its own. The check runs
         // before ANY state is written, so a refused registration leaves nothing behind.
         crate::state::conditional_requirements_met(
             &input.application_type,
             input.sid.as_deref(),
             input.sap_instance_number.as_deref(),
             input.credentials.as_deref().unwrap_or_default(),
+            input.database_arn.as_deref(),
         )
         .map_err(RegisterApplicationErrorModeled::ValidationException)?;
 

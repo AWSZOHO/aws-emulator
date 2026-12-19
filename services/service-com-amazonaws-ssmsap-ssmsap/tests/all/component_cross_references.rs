@@ -17,8 +17,8 @@
 //! that follows a `ComponentId` out of one response into `GetComponent` reads the
 //! component that response named. A `ComponentId` nothing describes is still refused.
 //!
-//! The table spans what the rule generalises over: application type, whether the
-//! registration named a System ID at all, how many components it declared (0, 1, 2 and
+//! The table spans what the rule generalises over: application type, how many components
+//! it declared (0, 1, 2 and
 //! the 5 the model's `ComponentInfoList` admits), whether a declaration describes a
 //! component of the application's own SAP system or of another, whether one component is
 //! declared twice, and whether the databases were named by
@@ -205,20 +205,22 @@ const CASES: &[Case] = &[
         expected_database_component: Some("ABC-HANA"),
         expected_databases: &["SYSTEMDB"],
     },
-    // A registration that named NO System ID: there is nothing to identify a SAP HANA
-    // component of its own system by, so it has only what it declared and its database
-    // reports no component.
+    // An ABAP registration whose only declaration describes a component of ANOTHER SAP
+    // system: that component is this application's, and its database still belongs to the
+    // SAP HANA component of the system its own System ID names.
     Case {
-        name: "an ABAP registration that named no System ID",
-        application_id: "abap-no-sid",
+        name: "an ABAP registration declaring a component of another System ID",
+        application_id: "abap-foreign-component",
         application_type: "SAP_ABAP",
-        sid: None,
+        sid: Some("ABD"),
         sap_instance_number: None,
         components_info: &[("WD", "QAS", "i-00000000000000005")],
         database_names: &[],
-        database_arn: Some("arn:aws:ssm-sap:us-east-1:000000000000:database/abap-no-sid/TNT9"),
-        expected_components: &["QAS-WD"],
-        expected_database_component: None,
+        database_arn: Some(
+            "arn:aws:ssm-sap:us-east-1:000000000000:database/hdb-source/TNT9",
+        ),
+        expected_components: &["QAS-WD", "ABD-HANA"],
+        expected_database_component: Some("ABD-HANA"),
         expected_databases: &["TNT9"],
     },
     // The largest `ComponentsInfo` the model admits (`ComponentInfoList` length 0..5),
@@ -560,8 +562,8 @@ async fn a_component_no_registration_describes_is_still_refused() {
             component_id: "HDB-ASCS",
         },
         Refusal {
-            label: "the HANA component of an application that named no System ID",
-            application_id: "abap-no-sid",
+            label: "the HANA component of a System ID only a declaration named",
+            application_id: "abap-foreign-component",
             component_id: "QAS-HANA",
         },
         Refusal {

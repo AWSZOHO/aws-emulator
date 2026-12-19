@@ -78,23 +78,6 @@ struct Row {
 }
 
 impl Row {
-    /// The smallest row: only the modelled `@required` members, which is what a
-    /// registration of a type that requires nothing conditionally
-    /// (`service_com_amazonaws_ssmsap_ssmsap::state::CONDITIONALLY_REQUIRED_MEMBERS`)
-    /// carries.
-    fn required_only(case: &'static str, application_type: &'static str) -> Self {
-        Self {
-            case,
-            application_type,
-            instances: vec![LONG_INSTANCE],
-            sid: None,
-            sap_instance_number: None,
-            credentials: None,
-            database_arn: None,
-            components: None,
-        }
-    }
-
     /// The `ApplicationId` this row registers under: the case name, which the modelled
     /// `ApplicationId` pattern (`^[\w\d\.-]+$`) admits.
     fn application_id(&self) -> String {
@@ -123,9 +106,22 @@ fn component(component_type: &str, sid: &'static str, ec2_instance_id: &'static 
 /// The registrations the rule is asserted over.
 fn rows() -> Vec<Row> {
     vec![
-        // A type that requires nothing beyond the modelled `@required` members, so the
-        // record reports exactly those two.
-        Row::required_only("ABAP-REQUIRED-ONLY", "SAP_ABAP"),
+        // The smallest registration of this type the service accepts: the modelled
+        // `@required` members and the ones the type requires conditionally
+        // (`service_com_amazonaws_ssmsap_ssmsap::state::CONDITIONALLY_REQUIRED_MEMBERS`),
+        // so the record reports exactly those.
+        Row {
+            case: "ABAP-REQUIRED-ONLY",
+            application_type: "SAP_ABAP",
+            instances: vec![LONG_INSTANCE],
+            sid: Some("ABC"),
+            sap_instance_number: None,
+            credentials: None,
+            database_arn: Some(
+                "arn:aws:ssm-sap:us-east-1:000000000000:database/HDB-SOURCE/HDB",
+            ),
+            components: None,
+        },
         // The members a HANA application is required to carry as well.
         Row {
             case: "HANA-CONDITIONALLY-REQUIRED",
@@ -163,10 +159,12 @@ fn rows() -> Vec<Row> {
             case: "ABAP-EMPTY-LISTS",
             application_type: "SAP_ABAP",
             instances: vec![LONG_INSTANCE],
-            sid: None,
+            sid: Some("EMT"),
             sap_instance_number: None,
             credentials: Some(Vec::new()),
-            database_arn: None,
+            database_arn: Some(
+                "arn:aws:ssm-sap:us-east-1:000000000000:database/HDB-SOURCE/SYSTEMDB",
+            ),
             components: Some(Vec::new()),
         },
         // The most components one `ComponentsInfo` may declare
@@ -179,7 +177,9 @@ fn rows() -> Vec<Row> {
             sid: Some("DEV"),
             sap_instance_number: Some("02"),
             credentials: None,
-            database_arn: None,
+            database_arn: Some(
+                "arn:aws:ssm-sap:us-east-1:000000000000:database/DEV-DB/HDB",
+            ),
             components: Some(
                 (0..MAX_DECLARED_COMPONENTS)
                     .map(|index| {
