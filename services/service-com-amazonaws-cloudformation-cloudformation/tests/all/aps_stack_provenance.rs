@@ -20,14 +20,15 @@
 //! attribution at all.
 //!
 //! The rows differ along what the rule generalises over: the resource TYPE whose tags are read
-//! (an `AWS::APS::Workspace`, whose tags ride on `CreateWorkspace`, and an
+//! (an `AWS::APS::Workspace`, whose tags ride on `CreateWorkspace`, an
 //! `AWS::APS::RuleGroupsNamespace`, whose tags ride on `CreateRuleGroupsNamespace` on the
-//! workspace it lives in) and what the declaration's own `Tags` ask for (none, one of its own,
-//! a key the stack also states, and a key that is CloudFormation's own). Every resource is a
-//! resource of ONE stack, so the two stack-level tags are the same across the rows while
-//! `aws:cloudformation:logical-id` differs per resource. Every expected value is computed from
-//! what the row declares plus the stack id `DescribeStacks` reports — never read back out of
-//! the answer being checked.
+//! workspace it lives in, and an `AWS::APS::AnomalyDetector`, whose tags ride on
+//! `CreateAnomalyDetector` on that same workspace) and what the declaration's own `Tags` ask
+//! for (none, one of its own, a key the stack also states, and a key that is CloudFormation's
+//! own). Every resource is a resource of ONE stack, so the two stack-level tags are the same
+//! across the rows while `aws:cloudformation:logical-id` differs per resource. Every expected
+//! value is computed from what the row declares plus the stack id `DescribeStacks` reports —
+//! never read back out of the answer being checked.
 //!
 //! Every wait here polls the condition the harness's own waiter polls; nothing sleeps for a
 //! span or asserts how long a step took.
@@ -58,6 +59,25 @@ const WORKSPACE: &str = "Metrics";
 const RULES: &str =
     "groups:\n  - name: example\n    rules:\n      - record: job:up:sum\n        expr: sum(up)\n";
 
+/// The query an anomaly detector row evaluates: a PromQL expression wrapped in an
+/// aggregation operator, which is what `RandomCutForestConfiguration$query` takes.
+const QUERY: &str = "sum(up)";
+
+/// Which of the taggable types of this family one row declares, and the handle that service
+/// addresses a resource of that type by.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    /// The workspace every other row's resource lives on. Its tags ride on `CreateWorkspace`.
+    Workspace,
+    /// A rule groups namespace, addressed by the name it holds inside its workspace. Its tags
+    /// ride on `CreateRuleGroupsNamespace`.
+    Namespace(&'static str),
+    /// An anomaly detector, created under this alias. Its tags ride on
+    /// `CreateAnomalyDetector`, and the `ad-` id that service minted for it is read off the
+    /// ARN the stack publishes.
+    Detector(&'static str),
+}
+
 /// One declared resource of the stack whose tags are read back.
 #[derive(Debug, Clone, Copy)]
 struct Row {
@@ -65,9 +85,8 @@ struct Row {
     /// The logical id the template declares it under, which is also what
     /// `aws:cloudformation:logical-id` must carry.
     logical_id: &'static str,
-    /// The name a rule groups namespace is addressed by inside its workspace, or `""` for the
-    /// row that IS the workspace.
-    namespace: &'static str,
+    /// Which type the row declares, and how that service addresses it.
+    kind: Kind,
     /// The `Tags` the declaration asks for.
     declared_tags: &'static [(&'static str, &'static str)],
     /// The declared tags that must read back under their declared value: every one whose key
@@ -81,7 +100,7 @@ const ROWS: &[Row] = &[
         // The workspace itself, declaring one tag of its own.
         case: "the workspace, declaring a tag of its own",
         logical_id: WORKSPACE,
-        namespace: "",
+        kind: Kind::Workspace,
         declared_tags: &[("team", "observability")],
         kept_tags: &[("team", "observability")],
     },
@@ -90,7 +109,7 @@ const ROWS: &[Row] = &[
         // tags, that tag and CloudFormation's three are the whole set.
         case: "a namespace declaring a tag of its own",
         logical_id: "Rules",
-        namespace: "aps-provenance-rules",
+        kind: Kind::Namespace("aps-provenance-rules"),
         declared_tags: &[("rules-owner", "aps-provenance-rules")],
         kept_tags: &[("rules-owner", "aps-provenance-rules")],
     },
@@ -99,7 +118,7 @@ const ROWS: &[Row] = &[
         // the whole set.
         case: "a namespace declaring no tags of its own",
         logical_id: "Bare",
-        namespace: "aps-provenance-bare",
+        kind: Kind::Namespace("aps-provenance-bare"),
         declared_tags: &[],
         kept_tags: &[],
     },
@@ -110,12 +129,42 @@ const ROWS: &[Row] = &[
         // written.
         case: "a namespace restating a stack key and one of CloudFormation's own",
         logical_id: "Claimed",
-        namespace: "aps-provenance-claimed",
+        kind: Kind::Namespace("aps-provenance-claimed"),
         declared_tags: &[
             ("owner", "the-resource"),
             ("aws:cloudformation:logical-id", "NotThisOne"),
         ],
         kept_tags: &[("owner", "the-resource")],
+    },
+    Row {
+        // An anomaly detector carrying one tag of its own: the third taggable type of this
+        // family, whose tags ride on a create of its own on the same workspace.
+        case: "a detector declaring a tag of its own",
+        logical_id: "Detector",
+        kind: Kind::Detector("aps-provenance-detector"),
+        declared_tags: &[("detector-owner", "aps-provenance-detector")],
+        kept_tags: &[("detector-owner", "aps-provenance-detector")],
+    },
+    Row {
+        // A detector declaring no tags at all: the stack's two and CloudFormation's three are
+        // the whole set, so the three are not something a declared tag set drags along.
+        case: "a detector declaring no tags of its own",
+        logical_id: "BareDetector",
+        kind: Kind::Detector("aps-provenance-bare-detector"),
+        declared_tags: &[],
+        kept_tags: &[],
+    },
+    Row {
+        // A detector restating a stack key and one of CloudFormation's own — here the key
+        // naming the stack's ID, so the exception is pinned on another of the three.
+        case: "a detector restating a stack key and one of CloudFormation's own",
+        logical_id: "ClaimedDetector",
+        kind: Kind::Detector("aps-provenance-claimed-detector"),
+        declared_tags: &[
+            ("owner", "the-detector"),
+            ("aws:cloudformation:stack-id", "not-this-stack"),
+        ],
+        kept_tags: &[("owner", "the-detector")],
     },
 ];
 
@@ -132,40 +181,57 @@ fn declared_tags(row: &Row) -> Option<Value> {
     ))
 }
 
-/// The template declaring every row, and publishing the workspace's ARN as an output — the
-/// handle every call of that service on the workspace takes.
+/// The output key one row's handle is published under: `Ref` returns the ARN that service
+/// holds each of these resources under, which is what the read of its tags is addressed by.
+fn handle_output(row: &Row) -> String {
+    format!("{}Handle", row.logical_id)
+}
+
+/// The template declaring every row, and publishing each declared resource's own handle as an
+/// output — for the workspace the ARN every call of that service on it takes, and for a
+/// detector the ARN the `ad-` id that service minted sits inside.
 fn template() -> String {
     let mut resources = serde_json::Map::new();
+    let mut outputs = serde_json::Map::new();
     for row in ROWS {
         let mut properties = serde_json::Map::new();
         if let Some(tags) = declared_tags(row) {
             properties.insert("Tags".to_string(), tags);
         }
-        if row.namespace.is_empty() {
-            resources.insert(
-                row.logical_id.to_string(),
-                json!({
-                    "Type": "AWS::APS::Workspace",
-                    "Properties": Value::Object(properties),
-                }),
-            );
-            continue;
-        }
-        properties.insert("Name".to_string(), json!(row.namespace));
-        properties.insert("Data".to_string(), json!(RULES));
-        properties.insert("Workspace".to_string(), json!({"Ref": WORKSPACE}));
+        let resource_type = match row.kind {
+            Kind::Workspace => "AWS::APS::Workspace",
+            Kind::Namespace(name) => {
+                properties.insert("Name".to_string(), json!(name));
+                properties.insert("Data".to_string(), json!(RULES));
+                properties.insert("Workspace".to_string(), json!({"Ref": WORKSPACE}));
+                "AWS::APS::RuleGroupsNamespace"
+            }
+            Kind::Detector(alias) => {
+                properties.insert("Alias".to_string(), json!(alias));
+                properties.insert("Workspace".to_string(), json!({"Ref": WORKSPACE}));
+                properties.insert(
+                    "Configuration".to_string(),
+                    json!({"RandomCutForest": {"Query": QUERY}}),
+                );
+                "AWS::APS::AnomalyDetector"
+            }
+        };
         resources.insert(
             row.logical_id.to_string(),
             json!({
-                "Type": "AWS::APS::RuleGroupsNamespace",
+                "Type": resource_type,
                 "Properties": Value::Object(properties),
             }),
+        );
+        outputs.insert(
+            handle_output(row),
+            json!({"Value": {"Ref": row.logical_id}}),
         );
     }
     json!({
         "AWSTemplateFormatVersion": "2010-09-09",
         "Resources": resources,
-        "Outputs": {"WorkspaceArn": {"Value": {"Ref": WORKSPACE}}},
+        "Outputs": Value::Object(outputs),
     })
     .to_string()
 }
@@ -193,26 +259,47 @@ fn reported_tags(answered: &Value, path: &[&str]) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// The `ad-` id an anomaly detector ARN carries, which is what `DescribeAnomalyDetector`
+/// takes beside the workspace: that service minted it, so it is read off the ARN the stack
+/// published for the detector rather than out of the answer being checked.
+fn detector_id_of(arn: &str) -> &str {
+    arn.rsplit_once(":anomalydetector/")
+        .unwrap_or_else(|| panic!("{arn:?} is no anomaly detector ARN"))
+        .1
+        .rsplit_once('/')
+        .unwrap_or_else(|| panic!("{arn:?} names no detector inside its workspace"))
+        .1
+}
+
 /// The tags that service holds for one row's resource, with the status it answered.
+///
+/// `published` is the handle the stack published for that resource — the ARN `Ref` returns —
+/// which is what addresses the read of its tags.
 async fn tags_of(
     router: &MultiServiceRouter,
     row: &Row,
     workspace_id: &str,
+    published: &str,
 ) -> (u16, Value, BTreeMap<String, String>) {
-    if row.namespace.is_empty() {
-        let (status, answered) = amp_get(router, &format!("/workspaces/{workspace_id}")).await;
-        let held = reported_tags(&answered, &["workspace", "tags"]);
-        return (status, answered, held);
-    }
-    let (status, answered) = amp_get(
-        router,
-        &format!(
-            "/workspaces/{workspace_id}/rulegroupsnamespaces/{}",
-            row.namespace
+    let (uri, path): (String, &[&str]) = match row.kind {
+        Kind::Workspace => (
+            format!("/workspaces/{workspace_id}"),
+            &["workspace", "tags"],
         ),
-    )
-    .await;
-    let held = reported_tags(&answered, &["ruleGroupsNamespace", "tags"]);
+        Kind::Namespace(name) => (
+            format!("/workspaces/{workspace_id}/rulegroupsnamespaces/{name}"),
+            &["ruleGroupsNamespace", "tags"],
+        ),
+        Kind::Detector(_) => (
+            format!(
+                "/workspaces/{workspace_id}/anomalydetectors/{}",
+                detector_id_of(published)
+            ),
+            &["anomalyDetector", "tags"],
+        ),
+    };
+    let (status, answered) = amp_get(router, &uri).await;
+    let held = reported_tags(&answered, path);
     (status, answered, held)
 }
 
@@ -241,13 +328,25 @@ async fn a_stacks_aps_resources_carry_the_stacks_tags_and_cloudformations_own_re
         !stack_id.is_empty(),
         "expected the stack to report its id, got {described}"
     );
-    let workspace_arn = output_value(&described, "WorkspaceArn")
-        .unwrap_or_else(|| panic!("the stack published no workspace ARN in {described}"));
-    let workspace_id = workspace_id_of(&workspace_arn);
+    let handles: BTreeMap<String, String> = ROWS
+        .iter()
+        .map(|row| {
+            let key = handle_output(row);
+            let published = output_value(&described, &key)
+                .unwrap_or_else(|| panic!("the stack published no {key} output in {described}"));
+            (key, published)
+        })
+        .collect();
+    let workspace_row = ROWS
+        .iter()
+        .find(|row| matches!(row.kind, Kind::Workspace))
+        .expect("one row declares the workspace the others live on");
+    let workspace_id = workspace_id_of(&handles[&handle_output(workspace_row)]);
 
     for row in ROWS {
         let case = row.case;
-        let (status, answered, held) = tags_of(&router, row, &workspace_id).await;
+        let published = handles[&handle_output(row)].clone();
+        let (status, answered, held) = tags_of(&router, row, &workspace_id, &published).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected that service to hold the resource the stack created, got \
