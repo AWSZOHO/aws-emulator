@@ -5,11 +5,13 @@
 //! `ListNetworkMigrationCodeGenerationSegments` reports.
 //!
 //! A segment is ONE component of the plan the run generated code for. The components are
-//! read off the definition the run's execution belongs to: its target network is the one
-//! network component every run generates, and each source configuration the definition
-//! names is one more component — the same count the mapping stage translates
-//! ([`NetworkMigrationMappingJob::segment_count`]). Each component carries one artifact per
-//! output format the run generates code in.
+//! the ones the execution's MAPPING stage translated: one per source configuration the
+//! definition names, which is the same count that stage reports
+//! ([`NetworkMigrationMappingJob::segment_count`]). The definition's target network is where
+//! the generated code DEPLOYS TO rather than a component the mapping translated, so a run of
+//! a definition that names no source configuration generates no segment at all and the
+//! listing answers an empty page. Each component carries one artifact per output format the
+//! run generates code in.
 //!
 //! The segments are recorded WITH the run that generates them (on
 //! [`NetworkMigrationCodeGenerationJob`]), so their ids and composition are stored once and
@@ -44,8 +46,8 @@ pub struct NetworkMigrationCodeGenerationSegmentRecord {
     pub segment_type: String,
     /// The name the generated code gives this component, in the model's `LogicalID` form.
     pub logical_id: String,
-    /// The segments this one is generated into: a component deployed into the run's network
-    /// names that network's segment, and the network segment itself names none.
+    /// The segments this one is generated into: a component deployed into another names
+    /// that one's segment.
     pub referenced_segments: Vec<String>,
     /// The artifacts generated for this component: one per output format the run generates
     /// code in.
@@ -275,10 +277,6 @@ pub fn code_generation_artifact_sub_type_of(segment_type: &str) -> &'static str 
     }
 }
 
-/// The logical name the generated code gives the network component: the definition's target
-/// network, which every run generates exactly one of.
-const TARGET_NETWORK_LOGICAL_ID: &str = "TargetNetwork";
-
 /// The logical-name stem of a component generated for a source configuration, followed by
 /// that configuration's 1-based place among the definition's — so the names a run generates
 /// are distinct and in the model's `LogicalID` form (`^[a-zA-Z][a-zA-Z0-9-]*$`).
@@ -312,9 +310,11 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     }
 
     /// The segments a code-generation run generates for a definition whose source
-    /// configurations name `source_environments`, generating code in `output_formats`:
-    /// one network component for the definition's target network, and one component per
-    /// source configuration, each with one artifact per output format.
+    /// configurations name `source_environments`, generating code in `output_formats`: one
+    /// component per source configuration — the components the execution's mapping stage
+    /// translated — each with one artifact per output format, and NONE at all for a
+    /// definition that names no source configuration, there being nothing for the run to
+    /// generate code from.
     ///
     /// Called where the run is RECORDED, so the ids and the composition are stored with it:
     /// every later read of the run's segments answers the same records, and nothing is
@@ -325,22 +325,7 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         output_formats: &[String],
     ) -> Vec<NetworkMigrationCodeGenerationSegmentRecord> {
         let mut minted: HashSet<String> = HashSet::new();
-        let network_segment_id = self.fresh_code_generation_id(&mut minted);
-        let network_artifacts = self.generated_artifacts(
-            &mut minted,
-            CODE_GENERATION_SEGMENT_TYPE_NETWORK,
-            TARGET_NETWORK_LOGICAL_ID,
-            output_formats,
-        );
-        let mut segments = vec![NetworkMigrationCodeGenerationSegmentRecord {
-            segment_id: network_segment_id.clone(),
-            segment_type: CODE_GENERATION_SEGMENT_TYPE_NETWORK.to_string(),
-            logical_id: TARGET_NETWORK_LOGICAL_ID.to_string(),
-            // The network is what the other components are generated INTO, so it is
-            // generated into none of them.
-            referenced_segments: Vec::new(),
-            artifacts: network_artifacts,
-        }];
+        let mut segments: Vec<NetworkMigrationCodeGenerationSegmentRecord> = Vec::new();
 
         for (index, environment) in source_environments.iter().enumerate() {
             let segment_type = code_generation_segment_type_of(environment);
@@ -357,8 +342,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 segment_id,
                 segment_type: segment_type.to_string(),
                 logical_id,
-                // Every component of the plan is generated into the run's network.
-                referenced_segments: vec![network_segment_id.clone()],
+                // The components the mapping translated are translated side by side, so
+                // none of them is generated into another.
+                referenced_segments: Vec::new(),
                 artifacts,
             });
         }

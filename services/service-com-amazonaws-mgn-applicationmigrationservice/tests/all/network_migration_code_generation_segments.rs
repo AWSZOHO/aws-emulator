@@ -5,9 +5,11 @@
 //! The rule under test: the listing reports the code-generation segments the
 //! code-generation runs of ONE execution of ONE network migration definition of the
 //! caller's account HAVE GENERATED — one component per part of the plan the run generated
-//! code for, which is the definition's target network plus one component per source
-//! configuration it names, each carrying one artifact per output format the run generates
-//! code in — in the order the runs generated them. A run whose work is still in flight has
+//! code for, which is one per source configuration the definition names (what the
+//! execution's mapping stage translated), each carrying one artifact per output format the
+//! run generates code in — in the order the runs generated them. A run of a definition that
+//! names no source configuration generated nothing, so its page is empty. A run whose work
+//! is still in flight has
 //! generated nothing and is reported no segments; `filters.segmentIDs` narrows the selection
 //! to the ids it names; `maxResults`/`nextToken` page it without repeating or dropping a
 //! segment; a token this service never issued is refused with 400 `ValidationException`; a
@@ -49,7 +51,9 @@ const START_CODE_GENERATION_SUCCESS: u16 = 201;
 
 /// The `NetworkMigrationCodeGenerationSegmentType` values. Source:
 /// `smithy_query(query="shape",shape="NetworkMigrationCodeGenerationSegmentType")` →
-/// `values` (`WORKLOAD` | `APPLIANCE` | `NETWORK`).
+/// `values` (`WORKLOAD` | `APPLIANCE` | `NETWORK`). A run generates a component per source
+/// configuration, so `NETWORK` — the kind of the deployment destination — is the one value
+/// no generated segment carries.
 const SEGMENT_TYPE_WORKLOAD: &str = "WORKLOAD";
 const SEGMENT_TYPE_APPLIANCE: &str = "APPLIANCE";
 const SEGMENT_TYPE_NETWORK: &str = "NETWORK";
@@ -59,11 +63,6 @@ const SEGMENT_TYPE_NETWORK: &str = "NETWORK";
 /// `values` (`APPLICATION` | `NESTED_STACK` | `STACK`).
 const SUB_TYPE_APPLICATION: &str = "APPLICATION";
 const SUB_TYPE_NESTED_STACK: &str = "NESTED_STACK";
-const SUB_TYPE_STACK: &str = "STACK";
-
-/// The logical name the generated code gives the definition's target network, which every
-/// run generates exactly one component for.
-const TARGET_NETWORK_LOGICAL_ID: &str = "TargetNetwork";
 
 /// A `CreateNetworkMigrationDefinition` body naming one source configuration per entry of
 /// `environments`, each a `SourceEnvironment` the model declares
@@ -253,15 +252,15 @@ fn is_reported_instant(reported: &Value) -> bool {
     reported.as_f64().is_some_and(|seconds| seconds > 0.0)
 }
 
-/// What the run generates for a definition naming `environments`: the network component
-/// first, then one component per source configuration, each with the kind the source
-/// environment gives it and the logical name its 1-based place gives it.
+/// What the run generates for a definition naming `environments`: one component per source
+/// configuration, each with the kind the source environment gives it and the logical name
+/// its 1-based place gives it — and nothing at all for a definition naming none.
 ///
 /// The appliance environments are the ones that describe a network appliance rather than an
 /// inventory of workloads; the catalogue is the model's own `SourceEnvironment` value list
 /// (`smithy_query(query="shape",shape="SourceEnvironment")`).
 fn expected_components(environments: &[&str]) -> Vec<(&'static str, String)> {
-    let mut expected = vec![(SEGMENT_TYPE_NETWORK, TARGET_NETWORK_LOGICAL_ID.to_string())];
+    let mut expected = Vec::new();
     for (index, environment) in environments.iter().enumerate() {
         let appliance = matches!(
             *environment,
@@ -278,7 +277,8 @@ fn expected_components(environments: &[&str]) -> Vec<(&'static str, String)> {
 }
 
 /// A generated run is reported one segment per component of the plan it generated code for:
-/// the definition's target network, and one per source configuration it names.
+/// one per source configuration the definition names, and none for a definition that names
+/// no source configuration at all.
 ///
 /// The rows span what the rule generalises over — how many source configurations the
 /// definition names, up to the three the modelled `SourceConfigurationList` allows, and
@@ -324,15 +324,9 @@ async fn the_listing_reports_one_segment_per_component_the_run_generated() {
                     logical_id.clone()
                 ))
                 .collect::<Vec<_>>(),
-            "case {case:?}: the run must generate the network component and one per source \
-             configuration, got {listed:?}"
+            "case {case:?}: the run must generate one component per source configuration and \
+             no other, got {listed:?}"
         );
-
-        let network_segment = listed
-            .iter()
-            .find(|item| member(case, item, "segmentType") == SEGMENT_TYPE_NETWORK)
-            .unwrap_or_else(|| panic!("case {case:?}: no network component in {listed:?}"));
-        let network_segment_id = member(case, network_segment, "segmentID").to_string();
 
         let mut ids: BTreeSet<String> = BTreeSet::new();
         for item in &listed {
@@ -364,22 +358,19 @@ async fn the_listing_reports_one_segment_per_component_the_run_generated() {
                 is_reported_instant(&item["createdAt"]),
                 "case {case:?}: createdAt must be an epoch-seconds number, got {item:?}"
             );
-            // The components of the plan are generated INTO the run's network, and the
-            // network into none of them.
-            let referenced = item["referencedSegments"].as_array().cloned();
-            if segment_id == network_segment_id {
-                assert!(
-                    referenced.is_none(),
-                    "case {case:?}: the network component references no segment, got {item:?}"
-                );
-            } else {
-                assert_eq!(
-                    referenced,
-                    Some(vec![json!(network_segment_id)]),
-                    "case {case:?}: a component must reference the network it is generated \
-                     into, got {item:?}"
-                );
-            }
+            // The components the mapping translated are translated side by side, so none of
+            // them is generated into another, and the deployment destination is not a
+            // component the run generated.
+            assert!(
+                item["referencedSegments"].is_null(),
+                "case {case:?}: a generated component references no segment, got {item:?}"
+            );
+            assert_ne!(
+                member(case, item, "segmentType"),
+                SEGMENT_TYPE_NETWORK,
+                "case {case:?}: the deployment destination is no generated component, got \
+                 {item:?}"
+            );
             // No mapper segment is recorded by this service, so no id that resolves to
             // nothing is reported for one.
             assert!(
@@ -421,7 +412,7 @@ async fn the_listing_reports_a_runs_segments_only_once_it_has_generated_them() {
     let listed = segments(&mgn, case, &definition_id, &execution_id, json!({})).await;
     assert_eq!(
         listed.len(),
-        2,
+        1,
         "case {case:?}: the finished run must report the components it generated, got {listed:?}"
     );
     assert!(
@@ -451,7 +442,7 @@ async fn the_listing_reports_a_runs_segments_only_once_it_has_generated_them() {
     .await;
     assert_eq!(
         other.len(),
-        3,
+        2,
         "case {other_case:?}: the other run reports its own components, got {other:?}"
     );
     let mine: BTreeSet<String> = listed
@@ -532,7 +523,6 @@ async fn each_segment_carries_one_artifact_per_output_format_the_run_generates()
                  {artifacts:?}"
             );
             let expected_sub_type = match segment_type {
-                SEGMENT_TYPE_NETWORK => SUB_TYPE_STACK,
                 SEGMENT_TYPE_APPLIANCE => SUB_TYPE_NESTED_STACK,
                 _ => SUB_TYPE_APPLICATION,
             };
@@ -587,7 +577,7 @@ async fn the_listing_honours_the_modelled_segment_id_filter() {
         &mgn,
         case,
         "code-generation-segments-filters",
-        &["VSPHERE", "F5_BIGIP"],
+        &["VSPHERE", "F5_BIGIP", "NSX"],
         &["CDK_L1"],
     )
     .await;
@@ -599,7 +589,7 @@ async fn the_listing_honours_the_modelled_segment_id_filter() {
     assert_eq!(
         all.len(),
         3,
-        "case {case:?}: the run generated the network component and one per source, got {all:?}"
+        "case {case:?}: the run generated one component per source, got {all:?}"
     );
 
     // Source of the filter member: `smithy_query(query="shape",
@@ -669,8 +659,8 @@ async fn the_listing_pages_without_repeating_or_dropping_segments() {
         .collect();
     assert_eq!(
         all.len(),
-        4,
-        "case {case:?}: the run generated four components, got {all:?}"
+        3,
+        "case {case:?}: the run generated three components, got {all:?}"
     );
 
     for page_size in 1..=5usize {

@@ -54,11 +54,11 @@ pub struct NetworkMigrationCodeGenerationJob {
     /// The request's `codeGenerationOutputFormatTypes`: the formats the run generates code
     /// in, empty when the request named none.
     pub output_format_types: Vec<String>,
-    /// The components this run generates code for, recorded with the run itself: the
-    /// definition's target network and one per source configuration it names (see
-    /// `super::network_migration_code_generation_segments`). Stored rather than computed per
-    /// read, so two reads answer the same segments, and reported only once the run's
-    /// completion is owed — until then it has generated nothing.
+    /// The components this run generates code for, recorded with the run itself: one per
+    /// source configuration the definition names, which is what the execution's mapping
+    /// stage translated (see `super::network_migration_code_generation_segments`). Stored
+    /// rather than computed per read, so two reads answer the same segments, and reported
+    /// only once the run's completion is owed — until then it has generated nothing.
     pub segments: Vec<NetworkMigrationCodeGenerationSegmentRecord>,
     pub created_at: SystemTime,
     /// The instant this job's work is due to have finished: until then the job is running,

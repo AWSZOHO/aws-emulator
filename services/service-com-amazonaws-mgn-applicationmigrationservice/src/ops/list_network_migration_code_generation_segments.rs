@@ -3,9 +3,11 @@
 //! @op ListNetworkMigrationCodeGenerationSegments
 //! Lists the code-generation segments the code-generation runs of ONE execution of ONE
 //! network migration definition of the caller's account have GENERATED: one component per
-//! part of the plan the run generated code for — the definition's target network and each
-//! source configuration it names — each carrying the artifacts generated for it, in the
-//! order the runs generated them. A run still in flight has generated nothing, so its
+//! part of the plan the run generated code for — the source configurations the definition
+//! names, which is what the execution's mapping stage translated — each carrying the
+//! artifacts generated for it, in the order the runs generated them. A run of a definition
+//! naming no source configuration generated nothing, so the page is empty. A run still in
+//! flight has generated nothing, so its
 //! segments are not reported until the instant its completion is owed; a definition or an
 //! execution the account holds no record of is refused with 404 `ResourceNotFoundException`
 //! rather than answered with an empty page; and the listing changes nothing a later caller

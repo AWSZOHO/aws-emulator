@@ -354,10 +354,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let job_id = store.mint_network_migration_job_id();
-        // The components the run generates code for are read off the definition the
-        // execution belongs to — its target network and the source configurations it names
-        // — and recorded WITH the run, so every later read of them answers the same
-        // segments rather than a composition computed per read.
+        // The components the run generates code for are the source configurations the
+        // definition the execution belongs to names — what that execution's mapping stage
+        // translated — and are recorded WITH the run, so every later read of them answers
+        // the same segments rather than a composition computed per read.
         let source_environments: Vec<String> = store
             .network_migration_definition_of(&account, &definition_id)
             .map(|definition| {
