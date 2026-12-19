@@ -87,7 +87,16 @@ fn nested_enum_clause(value: &str, member_path: &str, published: &[&str]) -> Str
 
 /// The `ContextEntries.member.<position>.*` parameters for one entry of a simulation's
 /// context, written out as the query protocol lays a list of structures out.
+///
+/// The value is one of the STRING type, which every form of a value is one of: these rows are
+/// about the declared TYPE being outside the published set, and a row naming a type the set
+/// does declare supplies a value of that type instead ([`context_entry_valued`]).
 fn context_entry(position: usize, key_type: &str) -> Vec<(String, String)> {
+    context_entry_valued(position, key_type, "a-value")
+}
+
+/// [`context_entry`] carrying `value` as the value supplied for the key.
+fn context_entry_valued(position: usize, key_type: &str, value: &str) -> Vec<(String, String)> {
     vec![
         param(
             &format!("ContextEntries.member.{position}.ContextKeyName"),
@@ -95,7 +104,7 @@ fn context_entry(position: usize, key_type: &str) -> Vec<(String, String)> {
         ),
         param(
             &format!("ContextEntries.member.{position}.ContextKeyValues.member.1"),
-            "a-value",
+            value,
         ),
         param(
             &format!("ContextEntries.member.{position}.ContextKeyType"),
@@ -353,8 +362,18 @@ async fn the_clause_states_the_value_only_where_it_was_reached_inside_a_collecti
 async fn an_entry_naming_an_admissible_type_is_served() {
     let router = router();
 
-    for key_type in ["string", "stringList", "numeric", "boolean", "ip", "date"] {
-        let params = custom_policy_params(vec![context_entry(1, key_type)]);
+    // Each admissible type with a value OF that type, since a value that is not one of the
+    // type its entry declares is refused on its own account
+    // (`tests/all/simulated_context_value_types.rs`).
+    for (key_type, value) in [
+        ("string", "a-value"),
+        ("stringList", "a-value"),
+        ("numeric", "42"),
+        ("boolean", "true"),
+        ("ip", "198.51.100.7"),
+        ("date", "2026-01-02T03:04:05Z"),
+    ] {
+        let params = custom_policy_params(vec![context_entry_valued(1, key_type, value)]);
         let (status, body) = call(
             &router,
             "SimulateCustomPolicy",

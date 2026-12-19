@@ -239,15 +239,18 @@ const CLAUSES: &[Clause] = &[
         decision: ALLOWED,
         missing: &[VPCE_KEY],
     },
-    // The absence settles NOTHING, because no reading of the operator is available: the deny
-    // stands, and the value remains one the simulation wants.
+    // A binary comparison over a key the request leaves out: IAM's absent-key rule settles the
+    // positive clause as false, exactly as the address and boolean comparisons above it, so the
+    // deny does not apply — and the value remains one the simulation wanted.
     Clause {
-        case: "an operator this evaluation does not decide",
+        case: "a positive binary comparison",
         condition: r#"{"BinaryEquals":{"aws:SourceVpce":"dnBjZS0wYWJj"}}"#,
         supplied: None,
-        decision: EXPLICIT_DENY,
+        decision: ALLOWED,
         missing: &[VPCE_KEY],
     },
+    // The absence settles NOTHING, because no reading of the operator is available: the deny
+    // stands, and the value remains one the simulation wants.
     Clause {
         case: "the one suffix spelling that names no operator",
         condition: r#"{"NullIfExists":{"aws:SourceVpce":"true"}}"#,

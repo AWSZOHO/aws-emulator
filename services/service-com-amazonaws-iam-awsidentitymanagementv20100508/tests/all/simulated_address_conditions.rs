@@ -140,7 +140,8 @@ struct AddressCase {
 /// Rows spanning the readings an address gets against a stated network: inside the block,
 /// at each of its edges, one past each edge, outside it altogether, against a bare address
 /// and a `/32`, against the whole space, against one of several alternatives, across IP
-/// versions, under the negated operator, and with the key withheld.
+/// versions, against a clause stating no network at all, under the negated operator, and with
+/// the key withheld.
 ///
 /// The blocks are documentation ranges (RFC 5737 for IPv4, RFC 3849 for IPv6) and the
 /// private range of RFC 1918, so no row names an address that routes anywhere.
@@ -258,10 +259,10 @@ const ADDRESS_CASES: &[AddressCase] = &[
         missing_source_ip: false,
     },
     AddressCase {
-        case: "a supplied value that is no address at all",
+        case: "a stated value that is no network at all",
         operator: "IpAddress",
-        stated: r#""203.0.113.0/24""#,
-        supplied: Some("not-an-address"),
+        stated: r#""not-a-network""#,
+        supplied: Some("203.0.113.5"),
         decision: IMPLICIT_DENY,
         missing_source_ip: false,
     },

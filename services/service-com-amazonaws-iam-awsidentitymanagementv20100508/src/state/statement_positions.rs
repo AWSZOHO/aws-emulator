@@ -69,7 +69,8 @@ const STATEMENT_ELEMENT: &str = "Statement";
 /// `MAX_REPORTED_STATEMENTS_PER_PAGE`), which is what bounds the response.
 ///
 /// No document a simulation decides from can reach it: the evaluation reads a document only
-/// up to `service_common::iam_authorization::MAX_POLICY_BYTES` (64 KiB) and reads a longer
+/// up to `service_common::iam_authorization::MAX_POLICY_BYTES` (the published maximum length
+/// of a policy document) and reads a longer
 /// one as stating nothing, while a statement that can contribute to a decision — one
 /// carrying an effect, an action and a resource — is tens of characters. A statement past it
 /// is reported WITHOUT a position rather than with one nothing measured, since the entry's

@@ -201,18 +201,35 @@ const DATE_OPERATORS: &[&str] = &[
     "DateGreaterThanEquals",
 ];
 
+/// How many characters each field of a date with no time of day is written with
+/// (`YYYY-MM-DD`): the shortest of the W3C profile's date formats, and the one with no time of
+/// day to read a UTC offset out of.
+const DATE_FIELD_GLYPHS: [usize; 3] = [4, 2, 2];
+
 /// The instant `text` names, in seconds since the epoch, or `None` when it names none.
 ///
-/// The two forms a date condition's value takes are the two IAM admits: epoch seconds, and
-/// an ISO 8601 date-time, whose calendar conversion comes from the maintained library and
-/// whose numeric UTC offset is resolved through the tree's one reader of that offset
-/// ([`super::rfc3339::split_utc_offset`]). Text in neither form names no instant, so a
-/// comparison against it does not hold.
-fn instant(text: &str) -> Option<i64> {
+/// The forms a date condition's value takes are the ones IAM admits: epoch seconds, and "one
+/// of the W3C implementations of the ISO 8601 date formats" — a date-time, and a DATE on its
+/// own, which is that date's own midnight UTC. The calendar conversion comes from the
+/// maintained library and a numeric UTC offset is resolved through the tree's one reader of
+/// that offset ([`super::rfc3339::split_utc_offset`]). Text in none of those forms names no
+/// instant, so a comparison against it does not hold.
+///
+/// `pub(crate)` so the reading of whether a value SUPPLIED for a condition key is a value of
+/// the type its supplier declared ([`super::iam_context_values`]) is this same reading: a
+/// value no date comparison could be decided from is not a date.
+pub(crate) fn instant(text: &str) -> Option<i64> {
     if let Ok(epoch_seconds) = text.parse::<i64>() {
         return Some(epoch_seconds);
     }
-    let (civil, offset_seconds) = super::rfc3339::split_utc_offset(text)?;
+    // A date with no time of day is that date's own midnight UTC, which is the instant the
+    // shortest of those formats names.
+    let dated: ::std::borrow::Cow<'_, str> = if names_a_date_alone(text) {
+        ::std::borrow::Cow::Owned(format!("{text}T00:00:00Z"))
+    } else {
+        ::std::borrow::Cow::Borrowed(text)
+    };
+    let (civil, offset_seconds) = super::rfc3339::split_utc_offset(&dated)?;
     let parsed = ::aws_smithy_types::DateTime::from_str(
         &format!("{civil}Z"),
         ::aws_smithy_types::date_time::Format::DateTime,
@@ -221,10 +238,55 @@ fn instant(text: &str) -> Option<i64> {
     parsed.secs().checked_sub(offset_seconds)
 }
 
+/// Whether `text` is a calendar date written with no time of day: three numeric fields of the
+/// widths that form writes them in ([`DATE_FIELD_GLYPHS`]) and nothing else. Whether those
+/// fields name a day of the calendar is the library's question, asked once the time of day is
+/// written on ([`instant`]).
+fn names_a_date_alone(text: &str) -> bool {
+    let mut fields = text.split('-');
+    let written: Vec<&str> = fields.by_ref().take(DATE_FIELD_GLYPHS.len()).collect();
+    if fields.next().is_some() || written.len() != DATE_FIELD_GLYPHS.len() {
+        return false;
+    }
+    written
+        .iter()
+        .zip(DATE_FIELD_GLYPHS)
+        .all(|(field, glyphs)| {
+            field.len() == glyphs && field.chars().all(|glyph| glyph.is_ascii_digit())
+        })
+}
+
 /// IAM's boolean operator: "`Bool` — lets you construct Condition elements that restrict
 /// access based on comparing a key to `true` or `false`". The two literals are compared
 /// case-insensitively, which is how a document may spell them.
 const BOOL_OPERATOR: &str = "Bool";
+
+/// IAM's BINARY operator: "`BinaryEquals` — this condition lets you construct `Condition`
+/// elements that test key values that are in binary format. It compares the value of the
+/// specified key byte for byte against a base-64 encoded representation of the binary value
+/// in the policy". Like the string operators, it may be written under a set qualifier and
+/// with the `IfExists` suffix.
+///
+/// What is compared is the BYTES each side encodes ([`binary`]) rather than the text, so two
+/// writings of one base-64 body — the space a document wrote around it included — compare
+/// equal; a side that is no base-64 encoding encodes nothing to compare, so the comparison
+/// does not hold on it.
+const BINARY_OPERATOR: &str = "BinaryEquals";
+
+/// The bytes the base-64 text `text` encodes, or `None` when it encodes none — which is what
+/// leaves a binary comparison against it not holding.
+///
+/// Read by the tree's base-64 decoder in the standard alphabet and padding a base-64 body is
+/// written in, rather than by the shape of the text, so what counts as a binary value is the
+/// encoding itself. `pub(crate)` so the reading of whether a value SUPPLIED for a condition key
+/// is a binary value ([`super::iam_context_values`]) is this same reading.
+pub(crate) fn binary(text: &str) -> Option<Vec<u8>> {
+    ::base64::Engine::decode(
+        &::base64::engine::general_purpose::STANDARD,
+        text.trim(),
+    )
+    .ok()
+}
 
 /// The numeric condition operators this evaluator decides: "numeric condition operators let
 /// you construct `Condition` elements that restrict access based on comparing a key to an
@@ -250,7 +312,10 @@ const NUMERIC_OPERATORS: &[&str] = &[
 /// Read as a binary floating-point value, which carries every integer a condition key of
 /// this service tree can name (a count of days, a size in bytes, an age in seconds) exactly;
 /// a value that is not finite names no figure to compare, so `inf` and `NaN` name none.
-fn number(text: &str) -> Option<f64> {
+///
+/// `pub(crate)` for the same reason [`instant`] is: a value no numeric comparison could be
+/// decided from is not a number ([`super::iam_context_values`]).
+pub(crate) fn number(text: &str) -> Option<f64> {
     text.trim()
         .parse::<f64>()
         .ok()
@@ -314,13 +379,35 @@ const FAMILY_SEPARATORS: [char; 2] = ['/', ':'];
 
 /// The most bytes one policy document this evaluator reads may carry.
 ///
-/// Every document that reaches here came through an operation that bounds it (IAM bounds a
-/// managed policy at 6,144 characters and an inline role policy at 10,240; CloudWatch RUM
-/// bounds an app monitor's resource policy at 4 KB), so this is a backstop an accepted
-/// document never meets: it keeps a document that somehow got past those from making the
-/// wildcard matcher — whose cost is the product of the pattern and value lengths — do
-/// unbounded work. A longer document is read as stating nothing.
-pub const MAX_POLICY_BYTES: usize = 64 * 1024;
+/// Every document that reaches here came through an operation that bounds its length, and the
+/// LARGEST of those bounds is the one IAM's own document member states: `policyDocumentType`
+/// is length 1..131,072 over the character range `\u0009`, `\u000A`, `\u000D` and
+/// `\u0020`-`\u00FF` (`smithy_query(query="shape",shape="policyDocumentType")`), and that is
+/// "the maximum length of the policy document that you can pass in this operation, including
+/// whitespace" — so a document laid out with whitespace up to that length is one an operation
+/// ACCEPTS, and what an operation accepts has to be DECIDED rather than read as stating
+/// nothing. A character of that range takes at most two bytes in UTF-8, which is why the bound
+/// is twice that count of bytes.
+///
+/// It is therefore a backstop an accepted document never meets, and it bounds the one pass
+/// that reads the whole text: the document is PARSED once, linearly, and a longer one is read
+/// as stating nothing. What the wildcard matcher may be handed is bounded separately and more
+/// tightly, by the length of one ELEMENT ([`MAX_MATCHED_ELEMENT_GLYPHS`]), because that
+/// matcher's cost is the product of two lengths rather than linear in either.
+pub const MAX_POLICY_BYTES: usize = 2 * 131_072;
+
+/// The most characters one ELEMENT handed to the wildcard matcher may carry.
+///
+/// The matcher's cost is the product of the pattern's length and the value's, so what bounds
+/// its worst case is the length of one element rather than the size of the document that
+/// element was read from ([`MAX_POLICY_BYTES`], which is read in a single linear pass). The two
+/// are therefore bounded apart, and this one stays where it was when a document was held to it:
+/// however a document is laid out, no element of it makes the matcher do more work than before.
+///
+/// An element longer than this is matched against nothing — it names a value no request member
+/// of this tree can carry, every one of them being bounded far below this — which is the same
+/// answer an element whose variable expands past it already gives ([`expand`]).
+const MAX_MATCHED_ELEMENT_GLYPHS: usize = 64 * 1024;
 
 /// What one set of policy documents says about a request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1047,6 +1134,7 @@ pub fn key_value_satisfies_grants(
 /// [`conditions_hold`] reads fail-closed in both directions.
 fn decides_comparison(operator: &str) -> bool {
     operator == BOOL_OPERATOR
+        || operator == BINARY_OPERATOR
         || STRING_OPERATORS.contains(&operator)
         || ARN_OPERATORS.contains(&operator)
         || NUMERIC_OPERATORS.contains(&operator)
@@ -1468,7 +1556,14 @@ impl Expanded {
 
     /// Whether this element matches `value`, by [`wildcard_match`]'s walk over the
     /// characters that are still wildcards.
+    ///
+    /// An element past the length the matcher is held to matches nothing, which is what keeps
+    /// the walk's cost — the product of the two lengths — bounded by a constant of this module
+    /// rather than by what a document carries ([`MAX_MATCHED_ELEMENT_GLYPHS`]).
     fn matches(&self, value: &str, case_sensitive: bool) -> bool {
+        if self.glyphs.len() > MAX_MATCHED_ELEMENT_GLYPHS {
+            return false;
+        }
         if case_sensitive {
             return walk(&self.glyphs, &value.chars().collect::<Vec<char>>());
         }
@@ -1619,12 +1714,12 @@ fn expand(value: &str, request: &Request<'_>) -> Substituted {
             Err(stands_for) => return stands_for,
         }
         // Substitution is the one thing that makes an element LONGER than the document it
-        // was read from, so the bound every document is already held to is taken over the
-        // expanded element too: one past it names no value, exactly as a document past
-        // [`MAX_POLICY_BYTES`] states nothing. The matcher's cost is the product of the
-        // pattern's length and the value's, which is what this keeps bounded however many
-        // variables an element names.
-        if glyphs.len() > MAX_POLICY_BYTES {
+        // was read from, so the length the MATCHER is held to is taken over the expanded
+        // element too: one past it names no value, exactly as an element of that length read
+        // from a document matches nothing ([`Expanded::matches`]). The matcher's cost is the
+        // product of the pattern's length and the value's, which is what this keeps bounded
+        // however many variables an element names.
+        if glyphs.len() > MAX_MATCHED_ELEMENT_GLYPHS {
             return Substituted::Nothing;
         }
     }
@@ -2331,6 +2426,17 @@ fn clause_holds(operator: &str, expected: &[Expanded], actual: &str) -> bool {
                 .any(|value| number(&value.text()).is_some_and(|stated| ordered(reached, stated)))
         })
     };
+    // Both sides as the BYTES they encode: a binary clause compares the key's value "byte
+    // for byte against a base-64 encoded representation of the binary value in the policy",
+    // so two spellings of one body compare equal and a side encoding nothing compares
+    // against nothing.
+    let any_binary = || {
+        binary(actual).is_some_and(|reached| {
+            expected
+                .iter()
+                .any(|value| binary(&value.text()).is_some_and(|stated| stated == reached))
+        })
+    };
     let any_instant = |ordered: fn(i64, i64) -> bool| {
         instant(actual).is_some_and(|reached| {
             expected
@@ -2367,6 +2473,8 @@ fn clause_holds(operator: &str, expected: &[Expanded], actual: &str) -> bool {
         "NotIpAddress" => !any_in_network(),
         // A boolean key carries one of the two literals, compared as such.
         BOOL_OPERATOR => any_equals(false),
+        // A binary key carries base-64 encoded data, compared as the bytes it encodes.
+        BINARY_OPERATOR => any_binary(),
         // Unreachable: the caller checks the operator against the two operator tables
         // first.
         _ => false,
@@ -3525,16 +3633,16 @@ mod tests {
         }
     }
 
-    /// Substituting a value longer than the bound every policy document is held to leaves
-    /// an element nothing matches, which is what keeps the matcher's work bounded.
+    /// Substituting a value longer than the length the matcher is held to leaves an element
+    /// nothing matches, which is what keeps the matcher's work bounded.
     #[test]
     fn an_element_whose_variable_expands_past_the_document_bound_matches_nothing() {
         let held = principals();
-        // One value longer on its own than the whole bound, so the expanded element could
-        // not have been a document this evaluator reads at all.
+        // One value longer on its own than that whole length, so the expanded element could
+        // not have been matched against anything a request carries.
         let context = [(
             "aws:PrincipalTag/huge".to_string(),
-            "a".repeat(MAX_POLICY_BYTES + 1),
+            "a".repeat(MAX_MATCHED_ELEMENT_GLYPHS + 1),
         )];
         let document = identity(
             "{\"Effect\":\"Allow\",\"Action\":\"iam:ListAccessKeys\",\
@@ -4370,9 +4478,10 @@ mod tests {
             ),
             (
                 // A clause this evaluator cannot decide does not withhold the answer: only
-                // one it decides to be FALSE does.
+                // one it decides to be FALSE does. `IfExists` is defined for every operator
+                // BUT the existence one, so this spelling names no operator at all.
                 "a comparison this evaluator does not decide",
-                grant(",\"Condition\":{\"BinaryEquals\":{\"sts:ExternalId\":\"QQ==\"}}"),
+                grant(",\"Condition\":{\"NullIfExists\":{\"sts:ExternalId\":\"true\"}}"),
                 vec![(None, true), (Some("anything"), true)],
             ),
             (

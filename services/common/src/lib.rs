@@ -704,6 +704,10 @@ pub mod h264_mp4;
 /// process.
 pub mod hevc_mp4;
 pub mod iam_authorization;
+/// The ONE reading of whether a value supplied for a condition context key is a value of the
+/// data type its supplier declared for it — the same reading [`iam_authorization`] compares a
+/// clause of that type by — for every service that takes a request context from its caller.
+pub mod iam_context_values;
 /// The ONE reading of the published form of an IAM entity PATH, for every service that takes
 /// one or builds one — the form IAM's own `pathType` publishes in prose and that its
 /// `@pattern` cannot decide, since Smithy's `@pattern` is a find and that pattern's

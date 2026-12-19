@@ -738,11 +738,13 @@ const SIMULATED_CASES: &[SimulatedCase] = &[
         missing: &["aws:SourceIp"],
     },
     SimulatedCase {
-        case: "an operator this evaluation cannot decide at all",
+        case: "a binary operator over a key the request leaves out",
         condition: r#"{"BinaryEquals":{"aws:SourceVpce":"dnBjZS0wYWJj"}}"#,
         supplied: None,
-        decision: EXPLICIT_DENY,
-        real_call_refused: true,
+        decision: ALLOWED,
+        // The key is absent from the simulation and from the real call alike, so the positive
+        // clause is false either way and the deny applies to neither.
+        real_call_refused: false,
         missing: &["aws:SourceVpce"],
     },
 ];

@@ -106,7 +106,8 @@ const MAX_SIMULATED_CONTEXT_VALUES: usize = 1_000;
 /// it asks to have decided — so what bounds it has to be the PRODUCT rather than either
 /// factor, which are bounded on their own ([`MAX_SIMULATED_DOCUMENTS`],
 /// [`MAX_EVALUATIONS_PER_PAGE`]) while a document small enough for the evaluation to read
-/// (`service_common::iam_authorization::MAX_POLICY_BYTES`, 64 KiB) can still state hundreds
+/// (`service_common::iam_authorization::MAX_POLICY_BYTES`, the published maximum length of a
+/// policy document) can still state hundreds
 /// of statements. Past the bound the request is REFUSED rather than answered with a
 /// truncated report, exactly as the context keys one page may report are
 /// ([`MAX_SIMULATED_CONTEXT_KEYS`]): a short list would read as "these are the only
@@ -332,6 +333,16 @@ pub fn request_defect(request: &SimulationInput<'_>) -> Option<String> {
         }
     }
 
+    // "The data type of the value (or values) specified in the ContextKeyValues parameter"
+    // (`ContextEntry$ContextKeyType`): the declared type is the type a `Condition` clause
+    // over that key would read its value as, so a value that is not a value of it is one no
+    // clause could be decided from — and a simulation run from it would report a verdict
+    // reached from a value the request could not have carried. Such a request is refused
+    // rather than simulated ([`context_value_defect`]).
+    if let Some(defect) = context_value_defect(request.context_entries) {
+        return Some(defect);
+    }
+
     // "Each operation must include the service identifier, such as iam:CreateUser": an
     // action name with no service prefix names no action, so nothing can be decided
     // about it. The refusal is the one fixed sentence IAM words it in
@@ -502,6 +513,89 @@ fn supplied_context_values(entries: Option<&[ContextEntry]>) -> usize {
         .map(|entry| entry.context_key_values.as_ref().map_or(0, Vec::len))
         .sum()
 }
+
+/// Why the condition values `entries` carries cannot be simulated, as the sentence to refuse
+/// the request with, or `None` when they can.
+///
+/// An entry declares the data type of the values it carries
+/// (`ContextEntry$ContextKeyType`), and a value is checked against that declaration by the
+/// reading the evaluator compares a clause of that type by
+/// ([`::service_common::iam_context_values`]): a value no clause over the key could be decided
+/// from is one the simulation is refused rather than run with. The FIRST such value refuses
+/// the request, and the sentence names the key it was supplied for and what a value of the
+/// declared type would have been ([`EXPECTED_OF_TYPE`]) — the two things a caller reads to
+/// make the value one of its type.
+///
+/// An entry that declares no type declares nothing to check a value against, and one that
+/// names no key supplies a value for no key at all, so neither is read here.
+fn context_value_defect(entries: Option<&[ContextEntry]>) -> Option<String> {
+    for entry in entries.unwrap_or_default() {
+        let (Some(key), Some(declared)) = (
+            entry.context_key_name.as_deref(),
+            entry.context_key_type.as_deref(),
+        ) else {
+            continue;
+        };
+        let expected = match expected_of_type(declared) {
+            Some(expected) => expected,
+            // A type whose values this states nothing about refuses none of them; the entries
+            // after it are still read.
+            None => continue,
+        };
+        for value in entry.context_key_values.iter().flatten() {
+            if !::service_common::iam_context_values::is_of_declared_type(declared, value) {
+                return Some(format!(
+                    "Invalid context value for key {key}: expected {expected}"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// What a value of the `declared` data type would have been, as the refusal of a value that is
+/// not one states it ([`EXPECTED_OF_TYPE`]).
+///
+/// A LIST type is its element type repeated — `ContextKeyValues` carries the values of either —
+/// so the value a refusal is about is one value of that element type, and what it states is
+/// what that element type's own values are. `None` for a type whose values this states nothing
+/// about: the STRING type, every value being one of it, and a spelling the enum does not
+/// publish at all, which the wire validation of the member refuses before any of this is
+/// reached.
+fn expected_of_type(declared: &str) -> Option<&'static str> {
+    let element = declared.strip_suffix("List").unwrap_or(declared);
+    EXPECTED_OF_TYPE
+        .iter()
+        .find(|(published, _)| *published == element)
+        .map(|(_, expected)| *expected)
+}
+
+/// What each data type IAM checks a context value against is stated as in the refusal of a
+/// value that is not one of it, by the spelling `ContextKeyTypeEnum` publishes that type under
+/// (`smithy_query(query="shape",shape="ContextKeyTypeEnum")`).
+///
+/// Each entry is the END of the one sentence IAM refuses such a value in, closing full stop
+/// included, and the entries are held as DATA because that sentence is not one template over a
+/// type name: recorded refusals word the clause once per type, in IAM's own vocabulary for what
+/// the value was to be, and the three shapes they take differ from each other — the date type's
+/// names a date-time under a name the member does not publish it under, the numeric type's
+/// names the type in the spelling the member does publish, and the IP type's names an address
+/// and carries no word for a format at all. Reading any one of them as the template for the
+/// others words every other type differently from IAM, which is why they are not derived from
+/// the type's spelling.
+///
+/// The STRING type is not here and needs no entry: every value is a value of it, so no value
+/// declared as one is refused. The BOOLEAN type is the one whose refusal no recording of this
+/// corpus states; it is worded as its numeric sibling's is, that being the entry whose type the
+/// member publishes under the same kind of lowercase spelling.
+const EXPECTED_OF_TYPE: &[(&str, &str)] = &[
+    ("binary", "base-64 encoded binary format."),
+    ("boolean", "boolean format."),
+    ("date", "DateTime format."),
+    ("ip", "IP address."),
+    ("numeric", "numeric format."),
+];
+
 
 /// Whether `action` names a service and an action within it, the form `ActionNames`
 /// requires ("each operation must include the service identifier, such as
