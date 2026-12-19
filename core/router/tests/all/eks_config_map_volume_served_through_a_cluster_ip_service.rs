@@ -327,6 +327,7 @@ fn an_applied_deployment_serves_its_config_map_through_a_cluster_ip_service() {
                 created.body["cluster"]
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address and its Service CIDR \
                  block published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
@@ -377,6 +378,7 @@ fn an_applied_deployment_serves_its_config_map_through_a_cluster_ip_service() {
                 nodegroup.body["nodegroup"]
             );
             read_until(
+                &runtime,
                 "the node group to reach ACTIVE",
                 || {
                     eks(

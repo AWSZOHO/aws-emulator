@@ -247,6 +247,7 @@ fn a_services_endpoint_slices_carry_the_pods_it_selects() {
                 created.message()
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| {
@@ -276,6 +277,7 @@ fn a_services_endpoint_slices_carry_the_pods_it_selects() {
                 nodegroup.message()
             );
             read_until(
+                &runtime,
                 "the node group to reach ACTIVE",
                 || {
                     eks(

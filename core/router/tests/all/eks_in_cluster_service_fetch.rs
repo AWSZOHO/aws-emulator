@@ -313,6 +313,7 @@ fn a_pods_program_reaches_its_clusters_services_through_their_addresses() {
                 created.message()
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| {

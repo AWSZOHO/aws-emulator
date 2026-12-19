@@ -65,6 +65,92 @@ const NAMED_CONTAINER_PORT: i64 = 9090;
 /// pod declares a name for.
 const NUMBERED_TARGET_PORT: i64 = 8080;
 
+/// Open a connection to the loopback `port` a cluster published its Kubernetes API on,
+/// looking again while the HOST has no connection to give.
+///
+/// Getting a socket is a CONDITION like every other one these suites wait on, and the
+/// answer to a connect is not always the server's: a host whose loopback sockets are
+/// momentarily spent answers one with an error of its own — no ephemeral port left to bind
+/// while earlier ones sit out their close window, a descriptor budget spent — exactly as a
+/// port nothing listens on does. A suite that gives up on the first such answer reports the
+/// emulator as broken for something the emulator never did, so the attempt is made again
+/// instead, at [`POLL_INTERVAL`] and for [`POLLS`] looks — the same generous deadline every
+/// other wait here uses. An address that answers NOTHING for that whole deadline still
+/// fails, naming `what` and the last answer the host gave.
+///
+/// Nothing here measures elapsed time: the loop returns the moment the address accepts.
+pub(crate) async fn connected(port: u16, what: &str) -> tokio::net::TcpStream {
+    let mut last = String::new();
+    for _ in 0..POLLS {
+        match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
+            Ok(stream) => return stream,
+            Err(error) => last = error.to_string(),
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("{what}: the published address must accept: {last}")
+}
+
+/// RULE: [`connected`] answers a connection to an address that was NOT answering when these
+/// suites dialled it — an answer of the host's is looked past, and the stream is answered as
+/// soon as something listens there.
+///
+/// One case covers the class: a host with no socket to give answers a dial exactly as a port
+/// nothing listens on does, so an address that answers nothing when it is dialled and
+/// answers a moment later is that whole class. Nothing here asserts on elapsed time or
+/// sleeps for one; what is asserted is that the one-shot dial every suite used to make FAILS
+/// on such an address where this one does not.
+#[test]
+fn a_dialled_address_is_looked_at_again_until_it_answers() {
+    const CASE: &str = "an address that answers only after it was first dialled";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .expect("a current-thread runtime");
+    runtime.block_on(async {
+        // A loopback port of this host that nothing listens on: taken from the operating
+        // system and handed straight back. A dial of it is answered exactly as a dial made
+        // by a host with no socket left to give is.
+        let port = {
+            let taken = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("a loopback port");
+            taken
+                .local_addr()
+                .expect("the address the listener bound")
+                .port()
+        };
+        let one_shot = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await;
+        assert!(
+            one_shot.is_err(),
+            "case {CASE:?}: expected nothing to answer the port yet, got {one_shot:?}"
+        );
+        // The helper dials that same address, and goes on dialling it...
+        let dialling = tokio::spawn(async move { connected(port, CASE).await });
+        tokio::task::yield_now().await;
+        // ... while something starts listening there, which is what it then answers with.
+        let listening = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap_or_else(|error| panic!("case {CASE:?}: the port must be bindable: {error}"));
+        assert_eq!(
+            listening.local_addr().map(|bound| bound.port()).ok(),
+            Some(port),
+            "case {CASE:?}: expected the listener on the dialled port, got {:?}",
+            listening.local_addr()
+        );
+        let dialled = dialling
+            .await
+            .unwrap_or_else(|error| panic!("case {CASE:?}: the dial must not panic: {error}"));
+        assert_eq!(
+            dialled.peer_addr().map(|peer| peer.port()).ok(),
+            Some(port),
+            "case {CASE:?}: expected a connection to the dialled port, got {:?}",
+            dialled.peer_addr()
+        );
+    });
+}
+
 /// One answer from a cluster's published Kubernetes API address.
 #[derive(Debug)]
 pub(crate) struct ApiAnswer {
@@ -95,9 +181,7 @@ pub(crate) fn k8s(
         .unwrap_or_else(|error| panic!("{what}: {port:?} must be a port: {error}"));
     let payload = body.map(Value::to_string).unwrap_or_default();
     runtime.block_on(async move {
-        let mut stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap_or_else(|error| panic!("{what}: the published address must accept: {error}"));
+        let mut stream = connected(port, what).await;
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {}\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n\
@@ -130,19 +214,51 @@ pub(crate) fn k8s(
     })
 }
 
+/// Wait one [`POLL_INTERVAL`] ON THE RUNTIME the estate is served by, rather than by parking
+/// the thread that drives it.
+///
+/// These suites drive the emulator on a CURRENT-THREAD runtime, which runs the work a
+/// handler spawned — a stack's own provisioning, a launched instance coming up, a node
+/// joining its cluster, the clock a cluster's pods are stepped by — only while something is
+/// awaiting on it. Parking the thread between looks therefore stops the very work each loop
+/// is waiting for, so a condition that needs it arrives only as far as the loop's own
+/// requests happen to carry it, however generous the deadline is. Every wait here goes
+/// through this, so no loop can be written the parking way by accident.
+pub(crate) fn look_again(runtime: &tokio::runtime::Runtime) {
+    runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
+}
+
 /// Poll `read` until `holds` answers true, and answer the last read; panic naming
 /// `what` when the deadline passes first.
+///
+/// `runtime` is the one the reads are driven on, because that is what the wait between them
+/// is taken on ([`look_again`]).
+///
+/// The loop itself is [`read_until_dyn`], which is not generic: this crate's one test binary
+/// links every service, so the body of a helper every suite calls is compiled ONCE rather
+/// than once per pair of closures handed to it.
 pub(crate) fn read_until(
+    runtime: &tokio::runtime::Runtime,
     what: &str,
     mut read: impl FnMut() -> Answer,
     holds: impl Fn(&Answer) -> bool,
+) -> Answer {
+    read_until_dyn(runtime, what, &mut read, &holds)
+}
+
+/// [`read_until`]'s body, over the closures as trait objects — see that function.
+fn read_until_dyn(
+    runtime: &tokio::runtime::Runtime,
+    what: &str,
+    read: &mut dyn FnMut() -> Answer,
+    holds: &dyn Fn(&Answer) -> bool,
 ) -> Answer {
     let mut last = read();
     for _ in 0..POLLS {
         if holds(&last) {
             return last;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        look_again(runtime);
         last = read();
     }
     panic!("expected {what}; the last read answered {last:?}");
@@ -150,6 +266,8 @@ pub(crate) fn read_until(
 
 /// Poll the cluster's API server until `holds` answers true of what `path` reports,
 /// and answer that document; panic naming `what` when the deadline passes first.
+///
+/// The loop is [`api_until_dyn`], compiled once for the reason [`read_until`]'s is.
 pub(crate) fn api_until(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
@@ -157,12 +275,23 @@ pub(crate) fn api_until(
     path: &str,
     holds: impl Fn(&Value) -> bool,
 ) -> Value {
+    api_until_dyn(runtime, endpoint, what, path, &holds)
+}
+
+/// [`api_until`]'s body, over the predicate as a trait object — see that function.
+fn api_until_dyn(
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+    what: &str,
+    path: &str,
+    holds: &dyn Fn(&Value) -> bool,
+) -> Value {
     let mut last = k8s(runtime, endpoint, what, "GET", path, None);
     for _ in 0..POLLS {
         if last.status == 200 && holds(&last.body) {
             return last.body;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        look_again(runtime);
         last = k8s(runtime, endpoint, what, "GET", path, None);
     }
     panic!("expected {what}; the last read answered {last:?}");
@@ -329,6 +458,7 @@ fn a_services_endpoints_are_the_addresses_of_the_pods_it_selects() {
                 created.message()
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| {
@@ -358,6 +488,7 @@ fn a_services_endpoints_are_the_addresses_of_the_pods_it_selects() {
                 nodegroup.message()
             );
             read_until(
+                &runtime,
                 "the node group to reach ACTIVE",
                 || {
                     eks(

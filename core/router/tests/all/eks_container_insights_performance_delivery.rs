@@ -39,6 +39,7 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::eks_service_endpoints::{look_again, read_until};
 use crate::eks_wire::{cluster_body, ec2, eks, iam, role_arn, Answer, REGION};
 use crate::query_wire::elements;
 
@@ -120,24 +121,6 @@ pub(crate) fn logs(
         text,
         body: parsed,
     }
-}
-
-/// Poll `read` until `holds` answers true, and answer the last read; panic naming `what`
-/// when the deadline passes first.
-pub(crate) fn read_until(
-    what: &str,
-    mut read: impl FnMut() -> Answer,
-    holds: impl Fn(&Answer) -> bool,
-) -> Answer {
-    let mut last = read();
-    for _ in 0..POLLS {
-        if holds(&last) {
-            return last;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-        last = read();
-    }
-    panic!("expected {what}; the last read answered {last:?}");
 }
 
 /// The account's own default subnets, read from EC2 rather than invented.
@@ -241,6 +224,7 @@ pub(crate) fn cluster_with_a_node(
         created.message()
     );
     read_until(
+        runtime,
         "the cluster to reach ACTIVE",
         || eks(router, runtime, "GET", &format!("/clusters/{name}"), None),
         |answer| answer.body["cluster"]["status"] == json!("ACTIVE"),
@@ -263,6 +247,7 @@ pub(crate) fn cluster_with_a_node(
         nodegroup.message()
     );
     read_until(
+        runtime,
         "the node group to reach ACTIVE",
         || {
             eks(
@@ -322,6 +307,7 @@ fn install_observability_addon(
         created.message()
     );
     read_until(
+        runtime,
         "the observability add-on to reach ACTIVE",
         || describe_addon(router, runtime, cluster),
         |answer| answer.body["addon"]["status"] == json!("ACTIVE"),
@@ -389,7 +375,7 @@ pub(crate) fn delivered_messages(
         // The add-on is read the way a client waiting on the agent reads it, which is
         // also what materialises a collection the clock has made due.
         describe_addon(router, runtime, cluster);
-        std::thread::sleep(POLL_INTERVAL);
+        look_again(runtime);
     }
     Vec::new()
 }

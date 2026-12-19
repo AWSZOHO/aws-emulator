@@ -91,6 +91,7 @@ fn a_pinned_addon_version_is_the_image_the_clusters_nodes_run() {
                 created.message()
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| {
@@ -127,6 +128,7 @@ fn a_pinned_addon_version_is_the_image_the_clusters_nodes_run() {
                 nodegroup.message()
             );
             read_until(
+                &runtime,
                 "the node group to reach ACTIVE",
                 || {
                     eks(
@@ -268,6 +270,7 @@ fn a_pinned_addon_version_is_the_image_the_clusters_nodes_run() {
             // the cluster is read while it waits, so what the cluster reports below is
             // what it owed before anybody looked.
             let settled = read_until(
+                &runtime,
                 "the add-on to reach ACTIVE",
                 || {
                     eks(

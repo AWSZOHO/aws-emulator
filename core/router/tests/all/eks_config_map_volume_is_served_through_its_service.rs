@@ -284,6 +284,7 @@ fn a_config_maps_bytes_are_served_by_the_pod_that_mounts_it_and_reached_through_
                 created.message()
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| {

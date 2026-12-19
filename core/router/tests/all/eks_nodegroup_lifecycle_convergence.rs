@@ -35,7 +35,7 @@ use std::sync::Arc;
 use aws_emulator_router::{build_router, InMemoryEngine};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::eks_service_endpoints::k8s;
+use crate::eks_service_endpoints::{k8s, read_until};
 use crate::eks_stack_deployed_nodegroup_pulls_its_cached_image::ready_nodes;
 use crate::eks_wire::{autoscaling, cluster_body, ec2, eks, role_arn, Answer};
 use crate::query_wire::{element, elements, opt_element};
@@ -43,30 +43,10 @@ use crate::query_wire::{element, elements, opt_element};
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
-/// How often a clock-owed read is retried, and for how long in all: nothing inside the
-/// emulator sleeps for a due instant, so a status is polled rather than waited for, with a
-/// deadline far above every span this service owes (the longest is its deletion window).
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-/// See [`POLL_INTERVAL`]: 400 polls at 50ms is a 20-second deadline.
-const POLLS: usize = 400;
-
-/// Poll `read` until `holds` answers true, and answer the last read; panic naming `what`
-/// when the deadline passes first.
-fn read_until(
-    what: &str,
-    mut read: impl FnMut() -> Answer,
-    holds: impl Fn(&Answer) -> bool,
-) -> Answer {
-    let mut last = read();
-    for _ in 0..POLLS {
-        if holds(&last) {
-            return last;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-        last = read();
-    }
-    panic!("expected {what}; the last read answered {last:?}");
-}
+// How often a clock-owed read is looked at again, and for how long in all, is the crate's
+// own: every wait here goes through `crate::eks_service_endpoints::read_until`, which looks
+// again ON the runtime the estate is served by rather than by parking the thread that drives
+// it, with a deadline far above every span this service owes.
 
 #[test]
 fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
@@ -77,7 +57,13 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
+            // The estate this drives opens sockets and waits for instants of its own — the
+            // cluster's API server address, a launched instance's telemetry — so the runtime
+            // it is served on carries the IO and the timers that work needs, exactly as the
+            // second test of this suite does.
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
                 .build()
                 .expect("a current-thread runtime");
 
@@ -116,6 +102,7 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
                 created.message()
             );
             read_until(
+                &runtime,
                 "the cluster to reach ACTIVE",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
@@ -149,6 +136,7 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
 
             // 1. CREATING -> ACTIVE.
             let active = read_until(
+                &runtime,
                 "the node group to reach ACTIVE",
                 || eks(&router, &runtime, "GET", &path, None),
                 |answer| answer.body["nodegroup"]["status"] == serde_json::json!("ACTIVE"),
@@ -185,6 +173,7 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
                 .expect("the update's own id")
                 .to_string();
             let settled = read_until(
+                &runtime,
                 "the node group to return to ACTIVE carrying the new scaling configuration",
                 || eks(&router, &runtime, "GET", &path, None),
                 |answer| {
@@ -200,6 +189,7 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
                 settled.text
             );
             let update = read_until(
+                &runtime,
                 "the update to report Successful",
                 || {
                     eks(
@@ -233,6 +223,7 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
                 deleted.text
             );
             let gone = read_until(
+                &runtime,
                 "the node group to be reported absent once its removal has finished",
                 || eks(&router, &runtime, "GET", &path, None),
                 |answer| answer.status == 404,
@@ -271,6 +262,7 @@ fn a_node_group_scales_and_is_torn_down_to_a_not_found() {
                 cluster_deleted.message()
             );
             let cluster_gone = read_until(
+                &runtime,
                 "the deleted cluster to be reported absent",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| answer.status == 404,
@@ -422,6 +414,7 @@ fn a_node_groups_sizes_are_backed_by_its_auto_scaling_group() {
                 created.message()
             );
             let running = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
@@ -456,6 +449,7 @@ fn a_node_groups_sizes_are_backed_by_its_auto_scaling_group() {
                 answer.message()
             );
             let active = read_until(
+                &runtime,
                 "the node group to reach ACTIVE",
                 || eks(&router, &runtime, "GET", &path, None),
                 |answer| answer.body["nodegroup"]["status"] == serde_json::json!("ACTIVE"),
@@ -521,6 +515,7 @@ fn a_node_groups_sizes_are_backed_by_its_auto_scaling_group() {
                 );
 
                 let settled = read_until(
+                    &runtime,
                     "the node group to carry the sizes the change leaves it with",
                     || eks(&router, &runtime, "GET", &path, None),
                     |answer| {
@@ -541,6 +536,7 @@ fn a_node_groups_sizes_are_backed_by_its_auto_scaling_group() {
                 // the same triple, and holds that many instances once the launches and
                 // terminations it made are through.
                 let held = read_until(
+                    &runtime,
                     "the Auto Scaling group to hold the node group's new size",
                     || group_instances(&router, &runtime, &group_name),
                     |answer| {

@@ -45,9 +45,10 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::eks_service_endpoints::read_until;
 use crate::eks_container_insights_performance_delivery::{
     assert_emf_about, attach_policy, bind_agent_role, cluster_with_a_node, created_role,
-    default_subnets, delivered_messages, describe_addon, logs, performance_messages, read_until,
+    default_subnets, delivered_messages, describe_addon, logs, performance_messages,
     published_agent_service_account, ABSENCE_LOOKS, AGENT_POLICY, AGENT_SERVICE_ACCOUNT,
     BOOT_STACK_SIZE, OBSERVABILITY_ADDON, POLLS, POLL_INTERVAL, WORKER_NODE_POLICY,
 };
@@ -112,6 +113,7 @@ fn active_cluster(
         created.message()
     );
     read_until(
+        runtime,
         "the cluster to reach ACTIVE",
         || describe_cluster(router, runtime, name),
         |answer| answer.body["cluster"]["status"] == json!("ACTIVE"),
@@ -314,6 +316,7 @@ fn enabling_a_log_type_on_a_cluster_created_without_one_serves_its_group_and_str
 
                 let update_id = start_logging_update(&router, &runtime, &row);
                 let settled = read_until(
+                    &runtime,
                     "the logging update to reach a terminal status",
                     || {
                         eks(
@@ -463,6 +466,7 @@ fn active_addon(
         created.message()
     );
     let settled = read_until(
+        runtime,
         "the add-on to reach ACTIVE",
         || {
             eks(

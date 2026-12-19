@@ -46,12 +46,13 @@ use crate::eks_published_kubeconfig_is_usable_and_audited::tls_exchange;
 // (`eks_service_endpoints`): a second copy of any of them would be the same code compiled
 // into this crate's one test binary twice.
 use crate::eks_service_endpoints::{
-    default_subnets, k8s, ApiAnswer, BOOT_STACK_SIZE, POLL_INTERVAL, POLLS,
+    connected, default_subnets, k8s, look_again, ApiAnswer, BOOT_STACK_SIZE, POLLS,
 };
 use crate::eks_wire::{base64url, eks, send, Answer, REGION};
 use crate::query_wire::{elements, form_encode, outputs_of};
 
-/// How many times the deploy below looks again for a settled stack, at [`POLL_INTERVAL`].
+/// How many times the deploy below looks again for a settled stack, at the cadence every
+/// wait of these suites looks at ([`crate::eks_service_endpoints::POLL_INTERVAL`]).
 ///
 /// GENEROUS, and its own rather than the shared count: a stack that provisions a cluster, the
 /// node group on it and that group's instances settles one transition span per dependency
@@ -60,18 +61,6 @@ use crate::query_wire::{elements, form_encode, outputs_of};
 /// here measures elapsed time; the deadline is only so a failure is a failure rather than a
 /// hang, and the loop returns the moment the stack is no longer in progress.
 const DEPLOY_POLLS: usize = 1_200;
-
-/// Wait one [`POLL_INTERVAL`] ON THE RUNTIME the estate is served by, rather than by parking
-/// this thread.
-///
-/// The in-process leg drives a current-thread runtime, which runs the work a handler spawned —
-/// a stack's own provisioning, a launched instance coming up, a node joining its cluster —
-/// only while something is awaiting on it. Parking the thread between looks therefore stops the
-/// very work each loop is waiting for, so a condition that needs it never arrives however long
-/// the deadline is.
-fn look_again(runtime: &tokio::runtime::Runtime) {
-    runtime.block_on(async { tokio::time::sleep(POLL_INTERVAL).await });
-}
 
 /// The CloudFormation API version a client sends in an awsQuery body.
 const CFN_VERSION: &str = "2010-05-15";
@@ -94,6 +83,15 @@ const CLUSTER_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy";
 const WORKER_NODE_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy";
 const CNI_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy";
 const ECR_READ_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly";
+
+/// How long ONE answer of a kept-alive connection is waited for before the wait is called a
+/// hang rather than a server that is busy.
+///
+/// GENEROUS, for the reason [`DEPLOY_POLLS`] is: nothing here measures elapsed time, and a
+/// host that is running everything else at once answers every request later than an idle one
+/// — so the bound is only there to make a server that will never answer a failure rather
+/// than a hang, not to judge how fast this one is.
+const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The statuses answered for `paths` sent one after another on ONE connection, the way a
 /// stock client that keeps its connection alive sends them.
@@ -129,9 +127,7 @@ fn kept_alive(
         })
         .collect();
     runtime.block_on(async move {
-        let mut stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap_or_else(|error| panic!("{what}: the published address must accept: {error}"));
+        let mut stream = connected(port, what).await;
         let mut held = Vec::new();
         let mut statuses = Vec::new();
         for request in &requests {
@@ -145,19 +141,16 @@ fn kept_alive(
                     break answer;
                 }
                 let mut chunk = [0u8; 4096];
-                let read = tokio::time::timeout(
-                    std::time::Duration::from_secs(10),
-                    stream.read(&mut chunk),
-                )
-                .await
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "{what}: the answer to every request of one connection must arrive; \
-                         {} answered so far",
-                        statuses.len()
-                    )
-                })
-                .unwrap_or_else(|error| panic!("{what}: the answer must be read: {error}"));
+                let read = tokio::time::timeout(ANSWER_DEADLINE, stream.read(&mut chunk))
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "{what}: the answer to every request of one connection must arrive; \
+                             {} answered so far",
+                            statuses.len()
+                        )
+                    })
+                    .unwrap_or_else(|error| panic!("{what}: the answer must be read: {error}"));
                 assert!(
                     read > 0,
                     "{what}: the connection must stay open for the next request; {} answered \

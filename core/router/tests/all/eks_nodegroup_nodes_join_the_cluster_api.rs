@@ -34,106 +34,21 @@ use std::sync::Arc;
 use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::eks_wire::{autoscaling, cluster_body, ec2, eks, role_arn, Answer};
+use crate::eks_service_endpoints::{k8s, look_again, read_until, POLLS};
+use crate::eks_wire::{autoscaling, cluster_body, ec2, eks, role_arn};
 use crate::query_wire::{elements, opt_element};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
-/// How often a clock-owed read is looked at again, and how many times in all:
-/// nothing inside the emulator sleeps for a due instant, so a condition is polled
-/// rather than waited for, with a deadline far above every span this service owes.
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-/// See [`POLL_INTERVAL`]: 400 looks at 50ms is a 20-second deadline.
-const POLLS: usize = 400;
-
 /// The label every Amazon EKS node carries naming the node group it belongs to.
 const NODEGROUP_LABEL: &str = "eks.amazonaws.com/nodegroup";
 
-/// Poll `read` until `holds` answers true, and answer the last read; panic naming
-/// `what` when the deadline passes first.
-fn read_until(
-    what: &str,
-    mut read: impl FnMut() -> Answer,
-    holds: impl Fn(&Answer) -> bool,
-) -> Answer {
-    let mut last = read();
-    for _ in 0..POLLS {
-        if holds(&last) {
-            return last;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-        last = read();
-    }
-    panic!("expected {what}; the last read answered {last:?}");
-}
-
-/// One answer from the cluster's published Kubernetes API address.
-#[derive(Debug)]
-struct ApiAnswer {
-    status: u16,
-    body: Value,
-}
-
-/// One request to that address, the way a kubeconfig-built client makes it: one
-/// HTTP/1.1 exchange on the port the cluster published, presenting the ACCOUNT's
-/// own credential — the principal that created the cluster and administers it.
-/// An API server authenticates every request, so a client of one presents a token.
-fn k8s(
-    runtime: &tokio::runtime::Runtime,
-    endpoint: &str,
-    what: &str,
-    method: &str,
-    path: &str,
-) -> ApiAnswer {
-    let authority = endpoint
-        .strip_prefix("https://")
-        .unwrap_or_else(|| panic!("{what}: expected an https endpoint, got {endpoint:?}"))
-        .to_string();
-    let (_, port) = authority
-        .rsplit_once(':')
-        .unwrap_or_else(|| panic!("{what}: the endpoint must carry a port, got {authority:?}"));
-    let port: u16 = port
-        .parse()
-        .unwrap_or_else(|error| panic!("{what}: {port:?} must be a port: {error}"));
-    runtime.block_on(async move {
-        let mut stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap_or_else(|error| {
-                panic!("{what}: the published address must accept: {error}")
-            });
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {}\r\n\
-             Content-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            crate::eks_wire::account_kubernetes_bearer_token()
-        );
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .unwrap_or_else(|error| panic!("{what}: the request must be written: {error}"));
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .await
-            .unwrap_or_else(|error| panic!("{what}: the answer must be read: {error}"));
-        let text = String::from_utf8_lossy(&raw).to_string();
-        let (head, answered) = text
-            .split_once("\r\n\r\n")
-            .unwrap_or_else(|| panic!("{what}: expected an HTTP answer, got {text:?}"));
-        let status = head
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|code| code.parse::<u16>().ok())
-            .unwrap_or_else(|| panic!("{what}: expected a status line, got {head:?}"));
-        ApiAnswer {
-            status,
-            body: serde_json::from_str(answered).unwrap_or(Value::Null),
-        }
-    })
-}
+// The answer and the request this suite reads that address with are the crate's own
+// (`crate::eks_service_endpoints::k8s`): one HTTP/1.1 exchange on the port the cluster
+// published, presenting the ACCOUNT's own credential — the principal that created the
+// cluster and administers it — and dialled until that address answers.
 
 /// The nodes of `nodegroup` the cluster reports as READY, as a client asks for
 /// them: the node collection restricted to the node group's own label, keeping
@@ -154,6 +69,7 @@ fn ready_nodes(
         what,
         "GET",
         &format!("/api/v1/nodes?labelSelector={NODEGROUP_LABEL}%3D{nodegroup}"),
+        None,
     );
     assert_eq!(
         answered.status, 200,
@@ -199,7 +115,7 @@ fn ready_nodes_until(
         if nodes.len() == wanted {
             return nodes;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        look_again(runtime);
     }
     panic!(
         "{what}: expected {wanted} Ready node(s) of {nodegroup:?}, got {:?}",
@@ -280,6 +196,7 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                 created.message()
             );
             let active = read_until(
+                &runtime,
                 "the cluster to reach ACTIVE with its API server address published",
                 || eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None),
                 |answer| {
@@ -323,6 +240,7 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                     answer.message()
                 );
                 let settled = read_until(
+                    &runtime,
                     "the node group to reach ACTIVE",
                     || {
                         eks(
@@ -393,6 +311,7 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                 "the whole node collection",
                 "GET",
                 "/api/v1/nodes",
+                None,
             );
             assert_eq!(
                 whole.status, 200,
@@ -410,6 +329,7 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                 "a selector no node satisfies",
                 "GET",
                 &format!("/api/v1/nodes?labelSelector={NODEGROUP_LABEL}%3Dng-absent"),
+                None,
             );
             assert_eq!(
                 (none.status, none.body["items"].as_array().map(Vec::len)),
@@ -482,6 +402,7 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                     deleted.message()
                 );
                 read_until(
+                    &runtime,
                     "the node group to be reported absent once its removal has finished",
                     || {
                         eks(
