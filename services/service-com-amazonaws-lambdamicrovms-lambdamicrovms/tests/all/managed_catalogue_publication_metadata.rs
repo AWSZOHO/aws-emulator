@@ -5,10 +5,11 @@
 //! and of each generation it publishes (`ListManagedMicrovmImageVersions`).
 //!
 //! RULE: the instants a published catalogue entry reports are the catalogue's OWN
-//! metadata, not the clock of the read — an entry's `createdAt` is the instant its oldest
-//! published generation was published and its `updatedAt` the instant its newest one was
-//! (so the two are distinct for every image published in more than one generation, with
-//! `updatedAt` the later), each published generation reports its own publication instant
+//! metadata, not the clock of the read — an entry carries the instant AWS first published
+//! it and the instant AWS last WROTE it, both published metadata of the entry row itself
+//! rather than values recomputed from the generations the entry lists (AWS writes the row
+//! whenever anything it publishes about that base image changes, not only when a
+//! generation ships), each published generation reports its own publication instant
 //! (never rewritten after publication, so its `createdAt` and `updatedAt` are that one
 //! instant), and none of those values moves between reads, between regions, or because of
 //! anything an account does.
@@ -16,12 +17,13 @@
 //! Two kinds of assertion live here. The consistency and stability suites read their
 //! expectation from the catalogue the handlers project (`state::managed_base_image_publication`,
 //! `state::managed_base_image_version_published_at`), so they say nothing about any one
-//! epoch value; `the_catalogue_reports_the_instants_aws_publishes` instead pins the
-//! PUBLISHED instants themselves (`PUBLISHED_INSTANTS`), read from the wire, so the
-//! catalogue cannot drift to instants this emulator chose. The page walk, the identifier
-//! forms and the generation ids themselves are the subject of
-//! `managed_base_image_catalogue`, `managed_base_image_versions` and
-//! `managed_base_image_generations`.
+//! epoch value; `the_catalogue_reports_the_instants_aws_publishes` and
+//! `an_entry_reports_the_pair_aws_publishes_for_it_rather_than_its_generations` instead
+//! pin the PUBLISHED instants themselves (`PUBLISHED_INSTANTS`,
+//! `PUBLISHED_ENTRY_INSTANTS`), read from the wire, so the catalogue cannot drift to
+//! instants this emulator chose. The page walk, the identifier forms and the generation
+//! ids themselves are the subject of `managed_base_image_catalogue`,
+//! `managed_base_image_versions` and `managed_base_image_generations`.
 //!
 //! Each test states that rule and exercises it over a SET of inputs; the values any one
 //! row happens to carry are examples, not the specification. The wire harness
@@ -31,7 +33,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     managed_base_image_arn, managed_base_image_publication,
     managed_base_image_version_published_at, published_managed_base_image_versions,
-    MANAGED_BASE_IMAGE_IDS,
+    MANAGED_BASE_IMAGE_IDS, MANAGED_BASE_IMAGE_PUBLICATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -132,6 +134,18 @@ const PUBLISHED_INSTANTS: &[(&str, &str, i64)] = &[
     ("al2023-1", "1", 1_790_702_978_629),
 ];
 
+/// The publication metadata AWS's catalogue publishes for each ENTRY of it, as `(base
+/// image id, createdAt, updatedAt)` in epoch MILLISECONDS.
+///
+/// Source: the row AWS's own `ListManagedMicrovmImages` answer carries for that base
+/// image. An entry's pair is published metadata of the ENTRY — AWS writes the row
+/// whenever anything it publishes about the base image changes, so its `updatedAt` is not
+/// the newest generation's publication instant ([`PUBLISHED_INSTANTS`]) and cannot be
+/// recomputed from it. Written out here so the service cannot drift to an entry instant
+/// of its own choosing.
+const PUBLISHED_ENTRY_INSTANTS: &[(&str, i64, i64)] =
+    &[("al2023-1", 1_781_715_610_862, 1_796_863_295_588)];
+
 /// The publication instants the catalogue table holds for `image_id`, as the
 /// epoch-seconds-with-fraction numbers a listing reports them as.
 fn published_pair(image_id: &str) -> (f64, f64) {
@@ -140,12 +154,16 @@ fn published_pair(image_id: &str) -> (f64, f64) {
     (created_at.as_secs_f64(), updated_at.as_secs_f64())
 }
 
-/// RULE: a catalogue entry's `createdAt` is the publication instant of the oldest
-/// generation the catalogue holds of it and its `updatedAt` that of the newest, so an
-/// image published in more than one generation reports two DISTINCT instants with
-/// `updatedAt` the later — in every region, because the entry is AWS's own.
+/// RULE: a catalogue entry reports the publication metadata of the ENTRY — the instant
+/// AWS first published it and the instant AWS last wrote it — in every region, because
+/// the entry is AWS's own. The row records that the entry exists from its first
+/// generation and is written at least whenever a generation ships, so its `createdAt` is
+/// the oldest published generation's instant and its `updatedAt` is at or after the
+/// newest one's; an entry AWS has written since the newest generation shipped reports an
+/// `updatedAt` LATER than that generation's instant, which is why the pair is the entry's
+/// own data rather than the extremes of its generations'.
 #[tokio::test]
-async fn a_catalogue_entry_reports_the_publication_instants_of_its_generations() {
+async fn a_catalogue_entry_reports_its_own_publication_metadata() {
     let router = emulator();
 
     // Rows span the whole published catalogue (`state::MANAGED_BASE_IMAGE_IDS`, the set
@@ -154,6 +172,20 @@ async fn a_catalogue_entry_reports_the_publication_instants_of_its_generations()
     for image_id in MANAGED_BASE_IMAGE_IDS {
         let (expected_created, expected_updated) = published_pair(image_id);
         let generations = published_managed_base_image_versions(image_id);
+        let generation_instants: Vec<i64> = generations
+            .iter()
+            .map(|generation| {
+                epoch_millis(
+                    managed_base_image_version_published_at(image_id, generation)
+                        .unwrap_or_else(|| {
+                            panic!("case {image_id:?}: generation {generation} is published")
+                        })
+                        .as_secs_f64(),
+                )
+            })
+            .collect();
+        let oldest_generation = generation_instants.iter().copied().min();
+        let newest_generation = generation_instants.iter().copied().max();
 
         for region in REGIONS {
             let case = format!("{image_id:?} in {region:?}");
@@ -165,30 +197,107 @@ async fn a_catalogue_entry_reports_the_publication_instants_of_its_generations()
             assert_eq!(
                 instant(&row, "createdAt", &case),
                 expected_created,
-                "case {case}: createdAt is the oldest published generation's instant, got {row}"
+                "case {case}: createdAt is the entry's own published instant, got {row}"
             );
             assert_eq!(
                 instant(&row, "updatedAt", &case),
                 expected_updated,
-                "case {case}: updatedAt is the newest published generation's instant, got {row}"
+                "case {case}: updatedAt is the instant the entry was last written, got {row}"
             );
 
-            // More than one generation published means the entry was written again after
-            // it was created, so the two instants cannot be the same value.
-            match generations.len() > 1 {
-                true => assert!(
-                    instant(&row, "updatedAt", &case) > instant(&row, "createdAt", &case),
-                    "case {case}: {} generations are published, so updatedAt is strictly later \
-                     than createdAt, got {row}",
-                    generations.len()
-                ),
-                false => assert_eq!(
-                    instant(&row, "updatedAt", &case),
-                    instant(&row, "createdAt", &case),
-                    "case {case}: one generation is published, so the entry was written once, \
-                     got {row}"
-                ),
+            // The entry exists from its first generation, and is written at least
+            // whenever a generation ships.
+            let created = epoch_millis(instant(&row, "createdAt", &case));
+            let updated = epoch_millis(instant(&row, "updatedAt", &case));
+            assert_eq!(
+                Some(created),
+                oldest_generation,
+                "case {case}: the entry was published with its oldest generation, expected \
+                 {oldest_generation:?} ms, got {created} ms ({row})"
+            );
+            assert!(
+                newest_generation.is_some_and(|newest| updated >= newest),
+                "case {case}: the entry was written no earlier than its newest generation \
+                 ({newest_generation:?} ms), got {updated} ms ({row})"
+            );
+            assert!(
+                updated >= created,
+                "case {case}: an entry is written no earlier than it was published, got \
+                 {updated} ms after {created} ms ({row})"
+            );
+        }
+    }
+}
+
+/// RULE: an entry's published pair is catalogue DATA of the entry
+/// ([`PUBLISHED_ENTRY_INSTANTS`]), carried whole to the millisecond, and is not the
+/// extremes of the generations the entry lists ([`PUBLISHED_INSTANTS`]): the catalogue
+/// publishes an entry instant for every base image it publishes, and nothing else.
+#[tokio::test]
+async fn an_entry_reports_the_pair_aws_publishes_for_it_rather_than_its_generations() {
+    let router = emulator();
+
+    // The rows cover the WHOLE published catalogue, so an entry the service publishes
+    // without a published pair here fails this suite instead of going unchecked.
+    let mut covered: Vec<&str> = PUBLISHED_ENTRY_INSTANTS
+        .iter()
+        .map(|(image_id, ..)| *image_id)
+        .collect();
+    covered.sort_unstable();
+    let mut carried: Vec<&str> = MANAGED_BASE_IMAGE_PUBLICATION
+        .iter()
+        .map(|(image_id, ..)| *image_id)
+        .collect();
+    carried.sort_unstable();
+    let mut serves: Vec<&str> = MANAGED_BASE_IMAGE_IDS.to_vec();
+    serves.sort_unstable();
+    assert_eq!(
+        (covered.clone(), carried),
+        (serves.clone(), serves),
+        "every published base image has an entry pair, and the catalogue carries no other"
+    );
+
+    for (image_id, created_millis, updated_millis) in PUBLISHED_ENTRY_INSTANTS {
+        let newest_generation = published_managed_base_image_versions(image_id)
+            .iter()
+            .filter_map(|generation| {
+                managed_base_image_version_published_at(image_id, generation)
+            })
+            .map(|published| epoch_millis(published.as_secs_f64()))
+            .max();
+
+        // Rows span the regions a request can be signed for: the entry is AWS's own, so
+        // the region changes only the ARN.
+        for region in REGIONS {
+            let case = format!("{image_id:?} in {region:?}");
+            let (status, catalogue) = list_managed(&router, region).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: listing the catalogue got {status} {catalogue}"
+            );
+
+            let row = row_for(&catalogue, &managed_base_image_arn(region, image_id), &case);
+            for (member, millis) in [
+                ("createdAt", *created_millis),
+                ("updatedAt", *updated_millis),
+            ] {
+                let wire = instant(&row, member, &case);
+                assert_eq!(
+                    epoch_millis(wire),
+                    millis,
+                    "case {case}: the entry's {member} is the instant AWS publishes for it, \
+                     expected {millis} ms, got {wire} ({} ms)",
+                    epoch_millis(wire)
+                );
             }
+
+            // The entry's own last-written instant, not a projection of the generation
+            // rows: this catalogue has been written since its newest generation shipped.
+            assert!(
+                newest_generation.is_some_and(|newest| *updated_millis > newest),
+                "case {case}: the entry was written after its newest generation shipped \
+                 ({newest_generation:?} ms), got {updated_millis} ms"
+            );
         }
     }
 }
@@ -338,12 +447,12 @@ async fn the_published_instants_never_move_under_reads_or_account_activity() {
     }
 }
 
-/// RULE: the instants the catalogue reports are the ones AWS PUBLISHES for those
-/// generations ([`PUBLISHED_INSTANTS`]) — AWS-owned metadata the emulator carries rather
-/// than instants of its own — and each reaches the wire whole, to the MILLISECOND AWS
-/// publishes it with, since every `Timestamp` of this API serializes as
-/// epoch-seconds-with-a-fraction. An entry's own pair is the extremes of its generations'
-/// published instants.
+/// RULE: the instants the catalogue reports for its GENERATIONS are the ones AWS
+/// PUBLISHES for them ([`PUBLISHED_INSTANTS`]) — AWS-owned metadata the emulator carries
+/// rather than instants of its own — and each reaches the wire whole, to the MILLISECOND
+/// AWS publishes it with, since every `Timestamp` of this API serializes as
+/// epoch-seconds-with-a-fraction. The entry's own pair is the subject of
+/// `an_entry_reports_the_pair_aws_publishes_for_it_rather_than_its_generations`.
 #[tokio::test]
 async fn the_catalogue_reports_the_instants_aws_publishes() {
     let router = emulator();
@@ -381,11 +490,6 @@ async fn the_catalogue_reports_the_instants_aws_publishes() {
         // the ARNs.
         for region in REGIONS {
             let case = format!("{image_id:?} in {region:?}");
-            let (status, catalogue) = list_managed(&router, region).await;
-            assert_eq!(
-                status, 200,
-                "case {case}: listing the catalogue got {status} {catalogue}"
-            );
             let (status, versions) = list_versions(&router, region, image_id).await;
             assert_eq!(
                 status, 200,
@@ -405,21 +509,6 @@ async fn the_catalogue_reports_the_instants_aws_publishes() {
                     );
                 }
             }
-
-            // The entry is published with its first generation and written again with
-            // every later one, so its pair is the extremes of those published instants.
-            let oldest = published.iter().map(|(_, millis)| *millis).min();
-            let newest = published.iter().map(|(_, millis)| *millis).max();
-            let entry = row_for(&catalogue, &managed_base_image_arn(region, image_id), &case);
-            assert_eq!(
-                (
-                    Some(epoch_millis(instant(&entry, "createdAt", &case))),
-                    Some(epoch_millis(instant(&entry, "updatedAt", &case)))
-                ),
-                (oldest, newest),
-                "case {case}: the entry reports the published instants of its oldest and newest \
-                 generations, expected {oldest:?} and {newest:?} ms, got {entry}"
-            );
         }
     }
 }

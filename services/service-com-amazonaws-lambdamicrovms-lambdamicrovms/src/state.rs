@@ -628,7 +628,9 @@ pub fn managed_base_image_arn(region: &str, image_id: &str) -> String {
 /// anchored on this service's API-version date. They carry the MILLISECOND component AWS
 /// publishes them with, which is the resolution every instant of this service is kept and
 /// reported at ([`millisecond_precision`]), so a client that keys a cache or a rebuild
-/// decision on an entry's `updatedAt` reads the same value AWS gives it. The release a
+/// decision on a generation's instants reads the same value AWS gives it. The instants the
+/// catalogue ENTRY these generations belong to reports are its own published metadata and
+/// live with the entry ([`MANAGED_BASE_IMAGE_PUBLICATION`]), not here. The release a
 /// generation ships is published metadata of the catalogue too, and AWS publishes it as
 /// that generation's OWN version: the generation counter written in the `major.minor`
 /// label form every version member of this API carries, so generation `1` of the Amazon
@@ -649,7 +651,9 @@ pub const MANAGED_BASE_IMAGE_VERSIONS: &[(&str, &str, &str, i64, &[&str])] = &[
         AL2023_PUBLISHED_ARCHITECTURES,
     ),
     // Generation 0, shipping the earlier release 0.0 of the same base image, published
-    // 2026-06-17T17:00:10.862Z.
+    // 2026-06-17T17:00:10.862Z — the instant the catalogue ENTRY for this base image was
+    // first published too, since the entry exists from its first generation (see
+    // `MANAGED_BASE_IMAGE_PUBLICATION`, which holds the entry's own pair).
     (
         "al2023-1",
         "0",
@@ -802,32 +806,56 @@ fn epoch_millis(at: DateTime) -> i64 {
     at.secs() * 1_000 + i64::from(at.subsec_nanos() / NANOS_PER_MILLISECOND)
 }
 
-/// When the catalogue entry for the base image `image_id` was published and when it was
-/// last republished, as `(createdAt, updatedAt)`. `None` for an id the catalogue does
-/// not publish.
+/// The publication metadata AWS's catalogue publishes for each ENTRY of it, as `(base
+/// image id, the instant the entry was first published, the instant it was last written)`
+/// in epoch MILLISECONDS.
 ///
-/// A catalogue ENTRY is published with its first generation and written again every time
-/// AWS publishes another generation of it, so its `createdAt` is the publication instant
-/// of its OLDEST generation and its `updatedAt` that of its NEWEST — both read from the
-/// one generation table, which is why a listing of the entry and a listing of its
-/// versions cannot disagree, and why the two instants differ for every image the
-/// catalogue publishes more than one generation of.
+/// A catalogue entry is published data of AWS's own catalogue in its own right, separate
+/// from the generations it lists ([`MANAGED_BASE_IMAGE_VERSIONS`]): the entry row is
+/// created when AWS first publishes that base image and WRITTEN AGAIN whenever anything
+/// the catalogue publishes about it changes — another generation shipping, but equally the
+/// architectures, the statuses or the description the entry carries — so when the entry
+/// was last written is metadata of the ENTRY and cannot be recovered from the generation
+/// rows. It is therefore held here beside them: deriving it from them would report the
+/// instant the newest generation shipped, which is the last time a GENERATION was
+/// published and not the last time the entry was.
+///
+/// Both instants are constants of AWS's catalogue, like every other value of it — the same
+/// pair on every read and in every region, moved by nothing an account does — and each
+/// carries the millisecond AWS publishes it with ([`millisecond_precision`]), so a client
+/// that keys a cache or a "is there a newer base image?" comparison on an entry's
+/// `updatedAt` reads the value AWS gives it. The entry's own ordering follows from what
+/// the row records: the entry exists from its first generation, so its first-published
+/// instant is that generation's, and it is written at least whenever a generation ships,
+/// so its last-written instant is no earlier than the newest generation's.
+pub const MANAGED_BASE_IMAGE_PUBLICATION: &[(&str, i64, i64)] = &[
+    // al2023-1: first published 2026-06-17T17:00:10.862Z, with the catalogue's first
+    // generation of it, and last written 2026-12-10T00:41:35.588Z — after the newest
+    // generation shipped (2026-09-29T17:29:38.629Z).
+    ("al2023-1", 1_781_715_610_862, 1_796_863_295_588),
+];
+
+/// When the catalogue entry for the base image `image_id` was published and when it was
+/// last written, as `(createdAt, updatedAt)`. `None` for an id the catalogue does not
+/// publish.
+///
+/// Read from the entry's own published metadata ([`MANAGED_BASE_IMAGE_PUBLICATION`]), so
+/// a listing reports the pair AWS publishes for the entry rather than one recomputed from
+/// the generations the entry lists — those are served, each with its own publication
+/// instant, by [`managed_base_image_version_published_at`].
 pub fn managed_base_image_publication(image_id: &str) -> Option<(DateTime, DateTime)> {
-    let mut published: Vec<i64> = match is_published_managed_base_image(image_id) {
-        true => MANAGED_BASE_IMAGE_VERSIONS
-            .iter()
-            .filter(|(id, ..)| *id == image_id)
-            .map(|(.., published_at, _)| *published_at)
-            .collect(),
-        false => Vec::new(),
-    };
-    published.sort_unstable();
-    let created_at = *published.first()?;
-    let updated_at = *published.last()?;
-    Some((
-        DateTime::from_millis(created_at),
-        DateTime::from_millis(updated_at),
-    ))
+    if !is_published_managed_base_image(image_id) {
+        return None;
+    }
+    MANAGED_BASE_IMAGE_PUBLICATION
+        .iter()
+        .find(|(id, ..)| *id == image_id)
+        .map(|(_, created_at, updated_at)| {
+            (
+                DateTime::from_millis(*created_at),
+                DateTime::from_millis(*updated_at),
+            )
+        })
 }
 
 /// The newest generation the catalogue publishes for the base image `image_id`: the
@@ -2283,13 +2311,13 @@ pub struct ManagedBaseImage {
     pub image_id: String,
     /// The ARN this entry carries in the region the request was signed for.
     pub image_arn: String,
-    /// When the catalogue entry was published: the publication instant of the oldest
-    /// generation the catalogue holds of it ([`managed_base_image_publication`]).
+    /// When AWS first published this catalogue entry — the entry's own published
+    /// metadata ([`managed_base_image_publication`]).
     pub created_at: DateTime,
-    /// When the entry was last written: the publication instant of the NEWEST generation
-    /// the catalogue holds of it, which is the last time AWS republished the entry. An
-    /// image the catalogue publishes a single generation of was written once, when it was
-    /// published.
+    /// When AWS last WROTE this catalogue entry: the entry's own published metadata too,
+    /// and not the publication instant of its newest generation — AWS writes the entry
+    /// whenever anything it publishes about the base image changes, so the two are the
+    /// same value only when the last such change was a generation shipping.
     pub updated_at: Option<DateTime>,
 }
 
@@ -2676,10 +2704,10 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
     /// ([`MANAGED_BASE_IMAGE_IDS`], [`is_published_managed_base_image`]), so a listing
     /// of it and a create that builds on it cannot disagree about which base images
     /// exist. The entries are AWS-owned, so each ARN carries `aws` in its account field
-    /// and the region the request named; the instants an entry reports are the
-    /// catalogue's own published metadata ([`managed_base_image_publication`]) rather
-    /// than any clock this store reads, so every read of the catalogue reports the same
-    /// pair and a client can cache and diff it.
+    /// and the region the request named; the instants an entry reports are the entry's
+    /// own published metadata ([`managed_base_image_publication`]) rather than any clock
+    /// this store reads, so every read of the catalogue reports the same pair and a
+    /// client can cache and diff it.
     pub fn managed_base_images(&self, region: &str) -> Vec<ManagedBaseImage> {
         let mut ids: Vec<&str> = MANAGED_BASE_IMAGE_IDS.to_vec();
         ids.sort_unstable();
