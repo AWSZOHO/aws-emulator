@@ -158,8 +158,9 @@ async fn a_required_input_refusal_carries_the_sentence_of_its_call_form() {
         ),
         (
             // An inline revision that states no document at all is the
-            // malformed-revision refusal, and its sentence is the same whichever
-            // operation read the revision.
+            // malformed-revision refusal, worded as what the call was going to do
+            // with the revision: only the call that REGISTERS one states the
+            // registering.
             "RegisterApplicationRevision",
             json!({
                 "applicationName": "refusal-sentences",
@@ -176,7 +177,7 @@ async fn a_required_input_refusal_carries_the_sentence_of_its_call_form() {
                 "revision": string_revision(""),
             }),
             "InvalidRevisionException",
-            "Content can not be empty when registering new revision",
+            "Content and Sha256 value of the string can't both be empty",
         ),
     ];
 

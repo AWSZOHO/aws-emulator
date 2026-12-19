@@ -81,19 +81,22 @@ pub fn is_part_missing(refusal: Refusal) -> bool {
 /// What the request this revision arrived on DOES with it: the sentence an
 /// inline revision carrying no document is refused with is the operation's own.
 ///
-/// CodeDeploy words that refusal as the thing the call was going to do — the
-/// operations that RECORD a revision state that content cannot be empty "when
-/// registering new revision", which is not something a read could state — so the
-/// operations that read one back state the revision's own fault instead. Every
-/// other refusal is about the revision alone and reads the same either way.
+/// CodeDeploy words that refusal as the thing the call was going to do, and only
+/// ONE call registers a revision — the operation whose whole purpose is
+/// recording one against the application states that content cannot be empty
+/// "when registering new revision". No other call was registering anything, so
+/// the one that deploys a revision and the two that read one back all state the
+/// revision's own fault instead: that its content and its digest may not BOTH be
+/// empty. Every other refusal is about the revision alone and reads the same
+/// whichever call read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
-    /// The call RECORDS the revision: `RegisterApplicationRevision`, and the
-    /// deployment that records the revision it deploys.
-    Recording,
-    /// The call READS a revision back: `GetApplicationRevision` and the batch
-    /// reader beside it.
-    Reading,
+    /// The call REGISTERS the revision: `RegisterApplicationRevision`.
+    Registering,
+    /// The call takes a revision to do something ELSE with it: the deployment
+    /// that deploys one, `GetApplicationRevision` and the batch reader beside
+    /// it.
+    NotRegistering,
 }
 
 /// The sentence `refusal` is answered with for a request of `intent`. The only
@@ -115,10 +118,14 @@ pub fn message(refusal: Refusal, intent: Intent) -> String {
         // CodeDeploy's own sentences for an inline revision that carries no
         // document, in its own spelling ("can not", two words; "can't", one
         // contraction), each stating what the call it was sent to was going to do
-        // with the revision — see [`Intent`].
+        // with the revision — see [`Intent`]. The sentence for a call that was
+        // not registering names BOTH members of the inline pair, because either
+        // one of them alone would have satisfied the service.
         Refusal::EmptyInlineContent => match intent {
-            Intent::Recording => "Content can not be empty when registering new revision",
-            Intent::Reading => "Content and Sha256 value of the string can't both be empty",
+            Intent::Registering => "Content can not be empty when registering new revision",
+            Intent::NotRegistering => {
+                "Content and Sha256 value of the string can't both be empty"
+            }
         }
         .to_string(),
         // An inline revision carries "the SHA256 hash value of the revision
@@ -576,34 +583,34 @@ mod tests {
         // The sentence for an inline revision that states nothing is the one the
         // CALL's own intent words it as; every other refusal is about the
         // revision alone and reads the same either way.
-        let recording = message(Refusal::EmptyInlineContent, Intent::Recording);
+        let registering = message(Refusal::EmptyInlineContent, Intent::Registering);
         assert_eq!(
-            recording, "Content can not be empty when registering new revision",
-            "case the empty inline revision recorded: expected the sentence for recording one, \
-             got {recording:?}"
+            registering, "Content can not be empty when registering new revision",
+            "case the empty inline revision registered: expected the sentence for registering \
+             one, got {registering:?}"
         );
-        let reading = message(Refusal::EmptyInlineContent, Intent::Reading);
+        let other = message(Refusal::EmptyInlineContent, Intent::NotRegistering);
         assert_eq!(
-            reading, "Content and Sha256 value of the string can't both be empty",
-            "case the empty inline revision read back: expected the sentence for reading one, \
-             got {reading:?}"
+            other, "Content and Sha256 value of the string can't both be empty",
+            "case the empty inline revision on a call that registers nothing: expected the \
+             sentence naming both members, got {other:?}"
         );
-        let mismatched = message(Refusal::ContentDigestMismatch, Intent::Reading);
+        let mismatched = message(Refusal::ContentDigestMismatch, Intent::NotRegistering);
         assert_eq!(
             mismatched, "sha256 value of the String doesn't match the content sha256 value",
             "case the inline revision whose digest is not its content's: expected the sentence \
              for that disagreement, got {mismatched:?}"
         );
         assert_eq!(
-            message(Refusal::ContentDigestMismatch, Intent::Recording),
+            message(Refusal::ContentDigestMismatch, Intent::Registering),
             mismatched,
             "case the digest disagreement: one sentence whichever call read the revision, got \
              {mismatched:?}"
         );
-        for intent in [Intent::Recording, Intent::Reading] {
+        for intent in [Intent::Registering, Intent::NotRegistering] {
             let no_location = message(Refusal::NoLocation, intent);
             assert_ne!(
-                no_location, recording,
+                no_location, registering,
                 "case the two refusals under {intent:?}: each states its own cause, got \
                  {no_location:?}"
             );

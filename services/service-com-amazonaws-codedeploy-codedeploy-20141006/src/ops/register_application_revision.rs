@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// [`crate::state::revision_location::is_part_missing`] divides a required part
 /// the request never stated (`RevisionRequiredException`, naming that part) from
 /// a part it stated that identifies nothing (`InvalidRevisionException`). This
-/// call RECORDS the revision, which is the intent the sentence for an inline
+/// call REGISTERS the revision, which is the intent the sentence for an inline
 /// revision carrying no document is stated as
 /// ([`crate::state::revision_location::Intent`]).
 fn refused_revision(
@@ -233,7 +233,7 @@ fn refused_revision(
 ) -> RegisterApplicationRevisionError {
     let message = Some(crate::state::revision_location::message(
         refusal,
-        crate::state::revision_location::Intent::Recording,
+        crate::state::revision_location::Intent::Registering,
     ));
     if crate::state::revision_location::is_part_missing(refusal) {
         return RegisterApplicationRevisionErrorModeled::RevisionRequiredException(

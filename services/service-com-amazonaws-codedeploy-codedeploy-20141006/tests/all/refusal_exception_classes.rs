@@ -48,10 +48,10 @@ async fn refused(emulator: &Emulator, case: &str, operation: &str, request: Valu
     (error_code(&body), message)
 }
 
-/// The two sentences one refusal is stated with: as the calls that RECORD a
-/// revision word it, and as the calls that READ one back word it. They differ only
-/// where CodeDeploy words the refusal as what the call was going to do with the
-/// revision.
+/// The two sentences one refusal is stated with: as the call that REGISTERS a
+/// revision words it, and as every other call taking one words it. They differ
+/// only where CodeDeploy words the refusal as what the call was going to do with
+/// the revision.
 type Sentences = (&'static str, &'static str);
 
 // ---------------------------------------------------------------------------
@@ -75,10 +75,10 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
     // the member, so they are judged on what it says.
     //
     // (case, the `revision` member of the request or `None` for a request
-    // carrying none, the expected code, the expected sentence — as the calls that
-    // RECORD the revision state it, and as the calls that READ one back state it,
-    // which differ only where CodeDeploy words the refusal as what the call was
-    // going to do with the revision)
+    // carrying none, the expected code, the expected sentence — as the call that
+    // REGISTERS a revision states it, and as every other call taking one states
+    // it, which differ only where CodeDeploy words the refusal as what the call
+    // was going to do with the revision)
     type RevisionRefusalCase = (&'static str, Option<Value>, &'static str, Sentences);
     let cases: &[RevisionRefusalCase] = &[
         (
@@ -149,7 +149,8 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
         ),
         (
             // The one row whose sentence depends on the call: CodeDeploy words
-            // this refusal as what the call was going to do with the revision.
+            // this refusal as what the call was going to do with the revision,
+            // and only the call that REGISTERS one was registering.
             "an appSpecContent stating neither its content nor its digest",
             Some(json!({"revisionType": "AppSpecContent", "appSpecContent": {}})),
             "InvalidRevisionException",
@@ -188,10 +189,11 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
                 "case {case:?} on {operation}: expected {expected_code}, got {code} with \
                  {message:?}"
             );
-            // The calls that RECORD the revision and the calls that read one back
-            // each state the refusal as what they were going to do with it.
+            // The call that REGISTERS the revision states the refusal as the
+            // registering it was going to do; every other call that takes a
+            // revision states the revision's own fault.
             let expected = match operation {
-                "CreateDeployment" | "RegisterApplicationRevision" => expected_message.0,
+                "RegisterApplicationRevision" => expected_message.0,
                 _ => expected_message.1,
             };
             assert_eq!(

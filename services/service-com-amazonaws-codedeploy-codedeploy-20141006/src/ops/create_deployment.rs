@@ -734,16 +734,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `crate::ops::get_application_revision` states it —
 /// [`crate::state::revision_location::is_part_missing`] divides a required part
 /// the request never stated (`RevisionRequiredException`, naming that part) from
-/// a part it stated that identifies nothing (`InvalidRevisionException`). A
-/// deployment RECORDS the revision it deploys, which is the intent the sentence
-/// for an inline revision carrying no document is stated as
-/// ([`crate::state::revision_location::Intent`]).
+/// a part it stated that identifies nothing (`InvalidRevisionException`). This
+/// call DEPLOYS a revision rather than registering one, which is the intent the
+/// sentence for an inline revision carrying no document is stated as
+/// ([`crate::state::revision_location::Intent`]): it names both members of the
+/// inline pair rather than the registering the call was not doing.
 fn refused_revision(
     refusal: crate::state::revision_location::Refusal,
 ) -> CreateDeploymentErrorModeled {
     let message = Some(crate::state::revision_location::message(
         refusal,
-        crate::state::revision_location::Intent::Recording,
+        crate::state::revision_location::Intent::NotRegistering,
     ));
     if crate::state::revision_location::is_part_missing(refusal) {
         return CreateDeploymentErrorModeled::RevisionRequiredException(RevisionRequiredException {

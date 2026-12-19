@@ -72,14 +72,16 @@ const IAM_SESSION_ARN_ALREADY_REGISTERED: &str = "The on-premises instance could
 const HOOK_EXECUTION_ID_INVALID: &str = "The lifecycleEventHookExecutionId is invalid";
 
 /// `InvalidRevisionException`'s whole sentence for an INLINE revision that states
-/// neither its content nor its digest, as the calls that RECORD the revision state
-/// it.
-const EMPTY_INLINE_REVISION_RECORDED: &str =
+/// neither its content nor its digest, as the call that REGISTERS the revision
+/// states it.
+const EMPTY_INLINE_REVISION_REGISTERED: &str =
     "Content can not be empty when registering new revision";
 
-/// The same refusal as the calls that READ a revision back state it: CodeDeploy
-/// words it as what the call was going to do with the revision.
-const EMPTY_INLINE_REVISION_READ: &str =
+/// The same refusal as every OTHER call taking a revision states it — the one
+/// that deploys it and the two that read one back: CodeDeploy words it as what
+/// the call was going to do with the revision, and none of them was registering
+/// one, so each names both members of the inline pair.
+const EMPTY_INLINE_REVISION_NOT_REGISTERED: &str =
     "Content and Sha256 value of the string can't both be empty";
 
 /// The `errorInformation.message` of a deployment whose group resolved no target,
@@ -605,9 +607,10 @@ fn inline_revision(member: &str, content: Option<&str>, sha256: Option<&str>) ->
 /// RULE: an inline revision stating NEITHER its content nor its digest hands the
 /// service no document, so every operation that reads a revision refuses the
 /// request with HTTP 400 `InvalidRevisionException` carrying the fixed sentence
-/// that call states for it — the calls that RECORD a revision word it as the
-/// registering they were going to do, the calls that read one back word it as the
-/// revision's own fault — and records nothing, while a revision that DOES carry one
+/// that call states for it — the call that REGISTERS a revision words it as the
+/// registering it was going to do, every other call taking one words it as the
+/// revision's own fault, naming both members of the pair — and records nothing,
+/// while a revision that DOES carry one
 /// of the pair is a revision, accepted whatever its content says (a deployment of
 /// content that is not a usable AppSpec is what fails on it afterwards).
 #[tokio::test]
@@ -678,10 +681,8 @@ async fn an_inline_revision_stating_nothing_answers_one_fixed_sentence() {
             )
             .await;
             let expected = match *operation {
-                "CreateDeployment" | "RegisterApplicationRevision" => {
-                    EMPTY_INLINE_REVISION_RECORDED
-                }
-                _ => EMPTY_INLINE_REVISION_READ,
+                "RegisterApplicationRevision" => EMPTY_INLINE_REVISION_REGISTERED,
+                _ => EMPTY_INLINE_REVISION_NOT_REGISTERED,
             };
             assert_eq!(
                 answered, expected,

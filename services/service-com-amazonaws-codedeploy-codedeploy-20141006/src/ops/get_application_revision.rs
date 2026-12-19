@@ -218,11 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the same way, so one request earns one code whichever it was sent to; the
 /// SENTENCE for an inline revision carrying no document is the one this
 /// operation's own intent states ([`crate::state::revision_location::Intent`]),
-/// since this call reads a revision back rather than recording one.
+/// since this call reads a revision back rather than registering one.
 fn refused_revision(refusal: crate::state::revision_location::Refusal) -> GetApplicationRevisionError {
     let message = Some(crate::state::revision_location::message(
         refusal,
-        crate::state::revision_location::Intent::Reading,
+        crate::state::revision_location::Intent::NotRegistering,
     ));
     if crate::state::revision_location::is_part_missing(refusal) {
         return GetApplicationRevisionErrorModeled::RevisionRequiredException(
