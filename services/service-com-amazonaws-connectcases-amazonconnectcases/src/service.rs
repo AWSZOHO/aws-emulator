@@ -74,6 +74,7 @@
 //! a field the service or the chosen template requires).
 
 pub mod body_door;
+pub mod template_wire_form;
 
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,

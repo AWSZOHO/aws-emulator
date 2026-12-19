@@ -2,19 +2,19 @@
 
 //! The media type a REQUEST announces, and why it changes no response.
 //!
-//! The media type itself is the service's own statement of it rather than a string spelled
-//! here (`src/service/response_media_type.rs`): the
-//! `application/x-amz-json-1.0` this service's `aws.protocols#awsJson1_0` model implies,
-//! which the framework stamps on every response. The request-side values below are the
-//! shared crate's two constants.
+//! The media types themselves are the service's own statement of them rather than strings
+//! spelled here (`src/service/response_media_type.rs`): the `application/x-amz-json-1.1` its
+//! dashboard front door announces on its own answers, and the `application/x-amz-json-1.0`
+//! its `aws.protocols#awsJson1_0` model implies, which the framework stamps and which every
+//! other response keeps. The request-side values below are the shared crate's two constants.
 //!
-//! The rule under test: every response announces that one media type, and the media type
-//! the REQUEST carried is not re-read — the awsJson `1.0` and `1.1` codecs are the same JSON
-//! over the same `X-Amz-Target` routing key, so a call sent under either one, under a bare
-//! `application/json`, under a parameterised value, or under no `content-type` at all is
-//! understood and answered identically. The rows cross that request dimension with one call
-//! from each layer that can answer: a handler success, a refusal that reports the request as
-//! invalid, and a resource-tagging read.
+//! The rule under test: which media type a response announces is a fact of the ANNOUNCER
+//! that produced it, and the media type the REQUEST carried is not re-read — the awsJson
+//! `1.0` and `1.1` codecs are the same JSON over the same `X-Amz-Target` routing key, so a
+//! call sent under either one, under a bare `application/json`, under a parameterised value,
+//! or under no `content-type` at all is understood and answered identically. The rows cross
+//! that request dimension with one call from each layer that can answer: a handler success,
+//! a refusal that reports the request as invalid, and a resource-tagging read.
 //! `tests/all/response_media_type.rs` owns the other dimension of the same rule: every
 //! layer that can produce a response.
 
@@ -26,6 +26,13 @@ use service_common::response_media_type::{AWS_JSON_1_0, AWS_JSON_1_1};
 use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::RESPONSE_MEDIA_TYPE;
 
 use super::dashboard_lifecycle::{ok_call, router};
+
+/// The media type this service's dashboard front door announces on its own answers.
+const FRONT_DOOR_MEDIA_TYPE: &str = RESPONSE_MEDIA_TYPE.announced();
+
+/// The media type the model's protocol trait implies, which every response the front door
+/// did not produce keeps.
+const PROTOCOL_MEDIA_TYPE: &str = RESPONSE_MEDIA_TYPE.implied();
 
 /// The SigV4 authorization header the router resolves this service's route key from. The
 /// router these tests use has request authentication off, so the signature is never
@@ -88,12 +95,13 @@ struct Case {
     chunked: bool,
     body: Value,
     status: u16,
-    /// The media type this response announces, whatever the request announced.
+    /// The media type the announcer that produced this response announces, whatever the
+    /// request announced.
     media_type: &'static str,
 }
 
-/// Whatever media type the request announced, every response announces the protocol-implied
-/// media type — and the call is understood either way.
+/// Whatever media type the request announced, every response announces the media type of the
+/// announcer that produced it — and the call is understood either way.
 #[tokio::test]
 async fn the_requests_media_type_changes_no_response() {
     // The media types a caller can put on the request: both awsJson versions, the bare
@@ -123,7 +131,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: FRONT_DOOR_MEDIA_TYPE,
             },
             Case {
                 label: "the validator: no @required member in the body",
@@ -131,7 +139,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({}),
                 status: 400,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: PROTOCOL_MEDIA_TYPE,
             },
             Case {
                 label: "the tagging family: a tag listing",
@@ -139,7 +147,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"resourceArn": arn.clone()}),
                 status: 200,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: PROTOCOL_MEDIA_TYPE,
             },
             Case {
                 label: "before routing: an X-Amz-Target naming no modelled operation",
@@ -147,7 +155,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({}),
                 status: 501,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: PROTOCOL_MEDIA_TYPE,
             },
             Case {
                 label: "before routing: no X-Amz-Target to read a routing key from",
@@ -155,7 +163,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({}),
                 status: 400,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: PROTOCOL_MEDIA_TYPE,
             },
             Case {
                 label: "before routing: an aws-chunked body that is not framed",
@@ -163,7 +171,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: true,
                 body: json!({}),
                 status: 400,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: PROTOCOL_MEDIA_TYPE,
             },
             // Last: it removes the fixture the rows above read.
             Case {
@@ -172,7 +180,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: RESPONSE_MEDIA_TYPE,
+                media_type: FRONT_DOOR_MEDIA_TYPE,
             },
         ];
 

@@ -5,9 +5,9 @@
 //! (README.md / OPERATIONS.md "Wire protocol").
 //!
 //! THE RULE: a service whose API is split over planes publishes ONE endpoint service per plane,
-//! and each is an endpoint service in its own right — its own `ServiceId` and its own
-//! `BaseEndpointDnsNames` — so a request naming one plane reports that plane alone and never a
-//! sibling of the same service. Which planes a Region's catalogue holds, and what each
+//! and each is an endpoint service in its own right — its own `ServiceId` and its own row — so a
+//! request naming one plane reports that plane alone and never a sibling of the same service.
+//! Which planes a Region's catalogue holds, and what each
 //! publishes as its default public DNS name, are the rules of
 //! [`super::published_endpoint_service_catalog`] and
 //! [`super::published_endpoint_service_zones_and_private_dns`]; this suite asserts only that
@@ -85,11 +85,12 @@ async fn described(
         .collect()
 }
 
-/// Rule: a request naming one plane reports that plane alone, with an id and a base endpoint
-/// DNS name no sibling plane of the same service shares.
+/// Rule: a request naming one plane reports that plane alone, with an id no sibling plane of the
+/// same service shares — each announcing the one address this process answers at.
 #[tokio::test]
 async fn each_plane_of_one_service_is_an_endpoint_service_of_its_own() {
     let router = emulator().0;
+    let announced = super::ec2_query::announced_zone();
 
     for (region, labels) in GROUPS {
         let mut ids: Vec<String> = Vec::new();
@@ -116,10 +117,13 @@ async fn each_plane_of_one_service_is_an_endpoint_service_of_its_own() {
                 !ids.contains(id),
                 "case {case:?}: the plane's id {id:?} is already a sibling plane's, got {ids:?}"
             );
-            assert!(
-                !hosts.contains(&dns_names[0]),
-                "case {case:?}: the plane's base endpoint DNS name {:?} is already a sibling \
-                 plane's, got {hosts:?}",
+            // Every plane is reached at the one address this process answers at: the base
+            // endpoint DNS name is what a consumer resolves and dials, and WHICH plane a row is
+            // for is carried by its `serviceName` and `serviceId`.
+            assert_eq!(
+                dns_names[0], announced,
+                "case {case:?}: expected the host this emulator is reached at {announced:?}, got \
+                 {:?}",
                 dns_names[0]
             );
             ids.push(id.clone());

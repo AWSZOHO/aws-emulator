@@ -341,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cases: page
                 .items
                 .iter()
-                .map(|case| response_item(domain, case, &requested))
+                .map(|case| response_item(case, &requested))
                 .collect(),
             next_token: page.next_token,
             total_count,
@@ -362,8 +362,11 @@ fn rank_key(rank: usize, case_id: &str) -> String {
 
 /// One abridged case document: the case's identity, the values of exactly the
 /// requested fields, and its tags.
+///
+/// The domain's own records are not read here: an entry reports the id it was
+/// resolved to and the value the case holds for it, and nothing of the FIELD
+/// behind that id.
 fn response_item(
-    domain: &crate::state::Domain,
     case: &crate::state::Case,
     requested: &[String],
 ) -> SearchCasesResponseItem {
@@ -380,11 +383,13 @@ fn response_item(
                 case.field_values.get(requested).map(|value| FieldValue {
                     id: Some(requested.clone()),
                     value: value.clone(),
-                    // "In `GetCase` and `SearchCases` responses, this is the
-                    // name of the field"
-                    // (`smithy_query(query="shape",shape="FieldValue")`, member
-                    // `name`), read off the domain's own record.
-                    name: domain.field_name(requested),
+                    // Not the field's own NAME: `name` is the request-side
+                    // alternative to `id` ("In a request, provide `id` or
+                    // `name`, not both",
+                    // `smithy_query(query="shape",shape="FieldValue")`), and the
+                    // recorded answers of this service's case reads carry an
+                    // entry's id and the value held for it and no name at all.
+                    name: None,
                 })
             })
             .collect(),

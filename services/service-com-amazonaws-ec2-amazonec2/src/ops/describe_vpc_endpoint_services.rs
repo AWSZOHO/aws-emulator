@@ -418,17 +418,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 service_names.push(service.service_name.clone());
             }
         }
+        // The host this emulator is reached at for THIS request, read once for the whole
+        // page: every reported entry's base DNS name announces it (see below).
+        let announced_host = state::announced_endpoint_host(ctx);
         Ok(DescribeVpcEndpointServicesOutput {
             service_names: Some(service_names),
             service_details: Some(
                 page.iter()
                     .take(limit)
-                    // Every DNS name a reported entry carries is the name the SERVICE is
-                    // published under, from whichever source the row came
-                    // ([`crate::state::EndpointServiceRecord::to_service_detail`]): it is the
-                    // service's DNS identity, which a consumer validates a name against and
-                    // builds an endpoint name from, rather than an address to dial.
-                    .map(|service| service.to_service_detail())
+                    // The base DNS name a reported entry carries is a name a consumer
+                    // RESOLVES AND DIALS, so it is the host this emulator is reached at
+                    // ([`crate::state::announced_endpoint_host`]) rather than a name in a
+                    // zone Amazon Web Services serves
+                    // ([`crate::state::EndpointServiceRecord::to_service_detail`]).
+                    .map(|service| service.to_service_detail(&announced_host))
                     .collect(),
             ),
             next_token,

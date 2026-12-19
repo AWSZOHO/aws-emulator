@@ -34,10 +34,10 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::{
-    INSIGHT_FEEDBACK_THUMBS_VALUES, INSIGHT_SORT_ORDER_VALUES,
+    INSIGHT_FEEDBACK_THUMBS_VALUES, INSIGHT_SORT_ORDER_VALUES, MAINTENANCE_STATUS_VALUES,
 };
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    published_engine_versions, PUBLISHED_MAINTENANCE_ACTIONS, PUBLISHED_MAINTENANCE_STATUSES,
+    published_engine_versions, PUBLISHED_MAINTENANCE_ACTIONS,
 };
 use service_common::validation_message::hashed_enum_order;
 
@@ -622,11 +622,11 @@ async fn an_enum_value_set_is_stated_in_the_order_the_front_door_walks_it() {
             requirement: value_set(&hashed_enum_order(PUBLISHED_MAINTENANCE_ACTIONS)),
         },
         OneClause {
-            // The maintenance STATUSES, whose admitted set is likewise the one this service
-            // PUBLISHES rather than the five `MaintenanceStatus` declares
-            // (`crate::state::PUBLISHED_MAINTENANCE_STATUSES`): the terminal status this
-            // service answers a finished action with is a value a request may name, because a
-            // client reads it off a status read and narrows the listing by it.
+            // The maintenance STATUSES: a request may also name the terminal status this
+            // service answers a finished action with, but the clause lists the published
+            // TYPE's own values (`MaintenanceStatus`,
+            // `smithy_query(query="shape",shape="MaintenanceStatus")`) — which is what the
+            // recorded refusal of this member lists.
             case: "a status set the service publishes beyond the model's",
             method: "GET",
             uri: format!(
@@ -636,7 +636,7 @@ async fn an_enum_value_set_is_stated_in_the_order_the_front_door_walks_it() {
             body: None,
             value: "HALF_DONE",
             path: "status",
-            requirement: value_set(&hashed_enum_order(PUBLISHED_MAINTENANCE_STATUSES)),
+            requirement: value_set(&hashed_enum_order(MAINTENANCE_STATUS_VALUES)),
         },
         OneClause {
             // `InsightSortOrder`, declared `[ASC, DESC]` — two values in one bucket.
@@ -655,7 +655,7 @@ async fn an_enum_value_set_is_stated_in_the_order_the_front_door_walks_it() {
 
     // The order is the rule's, and it is NOT the sort: a set listed alphabetically would
     // satisfy the rows above only if the two agreed, so one row states both.
-    let bucketed = hashed_enum_order(PUBLISHED_MAINTENANCE_STATUSES);
+    let bucketed = hashed_enum_order(MAINTENANCE_STATUS_VALUES);
     let mut sorted = bucketed.clone();
     sorted.sort_unstable();
     assert_ne!(

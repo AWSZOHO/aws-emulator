@@ -246,11 +246,12 @@ async fn the_domain_field_template_case_lifecycle_round_trips_through_state() {
 
     /// The entries a read must answer for `requested`: one per requested id the
     /// case holds a value for, in the requested order and carrying the value
-    /// that was written and the field's own name — "in `GetCase` and
-    /// `SearchCases` responses, this is the name of the field"
-    /// (`smithy_query(query="shape", shape="FieldValue")`, member `name`). A
-    /// field the case was never written against is reported by its ABSENCE, so
-    /// it contributes no entry.
+    /// that was written — and no name: `FieldValue.name` is the request-side
+    /// alternative to `id` ("In a request, provide `id` or `name`, not both",
+    /// `smithy_query(query="shape", shape="FieldValue")`), and the recorded
+    /// answers of this service's case reads carry none. A field the case was
+    /// never written against is reported by its ABSENCE, so it contributes no
+    /// entry.
     fn expected_entries(written: &[(String, Value, String)], requested: &[String]) -> Vec<Value> {
         requested
             .iter()
@@ -258,7 +259,7 @@ async fn the_domain_field_template_case_lifecycle_round_trips_through_state() {
                 written
                     .iter()
                     .find(|(id, _, _)| id == field_id)
-                    .map(|(_, value, name)| json!({ "id": field_id, "value": value, "name": name }))
+                    .map(|(_, value, _)| json!({ "id": field_id, "value": value }))
             })
             .collect()
     }

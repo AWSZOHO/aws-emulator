@@ -1088,10 +1088,8 @@ fn instant_of(case: &str, text: &str) -> i64 {
 }
 
 /// One row of [`a_notification_policy_announces_itself_while_the_parameter_stands`]: the case,
-/// the parameter's name, the notification's policy type, the lead or period its attributes
-/// state as `(count, unit)`, and how far ahead the expiration the document states stands —
-/// `None` for a document that states none, which a no-change notification needs no more than
-/// the parameter does.
+/// the parameter's name, the notification's policy type, the lead its attributes state as
+/// `(count, unit)`, and how far ahead the expiration the document states stands.
 ///
 /// The notification's own status is not a per-row value: each row waits for its envelope, so
 /// its action has been carried out by the time the statuses are read.
@@ -1114,17 +1112,24 @@ type NotificationRow = (
 /// applied, so it reports [`POLICY_FINISHED`], while an expiration, whose action is the
 /// deletion at the instant it states, is still owed and reports [`POLICY_PENDING`].
 ///
-/// The rows differ along what the rule generalises over: the policy type that notifies, the
-/// COUNT and the UNIT its span is stated in, and how far out the instant that span names falls
+/// The rows differ along what the rule generalises over: the COUNT and the UNIT the lead is
+/// stated in, and how far out the instant that lead names falls
 /// — a lead of days or hours against an expiration further away than the lead is the
 /// configuration a notification exists for ("warn me a day ahead"), and the one the clock has
 /// to carry on its own, since nothing calls again in between; the last row states a lead
 /// LONGER than what is left of the parameter's life, whose own instant is therefore already
 /// past.
+///
+/// The OTHER notification type is not here: a `NoChangeNotification`'s period is the span of
+/// unchanged life the caller asked to be told about, so it keeps its value and the smallest one
+/// the service accepts is an hour past the write — nothing a case driving the wire alone can
+/// reach. That half of the rule is driven with an explicit clock by the owning crate's own
+/// suite (`services/service-com-amazonaws-ssm-amazonssm/tests/all/parameter_policy_status_clock.rs`,
+/// whose rows read such a policy inside its period and past it).
 #[tokio::test]
 async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
     let hour = 60 * 60;
-    let rows: [NotificationRow; 5] = [
+    let rows: [NotificationRow; 4] = [
         (
             "a lead of an hour, before an expiration an hour and two minutes away",
             "/policies/lead-in-hours",
@@ -1145,13 +1150,6 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
             "ExpirationNotification",
             (6, "Hours"),
             Some(Duration::from_secs(7 * 24 * hour)),
-        ),
-        (
-            "a no-change notification a day after the write, with no expiration at all",
-            "/policies/unchanged-for-a-day",
-            "NoChangeNotification",
-            (1, "Days"),
-            None,
         ),
         (
             // A lead longer than what is left of the parameter's life: the instant it states

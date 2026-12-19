@@ -81,9 +81,9 @@
 //! * `templateId` (TemplateId, len 1..500) **required** — A unique identifier of a template.
 //!
 //! Beside those, the service's own response carries `defaultValues` — the field values a
-//! case created from the template starts with — which the on-disk model does not declare,
-//! and reports `layoutConfiguration` with a second member, `defaultLayoutName`. Both live
-//! in the hand-written wire form of `GetTemplateResponse` in `super::types`.
+//! case created from the template starts with — which the on-disk model does not declare, so
+//! it is written over the rendered body by the layer this operation is served behind
+//! (`crate::service::template_wire_form`).
 //!
 //! ## Errors
 //!

@@ -368,7 +368,7 @@ async fn an_identifier_structure_resolves_its_resource_by_name() {
             format!("/domains/{domain_id}/cases/{case_id}"),
             json!({ "fields": [{ "name": "field-Text" }] }),
             "fields",
-            json!([{ "id": text, "value": note, "name": "field-Text" }]),
+            json!([{ "id": text, "value": note }]),
         ),
         (
             "GetCase projecting the same field by id",
@@ -376,7 +376,7 @@ async fn an_identifier_structure_resolves_its_resource_by_name() {
             format!("/domains/{domain_id}/cases/{case_id}"),
             json!({ "fields": [{ "id": text }] }),
             "fields",
-            json!([{ "id": text, "value": note, "name": "field-Text" }]),
+            json!([{ "id": text, "value": note }]),
         ),
         (
             "GetCase projecting no field at all",
@@ -395,7 +395,7 @@ async fn an_identifier_structure_resolves_its_resource_by_name() {
             json!([{
                 "caseId": case_id,
                 "templateId": template_id,
-                "fields": [{ "id": text, "value": note, "name": "field-Text" }],
+                "fields": [{ "id": text, "value": note }],
                 "tags": {},
             }]),
         ),
@@ -411,7 +411,7 @@ async fn an_identifier_structure_resolves_its_resource_by_name() {
             json!([{
                 "caseId": case_id,
                 "templateId": template_id,
-                "fields": [{ "id": text, "value": note, "name": "field-Text" }],
+                "fields": [{ "id": text, "value": note }],
                 "tags": {},
             }]),
         ),
@@ -506,7 +506,7 @@ async fn an_identifier_structure_resolves_its_resource_by_name() {
         .await;
     assert_eq!(
         read.get("fields"),
-        Some(&json!([{ "id": text, "value": updated, "name": "field-Text" }])),
+        Some(&json!([{ "id": text, "value": updated }])),
         "case {case:?}: the write must reach the field the name resolves to, got {read:?}"
     );
 }

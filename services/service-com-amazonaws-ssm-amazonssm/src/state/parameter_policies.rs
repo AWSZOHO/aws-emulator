@@ -35,15 +35,18 @@
 //!
 //! # An action is OF the instant its policy states, however soon it is announced
 //!
-//! A notification states its lead or its period "in units of days or hours" (same doc), and
-//! the announcement is the whole of what it does — it changes nothing any read reports about
-//! the parameter. A span of hours or days is one nothing observing an emulator can wait out,
-//! so the announcement is MADE within [`ANNOUNCE_WITHIN`] of the write that stored the policy
-//! and never later than the instant the policy states ([`announced_at`]): a notification that
-//! warns about an expiration therefore still announces itself strictly before that expiration
-//! and while the parameter is still there, which is the ORDER the policy exists for. The
-//! expiration itself keeps the instant its `Timestamp` states to the second, because that
-//! instant is how long the caller asked for the parameter to live.
+//! A notification ABOUT AN EXPIRATION states its lead "in units of days or hours" (same doc),
+//! and the announcement is the whole of what it does — it changes nothing any read reports
+//! about the parameter. A span of hours or days is one nothing observing an emulator can wait
+//! out, so that announcement is MADE within [`ANNOUNCE_WITHIN`] of the write that stored the
+//! policy and never later than the instant the policy states ([`announced_at`]): a notification
+//! that warns about an expiration therefore still announces itself strictly before that
+//! expiration and while the parameter is still there, which is the ORDER the policy exists for.
+//! Two policies keep the span they state to the second, each because that span is one the
+//! CALLER asked for: the expiration, whose `Timestamp` is how long the caller asked for the
+//! parameter to live, and the NO-CHANGE notification, whose `After` period is the span of
+//! unchanged life the caller asked to be told about — so a read taken inside that period
+//! reports the policy as not yet enforced.
 //!
 //! What the announcement is OF, though, is the policy's OWN instant and not the write that
 //! stored it: the lead and the expiration a notification is measured back from are both the
@@ -127,16 +130,22 @@ const MAX_PUT_EVENTS_ENTRIES: usize = 10;
 /// by the next read of that parameter instead ([`advance_parameter_policies`]).
 pub const ARM_HORIZON: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// How soon after the write that stored it a NOTIFICATION policy announces itself.
+/// How soon after the write that stored it an EXPIRATION NOTIFICATION announces itself.
 ///
-/// CHOSEN by this emulator, not an AWS figure, and applied to the notifications alone: their
-/// lead and their period are stated "in units of days or hours", a span nothing observing an
-/// emulator can wait out, and the announcement is their whole effect — no read of the
-/// parameter reports anything differently for one. So a notification is announced this far
-/// after the write that stored it, or at the instant its own attributes state when that comes
-/// first ([`announced_at`]). The expiration is NOT compressed: its `Timestamp` is how long the
-/// caller asked for the parameter to live, so it keeps that instant to the second and the
-/// notification warning about it still lands strictly before it.
+/// CHOSEN by this emulator, not an AWS figure, and applied to that one notification alone: its
+/// lead is stated "in units of days or hours" BEFORE an expiration, a span nothing observing an
+/// emulator can wait out, and the announcement is its whole effect — no read of the parameter
+/// reports anything differently for one. So such a notification is announced this far after the
+/// write that stored it, or at the instant its own attributes state when that comes first
+/// ([`announced_at`]).
+///
+/// Two policies are NOT compressed, each because the span it states is one the CALLER asked
+/// for and so keeps its value: the expiration, whose `Timestamp` is how long the caller asked
+/// for the parameter to live — so it keeps that instant to the second and the notification
+/// warning about it still lands strictly before it — and the no-change notification, whose
+/// `After` period is the span of UNCHANGED life the caller asked to be told about, so its
+/// announcement falls due when that period has really elapsed and a read inside it reports the
+/// policy as not yet enforced.
 pub const ANNOUNCE_WITHIN: Duration = Duration::from_secs(3);
 
 /// How many actions ONE armed task waits for before it ends.
@@ -272,13 +281,16 @@ pub fn due_actions(document: Option<&str>, last_modified: SystemTime) -> Vec<Due
             continue;
         };
         // An expiration is performed at the instant it states, because that instant is how
-        // long the caller asked for the parameter to live. A notification, whose action is the
-        // announcement alone, is performed within this emulator's span of the write
-        // ([`ANNOUNCE_WITHIN`]) — what it announces is still the instant it states.
-        let performed_at = if policy_type == super::POLICY_TYPE_EXPIRATION {
-            stated_at
-        } else {
+        // long the caller asked for the parameter to live — and so is a NO-CHANGE
+        // notification, whose `After` period is the span of unchanged life the caller asked to
+        // be told about: both are durations the CALLER stated, so each keeps its value. The
+        // notification about an EXPIRATION, whose action is the announcement alone, is
+        // performed within this emulator's span of the write ([`ANNOUNCE_WITHIN`]) — what it
+        // announces is still the instant it states.
+        let performed_at = if policy_type == super::POLICY_TYPE_EXPIRATION_NOTIFICATION {
             announced_at(stated_at, last_modified)
+        } else {
+            stated_at
         };
         due.push(DuePolicy {
             policy_type: policy_type.clone(),
@@ -823,14 +835,14 @@ mod tests {
                 ],
             ),
             (
-                "a no-change notification, announced within the span of the last write",
+                "a no-change notification, due once the period it states has elapsed",
                 r#"[{"Type":"NoChangeNotification","Attributes":{"After":"2","Unit":"Days"}}]"#
                     .to_string(),
                 epoch(10 * day),
                 vec![(
                     super::super::POLICY_TYPE_NO_CHANGE_NOTIFICATION,
                     epoch(12 * day),
-                    epoch(10 * day) + ANNOUNCE_WITHIN,
+                    epoch(12 * day),
                 )],
             ),
             (
@@ -1084,7 +1096,7 @@ mod tests {
                 vec![("Expiration", finished)],
             ),
             (
-                "a no-change period of two days, read inside the announcement span",
+                "a no-change period of two days, read a second after the write",
                 r#"[{"Type":"NoChangeNotification","Attributes":{"After":"2","Unit":"Days"}}]"#
                     .to_string(),
                 epoch(10 * day),
@@ -1097,6 +1109,14 @@ mod tests {
                     .to_string(),
                 epoch(10 * day),
                 epoch(10 * day + hour),
+                vec![("NoChangeNotification", pending)],
+            ),
+            (
+                "a no-change period of six hours, read once those hours have elapsed",
+                r#"[{"Type":"NoChangeNotification","Attributes":{"After":6,"Unit":"Hours"}}]"#
+                    .to_string(),
+                epoch(10 * day),
+                epoch(10 * day + 7 * hour),
                 vec![("NoChangeNotification", finished)],
             ),
             (

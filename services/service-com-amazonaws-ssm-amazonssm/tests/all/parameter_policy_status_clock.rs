@@ -8,11 +8,13 @@
 //! The rule under test, one level more general than any single policy document: the status a
 //! read reports for a policy says whether that policy's own ACTION has been carried out by
 //! the instant of the read — pending while the service still owes the action, applied once it
-//! has performed it. A notification's action is the policy-action event alone, published
-//! within the span this emulator compresses an announcement into, so a notification whose
-//! event has gone out reads as applied however far ahead the lead it announced still is; an
-//! expiration's action is the deletion of the parameter at the `Timestamp` it states, which
-//! keeps that instant, so an expiration still ahead reads as pending. Each policy of a
+//! has performed it. The action of a notification ABOUT AN EXPIRATION is the policy-action
+//! event alone, published within the span this emulator compresses such a lead into, so one
+//! whose event has gone out reads as applied however far ahead the lead it announced still is.
+//! The two policies whose span the CALLER asked for keep it: an expiration's action is the
+//! deletion of the parameter at the `Timestamp` it states, and a no-change notification's is
+//! the announcement once the `After` period of unchanged life has elapsed — so each reads as
+//! pending while that span is still running. Each policy of a
 //! document is resolved on its own action, so several policies on one parameter can be read
 //! in different statuses.
 //!
@@ -20,7 +22,8 @@
 //! type, the UNIT and the COUNT a span is stated in, the form the count is stated in (JSON
 //! text and JSON number), how many policies one document carries, and WHERE the clock stands
 //! relative to the action — an expiration far ahead of it, an expiration a read has reached,
-//! and notifications read an hour, half a day and two days after the write that announced
+//! a no-change period still running and one that has elapsed, and expiration notifications
+//! read an hour, half a day and two days after the write that announced
 //! them. The status of a policy whose action is still owed at the instant of the read is
 //! driven, with an explicit clock, by the unit table in
 //! `src/state/parameter_policies.rs`.
@@ -207,10 +210,11 @@ struct Row {
 
 /// RULE: the `PolicyStatus` a read reports follows whether the policy's own ACTION has been
 /// carried out — pending while the service still owes it, finished once it has been performed.
-/// A notification's action is its announcement, made within the span this emulator compresses
-/// it into, so a notification is read as applied an hour, half a day or two days after the
-/// write however far ahead the lead or period it announced is; an expiration's action is the
-/// deletion at the instant it states, so one still ahead is read as pending.
+/// A notification ABOUT AN EXPIRATION announces itself within the span this emulator compresses
+/// its lead into, so it is read as applied an hour, half a day or two days after the write
+/// however far ahead the lead it announced is; the two policies whose span the CALLER asked for
+/// keep it — an expiration's `Timestamp` and a no-change notification's `After` period — so
+/// each is read as pending until that span has really elapsed.
 #[tokio::test]
 async fn a_policy_reports_applied_once_its_own_action_has_been_carried_out() {
     let (router, engine) = router_with_engine();
@@ -301,8 +305,9 @@ async fn a_policy_reports_applied_once_its_own_action_has_been_carried_out() {
             ],
         },
         Row {
-            // The period a no-change notification states is still ahead, but its action — the
-            // announcement — was made within the span of the write.
+            // The period a no-change notification states is the span of unchanged life the
+            // caller asked to be told about, so it keeps its value: an hour into a two-day
+            // period the policy has not been enforced yet.
             case: "a no-change period of two days, read an hour after the write",
             name: "/PolicyStatus/no-change-ahead",
             document: json!([
@@ -310,11 +315,11 @@ async fn a_policy_reports_applied_once_its_own_action_has_been_carried_out() {
                   "Attributes": { "After": "2", "Unit": "Days" } },
             ]),
             aged: HOUR,
-            expected: vec![("NoChangeNotification", FINISHED)],
+            expected: vec![("NoChangeNotification", PENDING)],
         },
         Row {
-            // The same period read past the instant it states as well: the announcement, which
-            // is the whole of this policy's action, has been made either way.
+            // The same period read past the instant it states: the announcement, which is the
+            // whole of this policy's action, has been made by then.
             case: "a no-change period of two days, read three days after the write",
             name: "/PolicyStatus/no-change-elapsed",
             document: json!([
@@ -333,6 +338,16 @@ async fn a_policy_reports_applied_once_its_own_action_has_been_carried_out() {
             ]),
             aged: 12 * HOUR,
             expected: vec![("NoChangeNotification", FINISHED)],
+        },
+        Row {
+            case: "a no-change period of six hours, read an hour after the write",
+            name: "/PolicyStatus/no-change-hours-ahead",
+            document: json!([
+                { "Type": "NoChangeNotification", "Version": "1.0",
+                  "Attributes": { "After": 6, "Unit": "Hours" } },
+            ]),
+            aged: HOUR,
+            expected: vec![("NoChangeNotification", PENDING)],
         },
     ];
 

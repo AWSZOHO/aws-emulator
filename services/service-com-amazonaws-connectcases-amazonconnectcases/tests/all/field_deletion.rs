@@ -451,9 +451,9 @@ async fn the_case_values_of_a_deleted_field_stay_readable_and_rewritable() {
         let read_back = get_case_fields(&emulator, case, &domain_id, &holder, &ids).await;
         assert_eq!(
             read_back,
-            // The field's own name is reported beside the value, as it is for a
-            // live field: the record a delete leaves behind still carries it.
-            vec![json!({ "id": field_id, "value": value, "name": format!("field-{field_type}") })],
+            // The entry carries the value and the id it was addressed by, as it
+            // does for a live field.
+            vec![json!({ "id": field_id, "value": value })],
             "case {case:?}: GetCase must still answer the deleted field's stored value, \
              got {read_back:?}"
         );
@@ -482,7 +482,6 @@ async fn the_case_values_of_a_deleted_field_stay_readable_and_rewritable() {
             vec![json!({
                 "id": field_id,
                 "value": { "emptyValue": {} },
-                "name": format!("field-{field_type}"),
             })],
             "case {case:?}: the deleted field's value must be the one just written, \
              got {cleared:?}"

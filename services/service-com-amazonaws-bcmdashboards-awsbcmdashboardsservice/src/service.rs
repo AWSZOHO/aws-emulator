@@ -42,7 +42,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! ONE seam is taken here.
+//! TWO seams are taken here.
 //!
 //! - `override_refusal`: a boundary refusal of a
 //!   `@pattern`-constrained member quotes the expression the service publishes rather than
@@ -50,11 +50,20 @@
 //!   member's declared `@range` states the member and the bound without the number. Routing,
 //!   status, codes, the envelope, the member paths and every other requirement stay with the
 //!   framework. That choice lives in [`validation`].
+//! - `override_operation`: a request for an operation this service's own front door answers
+//!   for is served through the shared [`ResponseMediaTypeOperation`], which runs the very
+//!   operation the generated routing table names and then announces what that front door
+//!   announces on the responses it produced.
 //!
-//! The media type every response of this service announces is the one the model's
-//! `aws.protocols#awsJson1_0` protocol trait implies, `application/x-amz-json-1.0`, which
-//! the framework's own renderers stamp: this service re-announces nothing, so nothing here
-//! touches it. [`response_media_type`] names that value once, with its source.
+//! The media types this service's responses announce are TWO, because its recorded wire
+//! shows two announcers: its dashboard, scheduled-report and resource-policy front door
+//! announces `application/x-amz-json-1.1` on its own answers, while a refusal reporting the
+//! REQUEST as invalid, every response of a resource-tagging operation and everything
+//! rendered in front of the service announce the `application/x-amz-json-1.0` the model's
+//! `aws.protocols#awsJson1_0` trait implies — which is what the framework's own renderers
+//! already stamp. Which announcer owns which responses, and the pair itself, are stated in
+//! [`response_media_type`]; the rule and its mechanism live in
+//! [`service_common::response_media_type`].
 //!
 //! One step that is NOT a seam lives here too: [`authorization`], the IAM decision every
 //! operation whose model declares `AccessDeniedException` takes before it reads or writes
@@ -65,8 +74,26 @@ pub mod authorization;
 pub mod response_media_type;
 pub mod validation;
 
-use smithy_server_runtime::{http, ErasedServiceDefinition, Refusal, Refused, Service};
+use service_common::response_media_type::ResponseMediaTypeOperation;
+use smithy_server_runtime::{
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+};
 use std::sync::Arc;
+
+use response_media_type::{
+    fronted_by_the_dashboard_front_door, produced_by_the_front_door, RESPONSE_MEDIA_TYPE,
+};
+
+/// The wrapper a request for a FRONTED operation is served through: it runs the same
+/// routing-table operation the generated table holds and announces this service's front door
+/// media type on the responses that front door produced (see [`response_media_type`], and
+/// [`service_common::response_media_type`] for the rule and the mechanism).
+///
+/// A `static` so the reference `override_operation` hands back outlives the call, and one
+/// value for the whole process: the wrapper holds a media-type pair and a function pointer
+/// and nothing per service.
+static FRONT_DOOR: ResponseMediaTypeOperation =
+    ResponseMediaTypeOperation::announcing(RESPONSE_MEDIA_TYPE, produced_by_the_front_door);
 
 /// The `com-amazonaws-bcmdashboards-awsbcmdashboardsservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -112,6 +139,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
         }
+    }
+
+    fn override_operation(
+        &self,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> Option<&dyn ErasedOperation> {
+        // Serve a request for one of the operations this service's own front door answers
+        // for through the shared media-type wrapper: it runs the very operation the
+        // generated routing table names — the whole deserialize → validate → handle →
+        // serialize walk, with every status, code, message and body byte the framework
+        // renders — and re-announces only the responses that front door produced. A
+        // resource-tagging request, and a request the routing table cannot serve, are
+        // declined here so the framework answers them exactly as it does today (the
+        // protocol-implied media type, and the routing failure rendered by the entry).
+        let routing_key = self.entry.protocol().routing_key(req).ok()?;
+        if !fronted_by_the_dashboard_front_door(routing_key) {
+            return None;
+        }
+        if !service_common::response_media_type::routes(&self.entry, req) {
+            return None;
+        }
+        Some(&FRONT_DOOR)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

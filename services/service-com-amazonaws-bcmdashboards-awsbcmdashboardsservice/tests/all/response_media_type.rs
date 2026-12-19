@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The media type every response of this service announces — there is ONE announcer.
+//! The media types this service's responses announce — there are TWO announcers.
 //!
-//! The rule under test: every response of this service, whatever produced it, announces the
-//! `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait implies — a
-//! handler's success, the modelled errors its handlers raise about stored state, a refusal
-//! that reports the request itself as invalid, every response of a resource-tagging
-//! operation, an unroutable request, a transport-level failure and the authentication
-//! refusal. A client (or a recording proxy) picks its JSON-protocol decoder from that
-//! header, so which value a response carries is part of the wire contract.
+//! The rule under test: a response of this service's dashboard, scheduled-report and
+//! resource-policy front door — a handler's success and the modelled errors its handlers
+//! raise about stored state — announces `application/x-amz-json-1.1`, while the request
+//! validator in front of that front door, the whole resource-tagging family and everything
+//! rendered before the service is reached at all (an unroutable request, a transport-level
+//! failure, the authentication refusal) announce the `application/x-amz-json-1.0` the model's
+//! `aws.protocols#awsJson1_0` trait implies. A client (or a recording proxy) picks its
+//! JSON-protocol decoder from that header, so which value a response carries is part of the
+//! wire contract.
 //!
 //! The rows span both halves of the rule at once: the LAYER that produced the response (a
 //! handler success, a handler's modelled exception about stored state, the boundary
@@ -36,11 +38,17 @@ use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::EmulatedService
 use super::dashboard_lifecycle::{ok_call, router};
 
 /// The media type the model's `awsJson1_0` protocol trait implies, which the framework
-/// stamps and every response of this service announces. Requests are sent under it too.
+/// stamps and which every response this service's front door did NOT produce announces.
+/// Requests are sent under it too.
 ///
-/// Read from the service's own statement of it rather than spelled here.
+/// Read from the service's own statement of the pair rather than spelled here.
 const PROTOCOL_MEDIA_TYPE: &str =
-    service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::RESPONSE_MEDIA_TYPE;
+    service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::RESPONSE_MEDIA_TYPE.implied();
+
+/// The media type this service's dashboard, scheduled-report and resource-policy front door
+/// announces on the responses it produces — read from the same statement of the pair.
+const FRONT_DOOR_MEDIA_TYPE: &str =
+    service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::RESPONSE_MEDIA_TYPE.announced();
 
 /// The SigV4 authorization header the router resolves this service's route key from. The
 /// router these tests use has request authentication off, so the signature is never
@@ -119,11 +127,11 @@ struct Case {
     media_type: &'static str,
 }
 
-/// Every response of a routed request announces the protocol-implied media type: a
-/// handler's own successes and state errors, the validation refusals, and the whole
-/// resource-tagging family alike.
+/// Every response of a routed request announces the media type of the announcer that
+/// produced it: the front door's own on its successes and its state errors, and the
+/// protocol-implied one on the validation refusals and the whole resource-tagging family.
 #[tokio::test]
-async fn every_routed_response_announces_the_protocols_media_type() {
+async fn every_routed_response_announces_its_announcers_media_type() {
     let router = router();
     let created = ok_call(
         &router,
@@ -143,42 +151,42 @@ async fn every_routed_response_announces_the_protocols_media_type() {
             operation: "CreateDashboard",
             body: json!({"name": "Second Dashboard", "widgets": []}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a single-resource read",
             operation: "GetDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a paged listing",
             operation: "ListDashboards",
             body: json!({"maxResults": 1}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: an empty listing",
             operation: "ListScheduledReports",
             body: json!({}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a projected policy document",
             operation: "GetResourcePolicy",
             body: json!({"resourceArn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: an update",
             operation: "UpdateDashboard",
             body: json!({"arn": arn, "name": "Renamed Dashboard"}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "an error about stored state: a dashboard nothing is \
@@ -186,7 +194,7 @@ async fn every_routed_response_announces_the_protocols_media_type() {
             operation: "GetDashboard",
             body: json!({"arn": unknown_arn.clone()}),
             status: 400,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "an error about stored state: an update that writes \
@@ -197,7 +205,7 @@ async fn every_routed_response_announces_the_protocols_media_type() {
                 "name": "Renamed Report"
             }),
             status: 400,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "the validator, inside the walk: an absent @required member",
@@ -309,7 +317,7 @@ async fn every_routed_response_announces_the_protocols_media_type() {
             operation: "DeleteDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
     ];
 

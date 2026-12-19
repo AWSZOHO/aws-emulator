@@ -277,8 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         // A template is named by `templateId` or by `templateName`, not both,
         // and a name is resolved to the id of the template the domain holds
         // under it: the records are keyed by id, so everything below works in
-        // ids whichever form the request used.
-        let template_id = match crate::state::addressed_by(
+        // ids whichever form the request used. The reference is one the API
+        // REQUIRES, so a request that carries neither form is refused as the
+        // absent `templateId` it left out.
+        let template_id = match crate::state::addressed_by_a_required_reference(
             "the request",
             crate::state::TEMPLATE_IDENTIFIER_FORMS,
             input.template_id.as_deref(),

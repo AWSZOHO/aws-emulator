@@ -77,12 +77,13 @@ fn entry(field_id: &str, value: &Value) -> Value {
     json!({ "id": field_id, "value": value })
 }
 
-/// One `GetCase` or `SearchCases` entry, as the wire spells it: the field's id,
-/// the value held for it, and the field's own name — "in `GetCase` and
-/// `SearchCases` responses, this is the name of the field"
-/// (`smithy_query(query="shape", shape="FieldValue")`, member `name`).
-fn reported_entry(field_id: &str, value: &Value, field_name: &str) -> Value {
-    json!({ "id": field_id, "value": value, "name": field_name })
+/// One `GetCase` or `SearchCases` entry, as the wire spells it: the field's id
+/// and the value held for it, and NO name — `FieldValue.name` is the request-side
+/// alternative to `id` ("In a request, provide `id` or `name`, not both",
+/// `smithy_query(query="shape", shape="FieldValue")`), and the recorded answers of
+/// this service's case reads carry no name for an entry.
+fn reported_entry(field_id: &str, value: &Value) -> Value {
+    json!({ "id": field_id, "value": value })
 }
 
 /// The `fields` list a `SearchCases` answer carries for `case_id`.
@@ -163,29 +164,25 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
         (
             "one held field alone",
             vec![text.clone()],
-            vec![reported_entry(&text, &text_value, "field-Text")],
+            vec![reported_entry(&text, &text_value)],
         ),
         (
             "a field written with the union's emptyValue is held",
             vec![single_select.clone()],
-            vec![reported_entry(
-                &single_select,
-                &empty_value,
-                "field-SingleSelect",
-            )],
+            vec![reported_entry(&single_select, &empty_value)],
         ),
         (
             "an unset field between two held ones",
             vec![text.clone(), number.clone(), single_select.clone()],
             vec![
-                reported_entry(&text, &text_value, "field-Text"),
-                reported_entry(&single_select, &empty_value, "field-SingleSelect"),
+                reported_entry(&text, &text_value),
+                reported_entry(&single_select, &empty_value),
             ],
         ),
         (
             "an unset field before a held one",
             vec![boolean.clone(), text.clone()],
-            vec![reported_entry(&text, &text_value, "field-Text")],
+            vec![reported_entry(&text, &text_value)],
         ),
         (
             "several unset fields and nothing else",
@@ -200,7 +197,7 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
         (
             "a held reserved System field",
             vec!["title".to_string()],
-            vec![reported_entry("title", &title_value, "Title")],
+            vec![reported_entry("title", &title_value)],
         ),
         (
             "the same unset id twice",
@@ -211,8 +208,8 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
             "the same held id twice",
             vec![text.clone(), text.clone()],
             vec![
-                reported_entry(&text, &text_value, "field-Text"),
-                reported_entry(&text, &text_value, "field-Text"),
+                reported_entry(&text, &text_value),
+                reported_entry(&text, &text_value),
             ],
         ),
         (
@@ -224,9 +221,9 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
                 every
             },
             vec![
-                reported_entry(&single_select, &empty_value, "field-SingleSelect"),
-                reported_entry(&text, &text_value, "field-Text"),
-                reported_entry("title", &title_value, "Title"),
+                reported_entry(&single_select, &empty_value),
+                reported_entry(&text, &text_value),
+                reported_entry("title", &title_value),
             ],
         ),
     ];
@@ -284,8 +281,8 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
     assert_eq!(
         read,
         vec![
-            reported_entry(&text, &text_value, "field-Text"),
-            reported_entry(&single_select, &empty_value, "field-SingleSelect"),
+            reported_entry(&text, &text_value),
+            reported_entry(&single_select, &empty_value),
         ],
         "case \"the case after the reads\": a read must leave the stored values alone, got {read:?}"
     );
@@ -1090,7 +1087,10 @@ async fn a_malformed_create_case_member_is_refused_at_the_path_the_input_shape_g
         (
             "neither templateId nor templateName",
             json!({ "fields": [title.clone()] }),
-            Some(neither_form("the request", "templateId", "templateName")),
+            // The template reference is one the API REQUIRES, so a request that
+            // names neither form has left out `templateId` and is refused as the
+            // absent member it is.
+            Some(absent("templateId")),
         ),
         (
             "the only field value carries neither id nor name",
@@ -1419,7 +1419,7 @@ async fn a_reserved_system_field_is_reported_under_its_display_name() {
     .await;
     assert_eq!(
         read,
-        vec![reported_entry(&title_id, &title_value, "Title")],
+        vec![reported_entry(&title_id, &title_value)],
         "case {case:?}: the case must read back the title it was written with, got {read:?}"
     );
 }
@@ -2078,19 +2078,20 @@ async fn a_read_reports_every_aggregate_member_whatever_the_record_holds() {
         );
     }
 
-    // The flip side of the rule: a member the upstream model does NOT declare on
-    // the output shape is reported by no read, whatever the record holds.
-    // `GetTemplateResponse` declares no `defaultValues`
-    // (`smithy_query(query="shape", shape="GetTemplateResponse")`), so neither
-    // template carries one.
+    // The other half of the rule: the one member this service's recorded wire
+    // carries that the upstream model does NOT declare on the output shape —
+    // `defaultValues`, the field values a case created from the template starts
+    // with (`smithy_query(query="shape", shape="GetTemplateResponse")` declares
+    // no such member) — is reported on every read of a template, and no API of
+    // this service writes one, so it is the empty list.
     for (case, document) in [
         ("GetTemplate, untagged", &empty.template),
         ("GetTemplate, tagged", &held.template),
     ] {
         assert_eq!(
             document.get("defaultValues"),
-            None,
-            "case {case:?}: a member the model does not declare must not be reported, got \
+            Some(&json!([])),
+            "case {case:?}: every read of a template reports defaultValues, got \
              {document:?}"
         );
     }

@@ -8,9 +8,17 @@
 //! half — the table of operations served behind it, built from the one shared engine. See
 //! [`crate::service`] for what each half of the rule is and what the recordings show.
 
-use ::service_common::front_door::FrontDoorTable;
+use ::service_common::front_door::{FrontDoor, FrontDoorTable};
 use ::smithy_server_runtime::OperationRoutingTable;
 use ::std::sync::Arc;
+
+use super::template_wire_form::ServedTemplate;
+
+/// `GetTemplate` is served behind the same door and then behind one layer more: its success
+/// body carries a member the model does not declare, which only the layer holding the
+/// rendered bytes can write ([`super::template_wire_form`]). It is wired by hand rather than
+/// through `serve` because that layer wraps the door rather than the operation.
+const GET_TEMPLATE: &str = "GetTemplate";
 
 /// Every modelled operation the body-validating layer fronts, each wrapped in the shared
 /// front door and keyed by its own modelled name (which [`FrontDoorTable`] reads off the
@@ -54,7 +62,6 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::get_domain::GetDomain::new(Arc::clone(engine)))
         .serve(crate::ops::get_layout::GetLayout::new(Arc::clone(engine)))
         .serve(crate::ops::get_merge_cases_status::GetMergeCasesStatus::new(Arc::clone(engine)))
-        .serve(crate::ops::get_template::GetTemplate::new(Arc::clone(engine)))
         .serve(crate::ops::list_case_rules::ListCaseRules::new(Arc::clone(engine)))
         .serve(crate::ops::list_cases_for_contact::ListCasesForContact::new(Arc::clone(engine)))
         .serve(crate::ops::list_domains::ListDomains::new(Arc::clone(engine)))
@@ -80,5 +87,14 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         .serve(crate::ops::update_layout::UpdateLayout::new(Arc::clone(engine)))
         .serve(crate::ops::update_related_item::UpdateRelatedItem::new(Arc::clone(engine)))
         .serve(crate::ops::update_template::UpdateTemplate::new(Arc::clone(engine)));
-    front_door.finish()
+    let mut table = front_door.finish();
+    // The same door this table's `new()` builds for every other operation
+    // (`FrontDoorTable::serve`), with the template's wire form answered around it.
+    table.add_operation(
+        GET_TEMPLATE,
+        Box::new(ServedTemplate::new(FrontDoor::new(
+            crate::ops::get_template::GetTemplate::new(Arc::clone(engine)),
+        ))),
+    );
+    table
 }

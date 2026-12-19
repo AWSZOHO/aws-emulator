@@ -38,24 +38,10 @@ const ACTION: &str = "DescribeVpcEndpointServices";
 /// about the report is tied to one Region.
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
-/// The DNS suffix Amazon Web Services publishes the endpoints of the partition every Region of
-/// this table belongs to under (Amazon Web Services General Reference, "AWS service endpoints").
-/// Written out here, independently of the code that builds the reported name.
-const PARTITION_SUFFIX: &str = "amazonaws.com";
-
-/// The PrivateLink endpoint domain an INTERFACE endpoint service's base endpoint DNS name is
-/// PUBLISHED in: the `vpce` label Amazon Web Services publishes those names under, in the DNS
-/// suffix of the Region's partition — the name a consumer validates and builds its endpoint's name
-/// under. Written out here, independently of the code that builds it.
-fn endpoint_domain() -> String {
-    format!("vpce.{PARTITION_SUFFIX}")
-}
-
-/// The domain a GATEWAY endpoint service's base endpoint DNS name is published in: the partition's
-/// own suffix and no PrivateLink label, a gateway endpoint being reached through the service's
-/// prefix list in a route table rather than through PrivateLink.
-fn gateway_endpoint_domain() -> String {
-    PARTITION_SUFFIX.to_string()
+/// The host this emulator is reached at for every call this suite makes, which is what a base
+/// endpoint DNS name announces — read from the harness rather than spelled here.
+fn announced_zone() -> &'static str {
+    super::ec2_query::announced_zone()
 }
 
 /// The `ServiceType` member an interface endpoint service reports.
@@ -357,12 +343,10 @@ async fn one_row_per_endpoint_service_published_under_a_name() {
                     "case {case:?}: expected a vpce-svc- id of 17 hexadecimal digits, got {:?}",
                     service.id
                 );
-                let domain = if *endpoint_type == INTERFACE {
-                    endpoint_domain()
-                } else {
-                    gateway_endpoint_domain()
-                };
-                let expected_dns = vec![format!("{}.{region}.{domain}", row.dns_host)];
+                // The base name is what a consumer RESOLVES AND DIALS, so it is the host this
+                // emulator is reached at whichever way the service is reached
+                // (`endpoint_service_base_endpoint_dns_names.rs` owns that rule).
+                let expected_dns = vec![announced_zone().to_string()];
                 assert_eq!(
                     service.base_dns_names, expected_dns,
                     "case {case:?}: expected the base endpoint DNS name {expected_dns:?}, got \
@@ -544,19 +528,16 @@ async fn the_two_endpoint_services_of_one_name_differ_only_in_what_the_type_deci
         "case {case:?}: both are published under the one service name, got {:?} and {:?}",
         gateway.name, interface.name
     );
-    // The base endpoint DNS name follows HOW the service is reached, so it is one of the things
-    // the endpoint TYPE decides: a PrivateLink name for the interface endpoint service, and the
-    // service's own endpoint for the gateway one, which is reached through a prefix list in a
-    // route table and has no PrivateLink name of its own.
-    let expected_gateway =
-        vec![format!("{}.{region}.{}", both_ways.dns_host, gateway_endpoint_domain())];
-    let expected_interface =
-        vec![format!("{}.{region}.{}", both_ways.dns_host, endpoint_domain())];
+    // Both rows announce the host this emulator is reached at: the base endpoint DNS name is
+    // what a consumer RESOLVES AND DIALS, which is the same address whichever way the service is
+    // reached (`endpoint_service_base_endpoint_dns_names.rs` owns that rule). What the endpoint
+    // TYPE decides is the private hosted zone below.
+    let expected_base = vec![announced_zone().to_string()];
     assert_eq!(
         (gateway.base_dns_names.clone(), interface.base_dns_names.clone()),
-        (expected_gateway.clone(), expected_interface.clone()),
-        "case {case:?}: expected the base endpoint DNS names {expected_gateway:?} and \
-         {expected_interface:?}, got {:?} and {:?}",
+        (expected_base.clone(), expected_base.clone()),
+        "case {case:?}: expected the base endpoint DNS names {expected_base:?}, got {:?} and \
+         {:?}",
         gateway.base_dns_names,
         interface.base_dns_names
     );

@@ -9,10 +9,11 @@
 //! service answers a finished action with — so a client that reads an action's status off
 //! `GetDomainMaintenanceStatus` can narrow `ListDomainMaintenances` by exactly that value and
 //! is answered the actions carrying it, while a value outside the published set is refused as
-//! a malformed request. The rule the sibling member `Action` already states
-//! ([`super::action_type_value_set_order`]), stated here for `Status`: a value the service
-//! ANSWERS is a value a request may NAME, or the finished actions a client was just told
-//! about cannot be asked for at all.
+//! a malformed request. What that refusal LISTS is the published TYPE's own values, which is
+//! what the recorded refusal of this member carries — a narrower set than the one a request
+//! may name, and the one difference between this member and the sibling `Action`
+//! ([`super::action_type_value_set_order`]), whose recorded clause lists the service's whole
+//! set.
 //!
 //! The rows span what the rule generalises over: every status the service publishes (the five
 //! the model declares and the terminal one it does not), near misses of each kind (a value the
@@ -23,6 +24,7 @@
 //! The harness is this crate's own ([`super::domain_lifecycle`], [`super::domain_maintenance`],
 //! [`super::domain_nodes`]); this suite adds no second copy of it.
 
+use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::MAINTENANCE_STATUS_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     MAINTAINABLE_DATA_NODES, MAINTENANCE_STATUS_SUCCESS, NODE_TYPE_DATA,
     PUBLISHED_MAINTENANCE_STATUSES,
@@ -88,12 +90,25 @@ async fn the_published_status_set_is_what_a_listing_filter_is_held_to() {
             "case {case} (status={named:?}): the refusal names the member and the value, got \
              {message:?}"
         );
-        for published in PUBLISHED_MAINTENANCE_STATUSES {
+        // The clause lists the published TYPE's own values, which is what the recorded
+        // refusal of this member lists — the terminal status a request may ALSO name is not
+        // one of them. Read out of the bracketed set the clause states, so the value the
+        // message echoes is never mistaken for one of the listed values.
+        let listed: Vec<&str> = message
+            .rsplit_once('[')
+            .map(|(_, set)| set.trim_end_matches(']').split(", ").collect())
+            .unwrap_or_default();
+        for declared in MAINTENANCE_STATUS_VALUES {
             assert!(
-                message.contains(published),
-                "case {case} (status={named:?}): the refusal lists {published}, got {message:?}"
+                listed.contains(declared),
+                "case {case} (status={named:?}): the refusal lists {declared}, got {listed:?}"
             );
         }
+        assert!(
+            !listed.contains(&MAINTENANCE_STATUS_SUCCESS),
+            "case {case} (status={named:?}): the listed set is the published type's, got \
+             {listed:?}"
+        );
     }
 }
 

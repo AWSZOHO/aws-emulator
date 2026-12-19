@@ -7,17 +7,16 @@
 //! protocol").
 //!
 //! The rule: "the DNS names for the service" (`ServiceConfiguration$BaseEndpointDnsNames`,
-//! `ServiceDetail$BaseEndpointDnsNames`) is the service's published DNS IDENTITY — the base name
-//! the endpoint-specific names of an endpoint TO the service EXTEND, which a consumer validates a
-//! name against and reads the service and its Region out of. Every view of one service reports the
-//! identity that create minted for it: the service under its Region in that Region's PrivateLink
-//! domain (`<service>.<region>.vpce.<partition-suffix>`) — the OWNER's own views (the create and
-//! the configuration read) and the CATALOGUE a consumer selects the service through all answer
-//! that one spelling.
+//! `ServiceDetail$BaseEndpointDnsNames`) is answered by each view for what that view is FOR. The
+//! OWNER's own views — the create and the configuration read — report the identity the create
+//! minted for the service: the service under its Region in that Region's PrivateLink domain
+//! (`<service>.<region>.vpce.<partition-suffix>`). The CATALOGUE a consumer selects the service
+//! through reports the address that consumer RESOLVES AND DIALS, which is the host this emulator
+//! is reached at (`endpoint_service_base_endpoint_dns_names.rs` owns that rule and says why).
 //!
-//! The boundary the rule stops at is the address an ENDPOINT is dialled at: `DnsEntry$DnsName` of
-//! an endpoint a consumer created carries the host this emulator is reached at, not a name built
-//! under the service's — the suite that rule belongs to is `vpc_endpoint_announced_dns_entries.rs`.
+//! The address an ENDPOINT is dialled at is the same reading: `DnsEntry$DnsName` of an endpoint a
+//! consumer created carries the host this emulator is reached at — the suite that rule belongs to
+//! is `vpc_endpoint_announced_dns_entries.rs`.
 //!
 //! Every row is a distinct input along what the rule generalises over: which Region hosts the
 //! service, and which kind of load balancer is behind it — which decides the endpoint type it is
@@ -149,8 +148,8 @@ async fn the_two_reads_of_one_service_report_its_published_base_endpoint_dns_nam
         let service_id = member(case, &created, "serviceId");
         let service_name = member(case, &created, "serviceName");
 
-        // The name the service publishes: its own id under its Region, in that Region's
-        // PrivateLink domain — and none at all for a service reached as a route target.
+        // The name the OWNER's own record carries: the service's id under its Region, in that
+        // Region's PrivateLink domain — and none at all for a service reached as a route target.
         let expected: Vec<String> = if row.private_link {
             vec![format!(
                 "{service_id}.{region}.{PRIVATE_LINK_LABEL}.{PARTITION_SUFFIX}",
@@ -182,9 +181,9 @@ async fn the_two_reads_of_one_service_report_its_published_base_endpoint_dns_nam
              {configuration}"
         );
 
-        // And the catalogue read a CONSUMER selects the service through reports that same
-        // published name: it is the service's DNS identity, so every view of the service spells
-        // it one way.
+        // The catalogue read a CONSUMER selects the service through answers the other question:
+        // the address it resolves and dials, which is the host this emulator is reached at
+        // (`endpoint_service_base_endpoint_dns_names.rs` owns that rule).
         let catalogue = ok(
             case,
             &router,
@@ -193,17 +192,18 @@ async fn the_two_reads_of_one_service_report_its_published_base_endpoint_dns_nam
             &indexed("ServiceName", &[service_name.as_str()]),
         )
         .await;
+        let announced = vec![super::ec2_query::announced_zone().to_string()];
         assert_eq!(
             set_items(case, &catalogue, "baseEndpointDnsNameSet"),
-            expected,
-            "case {case:?}: expected the catalogue read to report {expected:?}, got {catalogue}"
+            announced,
+            "case {case:?}: expected the catalogue read to report {announced:?}, got {catalogue}"
         );
     }
 }
 
-/// A consumer's endpoint to a published service answers on an address of this emulator's, while
-/// the catalogue keeps reporting the service's own published base name: the two members answer
-/// different questions, so neither carries the other's value.
+/// A consumer's endpoint to a published service answers on an address of this emulator's, and the
+/// catalogue reports that same address as the service's base endpoint DNS name: both are names a
+/// client RESOLVES AND DIALS.
 #[tokio::test]
 async fn an_endpoints_entries_are_not_the_services_published_base_name() {
     let router = super::ec2_query::emulator().0;
@@ -222,10 +222,9 @@ async fn an_endpoints_entries_are_not_the_services_published_base_name() {
     let base_names = set_items(case, &catalogue, "baseEndpointDnsNameSet");
     assert_eq!(
         base_names,
-        vec![format!(
-            "logs.{region}.{PRIVATE_LINK_LABEL}.{PARTITION_SUFFIX}"
-        )],
-        "case {case:?}: expected the service's published base endpoint DNS name, got {catalogue}"
+        vec![super::ec2_query::announced_zone().to_string()],
+        "case {case:?}: expected the host this emulator is reached at as the base endpoint DNS \
+         name, got {catalogue}"
     );
 
     let vpc = ok(
@@ -274,10 +273,9 @@ async fn an_endpoints_entries_are_not_the_services_published_base_name() {
         "case {case:?}: an interface endpoint answers on entries of its own, got {endpoint}"
     );
     for dns_name in &dns_names {
-        assert!(
-            !base_names.contains(dns_name) && !dns_name.ends_with(&base_names[0]),
-            "case {case:?}: expected an address of this emulator's rather than the service's \
-             published name {:?}, got {dns_name:?}",
+        assert_eq!(
+            dns_name, &base_names[0],
+            "case {case:?}: expected the address this emulator answers at {:?}, got {dns_name:?}",
             base_names[0]
         );
     }

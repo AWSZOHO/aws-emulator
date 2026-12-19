@@ -3557,10 +3557,10 @@ impl EndpointServiceRecord {
         key
     }
 
-    /// This service as `DescribeVpcEndpointServices` reports it, with every DNS name the
-    /// service PUBLISHES — the domain Amazon Web Services publishes the service under
-    /// ([`private_link_dns_domain`]) — exactly as the record carries it.
-    pub fn to_service_detail(&self) -> ServiceDetail {
+    /// This service as `DescribeVpcEndpointServices` reports it, with every DNS name a
+    /// consumer RESOLVES AND DIALS answered as `announced_host`, the host this emulator is
+    /// reached at.
+    pub fn to_service_detail(&self, announced_host: &str) -> ServiceDetail {
         ServiceDetail {
             service_name: Some(self.service_name.clone()),
             service_id: Some(self.service_id.clone()),
@@ -3577,18 +3577,19 @@ impl EndpointServiceRecord {
             availability_zones: Some(self.availability_zones.clone()),
             owner: Some(self.owner.clone()),
             // "The DNS names for the service" (`ServiceDetail$BaseEndpointDnsNames`): the base
-            // name the endpoint-specific names of an endpoint to this service EXTEND, which is
-            // the service's published DNS IDENTITY — a consumer compares a name against it,
-            // reads the service and the Region hosting it out of it, and builds an endpoint
-            // name under it — so it is reported in the domain Amazon Web Services publishes the
-            // service under ([`private_link_dns_domain`]), exactly like the service's default
-            // public name beside it (`ServiceDetail$PrivateDnsName`). Rewriting the suffix to a
-            // zone of this emulator's own would answer a name that matches no DNS contract a
-            // consumer could validate the service against. What a consumer RESOLVES AND DIALS is
-            // a different member — the entries its own endpoint announces (`DnsEntry$DnsName`,
-            // `crate::ops::create_vpc_endpoint::dns_entries`) — and that one carries the host
-            // this emulator is reached at.
-            base_endpoint_dns_names: Some(self.base_endpoint_dns_names.clone()),
+            // name the endpoint-specific names of an endpoint to this service sit under, which
+            // a consumer RESOLVES and then dials — it writes a name under this one in a `Host`
+            // header and uses it as a TLS server name — so the only value that serves the
+            // service is an address this process answers on, which is `announced_host`
+            // ([`crate::state::announced_endpoint_host`]). A name in the domain Amazon Web
+            // Services publishes the service under ([`private_link_dns_domain`]) resolves
+            // nowhere near this emulator or, worse, at genuine infrastructure, and a name this
+            // emulator composes UNDER its own address is resolved by nothing on the machine it
+            // runs on — the same reading the entries an endpoint announces follow
+            // (`DnsEntry$DnsName`, `crate::ops::create_vpc_endpoint::dns_entries`). WHICH
+            // service a row is for is carried where this API already carries that identity: its
+            // own `serviceName`, `serviceId` and `serviceRegion`.
+            base_endpoint_dns_names: Some(vec![announced_host.to_string()]),
             private_dns_name: self.private_dns_name.clone(),
             // "The private DNS names assigned to the VPC endpoint service"
             // (`ServiceDetail$PrivateDnsNames`): every name this service answers its API on,

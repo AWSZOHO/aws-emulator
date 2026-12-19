@@ -9,11 +9,12 @@
 //! the set lists that fourth action among the ones it admits; this model's
 //! `MaintenanceStatus` likewise omits the terminal status the service reports a finished
 //! action with ([`crate::state::MAINTENANCE_STATUS_SUCCESS`]), which a client reads off a
-//! status read and then narrows a listing by. A set a refusal advertises is the set the
-//! service ACCEPTS — a clause offering a caller a value the service then refuses would name
-//! something it cannot take, and a value the service ANSWERS that it then refuses as a filter
-//! would leave a client unable to ask for what it was just told — so the published set is both
-//! what a clause lists and what a request is held to.
+//! status read and then narrows a listing by — so a request may name it.
+//!
+//! What a REFUSAL lists is a separate fact, read off the recorded refusal of each member: the
+//! actions' clause lists the fourth action beside the three the model declares, and the
+//! statuses' clause lists the published TYPE's values alone. So the status set a request is
+//! held to and the status set a clause states are stated apart below.
 //!
 //! That is why the members carrying either are off the request boundary (`skip_validation` in
 //! `src/ops/types/`, which can only hold a member to the modelled values) and the operations
@@ -52,12 +53,13 @@ pub fn maintenance_action(action: &str) -> bool {
 /// and the terminal one it does not — the status this service reports a finished action
 /// with ([`crate::state::MAINTENANCE_STATUS_SUCCESS`]).
 ///
-/// The same rule as [`PUBLISHED_MAINTENANCE_ACTIONS`], for the other enumerated type of this
-/// surface: a value the service ANSWERS is a value a request may name. A client reads the
-/// status of an action off `GetDomainMaintenanceStatus` and narrows the listing of the
-/// domain's actions by it, so a status the service reports and then refuses as a filter
-/// would leave the client unable to ask for the very actions it was just told about — and
-/// `ListDomainMaintenances` would be unable to report any finished action at all.
+/// The set a REQUEST is held to: a value the service ANSWERS is a value a request may name. A
+/// client reads the status of an action off `GetDomainMaintenanceStatus` and narrows the
+/// listing of the domain's actions by it, so a status the service reports and then refuses as
+/// a filter would leave the client unable to ask for the very actions it was just told about —
+/// and `ListDomainMaintenances` would be unable to report any finished action at all. What a
+/// refusal LISTS is the published type's own values ([`maintenance_status_refusal`]), which is
+/// narrower.
 ///
 /// Stated beside the actions, so the status a record is reported under and the status a
 /// filter may name cannot drift apart.
@@ -81,6 +83,13 @@ pub fn maintenance_status(status: &str) -> bool {
 /// The refusal for a status outside that set at the input member `member`, or `None` for one
 /// it admits — the statuses' twin of [`maintenance_action_refusal`], worded by the same
 /// place.
+///
+/// The set the refusal LISTS is the one the model declares
+/// (`smithy_query(query="shape",shape="MaintenanceStatus")`), which is narrower than the set a
+/// request may name: the sentence states the published TYPE's values, so the terminal status
+/// beside them — which the model does not declare — is not among the values a refusal lists
+/// even though a request may filter on it. Which values earn a refusal is
+/// [`maintenance_status`]; what the sentence lists is the type.
 #[must_use]
 pub fn maintenance_status_refusal(member: &str, status: &str) -> Option<ValidationException> {
     if maintenance_status(status) {
@@ -90,7 +99,7 @@ pub fn maintenance_status_refusal(member: &str, status: &str) -> Option<Validati
         message: Some(crate::service::validation::enum_value_set_report(
             member,
             status,
-            PUBLISHED_MAINTENANCE_STATUSES,
+            crate::ops::types::MAINTENANCE_STATUS_VALUES,
         )),
     })
 }
@@ -209,8 +218,9 @@ mod tests {
     }
 
     /// RULE: a status outside that set earns the same enumerated-value-set refusal an action
-    /// outside its own set earns, naming the member the request carried it at and listing
-    /// every status the service publishes.
+    /// outside its own set earns, naming the member the request carried it at and listing the
+    /// statuses the model DECLARES — the published type's values, which is what the sentence
+    /// states even though a request may also name the terminal status beside them.
     #[test]
     fn a_status_refusal_lists_the_published_statuses() {
         assert!(
@@ -226,11 +236,16 @@ mod tests {
             "case a value outside the set: the refusal names the member and the value, got \
              {message:?}"
         );
-        for published in PUBLISHED_MAINTENANCE_STATUSES {
+        for declared in crate::ops::types::MAINTENANCE_STATUS_VALUES {
             assert!(
-                message.contains(published),
-                "case a value outside the set: the refusal lists {published}, got {message:?}"
+                message.contains(declared),
+                "case a value outside the set: the refusal lists {declared}, got {message:?}"
             );
         }
+        assert!(
+            !message.contains(crate::state::MAINTENANCE_STATUS_SUCCESS),
+            "case a value outside the set: the listed set is the published type's, which does \
+             not declare the terminal status, got {message:?}"
+        );
     }
 }

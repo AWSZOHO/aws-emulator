@@ -167,6 +167,54 @@ pub fn addressed_by<'a>(
     }
 }
 
+/// Which form the structure in `member` addresses a REQUIRED resource reference by, or the
+/// modelled 400 for one that names BOTH forms or NEITHER.
+///
+/// The same resolution as [`addressed_by`], for a reference the API requires: a request that
+/// names NEITHER form has left out the member the API demands, so it is refused as the
+/// absent member it is — in the clause the framework's own validator states for one
+/// ([`missing_required_member`], naming the id form, which is the member the API requires) —
+/// rather than with a sentence about the pair. A reference the API does not require is
+/// [`addressed_by`]'s: leaving it out asks for nothing and is not a missing member.
+pub fn addressed_by_a_required_reference<'a>(
+    member: &str,
+    forms: (&str, &str),
+    by_id: Option<&'a str>,
+    by_name: Option<&'a str>,
+) -> Result<AddressedBy<'a>, ValidationException> {
+    if by_id.is_none() && by_name.is_none() {
+        return Err(missing_required_member(forms.0));
+    }
+    addressed_by(member, forms, by_id, by_name)
+}
+
+/// The modelled 400 for a request that left out a member the API requires: the clause the
+/// framework's own boundary validator states for an absent required member, in the envelope
+/// it states one in.
+///
+/// Neither the clause nor the envelope is spelled here: the clause is the framework's
+/// ([`::smithy_server_runtime::Violation::message`] over
+/// [`::smithy_server_runtime::ViolationKind::MissingRequiredMember`]) and the envelope is the
+/// shared one every service on a JSON protocol states a boundary refusal in
+/// ([`::service_common::validation_message::envelope_over`]), so a refusal a handler raises
+/// for a member the model cannot mark required reads exactly as the one the validator raises
+/// for a member it can.
+pub fn missing_required_member(member: &str) -> ValidationException {
+    let clause = ::smithy_server_runtime::Violation {
+        path: member.to_string(),
+        kind: ::smithy_server_runtime::ViolationKind::MissingRequiredMember,
+        value: None,
+        sensitive: false,
+    }
+    .message();
+    ValidationException {
+        message: ::service_common::validation_message::envelope_over(::std::slice::from_ref(
+            &clause,
+        ))
+        .unwrap_or(clause),
+    }
+}
+
 /// One field value of a request with the field it is written against already
 /// resolved to that field's ID, whichever form the request addressed it by.
 ///

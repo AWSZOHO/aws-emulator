@@ -262,11 +262,6 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
 /// about the report is tied to one Region.
 const REGIONS: [&str; 3] = ["us-east-1", "eu-west-2", "ap-southeast-2"];
 
-/// The DNS suffix Amazon Web Services publishes the endpoints of the commercial partition under
-/// (Amazon Web Services General Reference, "AWS service endpoints"), which every Region of this
-/// suite belongs to. Written out here rather than read from the code.
-const PARTITION_SUFFIX: &str = "amazonaws.com";
-
 /// Whether `value` is an endpoint service id of the shape AWS publishes: `vpce-svc-` and 17
 /// lowercase hexadecimal digits, the longer of the two forms an EC2 resource id takes.
 ///
@@ -361,19 +356,11 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                     "case {case:?}: expected one zone id per zone, got {:?}",
                     service.zone_ids
                 );
-                // "The DNS names for the service": the base name the endpoint-specific names
-                // of an endpoint to it sit under, which follows from HOW the service is
-                // reached — an interface endpoint through PrivateLink, whose names sit in the
-                // Region's PrivateLink domain, and a gateway endpoint through the service's
-                // own prefix list, which leaves the service's own endpoint as the one name
-                // there is for it — in the domain Amazon Web Services publishes the service in,
-                // the service's own DNS identity.
-                let domain = if *endpoint_type == "Interface" {
-                    endpoint_domain()
-                } else {
-                    gateway_endpoint_domain()
-                };
-                let expected_dns = vec![format!("{}.{region}.{domain}", row.dns_host)];
+                // "The DNS names for the service": the base name the endpoint-specific names of
+                // an endpoint to it sit under, which a consumer RESOLVES AND DIALS — so it is
+                // the host this emulator is reached at, whichever way the service is reached
+                // (`endpoint_service_base_endpoint_dns_names.rs` owns that rule).
+                let expected_dns = vec![super::ec2_query::announced_zone().to_string()];
                 assert_eq!(
                     service.base_dns_names, expected_dns,
                     "case {case:?}: expected the base endpoint DNS names {expected_dns:?}, \
@@ -491,23 +478,6 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
     }
 }
 
-/// The PrivateLink endpoint domain an interface endpoint service's base endpoint DNS name is
-/// PUBLISHED in: the `vpce` label Amazon Web Services publishes those names under, in the DNS
-/// suffix of the Region's partition (Amazon Web Services General Reference, "AWS service
-/// endpoints"; every Region of this suite belongs to the commercial partition) — the name a
-/// consumer validates and builds its own endpoint's name under. Written out here rather than read
-/// from the code that builds it, so the suite pins the published form.
-fn endpoint_domain() -> String {
-    format!("vpce.{PARTITION_SUFFIX}")
-}
-
-/// The domain a GATEWAY endpoint service's one base endpoint DNS name is published in: the
-/// partition's own suffix and no PrivateLink label, there being no PrivateLink name for an
-/// endpoint that is reached through a prefix list in a route table.
-fn gateway_endpoint_domain() -> String {
-    PARTITION_SUFFIX.to_string()
-}
-
 /// The address families a GATEWAY endpoint service of `label` answers on: IPv4, and IPv6 when
 /// the Region publishes the service's IPv6 prefix list beside its IPv4 one — the lists a route
 /// to a gateway endpoint names, read through `DescribeManagedPrefixLists` so the expectation
@@ -602,8 +572,7 @@ async fn a_dedicated_interface_service_is_published_beside_the_plain_one() {
             );
 
             // Each name resolves on its own, and the two are different services: different
-            // ids, and the endpoint DNS names an endpoint to one answers under are not the
-            // other's.
+            // ids and different names, announced at the one address this process answers at.
             let selected = ok_in(
                 &case,
                 &router,
@@ -647,11 +616,11 @@ async fn a_dedicated_interface_service_is_published_beside_the_plain_one() {
                  the one id {:?}",
                 dedicated_service.id
             );
-            assert_ne!(
+            assert_eq!(
                 dedicated_service.base_dns_names, plain_service.base_dns_names,
-                "case {case:?}: an endpoint to {dedicated_name} answers under its own base \
-                 names, got {:?}",
-                dedicated_service.base_dns_names
+                "case {case:?}: both services are reached at the one address this process \
+                 answers at, got {:?} and {:?}",
+                dedicated_service.base_dns_names, plain_service.base_dns_names
             );
         }
     }
@@ -1416,12 +1385,10 @@ async fn dry_run_reports_nothing_and_answers_dry_run_operation() {
     );
 }
 
-/// The base endpoint DNS name reported for a service is the name of the SERVICE — what a
-/// consumer reads off `DescribeVpcEndpointServices`, announced in the zone this emulator answers
-/// in — while the entries of an endpoint TO that service announce the host this emulator is
-/// reached at, which is the address a client resolves and dials
-/// (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule belongs to). So the two reads
-/// answer two different questions, and neither reports the other's value.
+/// The base endpoint DNS name reported for a service and the entries of an endpoint TO that
+/// service are both names a client RESOLVES AND DIALS, so both announce the host this emulator is
+/// reached at — never a host Amazon Web Services publishes an endpoint at
+/// (`vpc_endpoint_announced_dns_entries.rs` is the suite the endpoint half belongs to).
 #[tokio::test]
 async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
     let router = super::ec2_query::emulator().0;
@@ -1477,10 +1444,10 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
          entries, got {endpoint}"
     );
     for dns_name in &dns_names {
-        assert!(
-            !dns_name.ends_with(&base),
+        assert_eq!(
+            dns_name, &base,
             "case {case:?}: expected {dns_name:?} to announce the host this emulator is reached \
-             at rather than the catalogue's base name {base:?}"
+             at, which is the base name the catalogue reports {base:?}"
         );
         assert!(
             !service_common::data_plane_addressing::addresses_an_aws_endpoint(dns_name),
@@ -1488,13 +1455,12 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
              {dns_name:?}"
         );
     }
-    // The catalogue's own name is still the name of the SERVICE — the Region's PrivateLink
-    // labels, in the domain Amazon Web Services publishes the service in — rather than one
-    // endpoint's address.
-    let suffix = format!("{REGION}.{}", endpoint_domain());
+    // And the catalogue's own name is that address too, rather than a name in a zone Amazon Web
+    // Services serves.
     assert!(
-        base.ends_with(&suffix),
-        "case {case:?}: expected the base endpoint DNS name under {suffix:?}, got {base:?}"
+        !service_common::data_plane_addressing::addresses_an_aws_endpoint(&base),
+        "case {case:?}: the base endpoint DNS name may not be a host AWS publishes an endpoint \
+         at, got {base:?}"
     );
 }
 

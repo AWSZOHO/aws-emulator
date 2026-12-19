@@ -267,11 +267,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 case.field_values.get(requested).map(|value| FieldValue {
                     id: Some(requested.clone()),
                     value: value.clone(),
-                    // "In `GetCase` and `SearchCases` responses, this is the
-                    // name of the field"
-                    // (`smithy_query(query="shape",shape="FieldValue")`, member
-                    // `name`), read off the domain's own record.
-                    name: domain.field_name(requested),
+                    // Not the field's own NAME: `name` is the request-side
+                    // alternative to `id` ("In a request, provide `id` or
+                    // `name`, not both",
+                    // `smithy_query(query="shape",shape="FieldValue")`), and the
+                    // recorded answers of this service's case reads carry an
+                    // entry's id and the value held for it and no name at all.
+                    name: None,
                 })
             })
             .collect();

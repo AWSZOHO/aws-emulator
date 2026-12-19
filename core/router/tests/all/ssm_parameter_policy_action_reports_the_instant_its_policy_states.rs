@@ -379,22 +379,26 @@ type Row = (
     Option<i64>,
 );
 
-/// RULE: the `time` of the policy-action event a notification publishes is the instant that
-/// notification STATES — the expiration's `Timestamp` less the stated lead for an expiration
-/// notification, the last write plus the stated period for a no-change notification — and never
-/// the instant of the write that stored the policy; for an expiration notification that instant
-/// lies before the expiration it warns about, and the parameter still reads its value back
-/// afterwards.
+/// RULE: the `time` of the policy-action event an expiration notification publishes is the
+/// instant that notification STATES — the expiration's `Timestamp` less the stated lead — and
+/// never the instant of the write that stored the policy; that instant lies before the
+/// expiration it warns about, and the parameter still reads its value back afterwards.
 ///
-/// The rows differ along what the rule generalises over: the policy type that notifies, the
-/// COUNT and the UNIT its span is stated in — "in units of days or hours" (`PutParameter`'s
+/// The rows differ along what the rule generalises over: the COUNT and the UNIT the lead is
+/// stated in — "in units of days or hours" (`PutParameter`'s
 /// `Policies` doc) — and how far beyond the lead the expiration itself stands, which is what
 /// decides where the stated instant falls. Every row is written into the SAME emulator behind
 /// ONE rule whose pattern lists all of their names, so an announcement carrying another
 /// parameter's instant fails the case.
+///
+/// A `NoChangeNotification` states its instant a PERIOD past the write and that period keeps
+/// the value the caller asked for, so the smallest one the service accepts is an hour out —
+/// beyond what a case driving the wire alone can wait for. The owning crate's own suite drives
+/// that policy with an explicit clock
+/// (`services/service-com-amazonaws-ssm-amazonssm/tests/all/parameter_policy_status_clock.rs`).
 #[tokio::test]
 async fn each_policy_action_reports_the_instant_its_own_policy_states() {
-    let rows: [Row; 5] = [
+    let rows: [Row; 4] = [
         (
             "a lead of one day, two minutes short of the expiration",
             "/policy-instants/one-day-lead",
@@ -423,15 +427,8 @@ async fn each_policy_action_reports_the_instant_its_own_policy_states() {
             (2, "Days"),
             Some(30 * DAY),
         ),
-        (
-            "a no-change notification a day after the write, with no expiration at all",
-            "/policy-instants/unchanged-for-a-day",
-            NO_CHANGE_NOTIFICATION,
-            (1, "Days"),
-            None,
-        ),
     ];
-    let case = "five advanced-tier parameters, each notifying at an instant of its own";
+    let case = "four advanced-tier parameters, each notifying at an instant of its own";
     let router = build_router();
     let names: Vec<&str> = rows.iter().map(|(_, name, _, _, _)| *name).collect();
     let queue = given_rule_queue(

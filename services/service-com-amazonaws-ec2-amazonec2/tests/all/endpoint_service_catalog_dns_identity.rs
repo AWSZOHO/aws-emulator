@@ -5,23 +5,22 @@
 //! `application/x-www-form-urlencoded` POST answered with XML; README.md / OPERATIONS.md "Wire
 //! protocol").
 //!
-//! THE RULE: the three DNS members of a `ServiceDetail` are the service's published DNS
-//! IDENTITY, not an address to dial — "The DNS names for the service"
-//! (`ServiceDetail$BaseEndpointDnsNames`), "The private DNS name for the service"
-//! (`$PrivateDnsName`) and "The private DNS names assigned to the VPC endpoint service"
-//! (`$PrivateDnsNames`), as
-//! `smithy_query(query="shape",shape="ServiceDetail")` gives them. A consumer validates a name
-//! against them, reads the service and the Region hosting it out of them, and builds its own
-//! endpoint's name under the base one, so each carries the DNS domain Amazon Web Services
-//! publishes the service in — the DNS suffix of the Region's partition, with the PrivateLink
-//! `vpce` label ahead of it for the base name of an interface service — and never a label of a
-//! zone this emulator invented, which matches no DNS contract a consumer could hold the service
-//! to.
+//! THE RULE: the DNS members of a `ServiceDetail` are each the name that SERVES what they
+//! answer for — "The DNS names for the service" (`ServiceDetail$BaseEndpointDnsNames`), "The
+//! private DNS name for the service" (`$PrivateDnsName`) and "The private DNS names assigned to
+//! the VPC endpoint service" (`$PrivateDnsNames`), as
+//! `smithy_query(query="shape",shape="ServiceDetail")` gives them. The base name is what a
+//! consumer RESOLVES AND DIALS — it writes a name under it in a `Host` header — so it is the host
+//! this emulator is reached at (`endpoint_service_base_endpoint_dns_names.rs` owns that rule and
+//! says why). The default public name and the names assigned beside it are the service's
+//! published DNS IDENTITY, the names a private hosted zone answers inside a VPC, so each carries
+//! a DNS domain Amazon Web Services publishes its services in and never a label of a zone this
+//! emulator invented, which matches no DNS contract a consumer could hold the service to.
 //!
-//! The boundary the rule stops at is the address an ENDPOINT is dialled at: the entries an
-//! endpoint a consumer created announces (`DnsEntry$DnsName`) carry the host this emulator is
-//! reached at, because a client RESOLVES AND DIALS those — the suites that rule belongs to are
-//! `vpc_endpoint_announced_dns_entries.rs` and `endpoint_service_published_dns_identity.rs`.
+//! The address an ENDPOINT is dialled at follows the same reading as the base name: the entries
+//! an endpoint a consumer created announces (`DnsEntry$DnsName`) carry the host this emulator is
+//! reached at — the suites that rule belongs to are `vpc_endpoint_announced_dns_entries.rs` and
+//! `endpoint_service_published_dns_identity.rs`.
 //!
 //! Each row of the table below differs along what the rule generalises over: the published name
 //! FAMILY the service belongs to (`com.amazonaws`, `aws.api` answered from one global estate,
@@ -42,12 +41,6 @@ const INTERFACE: &str = "Interface";
 
 /// The `ServiceType` member a gateway endpoint service reports.
 const GATEWAY: &str = "Gateway";
-
-/// The label Amazon Web Services publishes the PrivateLink endpoint names of a Region under,
-/// between the Region's own label and the DNS suffix of its partition — the `vpce` of
-/// `<service>.<region>.vpce.amazonaws.com`. Written out here, independently of the code that
-/// builds the reported name.
-const PRIVATE_LINK_LABEL: &str = "vpce";
 
 /// The `api.aws` domain Amazon Web Services publishes the APIs of the `aws.api` and `api.aws`
 /// endpoint-service families in, which is where those services' default public names sit.
@@ -85,10 +78,6 @@ struct Row {
     /// The service's whole name, with `{region}` standing for the Region the call asks about —
     /// a service answered from one global estate carries its own scope instead.
     service_name: &'static str,
-    /// The HOST form of the service's label: its dotted components in reverse order, since an
-    /// endpoint service name is the reverse-domain spelling of the host the service answers on.
-    /// Written out here, independently of the code that derives it.
-    dns_host: &'static str,
     /// The endpoint types the name is published under, in the order the report carries them.
     types: &'static [&'static str],
 }
@@ -101,37 +90,31 @@ const ROWS: [Row; 6] = [
     Row {
         case: "a one-component label",
         service_name: "com.amazonaws.{region}.logs",
-        dns_host: "logs",
         types: &[INTERFACE],
     },
     Row {
         case: "the Docker registry label, reversed",
         service_name: "com.amazonaws.{region}.ecr.dkr",
-        dns_host: "dkr.ecr",
         types: &[INTERFACE],
     },
     Row {
         case: "the one label reachable through either kind of endpoint",
         service_name: "com.amazonaws.{region}.s3",
-        dns_host: "s3",
         types: &[GATEWAY, INTERFACE],
     },
     Row {
         case: "a gateway-only label",
         service_name: "com.amazonaws.{region}.dynamodb",
-        dns_host: "dynamodb",
         types: &[GATEWAY],
     },
     Row {
         case: "a service of the aws.api family, answered from one global estate",
         service_name: "aws.api.global.codecatalyst",
-        dns_host: "codecatalyst",
         types: &[INTERFACE],
     },
     Row {
         case: "a service of the api.aws family",
         service_name: "api.aws.{region}.cassandra-streams",
-        dns_host: "cassandra-streams",
         types: &[INTERFACE],
     },
 ];
@@ -189,10 +172,10 @@ async fn ok(case: &str, router: &MultiServiceRouter, region: &str, name: &str) -
     body
 }
 
-/// Every DNS name a catalogue row carries is published in the domain Amazon Web Services
-/// publishes the service in: the base name under the Region's PrivateLink or service-endpoint
-/// labels with that Region's partition suffix, and the default public name and the names assigned
-/// beside it in one of the published domains — never in a zone of this emulator's own.
+/// Every DNS name a catalogue row carries is the name that serves it: the base name a consumer
+/// resolves and dials is the host this emulator is reached at, and the default public name and
+/// the names assigned beside it are the service's own published identity, in one of the domains
+/// Amazon Web Services publishes its services in — never in a zone of this emulator's own.
 #[tokio::test]
 async fn a_catalogue_rows_dns_names_are_the_ones_the_service_publishes() {
     let router = super::ec2_query::emulator().0;
@@ -201,7 +184,7 @@ async fn a_catalogue_rows_dns_names_are_the_ones_the_service_publishes() {
     // suite that never saw one would pass on an empty catalogue.
     let mut private_names_seen = 0usize;
 
-    for (region, suffix) in REGIONS {
+    for (region, _suffix) in REGIONS {
         for row in &ROWS {
             let name = service_name(row, region);
             let case = format!("{} ({name} asked about in {region})", row.case);
@@ -223,22 +206,15 @@ async fn a_catalogue_rows_dns_names_are_the_ones_the_service_publishes() {
                     "case {case:?}: a row reports the one type it is reached through, got {:?}",
                     service.types
                 );
-                // The base name follows the way the service is reached: PrivateLink's own labels
-                // for an interface endpoint, and the service's own endpoint for a gateway one,
-                // both under the asking Region's partition suffix.
-                let expected_base = if *endpoint_type == INTERFACE {
-                    format!(
-                        "{host}.{region}.{PRIVATE_LINK_LABEL}.{suffix}",
-                        host = row.dns_host
-                    )
-                } else {
-                    format!("{host}.{region}.{suffix}", host = row.dns_host)
-                };
+                // The base name is a name a consumer RESOLVES AND DIALS, so it is the host
+                // this emulator is reached at rather than a name in a zone Amazon Web Services
+                // serves (`endpoint_service_base_endpoint_dns_names.rs` owns that rule).
+                let expected_base = announced_zone.to_string();
                 assert_eq!(
                     service.base_names,
                     vec![expected_base.clone()],
-                    "case {case:?}: expected the published base endpoint DNS name \
-                     {expected_base:?}, got {:?}",
+                    "case {case:?}: expected the base endpoint DNS name {expected_base:?}, got \
+                     {:?}",
                     service.base_names
                 );
                 // The default public name and every name assigned beside it: a published name of
@@ -267,12 +243,12 @@ async fn a_catalogue_rows_dns_names_are_the_ones_the_service_publishes() {
                          publishes its services in {PUBLISHED_DOMAINS:?}, got {published:?}"
                     );
                 }
-                // And no name of this emulator's own invention anywhere in the row: the service's
-                // DNS identity is what a consumer validates a name against.
+                // And no name of this emulator's own invention among the names the SERVICE
+                // publishes: its default public name and the names assigned beside it are its
+                // DNS identity, which a consumer validates a name against.
                 for published in service
-                    .base_names
+                    .private_dns_name
                     .iter()
-                    .chain(service.private_dns_name.iter())
                     .chain(service.private_dns_names.iter())
                 {
                     assert!(
