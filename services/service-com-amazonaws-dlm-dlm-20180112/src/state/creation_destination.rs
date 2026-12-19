@@ -186,11 +186,21 @@ pub fn creation_destination_violation(
 /// bullet speaks about: the service invents none, leaving a stored configuration
 /// that states nothing for the pairing to be read off rather than one its own
 /// rules refuse.
+///
+/// Nor is there anything to fill in for a configuration that configures NO
+/// SCHEDULE at all. The filler is read off the destinations a configuration's
+/// schedules state, so a configuration holding no schedule states nothing for
+/// this pairing to be read off: there is no destination whose location has to
+/// allow it, so the service invents none here either rather than answering the
+/// first row of the table because every one of no destinations is allowed under
+/// it.
 pub fn materialized_resource_location(details: &PolicyDetails) -> Option<&'static str> {
-    let destinations: Vec<&str> = details
+    let schedules = details
         .schedules
+        .as_deref()
+        .filter(|schedules| !schedules.is_empty())?;
+    let destinations: Vec<&str> = schedules
         .iter()
-        .flatten()
         .filter_map(|schedule| schedule.create_rule.as_ref()?.location.as_deref())
         .collect();
     ALLOWED_DESTINATIONS

@@ -867,7 +867,9 @@ pub fn no_default_policy_manages(stated: &str) -> InvalidRequestException {
 ///   or AMI policy reports exactly one location — unless no single location
 ///   allows every destination its schedules state, when nothing is stamped
 ///   rather than a location the service's own rules refuse beside those
-///   destinations.
+///   destinations, and unless the configuration holds no schedule at all, when
+///   there is no destination for the location to be read off and nothing is
+///   stamped either.
 /// * per schedule — `CopyTags` false, the two rule intervals' zero,
 ///   `CreateRule$Location` `CLOUD` (its documented default) for a SNAPSHOT policy
 ///   only, since that member is `[Custom snapshot policies only]`, and a
@@ -955,6 +957,10 @@ pub fn materialized_policy_details(
     // configuration never carries a location those sentences rule out beside
     // the destinations stored next to it, and a read of it reports a
     // configuration the create and the update accept back unchanged.
+    //
+    // A configuration holding no schedule has no destination for a location to
+    // be read off, so nothing is filled in for it: the member stays exactly as
+    // the request left it, unstated.
     if details.resource_locations.is_none() {
         details.resource_locations =
             materialized_resource_location(&details).map(|location| vec![location.to_string()]);
