@@ -196,20 +196,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the actor / the name of the strategy the memory must belong to. Omit
         // it to skip this check. If it doesn't match the stored memory, the call fails
         // with ResourceNotFoundException, as if the memory did not exist."
-        let found = space.readable_memory(&input.memory_id).filter(|memory| {
-            input
-                .actor_id
-                .as_deref()
-                .is_none_or(|actor| actor == memory.actor_id)
-                && input
-                    .strategy_name
-                    .as_deref()
-                    .is_none_or(|strategy| strategy == memory.strategy_name)
-        });
+        let found = space.scoped_memory(
+            &input.memory_id,
+            input.actor_id.as_deref(),
+            input.strategy_name.as_deref(),
+        );
 
         let Some(memory) = found else {
             return Err(GetMemoryErrorModeled::ResourceNotFoundException(
-                memories::memory_not_found(&input.space_id, &input.memory_id),
+                memories::memory_not_found(&input.memory_id),
             )
             .into());
         };

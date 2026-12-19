@@ -176,6 +176,25 @@ impl Space {
             .filter(|memory| memory.is_indexed())
     }
 
+    /// The memory this space serves under `memory_id` INSIDE the scope a request narrows
+    /// to: one this space serves whose actor and strategy are the ones the request asks
+    /// for. One operation names the scope, so one place applies it.
+    ///
+    /// "The ID of the actor / the name of the strategy the memory must belong to. Omit it
+    /// to skip this check. If it doesn't match the stored memory, the call fails with
+    /// ResourceNotFoundException, as if the memory did not exist."
+    pub fn scoped_memory(
+        &self,
+        memory_id: &str,
+        actor_id: Option<&str>,
+        strategy_name: Option<&str>,
+    ) -> Option<&StoredMemory> {
+        self.readable_memory(memory_id).filter(|memory| {
+            actor_id.is_none_or(|actor| actor == memory.actor_id)
+                && strategy_name.is_none_or(|strategy| strategy == memory.strategy_name)
+        })
+    }
+
     /// The `Memory` a read of this record answers.
     ///
     /// `strategyName` is present only while this space still declares the strategy the
@@ -237,18 +256,48 @@ pub fn create_memory_fingerprint(
     out
 }
 
-/// The refusal for a `memoryId` a space serves no record for — also the answer when a
-/// supplied `actorId` or `strategyName` does not match the stored memory, which the
+/// The sentence a READ of a memory the space does not serve answers with.
+///
+/// Wholly fixed text: no `spaceId`, `memoryId`, `actorId` or `strategyName` goes into it,
+/// because the answer may not say which memory — or whose — was asked for. The members'
+/// own docs word an out-of-scope read as failing "as if the memory did not exist", so a
+/// caller probing ids must not be able to tell "exists but not yours" from "does not
+/// exist" by the wording.
+pub const MEMORY_NOT_FOUND_READ_MESSAGE: &str = "No memory with the requested id exists in the space.";
+
+/// The sentence a memory-plane WRITE that resolves no record answers with: the same class
+/// of refusal as [`MEMORY_NOT_FOUND_READ_MESSAGE`], in the wording the write side uses,
+/// and just as free of anything the request supplied.
+///
+/// The write side's own sentence opens `No memory record `; the rest of it follows the
+/// read sentence word for word, because the two differ only in what they call the thing
+/// that did not resolve.
+pub const MEMORY_NOT_FOUND_WRITE_MESSAGE: &str =
+    "No memory record with the requested id exists in the space.";
+
+/// The refusal a READ of a memory the space serves no record for earns — also the answer
+/// when a supplied `actorId` or `strategyName` does not match the stored memory, which the
 /// members' own docs word as "as if the memory did not exist", and the answer while a
 /// memory is still being indexed. `GetMemory`'s own doc says an expired memory "reads as
 /// not found ... the same answer as for an ID that does not exist", so every reason a
 /// memory cannot be read answers this one refusal.
-///
-/// The message names the resource that failed to resolve and the ids the request supplied
-/// for it, the form this service's refusals take.
-pub fn memory_not_found(space_id: &str, memory_id: &str) -> ResourceNotFoundException {
+pub fn memory_not_found(memory_id: &str) -> ResourceNotFoundException {
+    memory_refusal(MEMORY_NOT_FOUND_READ_MESSAGE, memory_id)
+}
+
+/// The refusal a memory-plane WRITE that resolves no record earns: every reason the record
+/// cannot be reached (never minted, outside the request's actor or strategy, still being
+/// indexed, carried past its expiry, already deleted) answers this one sentence.
+pub fn memory_record_not_found(memory_id: &str) -> ResourceNotFoundException {
+    memory_refusal(MEMORY_NOT_FOUND_WRITE_MESSAGE, memory_id)
+}
+
+/// One memory not-found payload: a fixed sentence, plus the modelled identity of the
+/// resource that failed to resolve (`resourceId` is "The ID of the resource that wasn't
+/// found", which is the member the request's `memoryId` belongs in — never the message).
+fn memory_refusal(message: &str, memory_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: format!("Memory not found: spaceId={space_id}, memoryId={memory_id}"),
+        message: message.to_string(),
         resource_id: Some(memory_id.to_string()),
         resource_type: Some(MEMORY_RESOURCE_TYPE.to_string()),
     }

@@ -41,6 +41,15 @@ const TOKEN_REUSED_MESSAGE: &str = "clientToken reused with different request co
 /// answer.
 const OTHER_ACTOR: &str = "agent-b";
 
+/// The WHOLE sentence a read of a memory the space does not serve is refused with: fixed
+/// text that names no space, memory, actor or strategy, so the answer cannot tell a caller
+/// probing ids that a memory exists but is someone else's.
+const NOT_FOUND_READ: &str = "No memory with the requested id exists in the space.";
+
+/// The WHOLE sentence a memory-plane write (a delete) that resolves no record is refused
+/// with: fixed text, just as free of anything the request supplied.
+const NOT_FOUND_WRITE: &str = "No memory record with the requested id exists in the space.";
+
 /// One emulator with the OpenSearch Memory service mounted on a shared engine.
 struct Emulator {
     router: MultiServiceRouter,
@@ -196,6 +205,10 @@ impl Emulator {
 
     async fn get_memory(&self, request: Value) -> Call {
         self.call("GetMemory", request).await
+    }
+
+    async fn delete_memory(&self, request: Value) -> Call {
+        self.call("DeleteMemory", request).await
     }
 }
 
@@ -847,7 +860,7 @@ async fn get_memory_is_scoped_to_its_actor_and_strategy() {
             answered.assert_error(row.case, 404, "ResourceNotFoundException");
             assert_eq!(
                 answered.message(),
-                format!("Memory not found: spaceId={space_id}, memoryId={memory_id}"),
+                NOT_FOUND_READ,
                 "case {:?}: a read outside the memory's scope is answered as if the memory \
                  did not exist, got {}",
                 row.case,
@@ -857,10 +870,17 @@ async fn get_memory_is_scoped_to_its_actor_and_strategy() {
     }
 
     // A memory id the space never minted is answered the same way.
-    emulator
+    let unknown = emulator
         .get_memory(json!({"spaceId": space_id, "memoryId": "mem-000000000000"}))
-        .await
-        .assert_error("unknown-memory", 404, "ResourceNotFoundException");
+        .await;
+    unknown.assert_error("unknown-memory", 404, "ResourceNotFoundException");
+    assert_eq!(
+        unknown.message(),
+        NOT_FOUND_READ,
+        "case \"unknown-memory\": a read of an id the space never minted is answered with \
+         the same sentence, got {}",
+        unknown.body
+    );
 }
 
 /// A memory's expiry is set from the space's `memoryExpiryDays` when the memory is
@@ -1003,4 +1023,313 @@ async fn create_memory_metadata_shares_the_space_ceiling_and_reserved_keys() {
         "case \"metadata\": a memory's metadata keys must join the space's set, got {:?}",
         keys.keys().collect::<Vec<_>>()
     );
+}
+
+/// One row of the scoped-delete table: the scope a `DeleteMemory` narrows to, outside the
+/// stored memory's own actor and strategy.
+struct ScopedDelete {
+    case: &'static str,
+    actor_id: Option<&'static str>,
+    strategy_name: Option<&'static str>,
+}
+
+/// A delete scoped outside the memory's own actor or strategy removes nothing and is
+/// refused as if the memory did not exist; the owner's scope removes the record and
+/// answers its id, after which the memory reads as not found and a retried delete is
+/// refused too.
+#[tokio::test]
+async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_record() {
+    let emulator = Emulator::new();
+    let space_id = emulator
+        .active_space(
+            "scoped-delete",
+            json!({
+                "name": "scoped delete space",
+                "memoryStrategies": [
+                    {"type": "SEMANTIC", "name": "facts"},
+                    {"type": "SUMMARY", "name": "weekly"},
+                ],
+            }),
+        )
+        .await;
+
+    let created = emulator
+        .call(
+            "CreateMemory",
+            json!({
+                "spaceId": space_id,
+                "name": "facts",
+                "actorId": ACTOR,
+                "content": "Books the aisle seat.",
+            }),
+        )
+        .await;
+    let memory_id = created.ok("scoped-delete")["memory"]["memoryId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    emulator.bring_indexing_due();
+
+    // The rows differ along what the scope rule generalises over: which member narrows the
+    // read, whether the named strategy is one the space declares, and whether the actor is
+    // the memory's own.
+    let refused = [
+        ScopedDelete {
+            case: "another-actor",
+            actor_id: Some(OTHER_ACTOR),
+            strategy_name: None,
+        },
+        ScopedDelete {
+            case: "another-declared-strategy",
+            actor_id: None,
+            strategy_name: Some("weekly"),
+        },
+        ScopedDelete {
+            case: "its-actor-but-another-strategy",
+            actor_id: Some(ACTOR),
+            strategy_name: Some("weekly"),
+        },
+        ScopedDelete {
+            case: "a-strategy-the-space-never-declared",
+            actor_id: None,
+            strategy_name: Some("nowhere"),
+        },
+    ];
+
+    for row in refused {
+        let mut request = json!({"spaceId": space_id, "memoryId": memory_id});
+        if let Some(actor_id) = row.actor_id {
+            request["actorId"] = json!(actor_id);
+        }
+        if let Some(strategy_name) = row.strategy_name {
+            request["strategyName"] = json!(strategy_name);
+        }
+        let answered = emulator.delete_memory(request).await;
+        answered.assert_error(row.case, 404, "ResourceNotFoundException");
+        assert_eq!(
+            answered.message(),
+            NOT_FOUND_WRITE,
+            "case {:?}: a delete outside the memory's scope is refused as if the memory did \
+             not exist, got {}",
+            row.case,
+            answered.body
+        );
+
+        // "and must leave the memory readable": the refusal removed nothing.
+        let still_there = emulator
+            .get_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
+            .await;
+        assert_eq!(
+            still_there.ok(row.case)["memory"]["memoryId"],
+            json!(memory_id),
+            "case {:?}: a refused delete must leave the memory readable, got {}",
+            row.case,
+            still_there.body
+        );
+        assert!(
+            emulator.stored_memory(&space_id, &memory_id).is_some(),
+            "case {:?}: a refused delete must leave the stored record in place",
+            row.case
+        );
+    }
+
+    // A space this store holds no record for is reported as the space that is missing,
+    // whatever memory the request names.
+    let unknown_space = emulator
+        .delete_memory(json!({"spaceId": "sp-0000000000ff", "memoryId": memory_id}))
+        .await;
+    unknown_space.assert_error("unknown-space", 404, "ResourceNotFoundException");
+    assert_eq!(
+        unknown_space.body.get("resourceType"),
+        Some(&json!(osm_state::SPACE_RESOURCE_TYPE)),
+        "case \"unknown-space\": the refusal must name the space as the resource that was \
+         not found, got {}",
+        unknown_space.body
+    );
+
+    // The owner's scope removes the record and answers the id of the record it removed.
+    let deleted = emulator
+        .delete_memory(json!({
+            "spaceId": space_id,
+            "memoryId": memory_id,
+            "actorId": ACTOR,
+            "strategyName": "facts",
+        }))
+        .await;
+    assert_eq!(
+        deleted.ok("owner")["memoryId"],
+        json!(memory_id),
+        "case \"owner\": the delete must answer the id of the memory it removed, got {}",
+        deleted.body
+    );
+    assert!(
+        emulator.stored_memory(&space_id, &memory_id).is_none(),
+        "case \"owner\": the deleted memory must be gone from the store"
+    );
+
+    let after_delete = emulator
+        .get_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
+        .await;
+    after_delete.assert_error("read-after-delete", 404, "ResourceNotFoundException");
+    assert_eq!(
+        after_delete.message(),
+        NOT_FOUND_READ,
+        "case \"read-after-delete\": the owner's read of a deleted memory is answered with \
+         the same sentence as any other read of a memory the space does not serve, got {}",
+        after_delete.body
+    );
+
+    // "Deleting a memory that no longer exists returns ResourceNotFoundException, so the
+    // operation is not idempotent."
+    let retried = emulator
+        .delete_memory(json!({
+            "spaceId": space_id,
+            "memoryId": memory_id,
+            "actorId": ACTOR,
+            "strategyName": "facts",
+        }))
+        .await;
+    retried.assert_error("retried-delete", 404, "ResourceNotFoundException");
+    assert_eq!(
+        retried.message(),
+        NOT_FOUND_WRITE,
+        "case \"retried-delete\": a retried delete is refused, got {}",
+        retried.body
+    );
+
+    // A space that has not finished provisioning serves none of its memories, so the
+    // request is answered for the space.
+    emulator.force_status(&space_id, osm_state::SpaceStatus::Creating);
+    emulator
+        .delete_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
+        .await
+        .assert_error("space-creating", 404, "ResourceNotFoundException");
+}
+
+/// Every reason the memory plane resolves no record for a well-formed request. The one
+/// refusal class covers them all, so each must answer the same sentence.
+#[derive(Clone, Copy, Debug)]
+enum Unreachable {
+    /// An id the space never minted.
+    NeverMinted,
+    /// A scope outside the memory's own actor.
+    AnotherActor,
+    /// A scope outside the memory's own strategy.
+    AnotherStrategy,
+    /// A memory whose indexing is not due yet.
+    StillIndexing,
+    /// A memory the clock has carried past its expiry.
+    Expired,
+    /// A memory an earlier delete removed.
+    AlreadyDeleted,
+}
+
+/// However a memory fails to resolve, the refusal's message is the fixed sentence of its
+/// operation's class and carries nothing the request supplied.
+#[tokio::test]
+async fn memory_not_found_refusals_carry_nothing_from_the_request() {
+    let rows = [
+        Unreachable::NeverMinted,
+        Unreachable::AnotherActor,
+        Unreachable::AnotherStrategy,
+        Unreachable::StillIndexing,
+        Unreachable::Expired,
+        Unreachable::AlreadyDeleted,
+    ];
+
+    for row in rows {
+        let case = format!("{row:?}");
+        let emulator = Emulator::new();
+        let space_id = emulator
+            .active_space(
+                &case,
+                json!({
+                    "name": format!("not-found space {case}"),
+                    "memoryStrategies": [
+                        {"type": "SEMANTIC", "name": "facts"},
+                        {"type": "SUMMARY", "name": "weekly"},
+                    ],
+                    "memoryExpiryDays": 1,
+                }),
+            )
+            .await;
+
+        let created = emulator
+            .call(
+                "CreateMemory",
+                json!({
+                    "spaceId": space_id,
+                    "name": "facts",
+                    "actorId": ACTOR,
+                    "sessionId": "trip-planning",
+                    "content": "Books the aisle seat.",
+                }),
+            )
+            .await;
+        let memory_id = created.ok(&case)["memory"]["memoryId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        emulator.bring_indexing_due();
+
+        let mut request = json!({"spaceId": space_id, "memoryId": memory_id});
+        match row {
+            Unreachable::NeverMinted => request["memoryId"] = json!("mem-0000000000ff"),
+            Unreachable::AnotherActor => request["actorId"] = json!(OTHER_ACTOR),
+            Unreachable::AnotherStrategy => request["strategyName"] = json!("weekly"),
+            Unreachable::StillIndexing => emulator.defer_indexing(),
+            Unreachable::Expired => emulator.expire_memory(&space_id, &memory_id),
+            Unreachable::AlreadyDeleted => {
+                let removed = emulator
+                    .delete_memory(json!({"spaceId": space_id, "memoryId": memory_id}))
+                    .await;
+                assert_eq!(
+                    removed.ok(&case)["memoryId"],
+                    json!(memory_id),
+                    "case {case:?}: the delete that sets this case up must succeed, got {}",
+                    removed.body
+                );
+            }
+        }
+
+        let read = emulator.get_memory(request.clone()).await;
+        read.assert_error(&case, 404, "ResourceNotFoundException");
+        assert_eq!(
+            read.message(),
+            NOT_FOUND_READ,
+            "case {case:?}: every read of a memory the space does not serve answers one \
+             fixed sentence, got {}",
+            read.body
+        );
+
+        let deleted = emulator.delete_memory(request).await;
+        deleted.assert_error(&case, 404, "ResourceNotFoundException");
+        assert_eq!(
+            deleted.message(),
+            NOT_FOUND_WRITE,
+            "case {case:?}: every delete of a memory the space does not serve answers one \
+             fixed sentence, got {}",
+            deleted.body
+        );
+
+        // Nothing the request supplied may appear in either message.
+        for message in [read.message(), deleted.message()] {
+            for supplied in [
+                space_id.as_str(),
+                memory_id.as_str(),
+                "mem-0000000000ff",
+                ACTOR,
+                OTHER_ACTOR,
+                "facts",
+                "weekly",
+                "trip-planning",
+            ] {
+                assert!(
+                    !message.contains(supplied),
+                    "case {case:?}: the refusal must not disclose {supplied:?}, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
 }
