@@ -23,7 +23,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::THREAT_MODEL_NOT_FOUND;
 
-use crate::support::{emulator, failures, member, ok, resolved_ids, strings};
+use crate::support::{emulator, failures, member, ok, resolved_ids, strings, threat_model_title};
 
 /// The IAM role the agent space of this suite associates with itself
 /// (`AWSResources$iamRoles`), and so the role a threat model created in it may run as.
@@ -98,7 +98,7 @@ async fn a_model_configured_through_any_accepted_input_is_stored_read_and_delete
     for (case, configuration) in rows {
         let mut request = configuration.clone();
         request["agentSpaceId"] = json!(agent_space_id);
-        request["title"] = json!(format!("deletable {case}"));
+        request["title"] = json!(threat_model_title(&format!("deletable {case}")));
         request["serviceRole"] = json!(LISTED_ROLE);
 
         let created = ok(&router, "CreateThreatModel", &request, case).await;

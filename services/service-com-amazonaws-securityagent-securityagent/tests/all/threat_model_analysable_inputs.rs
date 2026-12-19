@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::THREAT_MODEL_INPUTS_REQUIRED;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{call, member, ok};
+use crate::support::{call, member, ok, threat_model_title};
 
 /// The IAM role the agent space of this suite associates with itself, and so the role a
 /// threat model created in it may run as.
@@ -177,7 +177,7 @@ async fn only_the_inputs_the_analysis_reads_satisfy_the_rule() {
     for (case, extras, accepted) in rows {
         let mut request = extras;
         request["agentSpaceId"] = json!(agent_space_id);
-        request["title"] = json!(format!("inputs {case}"));
+        request["title"] = json!(threat_model_title(&format!("inputs {case}")));
         request["serviceRole"] = json!(LISTED_ROLE);
 
         let answer = call(&router, "CreateThreatModel", &request).await;

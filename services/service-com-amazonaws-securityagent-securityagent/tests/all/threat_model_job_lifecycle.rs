@@ -238,9 +238,9 @@ fn date_time(payload: &Value, name: &str, case: &str) -> DateTime {
 async fn a_started_job_runs_the_threat_models_configuration() {
     let router = emulator();
     let agent_space_id = create_agent_space(&router, "threat-model-jobs", "seed").await;
-    let configured = threat_model_request(&agent_space_id, "nightly threat model");
+    let configured = threat_model_request(&agent_space_id, "nightly-threat-model");
     let configured_id = create_threat_model(&router, &configured, "seed").await;
-    let bare = bare_threat_model_request(&agent_space_id, "bare threat model");
+    let bare = bare_threat_model_request(&agent_space_id, "bare-threat-model");
     let bare_id = create_threat_model(&router, &bare, "seed").await;
 
     // The rows differ along the configuration the job runs: everything a job snapshots, and
@@ -396,13 +396,13 @@ async fn a_started_job_reaches_a_terminal_status() {
     let agent_space_id = create_agent_space(&router, "threat-model-job-settles", "seed").await;
     let configured_id = create_threat_model(
         &router,
-        &threat_model_request(&agent_space_id, "settling threat model"),
+        &threat_model_request(&agent_space_id, "settling-threat-model"),
         "seed",
     )
     .await;
     let bare_id = create_threat_model(
         &router,
-        &bare_threat_model_request(&agent_space_id, "bare settling threat model"),
+        &bare_threat_model_request(&agent_space_id, "bare-settling-threat-model"),
         "seed",
     )
     .await;
@@ -471,7 +471,7 @@ async fn the_terminal_status_is_due_at_the_stored_instant() {
     let agent_space_id = create_agent_space(&router, "threat-model-job-due", "seed").await;
     let threat_model_id = create_threat_model(
         &router,
-        &threat_model_request(&agent_space_id, "due threat model"),
+        &threat_model_request(&agent_space_id, "due-threat-model"),
         "seed",
     )
     .await;
@@ -555,7 +555,7 @@ async fn a_read_answers_each_requested_id_once() {
     let elsewhere = create_agent_space(&router, "threat-model-jobs-elsewhere", "seed").await;
     let threat_model_id = create_threat_model(
         &router,
-        &threat_model_request(&here, "read-back threat model"),
+        &threat_model_request(&here, "read-back-threat-model"),
         "seed",
     )
     .await;
@@ -643,7 +643,7 @@ async fn a_refused_start_stores_nothing() {
         create_agent_space(&router, "threat-model-job-refusals-elsewhere", "seed").await;
     let threat_model_id = create_threat_model(
         &router,
-        &threat_model_request(&here, "refused starts"),
+        &threat_model_request(&here, "refused-starts"),
         "seed",
     )
     .await;
@@ -750,7 +750,7 @@ async fn a_start_past_the_job_quota_is_refused() {
     let agent_space_id = create_agent_space(&router, "threat-model-job-quota", "seed").await;
     let threat_model_id = create_threat_model(
         &router,
-        &bare_threat_model_request(&agent_space_id, "quota threat model"),
+        &bare_threat_model_request(&agent_space_id, "quota-threat-model"),
         "seed",
     )
     .await;
@@ -758,7 +758,7 @@ async fn a_start_past_the_job_quota_is_refused() {
     // rather than per account.
     let other_model_id = create_threat_model(
         &router,
-        &bare_threat_model_request(&agent_space_id, "other quota threat model"),
+        &bare_threat_model_request(&agent_space_id, "other-quota-threat-model"),
         "seed",
     )
     .await;

@@ -53,6 +53,50 @@ pub const MAX_THREAT_MODELS_PER_AGENT_SPACE: usize = 100;
 /// record and reported on each later read.
 pub const MAX_THREAT_MODEL_LIST_ENTRIES: usize = 100;
 
+/// The most characters the TITLE of a threat model may carry; see
+/// [`threat_model_title_violation`] for the whole rule and where it comes from.
+pub const MAX_THREAT_MODEL_TITLE_LENGTH: usize = 100;
+
+/// The sentence a refusal of a title the service's title rule rejects states; see
+/// [`threat_model_title_violation`] for when it is stated.
+///
+/// RECORDED, not modelled: `CreateThreatModelInput$title` targets the prelude `String` and
+/// carries neither a `@pattern` nor a `@length`
+/// (`smithy_query(query="shape",shape="CreateThreatModelInput")`), so the boundary
+/// validator admits any string and the rule is recorded behaviour only. The recorded 400
+/// `ValidationException` for a title outside the rule states this sentence, which is wholly
+/// fixed text: it STATES the rule rather than quoting the title, the member name or the
+/// ceiling back, so two requests whose titles break it differently are refused with the one
+/// sentence.
+pub const THREAT_MODEL_TITLE_INVALID: &str =
+    "Title must start with a letter or number and can only contain letters, numbers, \
+     hyphens, underscores, and forward slashes. Maximum 100 characters allowed.";
+
+/// The violation the `title` of a threat model fails, or `None` when the title is one the
+/// service accepts.
+///
+/// The rule, as [`THREAT_MODEL_TITLE_INVALID`] states it: the title begins with a letter or
+/// a digit, carries only letters, digits, hyphens, underscores and forward slashes, and is
+/// at most [`MAX_THREAT_MODEL_TITLE_LENGTH`] characters long. So a title with a space, a
+/// dot, a colon or any other punctuation, one that opens with a hyphen, an underscore or a
+/// slash, and one past the ceiling are all outside it, while a path-like title such as one
+/// naming a component under a team is inside it.
+///
+/// Stated here once, so every operation that writes the title of a threat model enforces
+/// the one rule and answers the one sentence.
+pub fn threat_model_title_violation(title: &str) -> Option<&'static str> {
+    let opens_with_letter_or_number = title
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric());
+    let carries_only_accepted_characters = title
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '/'));
+    let within_ceiling = title.chars().count() <= MAX_THREAT_MODEL_TITLE_LENGTH;
+    (!(opens_with_letter_or_number && carries_only_accepted_characters && within_ceiling))
+        .then_some(THREAT_MODEL_TITLE_INVALID)
+}
+
 /// The sentence a refusal of a threat model the named agent space does not hold states.
 ///
 /// RECORDED, not modelled: the model declares no error for a `threatModelId` that resolves

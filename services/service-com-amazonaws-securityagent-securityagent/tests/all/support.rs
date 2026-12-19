@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
+use service_com_amazonaws_securityagent_securityagent::state::MAX_THREAT_MODEL_TITLE_LENGTH;
 use service_com_amazonaws_securityagent_securityagent::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -238,6 +239,38 @@ pub fn resolved_ids(payload: &Value, list: &str, id_member: &str, case: &str) ->
             })
         })
         .collect()
+}
+
+/// `label` as a threat model `title` the service accepts, for a fixture titled after the
+/// case that creates it.
+///
+/// A threat model's title must open with a letter or a digit, may carry only letters,
+/// digits, hyphens, underscores and forward slashes, and is at most
+/// [`MAX_THREAT_MODEL_TITLE_LENGTH`] characters long
+/// (`service_..::state::threat_model_title_violation`), so a case label — which reads as a
+/// sentence — is rendered into that set: every other character becomes a hyphen and the
+/// result is cut to the ceiling. Shared because several suites title their fixtures after
+/// the case they drive, and `tests/all/threat_model_title_rule.rs` owns the rule itself.
+pub fn threat_model_title(label: &str) -> String {
+    let mut title: String = label
+        .chars()
+        .map(|character| match character {
+            accepted if accepted.is_ascii_alphanumeric() => accepted,
+            accepted @ ('-' | '_' | '/') => accepted,
+            _ => '-',
+        })
+        .collect();
+    title.truncate(MAX_THREAT_MODEL_TITLE_LENGTH);
+    let title = title.trim_matches('-').to_string();
+    assert!(
+        title
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric()),
+        "case {label:?}: expected a label that renders into a title opening with a letter or \
+         a number, got {title:?}"
+    );
+    title
 }
 
 /// How many characters a hyphenated uuid carries, and where its hyphens fall: the

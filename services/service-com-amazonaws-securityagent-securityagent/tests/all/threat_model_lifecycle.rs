@@ -37,7 +37,7 @@ use service_com_amazonaws_securityagent_securityagent::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{assert_uuid_body, call, emulator, member, ok};
+use crate::support::{assert_uuid_body, call, emulator, member, ok, threat_model_title};
 
 /// The sentence a refusal of an agent space the account does not hold states: wholly FIXED
 /// text, naming the resource class under the name the service's own records use for an
@@ -133,8 +133,8 @@ async fn a_created_threat_model_reads_back_member_for_member() {
     let agent_space_id = create_agent_space(&router, "threat-model-round-trip", "seed").await;
 
     // The rows differ along which optional members the create carries, which asset kinds
-    // and scoped documents the configuration names, and the script the title is written
-    // in.
+    // and scoped documents the configuration names, and the form the title takes inside
+    // the service's title rule (`tests/all/threat_model_title_rule.rs` owns that rule).
     let rows: Vec<(&str, Value)> = vec![
         (
             "one endpoint beside a scoped document",
@@ -208,11 +208,14 @@ async fn a_created_threat_model_reads_back_member_for_member() {
         ),
     ];
 
+    // Titles the service's title rule admits, differing along the accepted characters they
+    // carry: a hyphenated name, a path-like one, one opening with a digit, and one carrying
+    // underscores beside digits.
     let titles = [
-        "nightly threat model",
-        "модель угроз",
-        "脅威モデル",
-        "threat model (2) — rerun",
+        "nightly-threat-model",
+        "payments/threat-model",
+        "2026-rerun",
+        "threat_model_2",
     ];
     let mut minted: BTreeSet<String> = BTreeSet::new();
 
@@ -337,7 +340,7 @@ async fn a_create_naming_no_log_configuration_is_given_the_services_own() {
             let case = &format!("{space_name}: {case}");
             let mut request = json!({
                 "agentSpaceId": agent_space_id,
-                "title": format!("logs {case}"),
+                "title": threat_model_title(&format!("logs {case}")),
                 "serviceRole": LISTED_ROLE,
                 "scopeDocs": [{"s3Location": "s3://sec-agent/scope.md"}],
             });
@@ -409,7 +412,7 @@ async fn a_read_resolves_only_the_threat_models_of_the_agent_space_it_names() {
 
     // Two threat models in the space under read, one in the neighbouring space.
     let mut titles: BTreeMap<String, String> = BTreeMap::new();
-    for title in ["first model", "second model"] {
+    for title in ["first-model", "second-model"] {
         let created = ok(
             &router,
             "CreateThreatModel",
@@ -431,7 +434,7 @@ async fn a_read_resolves_only_the_threat_models_of_the_agent_space_it_names() {
         "CreateThreatModel",
         &json!({
             "agentSpaceId": elsewhere,
-            "title": "neighbour model",
+            "title": "neighbour-model",
             "serviceRole": LISTED_ROLE,
             "assets": {"sourceCode": [{"s3Location": "s3://sec-agent/beta.zip"}]},
         }),
@@ -758,7 +761,7 @@ async fn a_refused_create_stores_nothing() {
     for (case, extras) in accepted {
         let mut request = extras;
         request["agentSpaceId"] = json!(agent_space_id);
-        request["title"] = json!(format!("accepted {case}"));
+        request["title"] = json!(threat_model_title(&format!("accepted {case}")));
         request["serviceRole"] = json!(LISTED_ROLE);
         let created = ok(&router, "CreateThreatModel", &request, case).await;
         stored.push(member(&created, "threatModelId").expect("the create returns an id"));
@@ -832,7 +835,7 @@ async fn a_service_role_the_agent_space_does_not_list_is_refused() {
             "CreateThreatModel",
             &json!({
                 "agentSpaceId": agent_space_id,
-                "title": format!("role case {case}"),
+                "title": threat_model_title(&format!("role case {case}")),
                 "serviceRole": service_role,
                 "assets": {"sourceCode": [{"s3Location": "s3://sec-agent/service.zip"}]},
             }),
@@ -946,7 +949,7 @@ async fn a_list_past_the_ceiling_is_refused() {
                 .collect();
             let mut request = json!({
                 "agentSpaceId": agent_space_id,
-                "title": format!("lists {case}"),
+                "title": threat_model_title(&format!("lists {case}")),
                 "serviceRole": LISTED_ROLE,
                 "assets": {},
             });
@@ -1054,7 +1057,7 @@ async fn a_create_past_the_agent_space_quota_is_refused() {
         "CreateThreatModel",
         &json!({
             "agentSpaceId": full,
-            "title": "one too many",
+            "title": "one-too-many",
             "serviceRole": LISTED_ROLE,
             "assets": assets,
         }),
@@ -1093,7 +1096,7 @@ async fn a_create_past_the_agent_space_quota_is_refused() {
         "CreateThreatModel",
         &json!({
             "agentSpaceId": spare,
-            "title": "room to spare",
+            "title": "room-to-spare",
             "serviceRole": LISTED_ROLE,
             "assets": assets,
         }),

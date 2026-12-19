@@ -188,6 +188,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.title.trim().is_empty() {
             return Err(refused("title", "member must not be blank"));
         }
+        // A title the caller did supply is accepted only when it satisfies the service's
+        // own title rule — how it may open, which characters it may carry and how long it
+        // may be — so a title outside that rule is refused rather than written: nothing is
+        // persisted for it, and no later read, listing or delete of the agent space sees a
+        // threat model whose create was refused (see
+        // `crate::state::threat_model_title_violation`). The sentence states the rule
+        // itself, so the refusal names no member and carries no `fieldList`.
+        if let Some(violation) = crate::state::threat_model_title_violation(&input.title) {
+            return Err(invalid(violation));
+        }
         // `serviceRole` is `@required` and carries no `@length` either, and it is the role
         // the analysis runs as, so a blank one is refused naming the member.
         if input.service_role.trim().is_empty() {
