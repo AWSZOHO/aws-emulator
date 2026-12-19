@@ -549,6 +549,11 @@ fn minted_request_ids_are_distinct_and_shaped() {
 }
 
 /// An `If-Match` is current, stale or not a version at all — and nothing else.
+///
+/// A value written as a version token at either of the widths CloudFront issues one at is a
+/// version, so what separates it from the current one is the COMPARISON; only a value no
+/// version of anything could have been written as — outside the alphabet, or at a width outside
+/// the issued set — is the header that names no version.
 #[test]
 fn if_match_classifies_every_header_form() {
     let current = "E2QWRUHAPOMQZL";
@@ -556,7 +561,9 @@ fn if_match_classifies_every_header_form() {
         (None, IfMatch::Invalid),
         (Some(""), IfMatch::Invalid),
         (Some("not-a-version"), IfMatch::Invalid),
-        (Some("E2QWRUHAPOMQZ"), IfMatch::Invalid),
+        (Some("E2QWRUHAPOMQZ"), IfMatch::Stale),
+        (Some("E2QWRUHAPOMQ"), IfMatch::Invalid),
+        (Some("E2QWRUHAPOMQZL0"), IfMatch::Invalid),
         (Some(current), IfMatch::Current),
         (Some("\"E2QWRUHAPOMQZL\""), IfMatch::Current),
         (Some("E3QWRUHAPOMQZL"), IfMatch::Stale),

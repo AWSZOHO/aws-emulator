@@ -32,7 +32,7 @@
 //! PROVENANCE of the token presented (the record's own, another record's, one never issued) and
 //! each of the three ways a token is spelled (bare, quoted, weak), and the forms that carry no
 //! version token at all (absent, empty, blank, a word, the record's own token lower-cased, one
-//! character short, one character long, a UUID).
+//! narrower than any issued width, one character wider than the widest, a UUID).
 //!
 //! The resources a caller conditionally REWRITES are held to the same comparison — the
 //! field-level encryption configuration among them — which is tabled in
@@ -369,9 +369,11 @@ async fn a_header_carrying_no_version_token_is_refused() {
         };
 
         // The forms that carry no version token: the header absent, empty or blank, a word, the
-        // record's own token in lower case, and one of the wrong width in either direction —
-        // a version token is `E` followed by 13 characters of the identifier alphabet.
-        let shortened = addressed.etag[..addressed.etag.len() - 1].to_string();
+        // record's own token in lower case, and one of a width outside the set CloudFront issues
+        // a version token at in either direction (`crate::if_match_version_token_width` carries
+        // the widths it does issue one at, and this record's own token is written at the widest
+        // of them).
+        let shortened = addressed.etag[..addressed.etag.len() - 2].to_string();
         let lengthened = format!("{}7", addressed.etag);
         let rows: &[(&str, Option<&str>)] = &[
             ("no If-Match at all", None),
@@ -387,7 +389,7 @@ async fn a_header_carrying_no_version_token_is_refused() {
                 Some(&addressed.etag.to_lowercase()),
             ),
             (
-                "an If-Match carrying a token one character short",
+                "an If-Match carrying a token narrower than any issued width",
                 Some(&shortened),
             ),
             (

@@ -438,8 +438,9 @@ async fn a_precondition_that_is_not_the_stored_version_is_refused() {
         b"must not land".to_vec(),
     );
 
-    // Rows: an empty header, a value that is no version token, a token one character short
-    // of the shape this service mints, a well-formed token no function holds, and another
+    // Rows: an empty header, a value that is no version token, a token narrower than any width
+    // CloudFront issues a version token at (`crate::if_match_version_token_width` carries the
+    // widths it does issue one at), a well-formed token no function holds, and another
     // function's current token.
     let cases: [(&str, &str, u16, &str); 5] = [
         ("an empty If-Match", "", 400, "InvalidIfMatchVersion"),
@@ -450,8 +451,8 @@ async fn a_precondition_that_is_not_the_stored_version_is_refused() {
             "InvalidIfMatchVersion",
         ),
         (
-            "an If-Match one character short of a version token",
-            "E2QWRUHAPOMQZ",
+            "an If-Match narrower than any width a version token is issued at",
+            "E2QWRUHAPOMQ",
             400,
             "InvalidIfMatchVersion",
         ),

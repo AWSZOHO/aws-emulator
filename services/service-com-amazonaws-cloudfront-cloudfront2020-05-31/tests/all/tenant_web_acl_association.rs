@@ -511,9 +511,12 @@ const PRECONDITIONS: &[Precondition] = &[
         expected_status: 400,
         expected_code: "InvalidIfMatchVersion",
     },
+    // A body narrower than EVERY width CloudFront issues a version token at
+    // (`crate::if_match_version_token_width` carries the widths it does issue one at), so no
+    // version of anything was ever written this way.
     Precondition {
-        case: "version-token-one-character-short",
-        stated: Stated::Literal("E1ABCDEFGHIJK"),
+        case: "version-token-narrower-than-any-issued-width",
+        stated: Stated::Literal("E1ABCDEFGHIJ"),
         expected_status: 400,
         expected_code: "InvalidIfMatchVersion",
     },

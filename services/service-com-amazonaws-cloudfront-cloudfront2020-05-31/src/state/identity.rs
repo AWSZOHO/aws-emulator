@@ -1222,19 +1222,28 @@ pub fn is_continuous_deployment_policy_id(value: &str) -> bool {
     is_minted_uuid(value)
 }
 
-/// Whether `value` has the shape of a version token (`ETag`) this service mints.
+/// Whether `value` is written in the form CloudFront writes a version token (`ETag`) in.
 ///
 /// `If-Match` carries one, and the model constrains it no further than `string`: a value
-/// outside this shape was never a distribution version, which is a different failure
-/// from a version that is simply no longer current.
+/// outside this form was never a version of anything, which is a different failure from a
+/// version that is simply no longer current — the one the comparison that follows reports, a
+/// token being the CURRENT version only if it equals the one stored.
 ///
-/// DELIBERATELY the same predicate as [`is_distribution_id`]: CloudFront draws a
-/// distribution id and a version token from one shape (`E` + 13), so the two namespaces
-/// are indistinguishable by shape alone and nothing here can tell them apart either.
-/// What separates them is the comparison that follows — a token is the CURRENT version
-/// only if it equals the one stored.
+/// The form is this mint's namespace letter ([`ENTITY_ID_PREFIX`], the letter CloudFront writes
+/// every entity token under) over a body of the identifier alphabet ([`is_token_byte`]) at one
+/// of the widths CloudFront writes such a token at ([`VERSION_TOKEN_BODY_LENS`]). The WIDTH is
+/// therefore not a thing a header is refused on within that set: a version token namespace is
+/// indistinguishable by shape from the entity-id namespace [`is_distribution_id`] describes,
+/// and the width this service mints at is one width CloudFront writes a token in rather than
+/// the only one, so a token a caller read off a CloudFront `ETag` reaches the lookup and the
+/// comparison rather than the "missing or not valid" refusal.
 pub fn is_version_token(value: &str) -> bool {
-    is_distribution_id(value)
+    match value.strip_prefix(ENTITY_ID_PREFIX) {
+        Some(body) => {
+            VERSION_TOKEN_BODY_LENS.contains(&body.len()) && body.bytes().all(is_token_byte)
+        }
+        None => false,
+    }
 }
 
 /// Whether `value` has the shape of an origin access control id this service mints.

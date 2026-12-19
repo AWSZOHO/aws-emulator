@@ -413,10 +413,13 @@ const REFUSALS: &[Refusal] = &[
         code: "InvalidIfMatchVersion",
         message: Some(INVALID_IF_MATCH_VERSION),
     },
+    // A body narrower than EVERY width CloudFront issues a version token at
+    // (`crate::if_match_version_token_width` carries the widths it does issue one at), so no
+    // version of anything was ever written this way.
     Refusal {
-        case: "version-token-one-character-short",
+        case: "version-token-narrower-than-any-issued-width",
         id: None,
-        precondition: Stated::Literal("E1ABCDEFGHIJK"),
+        precondition: Stated::Literal("E1ABCDEFGHIJ"),
         status: 400,
         code: "InvalidIfMatchVersion",
         message: Some(INVALID_IF_MATCH_VERSION),

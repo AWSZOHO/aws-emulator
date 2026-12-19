@@ -1420,13 +1420,31 @@ pub fn store_unavailable<E>() -> crate::scaffolded::Scaffolded<E> {
 }
 
 /// How many characters follow the leading letter of a generated CloudFront ENTITY token: a
-/// distribution id and a version token (`ETag`) are both a letter followed by 13 uppercase
-/// alphanumerics (`E`+13), the shape CloudFront's own values take. An invalidation id is
-/// drawn from the same alphabet at its OWN width ([`INVALIDATION_ID_BODY_LEN`]).
+/// distribution id and a version token (`ETag`) are both written as a letter followed by 13
+/// uppercase alphanumerics (`E`+13), one shape CloudFront's own values take — a version token
+/// is READ at the narrower width CloudFront equally writes one at too
+/// ([`VERSION_TOKEN_BODY_LENS`]). An invalidation id is drawn from the same alphabet at its
+/// OWN width ([`INVALIDATION_ID_BODY_LEN`]).
 ///
 /// 13 is also what makes the rendering injective on `u64` (36^13 > 2^64), so every
 /// character of a minted token carries mint state rather than padding.
 const ID_BODY_LEN: usize = 13;
+
+/// The widths of BODY a CloudFront version token (`ETag`) is written at, after the namespace
+/// letter every entity token of this mint carries: the width this service MINTS one at
+/// ([`ID_BODY_LEN`]) and the width one character narrower, which CloudFront writes its own
+/// version tokens at just as readily — a client that read an `ETag` off this service's own
+/// answers carries the first, and one that read it off CloudFront carries either.
+///
+/// The width is what the FORM of a version token leaves open: `If-Match` is a plain `string`
+/// the model constrains no further, so a value written at a width CloudFront issues a token at
+/// IS a version token ([`is_version_token`]) and is answered by resolving the resource and
+/// comparing the token against the version it stands at, never by the "missing or not valid"
+/// refusal, which states that NO version of any resource could be written the way this header
+/// was. The same reading the width of an IDENTIFIER gets
+/// ([`is_another_kinds_issued_identifier`]): the width this emulator mints at is one width
+/// CloudFront writes a token in rather than the only one.
+const VERSION_TOKEN_BODY_LENS: [usize; 2] = [ID_BODY_LEN, ID_BODY_LEN - 1];
 
 /// How many characters of [`TOKEN_ALPHABET`] follow the leading `I` of an invalidation id:
 /// 25, so the whole identifier is 26 characters wide — the width CloudFront's own
