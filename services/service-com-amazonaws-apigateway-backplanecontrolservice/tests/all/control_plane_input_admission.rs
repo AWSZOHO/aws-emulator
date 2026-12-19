@@ -171,9 +171,14 @@ fn refused_certificate_arns() -> Vec<(&'static str, &'static str)> {
 /// The three members of a domain name that name a certificate, with the endpoint
 /// configuration each belongs to: the edge-optimized and private endpoints present the
 /// `certificate*` pair, the regional endpoint the `regionalCertificate*` pair.
+///
+/// `certificateArn` is carried here on a REGIONAL record, which admits the member as well: an
+/// EDGE record is additionally held to the Region its distribution reads certificates from, so
+/// the Region the rows below vary would be refused for a reason this table is not about (that
+/// rule is the `domain_name_edge_certificate_region` suite's subject).
 fn certificate_members() -> Vec<(&'static str, Value)> {
     vec![
-        ("certificateArn", json!({ "types": ["EDGE"] })),
+        ("certificateArn", json!({ "types": ["REGIONAL"] })),
         (
             "regionalCertificateArn",
             json!({ "types": ["REGIONAL"] }),

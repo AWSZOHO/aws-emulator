@@ -1453,13 +1453,18 @@ fn request_context(call: &MethodRequest, stage: &str) -> Value {
     if let Some(protocol) = context.get(PROTOCOL_MEMBER) {
         reported.insert(PROTOCOL_MEMBER.to_string(), json!(protocol));
     }
-    // The path API Gateway reports is the one the api's own endpoint carries: the stage and
-    // then the resource path, whichever addressing the client reached this emulator by
-    // ([`super::stage_qualified_path`], the same reading the stage's access-log
-    // `$context.path` is rendered from).
+    // The path API Gateway reports is the one the CLIENT ASKED FOR at the endpoint it reached:
+    // the stage and then the resource path on the api's own endpoint, and the path sent to a
+    // custom domain name for a call that arrived on one. Read off the call's own `$context`
+    // rather than composed a second way here ([`super::addressed_path`], the same reading the
+    // stage's access-log `$context.path` is rendered from), so the event and a mapping template
+    // cannot report one call's path two ways; a call whose context names none — a SIMULATED
+    // invocation — reports the path it simulated under the stage it was simulated on.
     reported.insert(
         "path".to_string(),
-        json!(super::stage_qualified_path(stage, &proxy.request_path)),
+        json!(context.get("path").cloned().unwrap_or_else(|| {
+            super::stage_qualified_path(stage, &proxy.request_path)
+        })),
     );
     reported.insert(
         "accountId".to_string(),

@@ -104,6 +104,18 @@ pub(crate) struct Arrival {
     /// the resource are read from, exactly as for a request that reached the api's own
     /// endpoint host.
     pub(crate) invoke_path: String,
+    /// The path the CLIENT ADDRESSED at this custom domain name: the path it sent to the
+    /// domain, which is the base path the selected statement matched and whatever follows it,
+    /// and carries no stage — the domain name's own statements name the stage, so no client of
+    /// one ever spells it.
+    ///
+    /// It is what `$context.path` reports for such a call ([`super::call_values`]): a client of
+    /// a custom domain name asked for THIS path, and the stage-qualified `invoke_path` above is
+    /// the path within the api that this service resolved it to. For a client that could
+    /// resolve no custom domain name of the account and carried the host in the reserved path
+    /// namespace, it is the path left under that host ([`carried_host`]) — the same path a
+    /// client of AWS would have sent.
+    pub(crate) addressed_path: String,
 }
 
 /// What a request addressed to `host` with path `path` carrying `headers` reaches, read under
@@ -143,6 +155,7 @@ pub(crate) fn arrival(
         domain_name: record.domain_name.clone(),
         api_id: selected.api_id.to_string(),
         invoke_path: invoke_path(&selected),
+        addressed_path: under.to_string(),
     })
 }
 

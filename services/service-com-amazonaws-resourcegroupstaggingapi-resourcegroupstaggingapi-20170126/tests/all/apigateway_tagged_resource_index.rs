@@ -366,11 +366,13 @@ async fn create_rows(router: &MultiServiceRouter) -> (Vec<Row>, String) {
         "/domainnames",
         // A custom domain name is created with the certificate its (default, edge-optimized)
         // endpoint presents: a create that names none is refused, and which certificate that
-        // is has nothing to do with the tag index under test.
+        // is has nothing to do with the tag index under test. It is named in the Region such
+        // an endpoint's distribution reads certificates from — `us-east-1`, whatever Region
+        // this suite addresses — because a create naming one of another Region is refused.
         Some(serde_json::json!({
             "domainName": domain_name,
             "certificateArn": format!(
-                "arn:aws:acm:{REGION}:{}:certificate/11111111-2222-3333-4444-555555555555",
+                "arn:aws:acm:us-east-1:{}:certificate/11111111-2222-3333-4444-555555555555",
                 engine::emulator_account_id()
             ),
             "tags": tags("domainname"),

@@ -768,6 +768,13 @@ struct Resolved<'s, 'r> {
     /// disable the default endpoint", so an api that turned the default endpoint off is
     /// still served on its custom domain names.
     custom_domain: Option<&'r str>,
+    /// The path the CLIENT ADDRESSED at that custom domain name, for a request that arrived on
+    /// one ([`custom_domain_arrival::Arrival::addressed_path`]), and `None` for one addressed
+    /// to the api's own endpoint — where the path the client asked for IS the invoke path.
+    ///
+    /// What a call REPORTS as its own path is the path the client asked for at the endpoint it
+    /// reached, so this is what `$context.path` names for such a call ([`call_context`]).
+    custom_domain_path: Option<&'r str>,
 }
 
 /// What `addressed` addresses, or `None` when this data plane serves it not at all.
@@ -867,6 +874,7 @@ fn resolve<'s, 'r>(
                 // arrived at the endpoint whose own name it names.
                 source_vpce: addressed.delivered_through.or(Some(endpoint)),
                 custom_domain: None,
+                custom_domain_path: None,
             });
     }
     // PREFIXED PATH-STYLE before the host's own api id: the path names this data plane and
@@ -889,6 +897,7 @@ fn resolve<'s, 'r>(
                 invoke_path,
                 source_vpce: addressed.delivered_through,
                 custom_domain: None,
+                custom_domain_path: None,
             });
         }
     }
@@ -903,6 +912,7 @@ fn resolve<'s, 'r>(
             invoke_path: &arrival.invoke_path,
             source_vpce: addressed.delivered_through,
             custom_domain: Some(&arrival.domain_name),
+            custom_domain_path: Some(&arrival.addressed_path),
         });
     }
     if let Some(api_id) = addressed.host.and_then(api_id_of_host) {
@@ -911,6 +921,7 @@ fn resolve<'s, 'r>(
             invoke_path: addressed.path,
             source_vpce: addressed.delivered_through,
             custom_domain: None,
+            custom_domain_path: None,
         });
     }
     let (first, rest) = split_first_segment(addressed.path)?;
@@ -933,6 +944,7 @@ fn resolve<'s, 'r>(
             invoke_path: rest,
             source_vpce: addressed.delivered_through,
             custom_domain: None,
+            custom_domain_path: None,
         });
     }
     if host_service.is_some() {
@@ -957,6 +969,7 @@ fn resolve<'s, 'r>(
         invoke_path: addressed.path,
         source_vpce: addressed.delivered_through,
         custom_domain: None,
+        custom_domain_path: None,
     })
 }
 
@@ -1796,6 +1809,11 @@ async fn serving<Eng: Send + Sync + 'static>(
             // applied over it where the canary is serving this request ([`canary_release`]).
             let stage_variables = release.stage_variables.clone();
 
+            // WHERE this call arrived, read ONCE: the endpoint the request was addressed to,
+            // which every value naming that endpoint is read from — `$context.domainName`,
+            // the path the call reports, and the domain a PROXY integration's event names.
+            let addressed = addressed_endpoint(&resolved, req);
+
             let mut context = call_context(
                 &Routed {
                     api_id: &api.id,
@@ -1809,6 +1827,10 @@ async fn serving<Eng: Send + Sync + 'static>(
                     // reports stage-qualified: the template `matched_path` carries a
                     // parameter's name, and the path asked for carries its value.
                     request_path: &resource_path,
+                    // And the ENDPOINT it was addressed to, which says where the call arrived
+                    // and — for an endpoint whose path space is not the api's — what path it
+                    // asked for there ([`addressed_endpoint`]).
+                    endpoint: &addressed,
                 },
                 req,
                 ids,
@@ -1879,7 +1901,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                         .unwrap_or_default(),
                     http_method: req.method().to_ascii_uppercase(),
                     request_path: resource_path.clone(),
-                    domain_name: request_host_of(req).unwrap_or_default(),
+                    // The endpoint this call arrived at, read from the one resolution of it
+                    // above: the event reports the same domain `$context.domainName` does.
+                    domain_name: addressed.host.clone(),
                     multi_value_querystring: every_query_parameter(query_of(req.uri())),
                     multi_value_header: every_header(req, &declared_header_names),
                     // The ARN a grant to API Gateway for this method's backend is narrowed

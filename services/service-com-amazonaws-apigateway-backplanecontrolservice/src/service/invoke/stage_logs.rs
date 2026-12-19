@@ -473,6 +473,9 @@ fn planned<Eng: Send + Sync + 'static>(
     // carries.
     let request_verb = crate::ops::put_method::wire_verb(req.method());
     let status = response.status().as_u16();
+    // WHERE the request arrived, by the same reading the serving made: the endpoint it was
+    // addressed to, so the record names the endpoint and the path the call itself reported.
+    let addressed = super::addressed_endpoint(&resolved, req);
     let mut context = super::call_context(
         &super::Routed {
             api_id: &api.id,
@@ -483,6 +486,7 @@ fn planned<Eng: Send + Sync + 'static>(
             // stage-qualified: a parameterised resource's template is `matched_path`, and the
             // path asked for is this.
             request_path: &resource_path,
+            endpoint: &addressed,
         },
         req,
         ids,

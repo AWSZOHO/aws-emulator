@@ -82,8 +82,12 @@ pub(crate) async fn created_domain(gateway: &Gateway, domain_name: &str, body: V
 /// have to name. Nothing in this target holds certificates (Certificate Manager is mounted
 /// only where a suite brings certificates in through its own API), so the member names a
 /// certificate of the account and no more.
+///
+/// Held in the Region an edge-optimized record's distribution reads certificates from, so a
+/// record of ANY endpoint type may name it: where the certificate of such a record has to live
+/// is the `domain_name_edge_certificate_region` suite's own subject.
 pub(crate) const ACCOUNT_CERTIFICATE_ARN: &str =
-    "arn:aws:acm:us-west-2:000000000000:certificate/11111111-2222-3333-4444-555555555555";
+    "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
 
 /// The create body for `domain_name`: `body` with the name set and the certificate its
 /// endpoint type presents filled in when it names none ([`with_the_endpoint_certificate`]).

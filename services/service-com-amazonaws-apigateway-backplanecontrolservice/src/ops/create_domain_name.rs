@@ -520,6 +520,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // And it has to be a certificate that endpoint can READ: an edge-optimized record is
+        // served by a CloudFront distribution, which reads the certificate it presents from one
+        // Region alone, so a `certificateArn` naming any other Region is refused here — before
+        // anything is minted, opened or stored, and before Certificate Manager is asked about a
+        // certificate that endpoint could not use whatever its status. See
+        // `crate::state::edge_certificate_region`.
+        crate::state::edge_certificate_region::require_edge_certificate_region(
+            endpoint_type,
+            input.certificate_arn.as_deref(),
+        )
+        .map_err(bad_request)?;
+
         // The endpoint members a domain name carries are the ones its endpoint type has:
         // an edge-optimized domain name is served by the CloudFront distribution API
         // Gateway creates for it, a regional one by the Region's API Gateway endpoint,

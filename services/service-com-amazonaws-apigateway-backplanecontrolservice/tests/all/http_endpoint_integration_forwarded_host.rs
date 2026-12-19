@@ -20,10 +20,13 @@
 //! a recorded one: a port is part of an authority, so an authority spelled with one is
 //! forwarded with it.
 //!
-//! Each row is read back through the BACKEND's own two readings of the request it answered —
-//! the `host` header among its method request's parameters and `$context.domainName`, "the
-//! full domain name used to invoke the API" — so a row whose request never reached the
-//! backend, or reached it under the caller's own authority, fails here.
+//! Each row is read back through the BACKEND's own two readings of the request it answered:
+//! the `host` header among its method request's parameters, which is the whole authority the
+//! `uri` named, and `$context.domainName`, "the full domain name used to invoke the API", which
+//! is that authority's DOMAIN — the same authority with the port left out, since a port belongs
+//! to the transport rather than to the name (the `custom_domain_reported_request_path` suite
+//! owns that rule). So a row whose request never reached the backend, or reached it under the
+//! caller's own authority, fails here.
 
 use serde_json::{json, Value};
 
@@ -263,6 +266,14 @@ pub(crate) fn member(case: &str, body: &str, member: &str) -> String {
         .to_string()
 }
 
+/// The ENDPOINT a row's integration request reaches, which the backend reports as
+/// `$context.domainName`: the DOMAIN of the authority the `uri` names, with the port the
+/// integration dialled left out (a port belongs to the transport rather than to the name — the
+/// `custom_domain_reported_request_path` suite owns that rule).
+fn addressed_endpoint_host(row: &Row) -> String {
+    service_common::data_plane_addressing::host_only(&row.authority).to_string()
+}
+
 #[tokio::test]
 async fn an_http_endpoint_integration_addresses_the_backend_by_the_uris_whole_authority() {
     let gateway = Gateway::new();
@@ -287,21 +298,35 @@ async fn an_http_endpoint_integration_addresses_the_backend_by_the_uris_whole_au
              got {} with {:?}",
             row.case, answered.status, answered.body
         );
-        for reported in ["host", "domainName"] {
-            let seen = member(row.case, &answered.body, reported);
-            assert_eq!(
-                seen, row.authority,
-                "case {:?}: expected the backend's {reported} to be the integration uri's \
-                 authority {:?}, got {seen:?}",
-                row.case, row.authority
-            );
-            assert_ne!(
-                seen, called_at,
-                "case {:?}: expected the authority the caller addressed not to travel onward, \
-                 got {seen:?}",
-                row.case
-            );
-        }
+        let seen = member(row.case, &answered.body, "host");
+        assert_eq!(
+            seen, row.authority,
+            "case {:?}: expected the backend's host to be the integration uri's authority \
+             {:?}, got {seen:?}",
+            row.case, row.authority
+        );
+        assert_ne!(
+            seen, called_at,
+            "case {:?}: expected the authority the caller addressed not to travel onward, got \
+             {seen:?}",
+            row.case
+        );
+        // And the ENDPOINT that request reached, which is that authority's domain alone.
+        let expected = addressed_endpoint_host(row);
+        let seen = member(row.case, &answered.body, "domainName");
+        assert_eq!(
+            seen, expected,
+            "case {:?}: expected the backend's domainName to be the domain of the authority it \
+             was addressed by {expected:?}, got {seen:?}",
+            row.case
+        );
+        assert_ne!(
+            seen,
+            service_common::data_plane_addressing::host_only(&called_at),
+            "case {:?}: expected the authority the caller addressed not to travel onward, got \
+             {seen:?}",
+            row.case
+        );
     }
 }
 

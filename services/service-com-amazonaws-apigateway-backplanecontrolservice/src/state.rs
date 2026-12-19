@@ -1912,10 +1912,18 @@ pub struct DomainNameAccessAssociationEntry {
 /// is where API Gateway looks unless a custom authorizer is named instead.
 pub const DEFAULT_API_KEY_SOURCE: &str = "HEADER";
 
+/// The endpoint type of an EDGE-OPTIMIZED API and of its custom domain name, from the
+/// `types` member's own documentation ("`EDGE` for an edge-optimized API and its custom
+/// domain name"). A domain name of this type is served by the CloudFront distribution API
+/// Gateway puts in front of it, which is what decides which endpoint members it carries and
+/// where the certificate it presents has to live
+/// ([`edge_certificate_region::require_edge_certificate_region`]).
+pub const EDGE_ENDPOINT_TYPE: &str = "EDGE";
+
 /// The `endpointConfiguration.types` entry a created API carries when the request sets
 /// none: an edge-optimized API, which is API Gateway's default endpoint type (the
 /// `types` member documents `EDGE` as "an edge-optimized API").
-pub const DEFAULT_ENDPOINT_TYPE: &str = "EDGE";
+pub const DEFAULT_ENDPOINT_TYPE: &str = EDGE_ENDPOINT_TYPE;
 
 /// The endpoint type whose only supported IP address type is [`DUALSTACK_ADDRESS_TYPE`];
 /// from `EndpointConfiguration$ipAddressType`: "For the `PRIVATE` endpoint type, only
@@ -4879,3 +4887,7 @@ pub use api_stage_throttled_method::*;
 /// name as `crate::state::…`.
 mod usage_plan_method_throttle;
 pub use usage_plan_method_throttle::*;
+
+/// WHERE the certificate an edge-optimized custom domain name presents has to live, which is
+/// the Region the distribution serving it reads certificates from.
+pub mod edge_certificate_region;

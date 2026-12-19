@@ -152,11 +152,8 @@ use crate::state::{
     patch_string_set, regional_endpoint_domain_name, DomainNameEntry, InvalidPathRefusal, Patch,
     PatchFailure, PatchOpKind, DOMAIN_NAME_MIGRATION_SPAN, DOMAIN_NAME_UPDATING,
     EDGE_DISTRIBUTION_HOSTED_ZONE_ID, MAX_COLLECTION_ENTRIES, MAX_POLICY_CHARS, MAX_STRING_CHARS,
-    PRIVATE_ENDPOINT_TYPE, REGIONAL_ENDPOINT_TYPE,
+    DEFAULT_ENDPOINT_TYPE, EDGE_ENDPOINT_TYPE, PRIVATE_ENDPOINT_TYPE, REGIONAL_ENDPOINT_TYPE,
 };
-// The edge-optimized endpoint type, under the name this file reads it by: the crate holds
-// that one value as the type a create takes when the request names none.
-use crate::state::DEFAULT_ENDPOINT_TYPE as EDGE_ENDPOINT_TYPE;
 
 // The `path` values `UpdateDomainName` accepts are the ones `apply_patch` below has an
 // arm for: one per updateable member of the `DomainName` shape, the
@@ -788,6 +785,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::require_endpoint_access_mode_policy(
             updated.endpoint_access_mode.as_deref(),
             updated.security_policy.as_deref(),
+        )
+        .map_err(|message| patch_failure(PatchFailure::BadRequest(message)))?;
+        // And to WHERE the endpoint it would be served by reads its certificate: an
+        // edge-optimized record presents the certificate `certificateArn` names through a
+        // CloudFront distribution, which reads one Region alone, so a list that would leave the
+        // record carrying a certificate of another Region — whichever of the two members it
+        // wrote — is refused with the create's own sentence. Checked on the copy, with nothing
+        // written yet, so a refused list leaves the stored record untouched. See
+        // `crate::state::edge_certificate_region`.
+        crate::state::edge_certificate_region::require_edge_certificate_region(
+            endpoint_types(&updated)
+                .first()
+                .map_or(DEFAULT_ENDPOINT_TYPE, String::as_str),
+            updated.certificate_arn.as_deref(),
         )
         .map_err(|message| patch_failure(PatchFailure::BadRequest(message)))?;
         // An update that moved the record to another endpoint type migrates it to that

@@ -37,6 +37,60 @@ pub(super) struct Routed<'a> {
     /// with the stage ([`stage_qualified_path`]) — it differs from the template for a
     /// parameterised resource, and only this is what was asked for.
     pub request_path: &'a str,
+    /// The ENDPOINT the request was ADDRESSED TO, as the call reports it
+    /// ([`AddressedEndpoint`]).
+    pub endpoint: &'a AddressedEndpoint,
+}
+
+/// The ENDPOINT a request was ADDRESSED TO, as the values of the call name it: the host of
+/// that endpoint and the path the client asked for AT it.
+///
+/// A request reaches an api through one of several endpoints — the api's own
+/// `execute-api` endpoint, an interface VPC endpoint's own DNS name, or a CUSTOM DOMAIN NAME a
+/// caller put in front of it — and `$context.domainName` is "the full domain name used to
+/// invoke the API", so the values a call reports about where it arrived are that endpoint's.
+/// ONE reading of it, so the record a stage logs, the template an integration renders and the
+/// event a function is handed cannot name one call's endpoint three ways.
+pub(super) struct AddressedEndpoint {
+    /// The host of that endpoint, which `$context.domainName` reports and
+    /// `$context.domainPrefix` is the first label of.
+    pub host: String,
+    /// The path the client asked for at it, for an endpoint whose own path space is not the
+    /// api's — a custom domain name, whose statements name the stage so no client of one
+    /// spells it — and `None` where the stage-qualified path within the api IS the path asked
+    /// for ([`addressed_path`]).
+    pub path: Option<String>,
+}
+
+/// What `resolved` says about the endpoint `req` was addressed to ([`AddressedEndpoint`]).
+///
+/// The host is the CUSTOM DOMAIN NAME for a request that arrived on one — the record's own
+/// name, which is the name a client of it addresses whichever published address it dialled,
+/// since the api and the stage are read out of that record rather than out of the request — and
+/// the host the client ADDRESSED otherwise, which is the same reading API Gateway V2 takes of
+/// the api's own endpoint
+/// (`service-com-amazonaws-apigatewayv2-apigatewayv2/src/service/invoke.rs`'s `endpoint_host`).
+/// Any PORT is removed: `domainName` is "the domain name" the request was made to, which a
+/// port belongs to the transport of rather than to the name. A request that states no host at
+/// all was made to the api's own endpoint, which is reported under the host AWS gives one
+/// ([`announced_address::execute_api_host`]), composed from the record's own id and Region.
+pub(super) fn addressed_endpoint(
+    resolved: &Resolved<'_, '_>,
+    req: &RtRequest,
+) -> AddressedEndpoint {
+    let host = resolved
+        .custom_domain
+        .map(str::to_string)
+        .or_else(|| request_host_of(req))
+        .map(|host| ::service_common::data_plane_addressing::host_only(&host).to_string())
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| {
+            announced_address::execute_api_host(&resolved.api.id, resolved.api.arn_region())
+        });
+    AddressedEndpoint {
+        host,
+        path: resolved.custom_domain_path.map(str::to_string),
+    }
 }
 
 /// The `$context` values of this call, keyed by the member path a mapping template writes.
@@ -85,13 +139,14 @@ pub(super) fn call_context(
         resource_path,
         resource_id,
         request_path,
+        endpoint,
     } = *routed;
     let mut context: BTreeMap<String, String> = [
         ("apiId", api_id.to_string()),
         ("stage", stage.to_string()),
         ("httpMethod", wire_verb(req.method())),
         ("resourcePath", resource_path.to_string()),
-        ("path", stage_qualified_path(stage, request_path)),
+        ("path", addressed_path(stage, request_path, endpoint.path.as_deref())),
         ("accountId", ::engine::emulator_account_id().to_string()),
         ("requestId", ids.request_id.clone()),
         ("extendedRequestId", ids.extended_request_id.clone()),
@@ -111,12 +166,12 @@ pub(super) fn call_context(
     if let Some(stated) = common_log_time(now) {
         context.insert("requestTime".to_string(), stated);
     }
-    if let Some(host) = request_host_of(req) {
-        if let Some((prefix, _)) = host.split_once('.') {
-            context.insert("domainPrefix".to_string(), prefix.to_string());
-        }
-        context.insert("domainName".to_string(), host);
+    // WHERE this call arrived: the endpoint it was addressed to, whose first label is the
+    // prefix API Gateway reports beside the whole name.
+    if let Some((prefix, _)) = endpoint.host.split_once('.') {
+        context.insert("domainPrefix".to_string(), prefix.to_string());
     }
+    context.insert("domainName".to_string(), endpoint.host.clone());
     if let Some(agent) = req.headers().get(USER_AGENT_HEADER) {
         context.insert("identity.userAgent".to_string(), agent.to_string());
     }
@@ -184,7 +239,8 @@ pub(super) fn authenticated_identity(
 /// reach this emulator by: the addressings this plane is claimed under
 /// ([`resolve`]) name the api in the host or ahead of the stage in the path, and neither is
 /// part of the path the api serves. A client that cannot resolve the api's own invoke host
-/// therefore reads the same value as one that can.
+/// therefore reads the same value as one that can. A call that arrived on a CUSTOM DOMAIN
+/// NAME reached another endpoint, whose own path is what it reports ([`addressed_path`]).
 ///
 /// `pub(super)` because a PROXY integration's event reports that same path under
 /// `requestContext.path` ([`lambda_proxy`]) — one reading, so the record a stage logs and the
@@ -197,6 +253,31 @@ pub(super) fn authenticated_identity(
 /// documents the value for the plain form only.
 pub(crate) fn stage_qualified_path(stage: &str, request_path: &str) -> String {
     format!("/{stage}{request_path}")
+}
+
+/// The path THIS CALL reports as its own, which `$context.path` names: the path the CLIENT
+/// ASKED FOR at the endpoint it reached.
+///
+/// On the api's OWN endpoint that is the stage and then the resource path
+/// ([`stage_qualified_path`]), the form `$context.path` is documented for. On a CUSTOM DOMAIN
+/// NAME it is `addressed` — the path the client sent to that domain — because a client of one
+/// addresses the domain and not the api: which api and stage serve it are read out of the
+/// record's own statements ([`custom_domain_arrival`]), so a client never spells the stage and
+/// the path it asked for carries whatever base path a statement matched on and nothing more.
+///
+/// `pub(super)` for the same reason [`stage_qualified_path`] is reached from beyond this
+/// module: a PROXY integration's event reports this same path as its `requestContext.path`
+/// ([`lambda_proxy`]), so the record a stage logs, the template an integration renders and the
+/// event a function is handed cannot name one request's path three ways.
+pub(super) fn addressed_path(
+    stage: &str,
+    request_path: &str,
+    addressed: Option<&str>,
+) -> String {
+    match addressed {
+        Some(addressed) => addressed.to_string(),
+        None => stage_qualified_path(stage, request_path),
+    }
 }
 
 /// The request header the caller's user agent travels in, which `$context.identity.userAgent`

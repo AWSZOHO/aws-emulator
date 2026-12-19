@@ -64,12 +64,16 @@ const NOT_FOUND: &str = "NotFoundException";
 /// certificates — Certificate Manager is not mounted on this suite's engine, so no
 /// certificate's STATE is established and the state gate the
 /// `domain_name_certificate_state` suite owns refuses nothing.
+///
+/// Held in the Region an edge-optimized record's distribution reads certificates from, so the
+/// rows below turn on the member a request names rather than on where the certificate lives
+/// (that rule is the `domain_name_edge_certificate_region` suite's subject).
 const CERTIFICATE_ARN: &str =
-    "arn:aws:acm:us-west-2:000000000000:certificate/11111111-2222-3333-4444-555555555555";
+    "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
 
 /// A second certificate of the account, so a case can name one for each endpoint.
 const SECOND_CERTIFICATE_ARN: &str =
-    "arn:aws:acm:us-west-2:000000000000:certificate/66666666-7777-8888-9999-000000000000";
+    "arn:aws:acm:us-east-1:000000000000:certificate/66666666-7777-8888-9999-000000000000";
 
 /// The leaf and the key a request uploads instead of referencing a certificate, and the
 /// intermediates between them and the root.
