@@ -44,11 +44,17 @@ pub const SECURITY_POLICY_TYPE_CONNECTOR: &str = "CONNECTOR";
 /// A server policy covers both file transfer protocols `SecurityPolicyProtocol`
 /// models (`[SFTP, FTPS]`): its SSH algorithms apply to SFTP and its TLS ciphers to
 /// FTPS.
+///
+/// EVERY server policy carries this pair. A server policy configures the whole server,
+/// whichever protocols it is enabled for, so a generation that narrows only the SSH
+/// side (post-quantum key exchange, SSH audit compliance) still covers FTPS and still
+/// publishes the TLS ciphers its generation enables.
 pub(super) const POLICY_PROTOCOLS_SFTP_FTPS: &[&str] = &[DEFAULT_PROTOCOL, PROTOCOL_FTPS];
 
-/// An SSH-only policy covers SFTP alone — every SFTP connector policy, and the server
-/// policies that constrain SSH alone (post-quantum key exchange, SSH audit
-/// compliance), which carry no TLS ciphers.
+/// An SSH-only policy covers SFTP alone: an SFTP connector policy, which configures
+/// this service as an SSH CLIENT of a remote SFTP server and so negotiates no TLS at
+/// all. These are the only policies that carry no TLS ciphers, and the only ones that
+/// publish host key algorithms.
 pub(super) const POLICY_PROTOCOLS_SFTP: &[&str] = &[DEFAULT_PROTOCOL];
 
 /// The SSH ciphers the pre-2022 server policies enable: ChaCha20-Poly1305 on top of
@@ -243,7 +249,8 @@ pub(super) const TLS_CIPHERS_TLS12_GCM: &[&str] = &[
 /// The suites the 2023-05 and later non-FIPS server policies enable, in the published
 /// order: each ECDHE suite's ECDSA form ahead of its RSA form, the AES-GCM pair of a
 /// key size ahead of the AES-CBC pair of that size, and the 128-bit sizes ahead of the
-/// 256-bit ones.
+/// 256-bit ones. The experimental post-quantum generations publish these suites too,
+/// FIPS form included: every one of them is an AES suite.
 pub(super) const TLS_CIPHERS_ECDHE_AES: &[&str] = &[
     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
     "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
@@ -508,27 +515,31 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
+        // Post-quantum key exchange is an SSH mechanism, so this generation narrows
+        // the key exchanges alone: it covers FTPS like every other server policy and
+        // publishes the TLS suites of the generation it derives from.
         name: "TransferSecurityPolicy-PQ-SSH-Experimental-2023-04",
         resource_type: SECURITY_POLICY_TYPE_SERVER,
         fips: false,
-        // Post-quantum key exchange is an SSH mechanism, so this policy covers SFTP
-        // alone and reports no TLS ciphers.
-        protocols: POLICY_PROTOCOLS_SFTP,
+        protocols: POLICY_PROTOCOLS_SFTP_FTPS,
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_POST_QUANTUM_MODERN,
         ssh_macs: SSH_MACS_ETM_ONLY,
-        tls_ciphers: NO_OPTIONS,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
+        // The FIPS form of the experimental post-quantum generation: it narrows the
+        // SSH side to the FIPS-approved exchanges and codes and publishes the same TLS
+        // suites as its non-FIPS twin, all of which are FIPS-approved AES suites.
         name: "TransferSecurityPolicy-PQ-SSH-FIPS-Experimental-2023-04",
         resource_type: SECURITY_POLICY_TYPE_SERVER,
         fips: true,
-        protocols: POLICY_PROTOCOLS_SFTP,
+        protocols: POLICY_PROTOCOLS_SFTP_FTPS,
         ssh_ciphers: SSH_CIPHERS_AES,
         ssh_kexs: SSH_KEXS_POST_QUANTUM_FIPS,
         ssh_macs: SSH_MACS_FIPS,
-        tls_ciphers: NO_OPTIONS,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
@@ -554,18 +565,18 @@ pub const SECURITY_POLICIES: &[SecurityPolicy] = &[
         ssh_host_key_algorithms: NO_OPTIONS,
     },
     SecurityPolicy {
-        // The SSH-audit-compliant generation: it constrains SSH alone, so it covers
-        // SFTP and reports no TLS ciphers, and it enables only the algorithms an SSH
-        // audit accepts — the AEAD ciphers, the non-NIST key exchanges and the
-        // encrypt-then-MAC codes.
+        // The SSH-audit-compliant generation: it constrains SSH alone — only the
+        // algorithms an SSH audit accepts, the AEAD ciphers, the non-NIST key
+        // exchanges and the encrypt-then-MAC codes — and leaves the FTPS side of the
+        // server on its generation's published TLS suites.
         name: "TransferSecurityPolicy-SshAuditCompliant-2025-02",
         resource_type: SECURITY_POLICY_TYPE_SERVER,
         fips: false,
-        protocols: POLICY_PROTOCOLS_SFTP,
+        protocols: POLICY_PROTOCOLS_SFTP_FTPS,
         ssh_ciphers: SSH_CIPHERS_AEAD_ONLY,
         ssh_kexs: SSH_KEXS_AUDIT_COMPLIANT,
         ssh_macs: SSH_MACS_ETM_ONLY,
-        tls_ciphers: NO_OPTIONS,
+        tls_ciphers: TLS_CIPHERS_ECDHE_AES,
         ssh_host_key_algorithms: NO_OPTIONS,
     },
 ];
