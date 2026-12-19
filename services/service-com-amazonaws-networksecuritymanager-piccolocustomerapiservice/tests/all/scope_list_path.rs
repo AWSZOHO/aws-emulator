@@ -334,7 +334,7 @@ async fn a_listing_reports_every_created_scope_out_of_the_store() {
             );
         }
         assert!(
-            row.scope_arn.ends_with(&format!(":scope/{}", row.scope_id)),
+            row.scope_arn.ends_with(&format!(":scope:{}", row.scope_id)),
             "case {:?}: expected an ARN naming the scope, got {:?}",
             row.scope_id,
             row.scope_arn

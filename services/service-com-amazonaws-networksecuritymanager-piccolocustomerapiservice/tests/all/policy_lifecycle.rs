@@ -218,12 +218,14 @@ fn is_update_token(value: &str) -> bool {
 }
 
 /// The ARN the service must mint for `policy_id`, built from the same account/ARN
-/// helpers the handlers use rather than from a hardcoded literal.
+/// helpers the handlers use rather than from a hardcoded literal: the resource field joins
+/// the lowercase entity type and the id with a colon, as the model's own examples spell
+/// every entity of this service.
 fn expected_policy_arn(policy_id: &str) -> String {
     engine::emulator_arn(
         "network-security-manager",
         "us-east-1",
-        &format!("policy/{policy_id}"),
+        &format!("policy:{policy_id}"),
     )
 }
 
@@ -272,7 +274,7 @@ fn reference_arn(resource_type: &str, id: &str) -> String {
     engine::emulator_arn(
         "network-security-manager",
         "us-east-1",
-        &format!("{resource_type}/{id}"),
+        &format!("{resource_type}:{id}"),
     )
 }
 

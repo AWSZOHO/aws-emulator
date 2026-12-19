@@ -165,19 +165,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => match crate::state::decode_next_token(token) {
                 Some(key) => Some(key),
                 None => {
-                    let message =
-                        "nextToken is not a token this service issued; restart the listing \
-                         without it"
-                            .to_string();
                     return Err(ListScopesErrorModeled::ValidationException(
-                        ValidationException {
-                            reason: Some(crate::state::VALIDATION_REASON_FIELD.to_string()),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: "nextToken".to_string(),
-                                message: message.clone(),
-                            }]),
-                            message,
-                        },
+                        crate::state::invalid_next_token(),
                     )
                     .into());
                 }

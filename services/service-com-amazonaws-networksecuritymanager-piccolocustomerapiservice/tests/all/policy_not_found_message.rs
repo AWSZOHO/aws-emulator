@@ -5,23 +5,22 @@
 //! RULE under test: resolving a `policyIdentifier` that names no policy is refused with the
 //! modelled `ResourceNotFoundException` (HTTP 404, that `x-amzn-errortype`) whose `message`
 //! is the fixed sentence `"Policy not found: "` followed by its one variable part — the
-//! RESOURCE FIELD of the identifier the REQUEST carried, i.e. everything after the fifth
-//! colon of the ARN the model documents the identifier to be ("The identifier of the
-//! policy. This is the policy's Amazon Resource Name (ARN)"), resource type and id exactly
-//! as that identifier spells them, with a version suffix dropped, or the whole value when
-//! the identifier is no ARN and so already names the resource. The sentence is read out of
-//! the request alone, so two reads in flight for different identifiers are told apart by
-//! their messages, while `resourceId` / `resourceType` report the bare policy id and
+//! POLICY ID the identifier names, i.e. the entity id segment of the ARN the model documents
+//! the identifier to be ("The identifier of the policy. This is the policy's Amazon Resource
+//! Name (ARN)"), with the resource type segment and any version suffix dropped, or the whole
+//! value when the identifier is no ARN and so already names the resource. The sentence is
+//! read out of the request alone, so two reads in flight for different identifiers are told
+//! apart by their messages, while `resourceId` / `resourceType` report that same id and
 //! `Policy`.
 //!
 //! The rule belongs to the policy ENTITY, not to one operation: every call that resolves a
 //! `policyIdentifier` and misses states it, so the read, the update and the snapshot create
-//! are each driven below. It is the policy entity's own wording: the other entities' miss
-//! sentences quote the bare id instead (pinned here as contrast rows, and in
-//! `not_found_refusal_wording.rs`), so the policy wording must not leak into them.
+//! are each driven below. It is the reading every entity of this service uses (pinned
+//! against the other entities' sentences in `not_found_refusal_wording.rs`), so no
+//! identifier's resource type segment leaks into the sentence.
 //!
-//! The rows span what the rule generalises over — the FORM of the identifier (slash-spelled
-//! ARN, colon-spelled ARN, version-qualified ARN, another resource type's ARN, another
+//! The rows span what the rule generalises over — the FORM of the identifier (colon-spelled
+//! ARN, slash-spelled ARN, version-qualified ARN, another resource type's ARN, another
 //! service's ARN, a bare id), its LENGTH at both published bounds of `PolicyIdentifier`'s
 //! `@length(1..1010)` (`smithy_query(query="shape", shape="PolicyIdentifier")`) and one
 //! character past the maximum, and the LIFECYCLE that made the policy absent (never minted
@@ -197,8 +196,19 @@ fn label(identifier: &str) -> String {
 }
 
 /// An ARN of one of this service's resource types, built from the same helper the handlers
-/// mint ARNs with rather than from a hardcoded literal.
+/// mint ARNs with rather than from a hardcoded literal: the resource field joins the
+/// lowercase entity type and the id with a colon.
 fn resource_arn(resource_type: &str, id: &str) -> String {
+    engine::emulator_arn(
+        "network-security-manager",
+        "us-east-1",
+        &format!("{resource_type}:{id}"),
+    )
+}
+
+/// The same ARN with its resource field spelled `<type>/<id>` — the other separator an ARN
+/// resource field admits, which a client may send and the id is read out of alike.
+fn slash_resource_arn(resource_type: &str, id: &str) -> String {
     engine::emulator_arn(
         "network-security-manager",
         "us-east-1",
@@ -206,15 +216,14 @@ fn resource_arn(resource_type: &str, id: &str) -> String {
     )
 }
 
-/// The sentence this refusal is required to state when the identifier's resource field is
-/// `resource_field`.
-fn not_found_message(resource_field: &str) -> String {
-    format!("Policy not found: {resource_field}")
+/// The sentence this refusal is required to state when the identifier names `policy_id`.
+fn not_found_message(policy_id: &str) -> String {
+    format!("Policy not found: {policy_id}")
 }
 
-/// Assert `reply` is the policy miss quoting `resource_field`, with the bare `policy_id` in
-/// the shape's own members.
-fn assert_policy_not_found(case: &str, resource_field: &str, policy_id: &str, reply: &Reply) {
+/// Assert `reply` is the policy miss naming `policy_id`, in the sentence and in the shape's
+/// own members.
+fn assert_policy_not_found(case: &str, policy_id: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 404,
         "case {case:?}: expected 404, got {} {:?}",
@@ -226,7 +235,7 @@ fn assert_policy_not_found(case: &str, resource_field: &str, policy_id: &str, re
         "case {case:?}: expected the ResourceNotFoundException error code, got {:?}",
         reply.error_code
     );
-    let expected = not_found_message(resource_field);
+    let expected = not_found_message(policy_id);
     assert_eq!(
         reply.json["message"].as_str(),
         Some(expected.as_str()),
@@ -247,91 +256,75 @@ fn assert_policy_not_found(case: &str, resource_field: &str, policy_id: &str, re
     );
 }
 
-/// The identifier an ARN of `len` characters spells, paired with the resource field and the
-/// policy id it carries: the ARN grammar is fixed, so the length is taken up by the id.
-fn arn_of_length(len: usize) -> (String, String, String) {
+/// The identifier an ARN of `len` characters spells, paired with the policy id it carries:
+/// the ARN grammar is fixed, so the length is taken up by the id.
+fn arn_of_length(len: usize) -> (String, String) {
     let prefix = resource_arn("policy", "");
     assert!(
         prefix.len() < len,
         "case an identifier of {len} characters: the ARN prefix {prefix:?} is already that long"
     );
     let id = "a".repeat(len - prefix.len());
-    (
-        format!("{prefix}{id}"),
-        format!("policy/{id}"),
-        id,
-    )
+    (format!("{prefix}{id}"), id)
 }
 
 /// RULE: every form and length of a `policyIdentifier` that names no policy is refused with
-/// the fixed sentence and the resource field that identifier carries.
+/// the fixed sentence and the policy id that identifier names.
 #[tokio::test]
-async fn an_unresolvable_policy_identifier_states_the_resource_field_it_carries() {
+async fn an_unresolvable_policy_identifier_states_the_policy_id_it_names() {
     let emulator = Emulator::new();
 
     let missing = "nevermintedpolicy1";
-    let (longest_identifier, longest_field, longest_id) = arn_of_length(IDENTIFIER_MAX_LEN);
-    // (case, identifier sent, resource field the sentence must quote, bare id reported)
-    let rows: Vec<(String, String, String, String)> = vec![
+    let (longest_identifier, longest_id) = arn_of_length(IDENTIFIER_MAX_LEN);
+    // (case, identifier sent, policy id the sentence must name)
+    let rows: Vec<(String, String, String)> = vec![
         (
-            "a slash-spelled ARN naming no policy".to_string(),
+            "a colon-spelled ARN naming no policy".to_string(),
             resource_arn("policy", missing),
-            format!("policy/{missing}"),
             missing.to_string(),
         ),
         (
-            // The other spelling an ARN's resource field admits: the sentence reproduces
-            // the field as the identifier spells it.
-            "a colon-spelled ARN naming no policy".to_string(),
-            engine::emulator_arn(
-                "network-security-manager",
-                "us-east-1",
-                &format!("policy:{missing}"),
-            ),
-            format!("policy:{missing}"),
+            // The other spelling an ARN's resource field admits: the id is the last
+            // segment either separator delimits.
+            "a slash-spelled ARN naming no policy".to_string(),
+            slash_resource_arn("policy", missing),
             missing.to_string(),
         ),
         (
             "that ARN qualified with a version".to_string(),
             format!("{}:3", resource_arn("policy", missing)),
-            format!("policy/{missing}"),
             missing.to_string(),
         ),
         (
             "a bare id naming no policy".to_string(),
             missing.to_string(),
             missing.to_string(),
-            missing.to_string(),
         ),
         (
             "another resource type's ARN".to_string(),
             resource_arn("rule", "notapolicyid1"),
-            "rule/notapolicyid1".to_string(),
             "notapolicyid1".to_string(),
         ),
         (
             "an ARN of another service entirely".to_string(),
-            engine::emulator_arn("other-service", "us-east-1", "policy/foreignpolicy1"),
-            "policy/foreignpolicy1".to_string(),
+            engine::emulator_arn("other-service", "us-east-1", "policy:foreignpolicy1"),
             "foreignpolicy1".to_string(),
         ),
         (
             format!("the shortest identifier the model admits ({IDENTIFIER_MIN_LEN} character)"),
             "x".repeat(IDENTIFIER_MIN_LEN),
             "x".repeat(IDENTIFIER_MIN_LEN),
-            "x".repeat(IDENTIFIER_MIN_LEN),
         ),
         (
             format!("the longest identifier the model admits ({IDENTIFIER_MAX_LEN} characters)"),
             longest_identifier,
-            longest_field,
             longest_id,
         ),
     ];
 
-    for (case, identifier, resource_field, policy_id) in rows {
+    for (case, identifier, policy_id) in rows {
         let reply = emulator.get_policy(&identifier).await;
-        assert_policy_not_found(&case, &resource_field, &policy_id, &reply);
+        assert_policy_not_found(&case, &policy_id, &reply);
     }
 }
 
@@ -341,7 +334,7 @@ async fn an_unresolvable_policy_identifier_states_the_resource_field_it_carries(
 #[tokio::test]
 async fn an_identifier_past_the_modelled_maximum_is_a_validation_failure() {
     let emulator = Emulator::new();
-    let (identifier, _, _) = arn_of_length(IDENTIFIER_MAX_LEN + 1);
+    let (identifier, _) = arn_of_length(IDENTIFIER_MAX_LEN + 1);
 
     let reply = emulator.get_policy(&identifier).await;
     let case = format!("an identifier of {} characters", IDENTIFIER_MAX_LEN + 1);
@@ -389,51 +382,37 @@ async fn a_removed_policy_is_named_by_the_identifier_the_request_sent() {
         deleted.status, deleted.json
     );
 
-    // Every spelling of the removed policy's identifier, each quoted as it was sent.
-    let published_field = removed_arn
-        .splitn(6, ':')
-        .nth(5)
-        .expect("the published ARN carries a resource field")
-        .to_string();
-    for (case, identifier, resource_field) in [
-        (
-            "the removed policy by its published ARN",
-            removed_arn.clone(),
-            published_field.clone(),
-        ),
-        (
-            "the removed policy by its bare id",
-            removed_id.clone(),
-            removed_id.clone(),
-        ),
+    // Every spelling of the removed policy's identifier names the same policy id.
+    for (case, identifier) in [
+        ("the removed policy by its published ARN", removed_arn.clone()),
+        ("the removed policy by its bare id", removed_id.clone()),
         (
             "the removed policy by its version-qualified ARN",
             format!("{removed_arn}:1"),
-            published_field.clone(),
         ),
     ] {
         let reply = emulator.get_policy(&identifier).await;
-        assert_policy_not_found(case, &resource_field, &removed_id, &reply);
+        assert_policy_not_found(case, &removed_id, &reply);
     }
 
-    // Several reads in flight: each message names the identifier that read asked about, and
+    // Several reads in flight: each message names the policy that read asked about, and
     // none of them names the policy that is still stored.
     let other_missing = format!("{removed_id}zz");
-    for (identifier, resource_field) in [
-        (removed_arn.clone(), published_field.clone()),
+    for (identifier, policy_id) in [
+        (removed_arn.clone(), removed_id.clone()),
         (other_missing.clone(), other_missing.clone()),
         (
             resource_arn("policy", "nosuchpolicyatall1"),
-            "policy/nosuchpolicyatall1".to_string(),
+            "nosuchpolicyatall1".to_string(),
         ),
     ] {
         let reply = emulator.get_policy(&identifier).await;
         let case = format!("the miss for {identifier:?} among several reads");
         assert_eq!(
             reply.json["message"].as_str(),
-            Some(not_found_message(&resource_field).as_str()),
+            Some(not_found_message(&policy_id).as_str()),
             "case {case:?}: expected the message {:?}, got {:?}",
-            not_found_message(&resource_field),
+            not_found_message(&policy_id),
             reply.json["message"]
         );
         assert!(
@@ -467,33 +446,15 @@ async fn every_call_that_resolves_a_policy_identifier_states_the_same_sentence()
     let update_token = stored.string_at("updateToken");
 
     let missing = "nevermintedsibling1";
-    for (case, identifier, resource_field) in [
-        (
-            "an ARN naming no policy",
-            resource_arn("policy", missing),
-            format!("policy/{missing}"),
-        ),
-        (
-            "a bare id naming no policy",
-            missing.to_string(),
-            missing.to_string(),
-        ),
+    for (case, identifier) in [
+        ("an ARN naming no policy", resource_arn("policy", missing)),
+        ("a bare id naming no policy", missing.to_string()),
     ] {
         let updated = emulator.update_policy(&identifier, &update_token).await;
-        assert_policy_not_found(
-            &format!("UpdatePolicy on {case}"),
-            &resource_field,
-            missing,
-            &updated,
-        );
+        assert_policy_not_found(&format!("UpdatePolicy on {case}"), missing, &updated);
 
         let snapshot = emulator.snapshot_policy(&identifier).await;
-        assert_policy_not_found(
-            &format!("CreatePolicySnapshot on {case}"),
-            &resource_field,
-            missing,
-            &snapshot,
-        );
+        assert_policy_not_found(&format!("CreatePolicySnapshot on {case}"), missing, &snapshot);
     }
 
     // The refusals are about the identifier: the stored policy still answers its read.
@@ -505,9 +466,9 @@ async fn every_call_that_resolves_a_policy_identifier_states_the_same_sentence()
     );
 }
 
-/// RULE, contrast: the wording is the POLICY entity's. Another entity's miss quotes the
-/// bare id its identifier names, so the policy sentence's resource field must not appear in
-/// it.
+/// RULE, contrast: the sentence names the entity whose identifier was resolved, so another
+/// entity's miss opens with its own `ServiceResourceType` while naming the bare id its
+/// identifier carries in the same place.
 #[tokio::test]
 async fn another_entitys_miss_still_quotes_only_the_bare_id() {
     let emulator = Emulator::new();

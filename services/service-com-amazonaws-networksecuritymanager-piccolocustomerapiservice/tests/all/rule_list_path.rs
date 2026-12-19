@@ -371,7 +371,7 @@ async fn a_listing_reports_every_created_rule_out_of_the_store() {
             );
         }
         assert!(
-            row.rule_arn.ends_with(&format!(":rule/{}", row.rule_id)),
+            row.rule_arn.ends_with(&format!(":rule:{}", row.rule_id)),
             "case {:?}: expected an ARN naming the rule, got {:?}",
             row.rule_id,
             row.rule_arn

@@ -320,10 +320,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let policy_id = store.mint_policy_id();
         let mut policy = crate::state::Policy {
-            policy_arn: ::engine::emulator_arn(
-                crate::state::ARN_NAMESPACE,
+            policy_arn: crate::state::entity_arn(
                 &region,
-                &format!("policy/{policy_id}"),
+                crate::state::RESOURCE_TYPE_POLICY,
+                &policy_id,
             ),
             policy_id: policy_id.clone(),
             policy_name: input.policy_name,

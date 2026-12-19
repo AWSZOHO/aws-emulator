@@ -574,8 +574,9 @@ async fn a_resource_is_covered_by_every_policy_that_reaches_it() {
     }
 
     // The rows differ along the `entityType` asked for: the one supported value reports
-    // the same set, every other value reports none, and a resource no scope names is
-    // covered by nothing at all.
+    // the same set, and a resource no scope names is covered by nothing at all. Every
+    // other `entityType` is refused rather than reported as an empty page — pinned by
+    // `a_coverage_listing_refuses_what_it_does_not_serve`.
     struct Row {
         label: &'static str,
         resource_arn: &'static str,
@@ -590,16 +591,10 @@ async fn a_resource_is_covered_by_every_policy_that_reaches_it() {
             expected: 2,
         },
         Row {
-            label: "entityType Deployment",
+            label: "no entityType at all, which filters by none",
             resource_arn: ALB_A,
-            entity_type: Some("Deployment"),
-            expected: 0,
-        },
-        Row {
-            label: "entityType Scope",
-            resource_arn: ALB_A,
-            entity_type: Some("Scope"),
-            expected: 0,
+            entity_type: None,
+            expected: 2,
         },
         Row {
             label: "a stage covered by both policies",
@@ -995,27 +990,110 @@ async fn an_entitys_coverage_is_filtered_by_the_resource_owner() {
     );
 }
 
-/// RULE: an `entityArn` carrying the `:DRAFT` qualifier the model forbids is refused with
-/// the modelled `ValidationException`, naming the member.
+/// The sentence a coverage listing states for an `entityArn` it will not serve: fixed text
+/// naming the input member, spelled as a literal here rather than read from the crate.
+const UNSUPPORTED_ENTITY_ARN_MESSAGE: &str =
+    "This API does not currently support the provided entityArn";
+
+/// The sentence `ListProtectedResourceCoverages` states for an `entityType` it will not
+/// serve: fixed text followed by the admissible values, which this operation documents as
+/// exactly `Policy`.
+const UNSUPPORTED_ENTITY_TYPE_MESSAGE: &str =
+    "The provided entityType is not currently supported. Supported types: Policy.";
+
+/// An ARN of one of this service's entity types, spelled as the service mints them.
+fn service_entity_arn(entity_type: &str, id: &str) -> String {
+    engine::emulator_arn(
+        "network-security-manager",
+        "us-east-1",
+        &format!("{entity_type}:{id}"),
+    )
+}
+
+/// Assert `reply` is the modelled `ValidationException` stating `message`, naming `member`
+/// in its `fieldList`.
+fn assert_field_validation(case: &str, member: &str, message: &str, reply: &Reply) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case}: expected 400, got {} {:?}",
+        reply.status, reply.json
+    );
+    assert_eq!(
+        reply.error_code.as_deref(),
+        Some("ValidationException"),
+        "case {case}: unexpected x-amzn-errortype, got {:?}",
+        reply.error_code
+    );
+    assert_eq!(
+        reply.json["message"].as_str(),
+        Some(message),
+        "case {case}: expected the message {message:?}, got {:?}",
+        reply.json["message"]
+    );
+    assert_eq!(
+        reply.json["reason"].as_str(),
+        Some("FIELD_VALIDATION_FAILED"),
+        "case {case}: unexpected reason, got {:?}",
+        reply.json["reason"]
+    );
+    assert_eq!(
+        reply.json["fieldList"],
+        serde_json::json!([{ "name": member, "message": message }]),
+        "case {case}: unexpected fieldList, got {:?}",
+        reply.json["fieldList"]
+    );
+}
+
+/// RULE: `ListEntityCoverages` serves coverage for the entity types this service's coverage
+/// view supports — the model, of the sibling listing's `entityType` filter: "The only
+/// supported value is Policy" — and only for a published entity ("The ARN must not include
+/// a :DRAFT qualifier"), so every other `entityArn` is REFUSED with the modelled
+/// `ValidationException` rather than reported as a successful empty listing.
 #[tokio::test]
-async fn an_entity_arn_with_a_draft_qualifier_is_refused() {
+async fn an_entity_arn_this_api_does_not_serve_is_refused() {
     let fixture = Fixture::new().await;
 
-    // The rows differ along which entity the ARN names and whether the entity exists: the
-    // qualifier is refused before any lookup.
+    // The rows differ along WHY the ARN is not served — the `:DRAFT` qualifier, the entity
+    // type it names, the service it belongs to — and along whether the entity it names
+    // exists, since neither reason is decided by a lookup. `ServiceResourceType`'s values
+    // (`smithy_query(query="shape", shape="ServiceResourceType")`) are Rule, Template,
+    // Policy, Deployment and Scope, so every one but Policy is a row here.
     let rows = vec![
         (
-            "the fixture's own policy, draft-qualified",
+            "the fixture's own policy, draft-qualified".to_string(),
             format!("{}:DRAFT", fixture.waf_high),
         ),
         (
-            "a policy this service does not hold",
-            "arn:aws:network-security-manager:us-east-1:000000000000:policy/absentpolicy:DRAFT"
-                .to_string(),
+            "a policy this service does not hold, draft-qualified".to_string(),
+            format!("{}:DRAFT", service_entity_arn("policy", "absentpolicy")),
         ),
         (
-            "a deployment ARN, draft-qualified",
+            "the fixture's own deployment".to_string(),
+            fixture.first_deployment.clone(),
+        ),
+        (
+            "a deployment ARN, draft-qualified".to_string(),
             format!("{}:DRAFT", fixture.first_deployment),
+        ),
+        (
+            "a rule ARN".to_string(),
+            service_entity_arn("rule", "coveragerule"),
+        ),
+        (
+            "a template ARN".to_string(),
+            service_entity_arn("template", "coveragetemplate"),
+        ),
+        (
+            "a scope ARN".to_string(),
+            service_entity_arn("scope", "coveragescope"),
+        ),
+        (
+            "a slash-spelled rule ARN".to_string(),
+            engine::emulator_arn("network-security-manager", "us-east-1", "rule/coveragerule"),
+        ),
+        (
+            "an ARN of another service entirely".to_string(),
+            ALB_A.to_string(),
         ),
     ];
 
@@ -1027,37 +1105,84 @@ async fn an_entity_arn_with_a_draft_qualifier_is_refused() {
                 &[("entityArn", entity_arn.as_str())],
             )
             .await;
+        assert_field_validation(
+            &format!("{label} ({entity_arn})"),
+            "entityArn",
+            UNSUPPORTED_ENTITY_ARN_MESSAGE,
+            &reply,
+        );
+    }
+
+    // Contrast: the entity type this API DOES serve is answered, whether or not a version
+    // qualifier pins one of its published versions.
+    for (label, entity_arn) in [
+        ("the fixture's policy".to_string(), fixture.waf_high.clone()),
+        (
+            "that policy with a published version pinned".to_string(),
+            format!("{}:1", fixture.waf_high),
+        ),
+        (
+            "a policy this service does not hold".to_string(),
+            service_entity_arn("policy", "absentpolicy"),
+        ),
+    ] {
+        let reply = fixture
+            .emulator
+            .coverages(
+                "/resource-coverage/entities",
+                &[("entityArn", entity_arn.as_str())],
+            )
+            .await;
         assert_eq!(
-            reply.status, 400,
-            "case {label}: expected 400, got {} {:?}",
+            reply.status, 200,
+            "case {label} ({entity_arn}): expected 200, got {} {:?}",
             reply.status, reply.json
         );
-        assert_eq!(
-            reply.error_code.as_deref(),
-            Some("ValidationException"),
-            "case {label}: unexpected x-amzn-errortype, got {:?}",
-            reply.error_code
+    }
+}
+
+/// RULE: `ListProtectedResourceCoverages` filters by the entity types its coverage view
+/// supports — "The only supported value is Policy" — so every other `ServiceResourceType`
+/// the enum admits is REFUSED with the modelled `ValidationException` naming `entityType`,
+/// rather than folded into the row predicate and answered as an empty listing.
+#[tokio::test]
+async fn an_entity_type_this_api_does_not_serve_is_refused() {
+    let fixture = Fixture::new().await;
+
+    // Every value of `ServiceResourceType` but the supported one, plus a value outside the
+    // enum: the refusal is about what this operation serves, not about what parses.
+    for entity_type in ["Rule", "Template", "Deployment", "Scope"] {
+        let reply = fixture
+            .emulator
+            .coverages(
+                "/resource-coverage/protected-resources",
+                &[("resourceArn", ALB_A), ("entityType", entity_type)],
+            )
+            .await;
+        assert_field_validation(
+            &format!("entityType {entity_type}"),
+            "entityType",
+            UNSUPPORTED_ENTITY_TYPE_MESSAGE,
+            &reply,
         );
+    }
+
+    // Contrast: the supported value, and no value at all, are answered.
+    for (label, query) in [
+        (
+            "entityType Policy",
+            vec![("resourceArn", ALB_A), ("entityType", "Policy")],
+        ),
+        ("no entityType at all", vec![("resourceArn", ALB_A)]),
+    ] {
+        let reply = fixture
+            .emulator
+            .coverages("/resource-coverage/protected-resources", &query)
+            .await;
         assert_eq!(
-            reply.json["message"].as_str(),
-            Some("entityArn must not include a :DRAFT qualifier."),
-            "case {label}: unexpected message, got {:?}",
-            reply.json["message"]
-        );
-        assert_eq!(
-            reply.json["reason"].as_str(),
-            Some("FIELD_VALIDATION_FAILED"),
-            "case {label}: unexpected reason, got {:?}",
-            reply.json["reason"]
-        );
-        assert_eq!(
-            reply.json["fieldList"],
-            serde_json::json!([{
-                "name": "entityArn",
-                "message": "entityArn must not include a :DRAFT qualifier.",
-            }]),
-            "case {label}: unexpected fieldList, got {:?}",
-            reply.json["fieldList"]
+            reply.status, 200,
+            "case {label}: expected 200, got {} {:?}",
+            reply.status, reply.json
         );
     }
 }

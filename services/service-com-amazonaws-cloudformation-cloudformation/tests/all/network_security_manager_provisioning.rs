@@ -239,10 +239,10 @@ fn output(case: &str, described: &str, key: &str) -> String {
 /// Whether `arn` has the form that service's ARN members publish for `path`
 /// (`^arn(:[a-z0-9]+([.-][a-z0-9]+)*){2}(:([a-z0-9]+([.-][a-z0-9]+)*)?){2}:(.+)$`, with the
 /// resource path its own creates build): the namespace, the Region the stack's resources live
-/// in and the `<path>/<id>` resource segment, whose id is inside the `^[a-z0-9]{1,64}$` that
+/// in and the `<path>:<id>` resource segment, whose id is inside the `^[a-z0-9]{1,64}$` that
 /// service's id shapes declare.
 fn is_an_entity_arn(arn: &str, path: &str) -> bool {
-    let Some((prefix, id)) = arn.rsplit_once(&format!(":{path}/")) else {
+    let Some((prefix, id)) = arn.rsplit_once(&format!(":{path}:")) else {
         return false;
     };
     prefix.starts_with("arn:")
@@ -571,7 +571,7 @@ async fn declared_entities_are_created_in_the_service_that_owns_them() {
             if let Some(key) = declared.id_output {
                 let published = output(case, &described, key);
                 assert!(
-                    arn.ends_with(&format!("/{published}")),
+                    arn.ends_with(&format!(":{published}")),
                     "case {case:?}: expected the {key} attribute to be the id inside {arn:?}, \
                      got {published:?}"
                 );

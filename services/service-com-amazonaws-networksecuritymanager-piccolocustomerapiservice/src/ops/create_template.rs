@@ -260,10 +260,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let template_id = store.mint_template_id();
         let template = crate::state::Template {
-            template_arn: ::engine::emulator_arn(
-                crate::state::ARN_NAMESPACE,
+            template_arn: crate::state::entity_arn(
                 &region,
-                &format!("template/{template_id}"),
+                crate::state::RESOURCE_TYPE_TEMPLATE,
+                &template_id,
             ),
             template_id: template_id.clone(),
             template_name: input.template_name,

@@ -167,6 +167,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // `entityType` filters "by the type of the entity that covers the resource", and
+        // this API serves only the types the coverage view supports ("The only supported
+        // value is Policy") — a rule the model states in prose that the enum itself admits
+        // more values than, so this operation's own `ValidationException` refuses the rest
+        // before any row is read, rather than folding them into the row predicate.
+        if let Some(message) = crate::state::entity_type_support_violation(
+            ENTITY_TYPE_MEMBER,
+            input.entity_type.as_deref(),
+        ) {
+            return Err(
+                ListProtectedResourceCoveragesErrorModeled::ValidationException(
+                    ValidationException {
+                        reason: Some(crate::state::VALIDATION_REASON_FIELD.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: ENTITY_TYPE_MEMBER.to_string(),
+                            message: message.clone(),
+                        }]),
+                        message,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // A `nextToken` this service did not mint names no page, and the model expresses
         // only its character set, so the boundary validator cannot refuse it.
         let start_after = match input.next_token.as_deref() {
@@ -174,22 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => match crate::state::decode_next_token(token) {
                 Some(key) => Some(key),
                 None => {
-                    let message =
-                        "nextToken is not a token this service issued; restart the listing \
-                         without it"
-                            .to_string();
                     return Err(
                         ListProtectedResourceCoveragesErrorModeled::ValidationException(
-                            ValidationException {
-                                reason: Some(
-                                    crate::state::VALIDATION_REASON_FIELD.to_string(),
-                                ),
-                                field_list: Some(vec![ValidationExceptionField {
-                                    name: "nextToken".to_string(),
-                                    message: message.clone(),
-                                }]),
-                                message,
-                            },
+                            crate::state::invalid_next_token(),
                         )
                         .into(),
                     );
@@ -209,16 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let coverages = store.resource_coverages();
         let matching = coverages
             .iter()
-            .filter(|(_, row)| row.resource_arn == input.resource_arn)
-            // `entityType` filters "by the type of the entity that covers the resource",
-            // and every covering entity is a policy — the model: "The only supported value
-            // is Policy" — so a listing asking for another entity type matches none.
-            .filter(|_| {
-                input
-                    .entity_type
-                    .as_deref()
-                    .is_none_or(|wanted| wanted == crate::state::RESOURCE_TYPE_POLICY)
-            });
+            .filter(|(_, row)| row.resource_arn == input.resource_arn);
         let (resource_coverages, next_token) =
             crate::state::coverage_page(matching, start_after.as_deref(), page_size);
 
@@ -228,3 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The input member whose value filters the listing by covering entity type, as the model
+/// names it: what a refusal of that value reports.
+const ENTITY_TYPE_MEMBER: &str = "entityType";

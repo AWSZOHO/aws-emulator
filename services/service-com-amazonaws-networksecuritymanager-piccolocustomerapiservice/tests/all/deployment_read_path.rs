@@ -223,12 +223,13 @@ fn path_label(identifier: &str) -> String {
 }
 
 /// An ARN of one of this service's resource types, built from the same helper the
-/// handlers mint ARNs with rather than from a hardcoded literal.
+/// handlers mint ARNs with rather than from a hardcoded literal: the resource field joins
+/// the lowercase entity type and the id with a colon.
 fn resource_arn(resource_type: &str, id: &str) -> String {
     engine::emulator_arn(
         "network-security-manager",
         "us-east-1",
-        &format!("{resource_type}/{id}"),
+        &format!("{resource_type}:{id}"),
     )
 }
 
@@ -258,7 +259,7 @@ const NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
 /// identifier (whose `EntityVersion` suffix the service drops as well) is covered by
 /// `not_found_refusal_wording.rs`.
 fn entity_id_in(identifier: &str) -> &str {
-    identifier.split('/').next_back().unwrap_or(identifier)
+    identifier.split([':', '/']).next_back().unwrap_or(identifier)
 }
 
 /// One row of the create table: what a `CreateDeployment` request may vary along.

@@ -9,8 +9,7 @@
 //!    identifier that names nothing is refused with the generic resource sentence, which
 //!    interpolates nothing — neither the deployment id nor the identifier the caller sent
 //!    appears in it — while the other entities name their `ServiceResourceType` and the
-//!    part of the identifier their own wording quotes: the policy entity the identifier's
-//!    whole resource field, the rest the bare id it carries. The shape's optional
+//!    bare entity id the identifier carries. The shape's optional
 //!    `resourceId` / `resourceType` members
 //!    carry the id and the type in every case ("the ID of the resource that could not be
 //!    found", "the type of the resource that could not be found").
@@ -218,7 +217,7 @@ fn expected_not_found_message(resource_type: &str, quoted: &str) -> String {
 
 /// Assert `reply` is the modelled 404 for an absent `resource_type` whose id is
 /// `resource_id`, worded as that entity's miss is worded — quoting `quoted`, which is the
-/// identifier's whole resource field for the policy entity and the bare id for the others.
+/// bare entity id the identifier names for every entity that names what is absent.
 fn assert_not_found(
     case: &str,
     resource_type: &str,
@@ -352,9 +351,8 @@ async fn a_deployment_miss_states_the_generic_sentence_and_quotes_nothing() {
     }
 
     // The contrast rows: the entities whose miss names what is absent word it their own
-    // way, so the sentence belongs to the entity and not to the service — including WHICH
-    // part of the identifier it quotes: the policy entity quotes the identifier's whole
-    // resource field, the others the bare id.
+    // way, so the sentence belongs to the entity and not to the service — each of them
+    // quoting the bare entity id its identifier names.
     for (case, collection, resource_type) in [
         ("a template nothing minted", "templates", "Template"),
         ("a policy nothing minted", "policies", "Policy"),
@@ -366,12 +364,7 @@ async fn a_deployment_miss_states_the_generic_sentence_and_quotes_nothing() {
         let reply = emulator
             .read(collection, &resource_arn(&segment, &missing_id))
             .await;
-        let quoted = if resource_type == "Policy" {
-            format!("{segment}/{missing_id}")
-        } else {
-            missing_id.clone()
-        };
-        assert_not_found(case, resource_type, &missing_id, &quoted, &reply);
+        assert_not_found(case, resource_type, &missing_id, &missing_id, &reply);
     }
 
     // Every refusal left the store alone: the live deployment still reads back.

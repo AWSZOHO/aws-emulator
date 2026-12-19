@@ -312,16 +312,49 @@ pub fn coverage_entity_arn(entity_arn: &str) -> &str {
 /// coverage listing's `entityArn`: "The ARN must not include a :DRAFT qualifier."
 const DRAFT_QUALIFIER: &str = ":DRAFT";
 
-/// Refuse an identifier carrying the `:DRAFT` qualifier the model forbids, returning the
-/// `message` the refusal states — `None` when it carries none.
+/// Every `ServiceResourceType` whose entities a coverage listing serves — the model, of
+/// the `entityType` filter: "The only supported value is Policy."
 ///
-/// The sentence is fixed text for this error class and names the offending input member;
-/// nothing else about the value is echoed. One home for it, so every member documented
-/// that way refuses alike.
-pub fn draft_qualifier_violation(member: &str, identifier: &str) -> Option<String> {
-    identifier
-        .ends_with(DRAFT_QUALIFIER)
-        .then(|| format!("{member} must not include a {DRAFT_QUALIFIER} qualifier."))
+/// A list rather than one value, because it is what the refusal below enumerates and what
+/// both coverage listings decide admissibility from.
+pub const SUPPORTED_COVERAGE_ENTITY_TYPES: &[&str] = &[RESOURCE_TYPE_POLICY];
+
+/// Refuse an `entityArn` a coverage listing does not serve, returning the `message` the
+/// refusal states — `None` when the ARN names an entity it does serve.
+///
+/// Coverage is a property of the entity types in [`SUPPORTED_COVERAGE_ENTITY_TYPES`] and of
+/// a PUBLISHED entity, so an ARN naming any other entity type, and an ARN carrying the
+/// [`DRAFT_QUALIFIER`] the model forbids, are both values this API will not serve rather
+/// than filters that happen to match no row.
+///
+/// The sentence is fixed text for this error class, naming the offending input member;
+/// nothing about the value is echoed. One home for it, so every coverage listing refuses
+/// alike.
+pub fn entity_arn_support_violation(member: &str, entity_arn: &str) -> Option<String> {
+    let served = !entity_arn.ends_with(DRAFT_QUALIFIER)
+        && super::entity_type_in(coverage_entity_arn(entity_arn)).is_some_and(|entity_type| {
+            SUPPORTED_COVERAGE_ENTITY_TYPES
+                .iter()
+                .any(|supported| entity_type == supported.to_ascii_lowercase())
+        });
+    (!served).then(|| format!("This API does not currently support the provided {member}"))
+}
+
+/// Refuse an `entityType` a coverage listing does not serve, returning the `message` the
+/// refusal states — `None` when it is one of [`SUPPORTED_COVERAGE_ENTITY_TYPES`], and
+/// `None` for a listing that sends none, which filters by no entity type at all.
+///
+/// The sentence's fixed text is followed by the admissible values, which are the
+/// operation's own documented support rather than anything one request carries.
+pub fn entity_type_support_violation(member: &str, entity_type: Option<&str>) -> Option<String> {
+    let wanted = entity_type?;
+    if SUPPORTED_COVERAGE_ENTITY_TYPES.contains(&wanted) {
+        return None;
+    }
+    Some(format!(
+        "The provided {member} is not currently supported. Supported types: {}.",
+        SUPPORTED_COVERAGE_ENTITY_TYPES.join(", ")
+    ))
 }
 
 /// One page of coverage rows, already filtered by whatever the operation asks about, in the

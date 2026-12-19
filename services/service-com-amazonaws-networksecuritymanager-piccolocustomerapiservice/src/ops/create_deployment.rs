@@ -271,10 +271,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let deployment_id = store.mint_deployment_id();
         let deployment = crate::state::Deployment {
-            deployment_arn: ::engine::emulator_arn(
-                crate::state::ARN_NAMESPACE,
+            deployment_arn: crate::state::entity_arn(
                 &region,
-                &format!("deployment/{deployment_id}"),
+                crate::state::RESOURCE_TYPE_DEPLOYMENT,
+                &deployment_id,
             ),
             deployment_id: deployment_id.clone(),
             deployment_name: input.deployment_name,

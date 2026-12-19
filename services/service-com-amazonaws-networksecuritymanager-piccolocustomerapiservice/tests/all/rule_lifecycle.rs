@@ -138,12 +138,14 @@ fn is_update_token(value: &str) -> bool {
 }
 
 /// The ARN the service must mint for `rule_id`, built from the same ARN helper the
-/// handlers use rather than from a hardcoded literal.
+/// handlers use rather than from a hardcoded literal: the resource field joins the
+/// lowercase entity type and the id with a colon, as the model's own examples spell every
+/// entity of this service.
 fn expected_rule_arn(rule_id: &str) -> String {
     engine::emulator_arn(
         "network-security-manager",
         "us-east-1",
-        &format!("rule/{rule_id}"),
+        &format!("rule:{rule_id}"),
     )
 }
 

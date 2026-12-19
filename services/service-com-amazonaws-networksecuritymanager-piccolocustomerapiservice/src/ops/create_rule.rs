@@ -258,10 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let rule_id = store.mint_rule_id();
         let mut rule = crate::state::Rule {
-            rule_arn: ::engine::emulator_arn(
-                crate::state::ARN_NAMESPACE,
+            rule_arn: crate::state::entity_arn(
                 &region,
-                &format!("rule/{rule_id}"),
+                crate::state::RESOURCE_TYPE_RULE,
+                &rule_id,
             ),
             rule_id: rule_id.clone(),
             rule_name: input.rule_name,

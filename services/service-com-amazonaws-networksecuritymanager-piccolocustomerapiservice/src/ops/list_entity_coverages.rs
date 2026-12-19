@@ -165,10 +165,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "The ARN must not include a `:DRAFT` qualifier" — a rule the model states in
-        // prose and no constraint trait expresses, so the boundary cannot refuse it and
-        // this operation's own `ValidationException` does.
-        if let Some(message) = crate::state::draft_qualifier_violation(ENTITY_ARN_MEMBER, &input.entity_arn)
+        // Coverage is served for the entity types this API supports and for a PUBLISHED
+        // entity only ("The ARN must not include a `:DRAFT` qualifier") — rules the model
+        // states in prose and no constraint trait expresses, so the boundary cannot refuse
+        // them and this operation's own `ValidationException` does, before any row is read.
+        if let Some(message) =
+            crate::state::entity_arn_support_violation(ENTITY_ARN_MEMBER, &input.entity_arn)
         {
             return Err(ListEntityCoveragesErrorModeled::ValidationException(
                 ValidationException {
@@ -190,19 +192,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => match crate::state::decode_next_token(token) {
                 Some(key) => Some(key),
                 None => {
-                    let message =
-                        "nextToken is not a token this service issued; restart the listing \
-                         without it"
-                            .to_string();
                     return Err(ListEntityCoveragesErrorModeled::ValidationException(
-                        ValidationException {
-                            reason: Some(crate::state::VALIDATION_REASON_FIELD.to_string()),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: "nextToken".to_string(),
-                                message: message.clone(),
-                            }]),
-                            message,
-                        },
+                        crate::state::invalid_next_token(),
                     )
                     .into());
                 }

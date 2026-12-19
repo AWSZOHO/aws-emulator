@@ -339,7 +339,7 @@ async fn a_created_scope_is_answered_from_and_read_back_out_of_the_store() {
             .unwrap_or_else(|| panic!("case {label}: expected a scopeArn, got {:?}", created.json))
             .to_string();
         assert!(
-            scope_arn.starts_with("arn:") && scope_arn.ends_with(&format!(":scope/{scope_id}")),
+            scope_arn.starts_with("arn:") && scope_arn.ends_with(&format!(":scope:{scope_id}")),
             "case {label}: expected an ARN naming the scope, got {scope_arn:?}"
         );
 

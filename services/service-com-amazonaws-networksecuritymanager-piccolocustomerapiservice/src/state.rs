@@ -41,7 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     AssociatedTemplateOrRule, PolicyConfiguration, PolicySummary, ResourceNotFoundException,
-    TemplateOrRuleReference, ValidationExceptionField,
+    TemplateOrRuleReference, ValidationException, ValidationExceptionField,
 };
 
 /// This service's ARN namespace (`awsService.arnNamespace` / `aws.auth#sigv4` name in
@@ -102,16 +102,11 @@ pub fn resource_not_found(resource_type: &str, identifier: &str) -> ResourceNotF
 /// request, so neither the deployment id nor the identifier the caller sent appears in it
 /// (they are reported by `resourceId` instead). Every other entity names what is absent —
 /// its `ServiceResourceType`, which is also the word the sentence opens with, then one
-/// variable part read out of the identifier the request carried: the policy entity quotes
-/// that identifier's whole resource field, resource type and id as the identifier spells
-/// them ([`entity_resource_in`]), while the remaining entities quote the bare id it names
-/// ([`entity_id_in`]).
+/// variable part read out of the identifier the request carried: the ENTITY ID it names
+/// ([`entity_id_in`]), the same reading for every one of them.
 fn not_found_message(resource_type: &str, identifier: &str) -> String {
     match resource_type {
         RESOURCE_TYPE_DEPLOYMENT => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-        RESOURCE_TYPE_POLICY => {
-            format!("{resource_type} not found: {}", entity_resource_in(identifier))
-        }
         _ => format!("{resource_type} not found: {}", entity_id_in(identifier)),
     }
 }
@@ -143,27 +138,40 @@ pub fn entity_id_in(identifier: &str) -> &str {
         .unwrap_or(unversioned)
 }
 
-/// The RESOURCE FIELD of an identifier: the part of the ARN the model documents an
-/// identifier to be ("This is the <entity>'s Amazon Resource Name (ARN)") that follows its
-/// fifth colon — the resource type and the id as the identifier itself spells them,
-/// `<type>/<id>` or `<type>:<id>` — with the version suffix a version-qualified identifier
-/// carries dropped ([`is_entity_version`]), or the whole value when the identifier is no
-/// ARN and so already names the resource on its own.
+/// The ARN this service mints for one of its entities: the partition, service, region and
+/// account the emulator attributes its resources to, then a RESOURCE FIELD joining the
+/// entity type and the entity's id with a COLON.
 ///
-/// Read straight out of the request, so a refusal that quotes it reproduces the identifier
-/// the caller sent rather than anything state holds.
-pub fn entity_resource_in(identifier: &str) -> &str {
-    let unversioned = match identifier.rsplit_once(':') {
-        Some((head, suffix)) if is_entity_version(suffix) => head,
-        _ => identifier,
-    };
-    if !is_modelled_arn(unversioned) {
-        return unversioned;
+/// `resource_type` is the entity's `ServiceResourceType` (`Rule`, `Template`, `Policy`,
+/// `Deployment`, `Scope`); an ARN spells it lowercase, as the modelled examples show
+/// (`…:deployment:def456`, `…:policy:xyz789`, `…:scope:abc123`), which is also what lets a
+/// client split the resource field on `:` to recover the type and the id, and append
+/// `:<version>` to pin a published version.
+///
+/// One home for the construction, so every entity's create mints the same form.
+pub fn entity_arn(region: &str, resource_type: &str, entity_id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{}:{entity_id}", resource_type.to_ascii_lowercase()),
+    )
+}
+
+/// The ENTITY TYPE an identifier names: the first segment of the resource field of the ARN
+/// the model documents an identifier to be, as the identifier spells it (`<type>:<id>` or
+/// `<type>/<id>`) — `None` when the value is no ARN, and so names a resource type nowhere.
+///
+/// Read straight out of the request, so an operation that serves one entity type decides
+/// what it was asked for without consulting any store.
+pub fn entity_type_in(identifier: &str) -> Option<&str> {
+    if !is_modelled_arn(identifier) {
+        return None;
     }
     // Five colons separate an ARN's six fields and the sixth keeps every further colon
     // (the trailing `(.+)` of the pattern [`is_modelled_arn`] checks), so the resource is
-    // everything after the fifth.
-    unversioned.splitn(6, ':').nth(5).unwrap_or(unversioned)
+    // everything after the fifth, and its first `:`- or `/`-delimited segment is the type.
+    let resource = identifier.splitn(6, ':').nth(5)?;
+    resource.split([':', '/']).next()
 }
 
 /// The `message` this service states when a write's `updateToken` is not the one the
@@ -563,6 +571,34 @@ pub fn association_list_violation(
 
 /// The `ValidationExceptionReason` a refused member carries.
 pub const VALIDATION_REASON_FIELD: &str = "FIELD_VALIDATION_FAILED";
+
+/// The `nextToken` member every paginated listing of this service reads, as the model
+/// names it: the `name` a refusal of that value reports.
+pub const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The `message` this service states when a `nextToken` is not one it issued — the token
+/// names no page, and the model expresses only its character set, so the boundary
+/// validator cannot refuse it.
+///
+/// Fixed text for the error class: the token itself is a value one run produced, so
+/// nothing of the request is interpolated.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid pagination token provided";
+
+/// The modelled `ValidationException` a listing answers for a `nextToken` it did not issue
+/// ([`decode_next_token`] returning `None`).
+///
+/// One home for the refusal, so every paginated listing of this service words an unissued
+/// token alike.
+pub fn invalid_next_token() -> ValidationException {
+    ValidationException {
+        reason: Some(VALIDATION_REASON_FIELD.to_string()),
+        field_list: Some(vec![ValidationExceptionField {
+            name: NEXT_TOKEN_MEMBER.to_string(),
+            message: INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+        }]),
+        message: INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+    }
+}
 
 /// The `wafConfig` member of `PolicyConfiguration`, as the model names it: "AWS WAF-specific
 /// policy settings. This is populated only for AWS WAF policies."

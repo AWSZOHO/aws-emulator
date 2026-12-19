@@ -216,10 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let scope_id = store.mint_scope_id();
         let scope = crate::state::Scope {
-            scope_arn: ::engine::emulator_arn(
-                crate::state::ARN_NAMESPACE,
+            scope_arn: crate::state::entity_arn(
                 &region,
-                &format!("scope/{scope_id}"),
+                crate::state::RESOURCE_TYPE_SCOPE,
+                &scope_id,
             ),
             scope_id: scope_id.clone(),
             scope_name: input.scope_name,

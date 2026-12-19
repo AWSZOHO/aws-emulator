@@ -246,7 +246,7 @@ async fn a_create_echoes_its_members_and_derives_the_rest() {
             engine::emulator_arn(
                 "network-security-manager",
                 "us-east-1",
-                &format!("template/{template_id}")
+                &format!("template:{template_id}")
             ),
             "case {label}: unexpected templateArn"
         );

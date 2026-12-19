@@ -7,12 +7,10 @@
 //! `x-amzn-errortype`) whose `resourceId` / `resourceType` members report the id the
 //! identifier carries — the resource segment of the ARN the model documents an identifier
 //! to be, with a version suffix dropped — and the entity's `ServiceResourceType`; and
-//! whose `message` is the sentence that ENTITY's miss is worded with, quoting the part of
-//! the identifier that entity's wording quotes: the rule, template and scope entities name
-//! their `ServiceResourceType` followed by `" not found: "` and that bare id, the policy
-//! entity names it followed by the identifier's whole resource field (resource type and id
-//! as the identifier spells them), while the deployment entity states the generic resource
-//! sentence, which interpolates nothing at all.
+//! whose `message` is the sentence that ENTITY's miss is worded with: the rule, template,
+//! policy and scope entities name their `ServiceResourceType` followed by `" not found: "`
+//! and that bare id, while the deployment entity states the generic resource sentence,
+//! which interpolates nothing at all.
 //!
 //! The rule belongs to the refusal, not to one operation: the rows below span every value
 //! of `ServiceResourceType` (`smithy_query(query="shape", shape="ServiceResourceType")` —
@@ -119,12 +117,13 @@ impl Emulator {
 }
 
 /// An ARN of one of this service's resource types, built from the same helper the handlers
-/// mint ARNs with rather than from a hardcoded literal.
+/// mint ARNs with rather than from a hardcoded literal: the resource field joins the
+/// lowercase entity type and the id with a colon.
 fn resource_arn(resource_type: &str, id: &str) -> String {
     engine::emulator_arn(
         "network-security-manager",
         "us-east-1",
-        &format!("{resource_type}/{id}"),
+        &format!("{resource_type}:{id}"),
     )
 }
 
@@ -141,12 +140,9 @@ fn expected_message(resource_type: &str, quoted: &str) -> String {
     format!("{resource_type} not found: {quoted}")
 }
 
-/// The part of the identifier `resource_type`'s miss quotes: the policy entity's sentence
-/// quotes the identifier's whole resource field, every other entity's the bare id.
-fn quoted_part(resource_type: &str, resource_field: &str, resource_id: &str) -> String {
-    if resource_type == "Policy" {
-        return resource_field.to_string();
-    }
+/// The part of the identifier an entity's miss quotes: the bare entity id it names, the
+/// same reading for every entity whose sentence names what is absent.
+fn quoted_part(resource_id: &str) -> String {
     resource_id.to_string()
 }
 
@@ -249,7 +245,7 @@ async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
 
     for entity in entities() {
         // The rows differ along the FORM of the identifier: an ARN nothing minted, the
-        // same ARN with its resource field colon-spelled, that ARN qualified with an
+        // same ARN with its resource field slash-spelled, that ARN qualified with an
         // `EntityVersion` suffix, an ARN of ANOTHER resource type (so the id read out is
         // that other resource's), and — where the read admits one — a bare id and the
         // one-character minimum of the identifier's `@length(1..1010)`.
@@ -259,38 +255,35 @@ async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
         } else {
             "rule"
         };
-        // Each row carries the identifier, the bare id it names, and the resource field it
-        // spells — the two readings the entities' wordings quote between them.
-        let mut rows: Vec<(String, String, String, String)> = vec![
+        // Each row carries the identifier and the bare entity id it names, which is what
+        // every one of these wordings quotes.
+        let mut rows: Vec<(String, String, String)> = vec![
             (
                 format!("{} by an ARN nothing minted", entity.resource_type),
                 resource_arn(entity.arn_segment, &missing_id),
                 missing_id.clone(),
-                format!("{}/{missing_id}", entity.arn_segment),
             ),
             (
-                // The other spelling an ARN's resource field admits: `<type>:<id>`
-                // rather than `<type>/<id>`. The id is the last segment either
+                // The other spelling an ARN's resource field admits: `<type>/<id>`
+                // rather than `<type>:<id>`. The id is the last segment either
                 // separator delimits.
-                format!("{} by a colon-spelled ARN", entity.resource_type),
-                resource_arn(entity.arn_segment, &missing_id).replace(
+                format!("{} by a slash-spelled ARN", entity.resource_type),
+                engine::emulator_arn(
+                    "network-security-manager",
+                    "us-east-1",
                     &format!("{}/{missing_id}", entity.arn_segment),
-                    &format!("{}:{missing_id}", entity.arn_segment),
                 ),
                 missing_id.clone(),
-                format!("{}:{missing_id}", entity.arn_segment),
             ),
             (
                 format!("{} by a version-qualified ARN", entity.resource_type),
                 format!("{}:2", resource_arn(entity.arn_segment, &missing_id)),
                 missing_id.clone(),
-                format!("{}/{missing_id}", entity.arn_segment),
             ),
             (
                 format!("{} by another type's ARN", entity.resource_type),
                 resource_arn(other_segment, "crosstypeid1"),
                 "crosstypeid1".to_string(),
-                format!("{other_segment}/crosstypeid1"),
             ),
         ];
         if entity.resolves_bare_id {
@@ -298,19 +291,17 @@ async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
                 format!("{} by a bare id nothing minted", entity.resource_type),
                 missing_id.clone(),
                 missing_id.clone(),
-                missing_id.clone(),
             ));
             rows.push((
                 format!("{} by the shortest identifier the model admits", entity.resource_type),
                 "x".to_string(),
                 "x".to_string(),
-                "x".to_string(),
             ));
         }
 
-        for (case, identifier, expected_id, resource_field) in rows {
+        for (case, identifier, expected_id) in rows {
             let reply = emulator.read(entity.collection, &identifier).await;
-            let quoted = quoted_part(entity.resource_type, &resource_field, &expected_id);
+            let quoted = quoted_part(&expected_id);
             assert_not_found(&case, entity.resource_type, &expected_id, &quoted, &reply);
         }
     }
