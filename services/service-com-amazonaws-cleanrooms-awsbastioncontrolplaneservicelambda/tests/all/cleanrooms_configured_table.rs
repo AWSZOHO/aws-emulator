@@ -544,7 +544,7 @@ async fn get_configured_table_of_an_unheld_identifier_is_not_found() {
 }
 
 impl Emulator {
-    async fn delete_configured_table(&self, id: &str) -> (u16, Value) {
+    pub(crate) async fn delete_configured_table(&self, id: &str) -> (u16, Value) {
         self.call("DELETE", &format!("/configuredTables/{id}"), None)
             .await
     }

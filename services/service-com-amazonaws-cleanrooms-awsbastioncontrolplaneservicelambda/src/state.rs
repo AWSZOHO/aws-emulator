@@ -86,7 +86,8 @@ use crate::ops::types::{
     ConfiguredTableAnalysisRulePolicyV1, ConfiguredTableAssociation,
     ConfiguredTableAssociationAnalysisRule, ConfiguredTableAssociationAnalysisRulePolicy,
     ConfiguredTableAssociationAnalysisRulePolicyV1, ConfiguredTableAssociationSchemaTypeProperties,
-    ConfiguredTableAssociationSummary, DataEncryptionMetadata, DifferentialPrivacyParameters,
+    ConfiguredTableAssociationSummary, ConfiguredTableSummary, DataEncryptionMetadata,
+    DifferentialPrivacyParameters,
     DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, IdMappingTable,
     IntermediateTable, JobComputePaymentConfig,
     MLMemberAbilities, MLPaymentConfig,
@@ -2461,6 +2462,23 @@ pub fn configured_table_association_summary(
         create_time: association.create_time,
         update_time: association.update_time,
         analysis_rule_types: association.analysis_rule_types.clone(),
+    }
+}
+
+/// The modelled `ConfiguredTableSummary` projection of a stored `ConfiguredTable` — the
+/// same record, narrowed to the members the summary shape declares (it carries neither
+/// `description`, `tableReference` nor `allowedColumns`).
+pub fn configured_table_summary(table: &ConfiguredTable) -> ConfiguredTableSummary {
+    ConfiguredTableSummary {
+        id: table.id.clone(),
+        arn: table.arn.clone(),
+        name: table.name.clone(),
+        table_type: table.table_type.clone(),
+        create_time: table.create_time,
+        update_time: table.update_time,
+        analysis_rule_types: table.analysis_rule_types.clone(),
+        analysis_method: table.analysis_method.clone(),
+        selected_analysis_methods: table.selected_analysis_methods.clone(),
     }
 }
 
