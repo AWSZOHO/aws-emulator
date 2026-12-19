@@ -52,7 +52,11 @@ async fn given_subnet(emulator: &Emulator, case: &str) -> String {
 /// placement a Fargate task that pulls a public image has to be made into: the VPC's own
 /// (main) route table carries the default route, which is the table a subnet with no
 /// association of its own uses.
-async fn given_routed_subnet(emulator: &Emulator, case: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that reads a launched task's own output back out of
+/// its `awslogs` group (`ecs_target_pass_role_differential_logs`) needs exactly this
+/// placement: a container writes a line only once its image could be fetched.
+pub(crate) async fn given_routed_subnet(emulator: &Emulator, case: &str) -> String {
     given_network(emulator, case, true).await
 }
 
