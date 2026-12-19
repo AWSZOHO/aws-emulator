@@ -62,6 +62,66 @@ use crate::query_wire::{elements, form_encode, outputs_of};
 /// hang, and the loop returns the moment the stack is no longer in progress.
 const DEPLOY_POLLS: usize = 1_200;
 
+/// The statuses a cluster's API server answers ABOUT ITSELF rather than about the cluster it
+/// serves: `429 Too Many Requests` for a request it could not take at all while it was
+/// already serving its maximum, and `504` for one it did not finish within the deadline it
+/// puts on a request of its own.
+///
+/// Neither says anything about the estate under test — whether one arrives at all is decided
+/// by what else this process is serving at that moment — so every read below LOOKS AGAIN on
+/// one, exactly as a client of a Kubernetes API server retries a request it was told to send
+/// again, rather than reading it as the cluster's answer. Reading one as the answer is what
+/// makes a test pass or fail by how loaded the host is.
+const SELF_REPORTED: &[u16] = &[429, 504];
+
+/// One request to the cluster's published Kubernetes API address, looking again while the
+/// server answers only about itself ([`SELF_REPORTED`]).
+///
+/// For a read made ONCE, whose answer is asserted on straight away. A read already inside a
+/// loop of its own needs no second loop around it: it skips a self-report and looks again
+/// with the loop it is in, so no wait here is ever multiplied by another.
+///
+/// Answers the LAST answer either way, so a caller's assertion names what actually arrived.
+fn api_answer(
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+    case: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> ApiAnswer {
+    let mut answered = k8s(runtime, endpoint, case, method, path, body);
+    for _ in 0..POLLS {
+        if !SELF_REPORTED.contains(&answered.status) {
+            break;
+        }
+        look_again(runtime);
+        answered = k8s(runtime, endpoint, case, method, path, body);
+    }
+    answered
+}
+
+/// The statuses `paths` are answered with on ONE kept-alive connection, looking again while
+/// any of them is the server's own self-report ([`SELF_REPORTED`]): what the connection is
+/// under test for is that every request on it is answered, which a shed request leaves
+/// undecided.
+fn kept_alive_answers(
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+    case: &str,
+    paths: &[&str],
+) -> Vec<u16> {
+    let mut statuses = kept_alive(runtime, endpoint, case, paths);
+    for _ in 0..POLLS {
+        if !statuses.iter().any(|status| SELF_REPORTED.contains(status)) {
+            break;
+        }
+        look_again(runtime);
+        statuses = kept_alive(runtime, endpoint, case, paths);
+    }
+    statuses
+}
+
 /// The CloudFormation API version a client sends in an awsQuery body.
 const CFN_VERSION: &str = "2010-05-15";
 
@@ -135,13 +195,16 @@ fn kept_alive(
                 .write_all(request.as_bytes())
                 .await
                 .unwrap_or_else(|error| panic!("{what}: the request must be written: {error}"));
-            // One whole answer: its head, then the body its own framing states.
+            // One whole answer: its head, then the body its own framing states. Waited for
+            // until it ARRIVES, with [`ANSWER_DEADLINE`] only so a server that answers
+            // nothing at all fails this test rather than hanging it.
+            let arrives_by = tokio::time::Instant::now() + ANSWER_DEADLINE;
             let answer = loop {
                 if let Some(answer) = whole_answer(&held) {
                     break answer;
                 }
                 let mut chunk = [0u8; 4096];
-                let read = tokio::time::timeout(ANSWER_DEADLINE, stream.read(&mut chunk))
+                let read = tokio::time::timeout_at(arrives_by, stream.read(&mut chunk))
                     .await
                     .unwrap_or_else(|_| {
                         panic!(
@@ -556,7 +619,7 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                     "/openapi/v2",
                     "/openapi/v3",
                 ] {
-                    let discovered = k8s(&runtime, &endpoint, case, "GET", path, None);
+                    let discovered = api_answer(&runtime, &endpoint, case, "GET", path, None);
                     assert_eq!(
                         discovered.status, 200,
                         "case {case:?}: {path} must be served, got {discovered:?}"
@@ -565,7 +628,7 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
 
                 // A client that keeps its connection alive is answered every request it
                 // sends on it, which is how a stock command-line client sends them.
-                let kept = kept_alive(
+                let kept = kept_alive_answers(
                     &runtime,
                     &endpoint,
                     case,
@@ -589,6 +652,12 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                         "/api/v1/nodes?limit=500",
                         None,
                     );
+                    // An answer the server gave about ITSELF says nothing about the nodes,
+                    // and this loop is the looking again ([`SELF_REPORTED`]).
+                    if SELF_REPORTED.contains(&nodes.status) {
+                        look_again(&runtime);
+                        continue;
+                    }
                     assert_eq!(
                         nodes.status, 200,
                         "case {case:?}: the node collection must be served, got {nodes:?}"
@@ -628,7 +697,7 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                     row.prefix
                 );
                 let pod = "cache-pull";
-                let created = k8s(
+                let created = api_answer(
                     &runtime,
                     &endpoint,
                     case,
@@ -652,6 +721,7 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                     "case {case:?}: the pod must be created, got {created:?}"
                 );
                 let mut concluded = None;
+                let mut last = None;
                 for _ in 0..POLLS {
                     let read = k8s(
                         &runtime,
@@ -661,15 +731,21 @@ fn a_stack_deployed_node_group_runs_a_pod_on_its_cached_image() {
                         &format!("/api/v1/namespaces/default/pods/{pod}"),
                         None,
                     );
+                    // An answer the server gave about itself carries no phase at all, so it
+                    // is one more look rather than a conclusion ([`SELF_REPORTED`]).
                     let phase = read.body["status"]["phase"].clone();
                     if phase == json!("Succeeded") || phase == json!("Failed") {
                         concluded = Some(read);
                         break;
                     }
+                    last = Some(read);
                     look_again(&runtime);
                 }
                 let concluded = concluded.unwrap_or_else(|| {
-                    panic!("case {case:?}: the pod must reach a terminal phase")
+                    panic!(
+                        "case {case:?}: the pod must reach a terminal phase; the last read \
+                         answered {last:?}"
+                    )
                 });
                 assert_eq!(
                     concluded.body["status"]["phase"],
@@ -830,6 +906,32 @@ fn k8s_published(
     ApiAnswer {
         status,
         body: serde_json::from_str(answered).unwrap_or(Value::Null),
+    }
+}
+
+/// The same request, looking again while the server answers only about itself
+/// ([`SELF_REPORTED`]): the started leg reaches the SAME API server, so a shed request or one
+/// the server's own deadline ended says as little here as it does in process.
+///
+/// For a read made ONCE, as in process ([`api_answer`]): a read already inside a loop of its
+/// own skips a self-report and looks again with that loop instead.
+///
+/// Answers the LAST answer either way, so a caller's assertion names what actually arrived.
+fn published_answer(
+    published: &(String, u16, String),
+    token: &str,
+    what: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> ApiAnswer {
+    let deadline = Instant::now() + STARTED_DEADLINE;
+    loop {
+        let answered = k8s_published(published, token, what, method, path, body);
+        if !SELF_REPORTED.contains(&answered.status) || Instant::now() >= deadline {
+            return answered;
+        }
+        std::thread::sleep(STARTED_LOOK);
     }
 }
 
@@ -994,7 +1096,7 @@ fn a_stack_deployed_node_group_serves_a_ready_node_on_the_started_emulator() {
         (&token, "the published token service host"),
         (&token_at_the_emulator, "an endpoint of this emulator"),
     ] {
-        let probed = k8s_published(&published, presented, case, "GET", "/version", None);
+        let probed = published_answer(&published, presented, case, "GET", "/version", None);
         assert_eq!(
             probed.status,
             200,
@@ -1014,6 +1116,12 @@ fn a_stack_deployed_node_group_serves_a_ready_node_on_the_started_emulator() {
             "/api/v1/nodes?limit=500",
             None,
         );
+        // An answer the server gave about ITSELF says nothing about the nodes, and this loop
+        // is the looking again ([`SELF_REPORTED`]).
+        if SELF_REPORTED.contains(&answered.status) && Instant::now() < deadline {
+            std::thread::sleep(STARTED_LOOK);
+            continue;
+        }
         assert_eq!(
             answered.status, 200,
             "case {case:?}: the published kubeconfig must be served the node collection, got \
@@ -1058,7 +1166,7 @@ fn a_stack_deployed_node_group_serves_a_ready_node_on_the_started_emulator() {
         row.prefix
     );
     let pod = "cache-pull-started";
-    let created = k8s_published(
+    let created = published_answer(
         &published,
         &token,
         case,
