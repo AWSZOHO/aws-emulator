@@ -396,6 +396,12 @@ pub struct ShellSession {
     tree_root: Option<String>,
     /// How many bytes that tree comes to, kept as it is written.
     tree_bytes: usize,
+    /// The DIRECTORIES of that own tree a program may WRITE to
+    /// ([`Self::writable_only_under`]): an environment whose storage is read-only apart from a
+    /// few directories, where every other path is one its programs may only read. EMPTY for an
+    /// environment whose whole tree a program may write, which is every session that declares
+    /// none.
+    writable_only_under: Vec<String>,
     /// Set when a write to the file a redirection named did not happen, which is what makes
     /// the command carrying it answer as one that could not be run.
     redirect_failed: bool,
@@ -747,6 +753,7 @@ impl ShellSession {
             bash: false,
             tree_root: None,
             tree_bytes: 0,
+            writable_only_under: Vec::new(),
             redirect_failed: false,
             said_why: false,
             ran_a_program: false,
@@ -879,6 +886,30 @@ impl ShellSession {
         self
     }
 
+    /// This session's OWN tree writable only under `directories`, and READ-ONLY everywhere
+    /// else: a program of it reads any path the tree holds, and a write, a removal or a
+    /// directory it makes outside those directories is refused as the write to a read-only
+    /// file system it is ([`Self::tree_is_read_only`], which is what the file utilities
+    /// report it as).
+    ///
+    /// What a caller declares with this is that the storage its environment has is read-only
+    /// apart from a few directories — a build container whose only writable directory is the
+    /// one for temporary files — so a program written for a writable tree fails there exactly
+    /// as it does in that environment. A directory named here covers itself and everything
+    /// under it; a session that declares none has a tree its programs may write throughout.
+    ///
+    /// What the environment itself SEEDS into the tree is not one of its programs' writes
+    /// ([`Self::put_file`]), so the files the caller puts there are put there whatever this
+    /// says.
+    #[must_use]
+    pub fn writable_only_under(mut self, directories: &[&str]) -> Self {
+        self.writable_only_under = directories
+            .iter()
+            .filter_map(|directory| super::posix_shell_volume::resolved_path(directory))
+            .collect();
+        self
+    }
+
     /// This session with `programs` as the programs the ENVIRONMENT it runs in provides, for
     /// a caller that constructed it some other way than [`Self::with_programs`] — a session
     /// running in a MACHINE's tree ([`Self::in_volume`]) whose machine also has programs
@@ -978,8 +1009,16 @@ impl ShellSession {
     ///
     /// `false` is a seed that did not happen, under [`Self::write_path`]'s rule: a path the
     /// tree does not accept, or a write past one of the tree's bounds.
+    ///
+    /// This is the ENVIRONMENT putting a file where its program is to find it, not a write
+    /// that program made, so a tree the caller declared writable only under some directories
+    /// ([`Self::writable_only_under`]) takes it wherever it is put: the files of the image the
+    /// program runs in are READ-ONLY to it and are still there to be read.
     pub fn put_file(&mut self, path: &str, contents: &str) -> bool {
-        self.write_path(path, contents, false)
+        let held = ::std::mem::take(&mut self.writable_only_under);
+        let seeded = self.write_path(path, contents, false);
+        self.writable_only_under = held;
+        seeded
     }
 
     /// The files the tree this session works over holds, as `(path, contents)` in path
@@ -3866,6 +3905,12 @@ pub fn value_test_answer(arguments: &[String]) -> Option<bool> {
 
 #[cfg(test)]
 mod tests;
+
+/// The tests of the one rule about WHICH directories of a session's own tree its program may
+/// write ([`ShellSession::writable_only_under`]) — their own file, so each file of this module
+/// stays inside this project's own length limit.
+#[cfg(test)]
+mod writable_directories_tests;
 
 /// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
 /// the text filters), each over this session's own streams and its own tree — moved out of

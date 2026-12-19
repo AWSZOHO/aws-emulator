@@ -26,17 +26,7 @@ impl ShellSession {
     /// it resolved to, because it is no file of that tree.
     pub(super) fn at(&self, path: &str) -> String {
         if let (None, Some(root)) = (self.volume.as_ref(), self.tree_root.as_ref()) {
-            let named = path.trim();
-            let absolute = if named.starts_with('/') {
-                named.to_string()
-            } else {
-                format!(
-                    "{}/{named}",
-                    self.working_directory.trim_end_matches('/')
-                )
-            };
-            let resolved = crate::posix_shell_volume::resolved_path(&absolute)
-                .unwrap_or(absolute);
+            let resolved = self.absolute_path(path);
             let under = format!("{}/", root.trim_end_matches('/'));
             return match resolved.strip_prefix(&under) {
                 Some(relative) => relative.to_string(),
@@ -61,6 +51,49 @@ impl ShellSession {
             self.working_directory
                 .trim_end_matches('/')
         )
+    }
+
+    /// The ABSOLUTE path `path` names, as a machine resolves one: a path a program named
+    /// without a directory is taken against the directory the session is in, and `.` and `..`
+    /// are resolved away (`crate::posix_shell_volume::resolved_path`).
+    ///
+    /// Where the tree's own KEY for that path is what the caller needs, [`Self::at`] is the
+    /// question — a rooted own tree keys a file relative to its root — and this is the path
+    /// that key stands for, which is what a question about WHERE in the environment the file
+    /// sits is answered against ([`Self::outside_the_writable_directories`]).
+    pub(super) fn absolute_path(&self, path: &str) -> String {
+        let named = path.trim();
+        let absolute = if named.starts_with('/') {
+            named.to_string()
+        } else {
+            format!("{}/{named}", self.working_directory.trim_end_matches('/'))
+        };
+        crate::posix_shell_volume::resolved_path(&absolute).unwrap_or(absolute)
+    }
+
+    /// Whether `path` lies outside every directory this session's own tree may be WRITTEN in
+    /// ([`ShellSession::writable_only_under`]) — the paths of an environment whose storage is
+    /// read-only apart from those directories.
+    ///
+    /// `false` for a session that declared none, whose tree its programs may write
+    /// throughout, and for one given a MACHINE's tree, which answers that question of its own
+    /// mounts. A directory covers itself and everything under it.
+    ///
+    /// The NULL DEVICE is never one of them: it discards what is written to it rather than
+    /// storing it anywhere, so no read-only file system makes it unwritable, and a program
+    /// that sends a stream there is doing the one thing every such environment still performs.
+    pub(super) fn outside_the_writable_directories(&self, path: &str) -> bool {
+        if self.writable_only_under.is_empty() || self.volume.is_some() {
+            return false;
+        }
+        let absolute = self.absolute_path(path);
+        if absolute == NULL_DEVICE {
+            return false;
+        }
+        !self.writable_only_under.iter().any(|directory| {
+            let directory = directory.trim_end_matches('/');
+            absolute == directory || absolute.starts_with(&format!("{directory}/"))
+        })
     }
 
     /// What reading `path` answers in the tree this session reads: a machine's tree where it
@@ -172,6 +205,12 @@ impl ShellSession {
         if let Some(volume) = self.volume.as_mut() {
             return volume.write(&resolved, text, append);
         }
+        // A path of an environment whose storage is READ-ONLY there is one no program of it
+        // writes ([`Self::outside_the_writable_directories`]), whatever else the tree would
+        // have taken.
+        if self.outside_the_writable_directories(path) {
+            return false;
+        }
         let Some(path) = file_path(&resolved) else {
             return false;
         };
@@ -226,12 +265,15 @@ impl ShellSession {
     ///
     /// What the utility performing a write reports the refusal as, so a write under a
     /// read-only mount is reported as the filesystem it is rather than as a path that is not
-    /// there. A session whose tree is its own has no read-only path: a path is a key of it.
+    /// there. A session whose tree is its own has such a path only where the caller declared
+    /// the environment's storage read-only apart from some directories
+    /// ([`ShellSession::writable_only_under`]); otherwise a path is a key of it.
     pub(super) fn tree_is_read_only(&self, path: &str) -> bool {
         let resolved = self.at(path);
-        self.volume
-            .as_ref()
-            .is_some_and(|volume| volume.is_read_only(&resolved))
+        match self.volume.as_ref() {
+            Some(volume) => volume.is_read_only(&resolved),
+            None => self.outside_the_writable_directories(path),
+        }
     }
 
     /// Whether the tree this session works over holds anything at `path` — a file, a
@@ -331,13 +373,15 @@ impl ShellSession {
     /// makes one and then enters it or asks about it finds the directory it just made, as it
     /// does on a host. The only answer that is not success is a FILE already holding that
     /// path, or a tree already holding as many directories as it holds files
-    /// ([`Bounds::files`]), which is the ceiling at that growth site.
+    /// ([`Bounds::files`]), which is the ceiling at that growth site — and a path of an
+    /// environment whose storage is read-only there
+    /// ([`Self::outside_the_writable_directories`]).
     pub(super) fn tree_make_directories(&mut self, path: &str) -> bool {
         let resolved = self.at(path);
         if let Some(volume) = self.volume.as_mut() {
             return volume.make_directories(&resolved);
         }
-        if self.tree_holds_file(path) {
+        if self.tree_holds_file(path) || self.outside_the_writable_directories(path) {
             return false;
         }
         let Some(key) = file_path(&resolved) else {
@@ -419,10 +463,16 @@ impl ShellSession {
 
     /// Remove the file at `path` from the tree this session works over, answering whether
     /// there was one to remove.
+    ///
+    /// A file of an environment whose storage is READ-ONLY there is one no program of it
+    /// removes either ([`Self::outside_the_writable_directories`]), so the file stays.
     pub(super) fn tree_remove_file(&mut self, path: &str) -> bool {
         let resolved = self.at(path);
         if let Some(volume) = self.volume.as_mut() {
             return volume.remove_file(&resolved);
+        }
+        if self.outside_the_writable_directories(path) {
+            return false;
         }
         let Some(path) = file_path(&resolved) else {
             return false;

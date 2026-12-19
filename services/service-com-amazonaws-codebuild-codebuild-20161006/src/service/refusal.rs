@@ -175,6 +175,17 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
                 )
             })
         }
+        // More TAGS than the model lets a request carry: CodeBuild states its own sentence
+        // for that one, naming neither the tags the request sent nor how many of them there
+        // were ([`TOO_MANY_TAGS_MESSAGE`]). Keyed to the member the model carries a tag list
+        // on, so every operation that takes tags is refused alike; the length of one tag's
+        // KEY or VALUE is a different rule at a different member, and keeps the shared
+        // envelope.
+        ViolationKind::MaxLength(_)
+            if path == TAG_LIST_PATH && collection_size(violation).is_some() =>
+        {
+            Some(TOO_MANY_TAGS_MESSAGE.to_string())
+        }
         // A wait CodeBuild times out — how long a build may RUN, or how long it may sit
         // QUEUED — outside the window the model pins on the member that states it.
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => timeout_windows()
@@ -684,6 +695,26 @@ const SORT_KEY_PATH: &str = "sortBy";
 /// envelope.
 const IDENTIFIER_LIST_PATHS: [&str; 4] =
     ["ids", "names", "reportGroupArns", "reportArns"];
+
+/// The validation path of the input member that carries the TAGS a request sets on a resource.
+///
+/// Every operation of this service that takes tags names that member `tags` and types it with
+/// the one list of tags the model declares — the two that write a project, the two that write a
+/// fleet and the two that write a report group
+/// (`smithy_query(query="shape",shape="TagList")`: `@length(min: 0, max: 50)` over `Tag`) — so
+/// a collection-length violation at this path is a request that carried more tags than a
+/// resource may have, whichever operation it was sent to.
+/// `every_tagged_member_is_the_tag_list_the_model_bounds` pins that against the model.
+const TAG_LIST_PATH: &str = "tags";
+
+/// What CodeBuild states as the reason a request carried more tags than a resource may have,
+/// carried by the modelled `InvalidInputException`.
+///
+/// The sentence is wholly FIXED, trailing period included: it states neither the tags the
+/// request sent, nor how many it sent, nor the maximum, so the same sentence answers every such
+/// request and nothing of the request's own payload reaches the message. Recorded behaviour —
+/// the model states no message for the error.
+const TOO_MANY_TAGS_MESSAGE: &str = "Too many tags provided.";
 
 /// The identifier lists CodeBuild refuses past their maximum with the shared constraint
 /// envelope rather than with the sentence above, keyed as [`EMPTY_IDENTIFIER_LIST_SENTENCES`]
@@ -1600,6 +1631,130 @@ mod tests {
             assert!(
                 stated.ends_with("list cannot be empty."),
                 "case {shape}${member_name}: expected the empty-list sentence, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE applied to the whole model: every input member this service refuses too many tags
+    /// on is the ONE tag list the model declares — a list of tags the model bounds ABOVE — so
+    /// the sentence cannot be claimed for a member that carries something else, and an input
+    /// the model gains tags on is covered without another edit.
+    ///
+    /// The member each such input declares is read off the schemas this service validates
+    /// against, which span the two operations that write a project, the two that write a
+    /// fleet and the two that write a report group.
+    #[test]
+    fn every_tagged_member_is_the_tag_list_the_model_bounds() {
+        let tagged: Vec<(&str, &'static Schema)> = super::super::INPUT_SCHEMAS
+            .iter()
+            .filter_map(|input| {
+                let member = input
+                    .members()
+                    .iter()
+                    .copied()
+                    .find(|member| member.member_name() == Some(TAG_LIST_PATH))?;
+                Some((input.shape_id().shape_name(), member))
+            })
+            .collect();
+        assert!(
+            !tagged.is_empty(),
+            "expected this service's inputs to declare the member {TAG_LIST_PATH:?}"
+        );
+        for (shape, member) in tagged {
+            assert_eq!(
+                member.shape_type(),
+                ShapeType::List,
+                "case {shape}${TAG_LIST_PATH}: expected a list, got {:?}",
+                member.shape_type()
+            );
+            assert!(
+                max_length_of(member).is_some(),
+                "case {shape}${TAG_LIST_PATH}: expected a list the model bounds above, got {:?}",
+                length_of(member)
+            );
+        }
+    }
+
+    /// RULE: a request carrying more tags than the model's tag list admits is refused with
+    /// CodeBuild's own fixed sentence, whichever operation it was sent to — and a violation of
+    /// any OTHER rule at or around that member keeps the wording of the rule it broke.
+    ///
+    /// The rows differ along what the rule generalises over: how far past the maximum the
+    /// request went, which operation's input the violation was found against (including none
+    /// at all), and the neighbouring rules — one tag's key and value past their own maxima, a
+    /// tag list a request left empty, and another member's over-long list.
+    #[test]
+    fn more_tags_than_the_model_admits_is_refused_in_codebuilds_own_words() {
+        // (case, the violation as the walk found it, the input it was found against, the
+        // sentence expected)
+        let rows: [(&str, Violation, Option<&'static Schema>, Option<&str>); 8] = [
+            (
+                "one tag past the maximum on an update",
+                length_violation(TAG_LIST_PATH, ViolationKind::MaxLength(50), Some("51 items")),
+                Some(crate::ops::types::UPDATE_PROJECT_INPUT_SCHEMA),
+                Some(TOO_MANY_TAGS_MESSAGE),
+            ),
+            (
+                "far past the maximum on a create",
+                length_violation(
+                    TAG_LIST_PATH,
+                    ViolationKind::MaxLength(50),
+                    Some("400 items"),
+                ),
+                Some(crate::ops::types::CREATE_PROJECT_INPUT_SCHEMA),
+                Some(TOO_MANY_TAGS_MESSAGE),
+            ),
+            (
+                "the same on a fleet",
+                length_violation(TAG_LIST_PATH, ViolationKind::MaxLength(50), Some("51 items")),
+                Some(crate::ops::types::CREATE_FLEET_INPUT_SCHEMA),
+                Some(TOO_MANY_TAGS_MESSAGE),
+            ),
+            (
+                "the same on a report group",
+                length_violation(TAG_LIST_PATH, ViolationKind::MaxLength(50), Some("51 items")),
+                Some(crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA),
+                Some(TOO_MANY_TAGS_MESSAGE),
+            ),
+            (
+                "the same outside any served operation",
+                length_violation(TAG_LIST_PATH, ViolationKind::MaxLength(50), Some("51 items")),
+                None,
+                Some(TOO_MANY_TAGS_MESSAGE),
+            ),
+            (
+                "one tag's key past its own maximum",
+                length_violation(
+                    "tags.1.member.key",
+                    ViolationKind::MaxLength(127),
+                    Some("a-key"),
+                ),
+                Some(crate::ops::types::UPDATE_PROJECT_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "a tag list the request left empty",
+                length_violation(TAG_LIST_PATH, ViolationKind::MinLength(1), Some("0 items")),
+                Some(crate::ops::types::UPDATE_PROJECT_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "another member's over-long list",
+                length_violation("ids", ViolationKind::MaxLength(100), Some("101 items")),
+                Some(crate::ops::types::BATCH_GET_BUILDS_INPUT_SCHEMA),
+                Some(
+                    "The maximum length of input resource list is 100 but input list with size \
+                     101 is found.",
+                ),
+            ),
+        ];
+
+        for (case, violation, input, expected) in rows {
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

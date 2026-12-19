@@ -1481,6 +1481,11 @@ pub(super) const PATTERN_NOT_PERFORMED: &str = "this pattern is not performed";
 /// followed by the path the redirection named.
 pub(super) const CANNOT_CREATE: &str = "cannot create";
 
+/// The device a program writes a stream to in order to DISCARD it, as every POSIX environment
+/// names it: what is written there is stored nowhere, so it is writable in an environment whose
+/// storage is not ([`ShellSession::writable_only_under`]).
+pub const NULL_DEVICE: &str = "/dev/null";
+
 /// The diagnostic for a WORD this session could not expand: the word as the program wrote it,
 /// then what a shell says about a substitution it does not understand
 /// ([`BAD_SUBSTITUTION`]).

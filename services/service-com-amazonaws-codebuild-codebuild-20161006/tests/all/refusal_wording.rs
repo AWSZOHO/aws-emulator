@@ -22,9 +22,12 @@ use service_com_amazonaws_codebuild_codebuild_20161006::ops::types::{
 use service_com_amazonaws_codebuild_codebuild_20161006::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::fleet_lifecycle::create_fleet_body;
 use super::project_build_lifecycle::{
-    call, create_project_body, emulator, error_type, source_of, REGION,
+    call, create_project_body, emulator, error_type, expected_arn, source_of, stored_project,
+    REGION,
 };
+use super::report_group_lifecycle::create_report_group_body;
 
 /// The `message` an error body carries.
 fn message(body: &Value) -> String {
@@ -613,4 +616,189 @@ async fn an_absent_sandbox_is_refused_in_codebuilds_own_words() {
             );
         }
     }
+}
+
+/// The most tags one request may set on a resource, as the model bounds the one tag list it
+/// declares (`smithy_query(query="shape",shape="TagList")`: a list of `Tag` with
+/// `@length(min: 0, max: 50)`).
+const MOST_TAGS: usize = 50;
+
+/// `count` distinct tags, as a request carries them.
+fn tags(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| json!({"key": format!("limit-{index:02}"), "value": "x"}))
+            .collect(),
+    )
+}
+
+/// `body` with `tags` set to `count` tags.
+fn tagged(mut body: Value, count: usize) -> Value {
+    if let Value::Object(members) = &mut body {
+        members.insert("tags".to_string(), tags(count));
+    }
+    body
+}
+
+/// RULE: a request carrying more tags than a resource may have is refused with 400
+/// `InvalidInputException` worded `Too many tags provided.` — wholly fixed text, the trailing
+/// period included, which states neither the tags the request sent, nor how many it sent, nor
+/// the maximum. The rule holds wherever this service takes tags, so the table drives every
+/// operation whose input carries a tag list, each one tag past the maximum and well past it —
+/// and the maximum ITSELF is accepted, which is what makes the bound the model's rather than
+/// this emulator's.
+#[tokio::test]
+async fn more_tags_than_a_resource_may_have_is_refused_in_codebuilds_own_words() {
+    let router = emulator();
+
+    // An export configuration and the ARNs the update operations address: a request refused
+    // for its tags is refused before anything is resolved, so these name resources the store
+    // need not hold — what the rows assert is the wording, which is the same either way.
+    let export_config = json!({"exportConfigType": "NO_EXPORT"});
+    let report_group_arn = expected_arn("report-group/tagged-group");
+    let fleet_arn = expected_arn("fleet/tagged-fleet:1");
+
+    // (case, the operation, the request without its tags)
+    let operations: [(&str, &str, Value); 6] = [
+        (
+            "a project being created",
+            "CreateProject",
+            create_project_body("tag-limit-create", json!({})),
+        ),
+        (
+            "a project being changed",
+            "UpdateProject",
+            json!({"name": "tag-limit-update"}),
+        ),
+        (
+            "a report group being created",
+            "CreateReportGroup",
+            create_report_group_body("tag-limit-group", "TEST", export_config.clone(), None),
+        ),
+        (
+            "a report group being changed",
+            "UpdateReportGroup",
+            json!({"arn": report_group_arn}),
+        ),
+        (
+            "a fleet being created",
+            "CreateFleet",
+            create_fleet_body("tag-limit-fleet", json!({})),
+        ),
+        (
+            "a fleet being changed",
+            "UpdateFleet",
+            json!({"arn": fleet_arn}),
+        ),
+    ];
+
+    // One past the maximum, and far past it: the count is no part of the sentence, so a
+    // request that sent one tag too many reads exactly as one that sent hundreds.
+    for count in [MOST_TAGS + 1, MOST_TAGS + 2, MOST_TAGS * 4] {
+        for (case, operation, body) in &operations {
+            let case = format!("{case} with {count} tags");
+            let stated = refusal(
+                &router,
+                &case,
+                operation,
+                tagged(body.clone(), count),
+                "InvalidInputException",
+            )
+            .await;
+            assert_eq!(
+                stated, "Too many tags provided.",
+                "case {case:?}: expected CodeBuild's tag-limit sentence, got {stated:?}"
+            );
+            for named in ["limit-00", &count.to_string(), &MOST_TAGS.to_string()] {
+                assert!(
+                    !stated.contains(named),
+                    "case {case:?}: the sentence must not state {named:?}, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    // The bound itself: a request carrying exactly as many tags as the model admits is served,
+    // and the resource keeps every one of them.
+    let (status, body) = call(
+        &router,
+        "CreateProject",
+        tagged(create_project_body("tag-limit-ok", json!({})), MOST_TAGS),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"the maximum itself\": expected 200, got {status} with {body}"
+    );
+    let stored = stored_project(&router, "tag-limit-ok").await;
+    assert_eq!(
+        stored["tags"].as_array().map(Vec::len),
+        Some(MOST_TAGS),
+        "case \"the maximum itself\": expected {MOST_TAGS} stored tags, got {}",
+        stored["tags"]
+    );
+}
+
+/// RULE: a refused request persists nothing — an `UpdateProject` refused for its tags leaves
+/// the project's own tags and every other setting it carried exactly as they were stored,
+/// whatever else the same request asked to change.
+#[tokio::test]
+async fn an_update_refused_for_its_tags_changes_nothing_about_the_project() {
+    let router = emulator();
+
+    let stored_logs = json!({
+        "cloudWatchLogs": {"status": "ENABLED", "groupName": "stored-group"},
+    });
+    let (status, body) = call(
+        &router,
+        "CreateProject",
+        create_project_body(
+            "tag-limit-unchanged",
+            json!({
+                "tags": [{"key": "team", "value": "platform"}],
+                "logsConfig": stored_logs.clone(),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateProject: expected 200, got {status} with {body}"
+    );
+    let before = stored_project(&router, "tag-limit-unchanged").await;
+
+    // The same request that sends too many tags also asks for another log group: neither
+    // lands, because the request is refused before anything is written.
+    let stated = refusal(
+        &router,
+        "an update carrying too many tags and a new log group",
+        "UpdateProject",
+        tagged(
+            json!({
+                "name": "tag-limit-unchanged",
+                "logsConfig": {
+                    "cloudWatchLogs": {"status": "ENABLED", "groupName": "replacement-group"},
+                },
+            }),
+            MOST_TAGS + 1,
+        ),
+        "InvalidInputException",
+    )
+    .await;
+    assert_eq!(
+        stated, "Too many tags provided.",
+        "expected CodeBuild's tag-limit sentence, got {stated:?}"
+    );
+
+    let after = stored_project(&router, "tag-limit-unchanged").await;
+    assert_eq!(
+        after, before,
+        "a refused update must leave the project as it was: expected {before}, got {after}"
+    );
+    assert_eq!(
+        after["logsConfig"]["cloudWatchLogs"]["groupName"],
+        stored_logs["cloudWatchLogs"]["groupName"],
+        "a refused update must leave the project's log group as it was, got {}",
+        after["logsConfig"]
+    );
 }

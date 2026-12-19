@@ -970,6 +970,9 @@ pub fn run_commands(
         &image_files(effective_image(build)),
         // The shell the buildspec selected is the one its commands are performed by.
         selects_bash(&read),
+        // The STORAGE the build's compute type gives it: where its commands are, and which
+        // directories of it they may write (`super::build_shell::BuildEnvironment`).
+        build_environment(build),
     );
     for (path, contents) in &seed.files {
         // A file the environment could not hold is one the commands will not find: the
@@ -1221,6 +1224,22 @@ fn effective_image(build: &Build) -> &str {
         .unwrap_or_default()
 }
 
+/// The STORAGE this build's commands run over: the one its effective environment's COMPUTE
+/// TYPE gives it (`super::build_shell::BuildEnvironment`), which is what decides the directory
+/// those commands are in and which directories of it they may write.
+///
+/// A record that carries no environment at all names no compute type, and is the environment
+/// every compute type but Lambda's gets: a storage the build's commands write throughout.
+fn build_environment(build: &Build) -> super::build_shell::BuildEnvironment {
+    super::build_shell::BuildEnvironment::of(
+        build
+            .environment
+            .as_ref()
+            .map(|environment| environment.compute_type.as_str())
+            .unwrap_or_default(),
+    )
+}
+
 /// The Region the build `build` RUNS IN, read off its own ARN
 /// (`arn:<partition>:codebuild:<region>:<account>:build/<id>`) — empty for a record that
 /// carries no ARN to read one from.
@@ -1295,10 +1314,13 @@ fn session_variables(
     }
     // WHERE the build's commands run, which is the directory its source was unpacked into:
     // "CODEBUILD_SRC_DIR — the directory path that CodeBuild uses for the build", which is
-    // what a buildspec resolves a relative path against ([`super::build_shell`]).
+    // what a buildspec resolves a relative path against ([`super::build_shell`]). Which
+    // directory that is follows from the build's compute type ([`build_environment`]), so the
+    // commands are told the directory they are really in.
+    let environment = build_environment(build);
     variables.insert(
         SOURCE_DIRECTORY_VARIABLE.to_string(),
-        super::build_shell::SOURCE_DIRECTORY.to_string(),
+        environment.source_directory.to_string(),
     );
     // Each SECONDARY source the build was given is unpacked into the directory its own
     // identifier names, and CodeBuild publishes that directory to the build's commands:
@@ -1316,7 +1338,7 @@ fn session_variables(
         };
         variables.insert(
             format!("{SECONDARY_SOURCE_DIRECTORY_PREFIX}{identifier}"),
-            format!("{}/{identifier}", super::build_shell::SOURCE_DIRECTORY),
+            format!("{}/{identifier}", environment.source_directory),
         );
     }
     for (name, value) in &read.variables {

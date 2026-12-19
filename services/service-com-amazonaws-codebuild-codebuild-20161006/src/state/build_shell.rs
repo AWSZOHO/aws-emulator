@@ -38,6 +38,11 @@
 //! downloaded, a path it restored from the cache) and takes back out what the commands
 //! produced, which is what the build's artifacts and its cache are selected from.
 //!
+//! WHICH of that storage the build's commands may write follows from the compute type the
+//! build runs on ([`BuildEnvironment`]): a Lambda-compute build environment is read-only
+//! apart from the directory for temporary files, so a command of it that writes elsewhere
+//! fails the way a write to a read-only file system fails.
+//!
 //! The commands the build ENVIRONMENT provides beyond the shell's own utilities are the
 //! programs of the runtimes this build installed ([`super::runtime_versions`]) and the TOOLS
 //! the managed image carries ([`super::build_tools`]) — together [`super::BuildPrograms`],
@@ -78,7 +83,60 @@ const RUNNING_COMMAND: &str = "Running command ";
 /// directory is ABSOLUTE and that it is the one the build's commands are in: a path a command
 /// names without a directory is a path of this directory, `pwd` writes it, and `cd` moves
 /// between its subdirectories ([`::service_common::posix_shell_session::ShellSession::rooted_at`]).
+///
+/// A build on LAMBDA compute runs under the directory for temporary files instead, for the
+/// reason [`BuildEnvironment`] states.
 pub(super) const SOURCE_DIRECTORY: &str = "/codebuild/output/src/src";
+
+/// The ONE directory of a Lambda-compute build environment its commands may write
+/// ([`BuildEnvironment`]), which is the directory a POSIX system keeps temporary files in.
+pub(super) const TEMPORARY_DIRECTORY: &str = "/tmp";
+
+/// [`SOURCE_DIRECTORY`] for a build on LAMBDA compute: the same directory under the one
+/// directory such a build may write, since a build whose source directory it could not write
+/// could not build at all.
+pub(super) const LAMBDA_SOURCE_DIRECTORY: &str = "/tmp/codebuild/output/src/src";
+
+/// How the model spells the compute types that run a build on LAMBDA compute
+/// (`smithy_query(query="shape",shape="ComputeType")`: `BUILD_LAMBDA_1GB`, `BUILD_LAMBDA_2GB`,
+/// `BUILD_LAMBDA_4GB`, `BUILD_LAMBDA_8GB`, `BUILD_LAMBDA_10GB`) — keyed to the prefix they
+/// share, so a size the type gains later is that same compute.
+const LAMBDA_COMPUTE_PREFIX: &str = "BUILD_LAMBDA_";
+
+/// The build environment's own STORAGE, as the shell that runs the build's commands sees it:
+/// the directory those commands are in, and the directories of it they may WRITE.
+///
+/// A build on LAMBDA compute runs in a container whose file system is read-only apart from the
+/// directory for temporary files, so a command of it that writes anywhere else fails the way a
+/// write to a read-only file system fails — and its source directory is under that one
+/// writable directory, because a build that could not write its own source directory could
+/// install nothing and produce nothing. Every other compute type runs in a container whose
+/// storage its commands write throughout, which is a build environment that declares no
+/// writable directory at all.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BuildEnvironment {
+    /// The directory the build's commands are in, which is where its source was unpacked.
+    pub(super) source_directory: &'static str,
+    /// The directories of that storage a command may write; EMPTY for an environment whose
+    /// storage is writable throughout.
+    pub(super) writable_only_under: &'static [&'static str],
+}
+
+impl BuildEnvironment {
+    /// The environment a build whose compute type is `compute_type` runs in.
+    pub(super) fn of(compute_type: &str) -> Self {
+        if compute_type.trim().starts_with(LAMBDA_COMPUTE_PREFIX) {
+            return Self {
+                source_directory: LAMBDA_SOURCE_DIRECTORY,
+                writable_only_under: &[TEMPORARY_DIRECTORY],
+            };
+        }
+        Self {
+            source_directory: SOURCE_DIRECTORY,
+            writable_only_under: &[],
+        }
+    }
+}
 
 /// How many seconds of `sleep` ONE build's commands may state they took, in total.///
 /// A build runs no longer than the longest execution timeout it may be given:
@@ -114,11 +172,15 @@ impl BuildShell {
     /// `bash` is whether the build's specification selected THAT shell for its commands, which
     /// is what decides the bash-only forms the session performs
     /// (`::service_common::posix_shell_session::ShellSession::as_bash`).
+    ///
+    /// `environment` is the STORAGE the build's compute type gives it ([`BuildEnvironment`]):
+    /// the directory its commands are in, and the directories of that storage they may write.
     pub(super) fn new(
         variables: BTreeMap<String, String>,
         programs: super::BuildPrograms,
         image_files: &[(String, String)],
         bash: bool,
+        environment: BuildEnvironment,
     ) -> Self {
         let session = ::service_common::posix_shell_session::ShellSession::with_programs(
             variables,
@@ -142,9 +204,14 @@ impl BuildShell {
         )
         // The build environment has a working directory of its own, so the file
         // utilities are commands this session performs over it — and that directory is the
-        // build's own SOURCE directory, which its commands are in ([`SOURCE_DIRECTORY`]).
+        // build's own SOURCE directory, which its commands are in
+        // ([`BuildEnvironment::source_directory`]). A build environment whose storage is
+        // read-only apart from some directories lets its commands write only those
+        // ([`BuildEnvironment::writable_only_under`]), which is how a Lambda-compute build
+        // environment is.
         .with_file_utilities()
-        .rooted_at(SOURCE_DIRECTORY);
+        .rooted_at(environment.source_directory)
+        .writable_only_under(environment.writable_only_under);
         // The SHELL the build's specification selected: a build that asked for bash has its
         // commands performed by bash, which performs that shell's own forms.
         let session = if bash { session.as_bash() } else { session };
