@@ -49,6 +49,16 @@
 //! take it before they read or write anything: the refusal then names the group's ARN, as
 //! IAM's own sentence does.
 //!
+//! A decision taken against the ARN of a resource is taken under that resource's own CONDITION
+//! CONTEXT as well: the tags the resource carries are the values of its
+//! `aws:ResourceTag/<key>` keys ([`RESOURCE_TAG_KEYS`]), so a grant written only for resources
+//! tagged one way applies to exactly those and no others. The values are read from the same
+//! store the resource itself is read from, beside the ARN and in the same lookup
+//! ([`Addressed`]), which is why the context cannot be read off a different resource than the
+//! one judged. Beside them stand the keys the CALLER publishes about itself — the tags the
+//! principal carries, under `aws:PrincipalTag/<key>` ([`PRINCIPAL_TAG_PREFIX`]) — so a grant
+//! that pairs the two, as a tag-scoped policy does, is decided here exactly as IAM decides it.
+//!
 //! A request can also ask for an action of ANOTHER service, which IAM judges beside the Auto
 //! Scaling one: a group configured to launch from a launch template launches its instances
 //! from that template, so pointing a group at one asks for a launch from it as well
@@ -108,6 +118,35 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// The name prefix of the Auto Scaling operations whose action IAM judges over every
 /// resource. See the module docs for the documented rule this is the one test of.
 const ACCOUNT_WIDE_READ_PREFIX: &str = "Describe";
+
+/// The global condition-key FAMILY whose values are the tags the addressed resource carries:
+/// `aws:ResourceTag/<key>`, the key "you can use … to control access to Amazon Web Services
+/// resources based on the tags on those resources" (IAM, global condition context keys).
+///
+/// Published — rather than only supplied — so a key of the family the resource carries NO tag
+/// under is answered as absent rather than left undecided: the decision then rests on the one
+/// absence rule IAM states, the same for every service handed the same documents. It is
+/// published only where the tags of the addressed resource are KNOWN
+/// ([`Addressed::tagged`]), because elsewhere the family's absence from the context would mean
+/// "not read" rather than "the resource carries none".
+const RESOURCE_TAG_KEYS: &[&str] = &[RESOURCE_TAG_PREFIX];
+
+/// The prefix one member of [`RESOURCE_TAG_KEYS`] is named by: the family, then the tag key
+/// itself.
+const RESOURCE_TAG_PREFIX: &str = "aws:ResourceTag/";
+
+/// The global condition-key FAMILY whose values are the tags the CALLING PRINCIPAL carries,
+/// each member named after the tag key it holds: `aws:PrincipalTag/Department` holds "the tag
+/// attached to the principal making the request" under `Department` (IAM, global condition
+/// context keys).
+///
+/// A request an assumed-role session signs is made by a principal holding the session tags its
+/// mint attached and the tags the role itself carries, and an IAM user's long-term key by one
+/// holding the user's own; published — like [`RESOURCE_TAG_KEYS`] — only where that set is
+/// known in full ([`Caller::published_condition_keys`]), so a clause over a tag the principal
+/// does not carry is decided as absent rather than left undecided, and a policy variable
+/// naming one stands for nothing rather than for a value this gate failed to read.
+const PRINCIPAL_TAG_PREFIX: &str = "aws:PrincipalTag/";
 
 /// Whether IAM judges `operation`'s action over every resource, so this gate can decide it
 /// from the caller's policies and the action name alone (see the module docs).
@@ -183,59 +222,117 @@ pub fn group_action_refusal<Eng: Send + Sync + 'static, E>(
     group_name: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
     let region = crate::state::request_region(ctx.parts());
-    let resource = group_resource_arn(engine, &region, group_name);
-    let refusal = authorize_on_resource(engine, ctx, operation, &resource).err()?;
+    let addressed = addressed_group(engine, &region, group_name);
+    let refusal = authorize_on_resource(engine, ctx, operation, &addressed).err()?;
     Some(crate::scaffolded::Scaffolded::access_denied(
         refusal.message(),
     ))
 }
 
-/// The ARN IAM judges an action on the group `group_name` against: the ARN the group itself
-/// carries, read from this service's own store, and the wildcard-id form of it
-/// ([`crate::state::group_arn`]) for a name no group of the account answers to.
+/// A resource one action of a request is judged against, together with the condition context
+/// the decision about it is taken under.
+///
+/// The context travels with the resource because every key in it is a fact ABOUT that
+/// resource: the tags it carries are the values of its `aws:ResourceTag/<key>` keys, so the
+/// ARN judged and the values a clause over those keys is compared against can never be read
+/// from two different resources.
+#[derive(Debug, Clone)]
+struct Addressed {
+    /// The ARN IAM judges the action against.
+    resource: String,
+    /// The condition keys the decision knows values for, as `(key, value)` pairs.
+    context: Vec<(String, String)>,
+    /// The condition keys the decision can answer for whether or not a value is carried. See
+    /// [`RESOURCE_TAG_KEYS`].
+    published: &'static [&'static str],
+}
+
+impl Addressed {
+    /// A resource whose condition keys this gate reads none of: a clause over any key leaves
+    /// its statement undecided, which never grants and never weakens a deny.
+    fn untagged(resource: String) -> Self {
+        Self {
+            resource,
+            context: Vec::new(),
+            published: &[],
+        }
+    }
+
+    /// A resource whose tags are KNOWN, so the decision answers the whole
+    /// `aws:ResourceTag/<key>` family for it: a key it carries a tag under holds that tag's
+    /// value, and every other key of the family is absent.
+    fn tagged(resource: String, tags: &[crate::ops::types::Tag]) -> Self {
+        Self {
+            resource,
+            context: tags
+                .iter()
+                .map(|tag| {
+                    (
+                        format!("{RESOURCE_TAG_PREFIX}{}", tag.key),
+                        // A tag the request stated no value for carries the empty one, which
+                        // is the value every read of that tag reports.
+                        tag.value.clone().unwrap_or_default(),
+                    )
+                })
+                .collect(),
+            published: RESOURCE_TAG_KEYS,
+        }
+    }
+}
+
+/// The group `group_name` as IAM judges an action on it: the ARN the group itself carries and
+/// the tags it holds, read from this service's own store, and the wildcard-id form of the ARN
+/// ([`crate::state::group_arn`]) with no tags read for a name no group of the account answers
+/// to — the position a group being CREATED is in, where the resource whose tags a clause would
+/// compare does not exist yet.
 ///
 /// The store's lock is taken for the one lookup and released before this returns, so the
 /// decision below holds no guard — and this reads only, which is what an authorization
 /// decision may do.
-fn group_resource_arn<Eng: Send + Sync + 'static>(
+fn addressed_group<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     group_name: &str,
-) -> String {
+) -> Addressed {
     let held = crate::state::service_state(engine).and_then(|state| {
         let store = state.lock();
-        store.groups.get(group_name).map(|group| group.arn.clone())
+        store
+            .groups
+            .get(group_name)
+            .map(|group| Addressed::tagged(group.arn.clone(), &group.tags))
     });
-    held.unwrap_or_else(|| crate::state::group_arn(region, EVERY_RESOURCE, group_name))
+    held.unwrap_or_else(|| {
+        Addressed::untagged(crate::state::group_arn(region, EVERY_RESOURCE, group_name))
+    })
 }
 
-/// Whether IAM lets this request perform the action of `operation` on `resource`.
+/// Whether IAM lets this request perform the action of `operation` on `addressed`.
 ///
-/// The decision every caller of [`group_action_refusal`] takes, over the ARN that caller
+/// The decision every caller of [`group_action_refusal`] takes, over the resource that caller
 /// resolved: the same evaluation the account-wide reads take, against a resource instead of
 /// against every resource.
 fn authorize_on_resource<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
-    resource: &str,
+    addressed: &Addressed,
 ) -> Result<(), Denied> {
     let action = format!("{ACTION_PREFIX}:{operation}");
-    authorize_action_on(engine, ctx, &action, resource)
+    authorize_action_on(engine, ctx, &action, addressed)
 }
 
-/// Whether IAM lets this request perform `action` on `resource`.
+/// Whether IAM lets this request perform `action` on `addressed`.
 ///
 /// `action` is the fully qualified action name, so this states the decision for an action of
 /// ANOTHER service the request asks for as well as for this service's own
 /// ([`launch_template_refusal`]): the caller, the documents in force on it and the evaluation
-/// are the same whichever service's action is judged, and only the action name and the
-/// resource differ.
+/// are the same whichever service's action is judged, and only the action name, the resource
+/// and the context of condition keys that resource publishes differ.
 fn authorize_action_on<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
-    resource: &str,
+    addressed: &Addressed,
 ) -> Result<(), Denied> {
     let caller = caller(engine, ctx);
     let documents = iam::prepare_documents(&caller.documents);
@@ -248,8 +345,8 @@ fn authorize_action_on<Eng: Send + Sync + 'static>(
         &documents,
         boundary.as_deref(),
         action,
-        resource,
-        Some(resource),
+        addressed,
+        true,
     )
 }
 
@@ -319,8 +416,11 @@ pub fn launch_template_refusal<Eng: Send + Sync + 'static, E>(
     )
     .into_iter()
     .find(|launch_template_id| {
-        let resource = launch_template_resource(&region, launch_template_id);
-        authorize_action_on(engine, ctx, RUN_INSTANCES_ACTION, &resource).is_err()
+        // The tags of a launch template are Amazon EC2's own records rather than this
+        // service's, so no value of that resource's condition keys is read here.
+        let addressed =
+            Addressed::untagged(launch_template_resource(&region, launch_template_id));
+        authorize_action_on(engine, ctx, RUN_INSTANCES_ACTION, &addressed).is_err()
     })?;
     Some(crate::scaffolded::Scaffolded::access_denied(
         unauthorized_launch_template_message(&refused),
@@ -358,29 +458,41 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         &documents,
         boundary.as_deref(),
         &action,
-        EVERY_RESOURCE,
-        // There is no resource to name in the refusal of an action judged over every one.
-        None,
+        // An action judged over every resource is judged over no resource's tags either, and
+        // there is no resource to name in its refusal.
+        &Addressed::untagged(EVERY_RESOURCE.to_string()),
+        false,
     )
 }
 
-/// IAM's decision about `action` on `judged`, refused in the name of `named`.
+/// IAM's decision about `action` on `addressed`, refused in the name of that resource when
+/// `name_resource` is set.
 ///
-/// `named` is what a refusal states the request was refused ON — the resource the request
-/// addressed, or `None` where the decision was taken over every resource and there is no
-/// resource to name.
+/// `name_resource` is whether a refusal states the request was refused ON the resource: it is
+/// not, where the decision was taken over every resource and there is no resource to name.
 fn decide(
     caller: &Caller,
     documents: &[iam::PreparedDocument],
     boundary: Option<&[iam::PreparedDocument]>,
     action: &str,
-    judged: &str,
-    named: Option<&str>,
+    addressed: &Addressed,
+    name_resource: bool,
 ) -> Result<(), Denied> {
+    let named = name_resource.then_some(addressed.resource.as_str());
+    // The condition context of ONE request: what the CALLER publishes about itself and what
+    // the resource it addresses publishes about itself, which is the whole of what this gate
+    // can answer a clause over.
+    let mut context = caller.principal_tag_conditions();
+    context.extend(addressed.context.iter().cloned());
+    let mut published = caller.published_condition_keys();
+    published.extend_from_slice(addressed.published);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
-    // such element, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(action, judged, &caller.principals);
+    // such element, so the decision below rests on the action, the resource and the condition
+    // keys the request carries values for.
+    let request = iam::Request::new(action, &addressed.resource, &caller.principals)
+        .with_context(&context)
+        .with_published_keys(&published);
     let identity_said = iam::identity_decision_prepared(documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -468,9 +580,39 @@ struct Caller {
     /// Set when the principal has a policy attached whose document the IAM store does not
     /// hold — an AWS-managed policy (see the module docs).
     unreadable_attachment: bool,
+    /// The tags the principal carries: the session tags STS recorded on the credential's mint,
+    /// and the tags the IAM identity behind it holds itself ([`Caller::read_tags_of`]) —
+    /// together the values `aws:PrincipalTag/<key>` holds for every request this credential
+    /// signs.
+    tags: Vec<(String, String)>,
+    /// Set when those tags are the WHOLE set the principal carries — a session this emulator's
+    /// STS registry holds, or an identity the IAM store does — which is what lets a clause over
+    /// a tag key the principal does NOT carry be decided rather than left undecided.
+    tags_known: bool,
 }
 
 impl Caller {
+    /// The condition keys this caller's own TAGS answer: one `aws:PrincipalTag/<key>` per tag
+    /// the principal carries (see [`PRINCIPAL_TAG_PREFIX`]).
+    fn principal_tag_conditions(&self) -> Vec<(String, String)> {
+        self.tags
+            .iter()
+            .map(|(key, value)| (format!("{PRINCIPAL_TAG_PREFIX}{key}"), value.clone()))
+            .collect()
+    }
+
+    /// The condition keys a decision about this caller DECLARES it answers, whether or not it
+    /// carries a value for each: the principal-tag family, for a credential whose whole tag set
+    /// is known. Every other key keeps the undecided reading, which grants nothing and refuses
+    /// nothing.
+    fn published_condition_keys(&self) -> Vec<&'static str> {
+        let mut published = Vec::with_capacity(1);
+        if self.tags_known {
+            published.push(PRINCIPAL_TAG_PREFIX);
+        }
+        published
+    }
+
     /// Whether nothing the identity-based decision found can refuse this caller once no
     /// readable document DENIES the action: the account's own credential, which holds no IAM
     /// policies, or a principal carrying a grant this emulator cannot read.
@@ -503,6 +645,40 @@ impl Caller {
             self.unreadable_attachment = !policies.uncarried.is_empty();
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
+        self.read_tags_of(store, identity_arn);
+    }
+
+    /// Add the tags the IAM identity `identity_arn` ITSELF carries to the ones the credential's
+    /// mint attached, which together are what `aws:PrincipalTag/<key>` answers.
+    ///
+    /// A request an assumed-role session signs is made by a principal holding both sets, and an
+    /// IAM user's long-term key by one holding the user's own, so both are read here — through
+    /// the IAM service's own reader of a resource's tag set, the one its tagging calls write.
+    /// One key holds one value, and a session tag is the more specific of the two, so where both
+    /// name the same tag the SESSION's value is the one in force; which two keys name one tag is
+    /// IAM's own comparison for a principal's tags, read without case.
+    ///
+    /// A tag set the account holds is known in FULL, so the family is published from here on
+    /// ([`Self::published_condition_keys`]) and a clause over a tag key the principal does not
+    /// carry is decided as absent.
+    fn read_tags_of(
+        &mut self,
+        store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
+        identity_arn: &str,
+    ) {
+        let Some(held) = store.resource_tags(identity_arn) else {
+            return;
+        };
+        for tag in held {
+            if !self
+                .tags
+                .iter()
+                .any(|(key, _)| iam_store::TagListTarget::Principal.same_tag_key(key, &tag.key))
+            {
+                self.tags.push((tag.key.clone(), tag.value.clone()));
+            }
+        }
+        self.tags_known = true;
     }
 }
 
@@ -512,19 +688,32 @@ fn caller<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {
     let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
-    let identity = match sts_store::service_state(engine) {
-        Some(sts) => sts_store::resolve_caller(
+    // Who the credential speaks for AND what its mint attached to it, read together from the
+    // session registry: the session tags travel with the credential, so what a later request
+    // carries is only where they have to be read from.
+    let resolved = match sts_store::service_state(engine) {
+        Some(sts) => sts_store::resolve_request_caller(
             &mut sts.lock(),
             &access_key_id,
             SystemTime::now(),
             ctx.credential_store(),
-        ),
+            sts_store::ambient_identity(),
+        )
+        .map(|caller| {
+            (
+                caller.identity,
+                caller.tags,
+                // A session this registry HOLDS carries a tag set that is known in full; a
+                // long-term key names no session, so nothing is known of its tags from here.
+                caller.kind.is_some(),
+            )
+        }),
         // No STS store on this engine: the only identity a request can present is the
         // account's own published credential.
-        None => Ok(sts_store::ambient_identity()),
+        None => Ok((sts_store::ambient_identity(), Vec::new(), false)),
     };
-    let identity = match identity {
-        Ok(identity) => identity,
+    let (identity, tags, tags_known) = match resolved {
+        Ok(resolved) => resolved,
         // The session credential has expired, so it speaks for nobody: no documents, no
         // principal spelling, and every action it asks for falls to the default deny. The
         // key id it presented is NOT quoted back — this module echoes no value of the
@@ -539,6 +728,8 @@ fn caller<Eng: Send + Sync + 'static>(
                 boundary: None,
                 account_credential: false,
                 unreadable_attachment: false,
+                tags: Vec::new(),
+                tags_known: false,
             };
         }
     };
@@ -550,6 +741,10 @@ fn caller<Eng: Send + Sync + 'static>(
         documents: Vec::new(),
         boundary: None,
         unreadable_attachment: false,
+        // The session tags the mint attached, which answer `aws:PrincipalTag/<key>` for every
+        // request this credential signs.
+        tags,
+        tags_known,
     };
     let Some(iam) = iam_store::service_state(engine) else {
         return caller;
