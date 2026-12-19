@@ -2115,21 +2115,23 @@ pub fn resource_not_found(kind: &str, identifier: &str) -> ResourceNotFoundExcep
 }
 
 /// The `ResourceNotFoundException` payload for an identifier that names no resource of
-/// `kind` inside the collaboration the lookup was SCOPED to.
+/// `kind` inside the scope the lookup was made in.
 ///
-/// A resource addressed under a membership is looked for in the scope that membership's
-/// collaboration gives it, and the refusal of a kind worded for that scope names the
-/// collaboration beside the identifier: a caller told only that the resource is not there
-/// cannot tell one that exists nowhere from one its own scope does not reach. The
-/// collaboration is the one the ADDRESSED membership belongs to, read from the service
-/// that owns it ([`membership_collaboration`]) rather than taken from the request.
-pub fn resource_not_found_in_collaboration(
+/// A resource addressed under a membership is looked for in the scope that membership gives
+/// it, and the refusal of a kind worded for that scope states the scope beside the
+/// identifier: a caller told only that the resource is not there cannot tell one that exists
+/// nowhere from one its own scope does not reach. The scope identifier is the one the REQUEST
+/// addressed — the `membershipIdentifier` path label, which is also the membership segment of
+/// the ARN the request carried — and never a value this endpoint resolves out of its own
+/// state: the refusal states back the scope the caller named, so a caller can correlate it
+/// with the call it made, and it discloses no identifier the request never carried.
+pub fn resource_not_found_in_scope(
     kind: &str,
     identifier: &str,
-    collaboration_identifier: &str,
+    scope_identifier: &str,
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: not_found_message(kind, identifier, Some(collaboration_identifier)),
+        message: not_found_message(kind, identifier, Some(scope_identifier)),
     }
 }
 
@@ -2141,7 +2143,7 @@ pub fn resource_not_found_in_collaboration(
 /// the kind, the identifier the request carried, and the clause that closes a sentence about
 /// a resource that exists nowhere ([`CLOSING_DOES_NOT_EXIST`]) — and names no scope, where
 /// the READ of the same identifier words it as the scope the lookup was made in not reaching
-/// one ([`resource_not_found_in_collaboration`]). So the two calls do not share one
+/// one ([`resource_not_found_in_scope`]). So the two calls do not share one
 /// template, and this one carries nothing but the identifier the request spelled.
 pub fn resource_not_found_cancelling(kind: &str, identifier: &str) -> ResourceNotFoundException {
     let sentence = match kind_sentence(kind) {
@@ -2161,20 +2163,11 @@ pub fn resource_not_found_cancelling(kind: &str, identifier: &str) -> ResourceNo
     }
 }
 
-/// The sentence [`resource_not_found`] and [`resource_not_found_in_collaboration`] both
-/// state, worded for `kind`; `collaboration_identifier` is the scope the lookup was made
+/// The sentence [`resource_not_found`] and [`resource_not_found_in_scope`] both
+/// state, worded for `kind`; `scope_identifier` is the scope the lookup was made
 /// in, which only a kind whose wording names one uses.
-fn not_found_message(
-    kind: &str,
-    identifier: &str,
-    collaboration_identifier: Option<&str>,
-) -> String {
-    sentence_message(
-        kind_sentence(kind),
-        kind,
-        identifier,
-        collaboration_identifier,
-    )
+fn not_found_message(kind: &str, identifier: &str, scope_identifier: Option<&str>) -> String {
+    sentence_message(kind_sentence(kind), kind, identifier, scope_identifier)
 }
 
 /// The sentence `kind`'s own control plane states a not-found refusal in
@@ -2196,7 +2189,7 @@ fn sentence_message(
     sentence: NotFoundSentence,
     kind: &str,
     identifier: &str,
-    collaboration_identifier: Option<&str>,
+    scope_identifier: Option<&str>,
 ) -> String {
     match sentence {
         NotFoundSentence::KindBeforeIdentifier {
@@ -2205,7 +2198,7 @@ fn sentence_message(
             names_collaboration,
         } => {
             let separator = if colon_after_kind { ":" } else { "" };
-            let scope = match collaboration_identifier.filter(|_| names_collaboration) {
+            let scope = match scope_identifier.filter(|_| names_collaboration) {
                 Some(collaboration) => format!(" in collaboration {collaboration}"),
                 None => String::new(),
             };
@@ -2237,8 +2230,9 @@ enum NotFoundSentence {
         colon_after_kind: bool,
         /// The clause between the identifier and the closing period.
         closing: &'static str,
-        /// Whether the closing clause names the collaboration the resource was looked
-        /// for in, which only a kind addressed under a membership can have.
+        /// Whether the closing clause names the scope the resource was looked for in,
+        /// which only a kind addressed under a membership can have — the scope being the
+        /// identifier the request addressed it with.
         names_collaboration: bool,
     },
     /// `<kind> not found for membership ID: <identifier>.` — the wording of a kind whose
@@ -2255,8 +2249,8 @@ enum NotFoundSentence {
 /// algorithm itself and on a create that references one — its ASSOCIATION answers that same
 /// sentence on the read of one the endpoint no longer holds, the trained model inference job
 /// is READ inside the membership it was started under and answers
-/// `<kind>: <identifier> not found in collaboration <collaborationId>.`, naming the scope the
-/// lookup was made in — while the CANCEL of one answers `<kind>: <identifier> does not
+/// `<kind>: <identifier> not found in collaboration <membershipId>.`, naming the scope the
+/// lookup was made in as the request addressed it — while the CANCEL of one answers `<kind>: <identifier> does not
 /// exist.`, which is why the sentence is resolved per CALL and not per kind alone
 /// ([`resource_not_found_cancelling`]) — the TRAINED MODEL answers `<kind>: <identifier> not
 /// found.` for an ARN that names none of the ones a call may reach, and the ML configuration

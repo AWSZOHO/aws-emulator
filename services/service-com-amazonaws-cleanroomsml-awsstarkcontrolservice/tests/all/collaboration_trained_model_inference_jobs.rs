@@ -1455,11 +1455,12 @@ fn job_arn_in(partition: &str, region: &str, account: &str, membership: &str, id
 
 /// The not-found refusal is worded for the KIND of resource that could not be resolved AND
 /// for the call that answers it. The trained-model-inference-job kind puts a COLON after the
-/// kind in both, and there the two part: the READ names the collaboration the lookup was
-/// scoped to —
-/// `Trained Model Inference Job: <identifier> not found in collaboration <collaborationId>.`,
-/// with the collaboration the one the ADDRESSED membership belongs to, read from state and
-/// not from anything the request carried — while the CANCEL of the same unresolvable job
+/// kind in both, and there the two part: the READ states the scope the lookup was made in —
+/// `Trained Model Inference Job: <identifier> not found in collaboration <scopeId>.`, with
+/// the scope identifier the one the REQUEST addressed, the `membershipIdentifier` path label
+/// (identically, the membership segment of the ARN the request carried), and never an
+/// identifier resolved out of the endpoint's own state — while the CANCEL of the same
+/// unresolvable job
 /// states it as a job that is not there at all,
 /// `Trained Model Inference Job: <identifier> does not exist.`, carrying no scope.
 ///
@@ -1577,14 +1578,19 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
         ),
     ];
 
-    for (case, region, path_membership, scope, arn) in &unresolvable_jobs {
+    for (case, region, path_membership, collaboration_of_membership, arn) in &unresolvable_jobs {
         // The sentence belongs to the (kind, call) pair: the READ words the miss as the scope
         // the lookup was made in not reaching the job, the CANCEL words it as the job not
-        // being there at all, naming no scope.
+        // being there at all, naming no scope. The scope the READ states is the one the
+        // REQUEST addressed — the membership path label — so the collaboration that
+        // membership is joined to appears in no refusal.
         let answers = [
             (
                 "GetTrainedModelInferenceJob",
-                format!("Trained Model Inference Job: {arn} not found in collaboration {scope}."),
+                format!(
+                    "Trained Model Inference Job: {arn} not found in collaboration \
+                     {path_membership}."
+                ),
                 get_job(&router, region, path_membership, arn).await,
             ),
             (
@@ -1611,6 +1617,12 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
                 &message, expected,
                 "case {case:?} through {operation}: expected the refusal to say {expected:?}, \
                  got {message:?}"
+            );
+            assert!(
+                !message.contains(collaboration_of_membership.as_str()),
+                "case {case:?} through {operation}: the refusal must carry no identifier the \
+                 request never named, yet it states the collaboration \
+                 {collaboration_of_membership:?}: {message:?}"
             );
         }
     }
@@ -3136,7 +3148,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
         collaboration_with_membership(&router, REGION, "get-address").await;
     let (_, sibling_membership) =
         collaboration_with_membership(&router, REGION, "get-address-sibling").await;
-    let (collaboration_elsewhere, membership_elsewhere) =
+    let (_collaboration_elsewhere, membership_elsewhere) =
         collaboration_with_membership(&router, OTHER_REGION, "get-address-elsewhere").await;
 
     let arn = seed(
@@ -3168,7 +3180,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
             code: "ResourceNotFoundException",
             sentence: format!(
                 "Trained Model Inference Job: {never_started} not found in collaboration \
-                 {collaboration}."
+                 {membership}."
             ),
         },
         Refusal {
@@ -3181,7 +3193,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
             code: "ResourceNotFoundException",
             sentence: format!(
                 "Trained Model Inference Job: {dotted} not found in collaboration \
-                 {collaboration}."
+                 {membership}."
             ),
         },
         Refusal {
@@ -3211,7 +3223,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
             code: "ResourceNotFoundException",
             sentence: format!(
                 "Trained Model Inference Job: {never_started_elsewhere} not found in \
-                 collaboration {collaboration_elsewhere}."
+                 collaboration {membership_elsewhere}."
             ),
         },
     ];
@@ -3408,4 +3420,120 @@ async fn a_cancelled_job_is_read_back_through_its_own_read() {
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// The scope the READ's not-found refusal states is the one the REQUEST addressed: the
+/// `membershipIdentifier` path label, which is also the membership segment of the ARN the
+/// request carried — never an identifier the endpoint resolves out of its own state, such as
+/// the collaboration that membership is joined to. So the refusal carries back only what the
+/// caller named, and a caller can correlate it with the call it made.
+///
+/// The rows differ along what the rule generalises over: which membership the request
+/// addresses (one holding a job, one of another collaboration, one another region's endpoint
+/// holds), the region of the endpoint the call reached, and the shape of the job id the ARN
+/// carries (a UUID, the same UUID under another membership, the dots, slashes and
+/// underscores its pattern admits, a single character).
+#[tokio::test]
+async fn the_reads_not_found_names_the_membership_the_request_addressed_as_its_scope() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "get-scope-first").await;
+    let (other_collaboration, other_membership) =
+        collaboration_with_membership(&router, REGION, "get-scope-other").await;
+    let (collaboration_elsewhere, membership_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "get-scope-elsewhere").await;
+
+    // One job really exists under the first membership, so every miss below is a miss on a
+    // store that holds records rather than on an empty one.
+    let seeded = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "scope-0"),
+    );
+    // The same job id under two memberships: the scope each refusal states follows the
+    // membership the request addressed, not the identifier that was looked for.
+    let shared_job_id = "5a2c7e10-4b93-4f27-8d6a-1c0e9b73f482";
+
+    // (case, the endpoint the call reaches, the membership the request addresses, the
+    //  collaboration that membership is joined to, the job id the ARN carries)
+    let cases: Vec<(&str, &str, &String, &String, &str)> = vec![
+        (
+            "a membership holding a job, addressed for a job id it holds none for",
+            REGION,
+            &membership,
+            &collaboration,
+            shared_job_id,
+        ),
+        (
+            "the same job id under a membership of another collaboration",
+            REGION,
+            &other_membership,
+            &other_collaboration,
+            shared_job_id,
+        ),
+        (
+            "a job id carrying the dots, slashes and underscores its pattern admits",
+            REGION,
+            &other_membership,
+            &other_collaboration,
+            "team.ml/jobs/scope_1.v2",
+        ),
+        (
+            "another region's endpoint, with a one-character job id",
+            OTHER_REGION,
+            &membership_elsewhere,
+            &collaboration_elsewhere,
+            "j",
+        ),
+    ];
+
+    for (case, region, addressed_membership, collaboration, job_id) in &cases {
+        // The case is only about the two identifiers when they really are two.
+        assert_ne!(
+            addressed_membership, collaboration,
+            "case {case:?}: the fixture must give the membership and its collaboration \
+             different identifiers"
+        );
+        let arn = trained_model_inference_job_arn(addressed_membership, job_id, region);
+        // The scope the refusal must state, taken from the ARN the REQUEST carries rather
+        // than from anything this test knows about the store.
+        let scope = arn
+            .split("membership/")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .expect("a job ARN names the membership it belongs to");
+        let expected =
+            format!("Trained Model Inference Job: {arn} not found in collaboration {scope}.");
+
+        let answer = get_job(&router, region, addressed_membership, &arn).await;
+        assert_eq!(
+            answer.status, 404,
+            "case {case:?}: expected HTTP 404, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            answer.body
+        );
+        let message = answer.at("message").as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            &message, &expected,
+            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(collaboration.as_str()),
+            "case {case:?}: the refusal must carry no identifier the request never named, yet \
+             it states the collaboration {collaboration:?}: {message:?}"
+        );
+    }
+
+    // None of the refusals touched the job that does exist.
+    let answer = get_job(&router, REGION, &membership, &seeded).await;
+    assert_eq!(
+        answer.at("trainedModelInferenceJobArn").as_str(),
+        Some(seeded.as_str()),
+        "the seeded job must still be read under its own address, got {:?}",
+        answer.body
+    );
 }

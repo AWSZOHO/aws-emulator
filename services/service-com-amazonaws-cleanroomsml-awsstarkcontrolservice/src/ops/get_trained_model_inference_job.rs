@@ -232,11 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // membership is read from the service that owns it: a membership this endpoint does
         // not hold addresses no job at all. The read is taken before this service's store is
         // locked, so only one store is ever held at a time.
-        let Some(collaboration_identifier) = crate::state::membership_collaboration(
+        if crate::state::membership_collaboration(
             &*self.engine,
             &input.membership_identifier,
             &region,
-        ) else {
+        )
+        .is_none()
+        {
             return Err(GetTrainedModelInferenceJobErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::KIND_MEMBERSHIP,
@@ -244,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
             .into());
-        };
+        }
 
         // A membership-nested ARN names its own membership, and both labels of the route
         // address the job: an ARN that names a membership other than the one in the path is
@@ -281,14 +283,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The membership the request names holds no such job, so there is nothing to
             // report: the refusal is the modelled `ResourceNotFoundException` (404), in the
             // one sentence this service is recorded stating an unresolvable job of this kind
-            // in, whichever call resolved it — which names the collaboration the addressed
-            // membership gave the lookup its scope
-            // ([`crate::state::resource_not_found_in_collaboration`]).
+            // in, whichever call resolved it — which states the scope the lookup was made in
+            // as the request addressed it, the membership path label itself
+            // ([`crate::state::resource_not_found_in_scope`]).
             return Err(GetTrainedModelInferenceJobErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found_in_collaboration(
+                crate::state::resource_not_found_in_scope(
                     crate::state::KIND_TRAINED_MODEL_INFERENCE_JOB,
                     &input.trained_model_inference_job_arn,
-                    &collaboration_identifier,
+                    &input.membership_identifier,
                 ),
             )
             .into());
