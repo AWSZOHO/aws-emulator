@@ -4,9 +4,11 @@
 //!
 //! REPORTS the resource-based policy stored on the Kinesis resource the request's
 //! `ResourceARN` names, inside the region the request was signed for, as the modelled
-//! `Policy` — the document `PutResourcePolicy` attached to that very resource, byte for
-//! byte, since that is what "a policy attached to the specified data stream or consumer" is.
-//! A pure read: nothing it does changes what a later caller sees.
+//! `Policy` — the document `PutResourcePolicy` attached to that very resource, in the form
+//! that attach stored it in ([`crate::state::stored_resource_policy`]), since that is what "a
+//! policy attached to the specified data stream or consumer" is. A pure read: nothing it does
+//! changes what a later caller sees, and nothing is re-rendered here — the stored document is
+//! already the form this service keeps a policy in.
 //!
 //! One lookup spans every resource kind a `ResourceARN` may name
 //! (`^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel)/\S+$`), the same one the attach and the

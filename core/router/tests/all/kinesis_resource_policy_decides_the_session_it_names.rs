@@ -268,14 +268,28 @@ fn identity_document() -> Value {
 
 /// A resource-based policy document denying `actions` to the role on `arn` — the shape this
 /// member documents ("It must include the identity of the principal and the actions allowed on
-/// this resource", `PutResourcePolicyInput$Policy`).
+/// this resource", `PutResourcePolicyInput$Policy`). The principal is named by a ONE-ELEMENT
+/// list, which the policy language reads as the principal it names.
 fn denying(actions: Value, arn: &str) -> String {
+    denying_principal(json!([role_arn()]), actions, arn)
+}
+
+/// [`denying`] as Kinesis STORES it: each entry of a statement's `Principal` is typed "String or
+/// Array of strings", so a list of one principal and that principal alone say the same thing,
+/// and the service keeps the principal itself — the rest of the document is unchanged.
+fn denying_as_stored(actions: Value, arn: &str) -> String {
+    denying_principal(json!(role_arn()), actions, arn)
+}
+
+/// The document both spellings above are: one `Deny` statement over `actions` on `arn`, naming
+/// `principal` in whichever of the two forms the policy language admits.
+fn denying_principal(principal: Value, actions: Value, arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
             "Sid": "DenyRoleActions",
             "Effect": "Deny",
-            "Principal": { "AWS": [role_arn()] },
+            "Principal": { "AWS": principal },
             "Action": actions,
             "Resource": arn,
         }],
@@ -706,7 +720,8 @@ async fn detaching_the_document_gives_back_the_read_it_withheld() {
 
     attach(&router, case, &arn, &document).await;
     // The document the resource now carries is the one that was attached, read back through
-    // the service's own reader.
+    // the service's own reader — in the form the service stores a policy in, with the lone
+    // principal the attach listed written as the principal it names.
     let stored = owner_ok(
         &router,
         case,
@@ -721,7 +736,8 @@ async fn detaching_the_document_gives_back_the_read_it_withheld() {
                 .unwrap_or_else(|| panic!("case {case:?}: expected a stored Policy, got {stored}"))
         )
         .unwrap_or(Value::Null),
-        serde_json::from_str::<Value>(&document).expect("the attached document is JSON"),
+        serde_json::from_str::<Value>(&denying_as_stored(json!("kinesis:GetRecords"), &arn))
+            .expect("the stored document is JSON"),
         "case {case:?}: the stream must carry the document that was attached, got {stored}"
     );
 

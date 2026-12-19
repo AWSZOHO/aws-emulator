@@ -40,7 +40,8 @@
 //! element's values in a spelling of its own states that spelling as an [`ElementValues`] and
 //! renders through [`rendered_rewriting`], so the document is still walked once — or, where the
 //! store keeps the caller's own bytes rather than rendering them, through
-//! [`rewritten_values`], which writes that one element's values and nothing else.
+//! [`rewritten_values`], which writes that one element's values and nothing else, or
+//! [`collapsed_elements`], which collapses the elements it names and copies every other byte.
 
 use super::json_document::minified;
 
@@ -144,11 +145,26 @@ pub fn rendered_collapsing(document: &str, elements: &[&str]) -> String {
     collapsed(&minified(document), elements, None)
 }
 
+/// [`rendered_collapsing`]'s collapse ALONE: a one-element array of one string written as that
+/// string for the elements `elements` names, and every other byte exactly as it arrived — the
+/// whitespace between the tokens, the member order and the list form of every other element
+/// included.
+///
+/// For a store that keeps the caller's own text (because the member carrying the document admits
+/// the whitespace a caller indents with) and still reports the elements it collapses in its own
+/// form — the counterpart of [`rewritten_values`] for the collapse rather than for a value
+/// spelling. Collapsing what was collapsed changes nothing, for any set.
+#[must_use]
+pub fn collapsed_elements(document: &str, elements: &[&str]) -> String {
+    collapsed(document, elements, None)
+}
+
 /// Every one-element array of one string an element of `elements` carries in `document`,
 /// written as that string, and every value of the element `values` names written as it writes
 /// it. The whitespace a document may carry BETWEEN its tokens is copied as it arrived and ends
-/// no element's reach, so the walk reads the same elements whether or not it was handed
-/// [`minified`]'s output.
+/// no element's reach, so the walk reads the same elements, and collapses the same arrays,
+/// whether or not it was handed [`minified`]'s output — only the whitespace INSIDE a collapsed
+/// array goes, along with the brackets it sat in.
 fn collapsed(document: &str, elements: &[&str], values: Option<&ElementValues<'_>>) -> String {
     let bytes = document.as_bytes();
     let mut out = String::with_capacity(bytes.len());
@@ -192,22 +208,18 @@ fn collapsed(document: &str, elements: &[&str], values: Option<&ElementValues<'_
                 // string — is copied as it is.
                 let single = element
                     .is_some_and(|name| elements.contains(&name))
-                    .then(|| {
-                        (bytes.get(at + 1) == Some(&b'"'))
-                            .then(|| string_end(bytes, at + 1))
-                            .filter(|end| bytes.get(*end) == Some(&b']'))
-                    })
+                    .then(|| lone_string(bytes, at))
                     .flatten();
                 match single {
-                    Some(end) => {
+                    Some(LoneString { open, end, close }) => {
                         // The one value the list held is this element's, so a store that
                         // writes its values writes this one.
-                        let contents = (end > at + 2).then(|| &document[at + 2..end - 1]);
+                        let contents = (end > open + 1).then(|| &document[open + 1..end - 1]);
                         match written_as(values, element, contents) {
                             Some(value) => push_value(&mut out, &value),
-                            None => out.push_str(&document[at + 1..end]),
+                            None => out.push_str(&document[open..end]),
                         }
-                        at = end + 1;
+                        at = close + 1;
                     }
                     None => {
                         out.push('[');
@@ -263,6 +275,48 @@ fn written_as(
 /// Whether `values` writes the values of the element named `element`.
 fn rewrites(values: Option<&ElementValues<'_>>, element: &str) -> bool {
     values.is_some_and(|values| values.element == element)
+}
+
+/// Where the ONE string an array holds sits: the array's only value and the brackets around
+/// it, for an array that holds exactly one string and nothing else.
+struct LoneString {
+    /// The opening `"` of that string.
+    open: usize,
+    /// The index just past its closing `"`.
+    end: usize,
+    /// The index of the `]` that closes the array.
+    close: usize,
+}
+
+/// The one string the array opening at `at` holds, or `None` for an array holding none,
+/// several, or something that is not a string.
+///
+/// The whitespace a document may carry inside the brackets is not part of the value: `[ "a" ]`
+/// holds the very same one string `["a"]` does, so an array a caller indented collapses exactly
+/// as a compact one does. That whitespace belongs to the array, so it goes with it.
+fn lone_string(bytes: &[u8], at: usize) -> Option<LoneString> {
+    let open = next_token_at(bytes, at + 1)?;
+    if bytes[open] != b'"' {
+        return None;
+    }
+    let end = string_end(bytes, open);
+    // A literal that never closed (only reachable for text that is not JSON) holds nothing the
+    // array could be collapsed onto.
+    if end <= open + 1 || bytes[end - 1] != b'"' {
+        return None;
+    }
+    let close = next_token_at(bytes, end)?;
+    (bytes[close] == b']').then_some(LoneString { open, end, close })
+}
+
+/// The index of the first byte from `at` on that is not whitespace, or `None` past the end of
+/// the input.
+fn next_token_at(bytes: &[u8], at: usize) -> Option<usize> {
+    bytes
+        .get(at..)?
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map(|offset| at + offset)
 }
 
 /// The first byte from `at` on that is not whitespace, or `None` past the end of the input:
@@ -441,6 +495,75 @@ mod tests {
             assert_eq!(
                 again, actual,
                 "case {case:?}: the rendered form must be a fixed point, got {again:?}"
+            );
+        }
+    }
+
+    /// RULE: a store that keeps the caller's own text collapses the one-element arrays of the
+    /// elements it names and copies every other byte — the whitespace between the tokens
+    /// included.
+    ///
+    /// The rows differ along what the rule generalises over: the spacing of the submitted text,
+    /// WHICH element carries the one-element array, how many elements that array holds, whether
+    /// the element is one the store collapses, and what the array holds.
+    #[test]
+    fn a_collapse_that_keeps_the_text_moves_nothing_else() {
+        // (case, the elements the store collapses, the submitted document, what it stores)
+        let rows: [(&str, &[&str], &str, &str); 7] = [
+            (
+                "a one-element principal list inside pretty-printed text",
+                &PRINCIPAL_ELEMENTS,
+                "{\n  \"Statement\": [\n    {\n      \"Principal\": {\"AWS\": [\"arn:aws:iam::000000000000:root\"]},\n      \"Action\": [\"svc:A\"]\n    }\n  ]\n}\n",
+                "{\n  \"Statement\": [\n    {\n      \"Principal\": {\"AWS\": \"arn:aws:iam::000000000000:root\"},\n      \"Action\": [\"svc:A\"]\n    }\n  ]\n}\n",
+            ),
+            (
+                "whitespace inside the brackets is part of the array, so it goes with it",
+                &PRINCIPAL_ELEMENTS,
+                "{\"Principal\": {\"AWS\": [\n      \"arn:aws:iam::000000000000:root\"\n    ]}}",
+                "{\"Principal\": {\"AWS\": \"arn:aws:iam::000000000000:root\"}}",
+            ),
+            (
+                "every principal element, spaced, with NotPrincipal too",
+                &PRINCIPAL_ELEMENTS,
+                r#"{"Statement": [{"Principal": {"AWS": ["a"], "Service": ["svc.amazonaws.com"], "Federated": ["accounts.google.com"], "CanonicalUser": ["abc"]}}, {"NotPrincipal": {"AWS": ["b"]}}]}"#,
+                r#"{"Statement": [{"Principal": {"AWS": "a", "Service": "svc.amazonaws.com", "Federated": "accounts.google.com", "CanonicalUser": "abc"}}, {"NotPrincipal": {"AWS": "b"}}]}"#,
+            ),
+            (
+                "a principal list of two and one of none keep their list form",
+                &PRINCIPAL_ELEMENTS,
+                r#"{"Principal": {"AWS": ["a", "b"], "Service": []}}"#,
+                r#"{"Principal": {"AWS": ["a", "b"], "Service": []}}"#,
+            ),
+            (
+                "an element outside the set keeps its one-element array",
+                &PRINCIPAL_ELEMENTS,
+                r#"{"Statement": [{"Action": ["svc:A"], "Resource": ["*"]}]}"#,
+                r#"{"Statement": [{"Action": ["svc:A"], "Resource": ["*"]}]}"#,
+            ),
+            (
+                "a one-element array holding something that is not a string",
+                &STRING_OR_ARRAY_ELEMENTS,
+                r#"{"Statement": [{"Action": [7], "Resource": [{"a": "b"}]}]}"#,
+                r#"{"Statement": [{"Action": [7], "Resource": [{"a": "b"}]}]}"#,
+            ),
+            (
+                "text inside a string literal is never read as an element",
+                &STRING_OR_ARRAY_ELEMENTS,
+                r#"{"Sid": "\"AWS\":[\"a\"]", "Principal": {"AWS": ["a"]}}"#,
+                r#"{"Sid": "\"AWS\":[\"a\"]", "Principal": {"AWS": "a"}}"#,
+            ),
+        ];
+
+        for (case, elements, submitted, stored) in rows {
+            let actual = collapsed_elements(submitted, elements);
+            assert_eq!(
+                actual, stored,
+                "case {case:?}: expected {stored:?}, got {actual:?}"
+            );
+            let again = collapsed_elements(&actual, elements);
+            assert_eq!(
+                again, actual,
+                "case {case:?}: the collapse must be a fixed point, got {again:?}"
             );
         }
     }

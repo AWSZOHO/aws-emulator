@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The form a Kinesis resource policy's PRINCIPAL is stored and reported in, end to end over
+//! the wire: `PutResourcePolicy` -> `GetResourcePolicy`.
+//!
+//! RULE: the IAM JSON policy language types each entry of a statement's
+//! `Principal`/`NotPrincipal` map ("the identity of the principal",
+//! `PutResourcePolicyInput$Policy`) as "String or Array of strings", so a list holding one
+//! principal and that principal alone say the same thing — and Kinesis keeps ONE of the two
+//! forms: a one-element principal list is stored, and read back, as the principal it names.
+//! The rest of the submitted document is the caller's own text and round-trips unchanged: the
+//! whitespace between its tokens, its member order, its statement count, a principal list of
+//! several or of none, and the list form of every element outside a principal (`Action`,
+//! `Resource` and their complement spellings included). The stored form is a FIXED POINT, so a
+//! client that reads the policy back to compare it with what it intends to set finds no
+//! difference, and putting back what it read stores the same document again.
+//!
+//! The recorded flow this was derived from attaches ONE document whose `Principal.AWS` is a
+//! one-element array holding a role ARN to a stream and to a registered consumer, and reads it
+//! back — one row of the table below. The rows differ along what the rule generalises over:
+//! WHICH entry of the principal map carries the list (`AWS`, `Service`, `Federated`,
+//! `CanonicalUser`), whether it sits under `Principal` or `NotPrincipal`, how many principals
+//! the list holds (one collapses; none and several do not), the form the principal is written
+//! in (a role ARN, an account id, an account root ARN, the wildcard), the whitespace the
+//! document carries, the statement count, and whether an element outside the principal carries
+//! a one-element list of its own. The resource KIND the ARN names is its own case.
+//!
+//! The wire harness, the stream builders and the policy helpers are [`crate::stream_tags`]',
+//! [`crate::channel_lifecycle`]' and [`crate::resource_policies`]', reused rather than copied.
+
+use serde_json::Value;
+
+use crate::channel_lifecycle::on_demand_stream;
+use crate::resource_policies::{get, put, reported_policy};
+use crate::stream_tags::{Emulator, REGION};
+
+/// One row: what a failing assertion calls it, the document the attach carries, and the
+/// document a read must then report.
+struct Row {
+    case: &'static str,
+    submitted: &'static str,
+    stored: &'static str,
+}
+
+/// The documents the rule is checked over. Every principal named in them is CALLER DATA — the
+/// accounts are the ones AWS's own policy documentation writes its examples with
+/// (`111122223333`, `444455556666`), and no resource of this emulator has to exist for a policy
+/// to name them — so the rows carry no value this emulator generates and need no interpolation.
+fn rows() -> Vec<Row> {
+    vec![
+        // The recorded shape: one statement whose `Principal.AWS` is a one-element array
+        // holding a role ARN, and whose `Action` list holds two actions.
+        Row {
+            case: "a one-element AWS list holding a role ARN",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Sid":"ReaderDescribesStream","Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/reader"]},"Action":["kinesis:DescribeStreamSummary","kinesis:ListShards"]}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Sid":"ReaderDescribesStream","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":["kinesis:DescribeStreamSummary","kinesis:ListShards"]}]}"#,
+        },
+        // The same list holding the OTHER spellings a principal may be written in: the bare
+        // account id, the account's root ARN, and the wildcard.
+        Row {
+            case: "a one-element AWS list holding a bare account id",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["111122223333"]},"Action":"kinesis:GetRecords"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"111122223333"},"Action":"kinesis:GetRecords"}]}"#,
+        },
+        Row {
+            case: "a one-element AWS list holding an account root ARN",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::444455556666:root"]},"Action":"kinesis:GetRecords"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::444455556666:root"},"Action":"kinesis:GetRecords"}]}"#,
+        },
+        Row {
+            case: "a one-element AWS list holding the wildcard",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":"kinesis:GetRecords"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"kinesis:GetRecords"}]}"#,
+        },
+        // Every entry the principal map may carry, each typed "String or Array of strings" by
+        // the policy language.
+        Row {
+            case: "a one-element list under each principal type",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/reader"],"Service":["firehose.amazonaws.com"],"Federated":["accounts.google.com"],"CanonicalUser":["79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be"]},"Action":"kinesis:GetRecords"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/reader","Service":"firehose.amazonaws.com","Federated":"accounts.google.com","CanonicalUser":"79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be"},"Action":"kinesis:GetRecords"}]}"#,
+        },
+        // The COMPLEMENT spelling names a principal exactly as the plain one does.
+        Row {
+            case: "a one-element list under NotPrincipal",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotPrincipal":{"AWS":["arn:aws:iam::111122223333:role/reader"]},"NotAction":["kinesis:DescribeStream"]}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotPrincipal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"NotAction":["kinesis:DescribeStream"]}]}"#,
+        },
+        // A list of SEVERAL principals says something a bare string cannot, so it keeps its
+        // list form; so does an empty list, here under `Resource` because a principal naming
+        // no value at all is no policy and is refused by the grammar instead
+        // ([`crate::resource_policies`] covers that half).
+        Row {
+            case: "a principal list of two, and an empty Resource list, keep their list form",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","arn:aws:iam::444455556666:root"]},"Action":"kinesis:GetRecords","Resource":[]}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","arn:aws:iam::444455556666:root"]},"Action":"kinesis:GetRecords","Resource":[]}]}"#,
+        },
+        // A principal already written as the string, and one written as the bare wildcard: both
+        // are the stored form already, so the document round-trips untouched.
+        Row {
+            case: "a principal written as the string is already the stored form",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":["kinesis:GetRecords"]},{"Effect":"Deny","Principal":"*","Action":"kinesis:DeleteStream"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":["kinesis:GetRecords"]},{"Effect":"Deny","Principal":"*","Action":"kinesis:DeleteStream"}]}"#,
+        },
+        // An element OUTSIDE the principal keeps the list form the caller wrote, in the very
+        // document whose principal collapses.
+        Row {
+            case: "one-element Action, Resource and Condition lists keep their list form",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/reader"]},"Action":["kinesis:GetRecords"],"Resource":["*"],"Condition":{"StringEquals":{"aws:SourceVpce":["vpce-0a1b2c3d"]}}}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":["kinesis:GetRecords"],"Resource":["*"],"Condition":{"StringEquals":{"aws:SourceVpce":["vpce-0a1b2c3d"]}}}]}"#,
+        },
+        // Two statements, each carrying its own principal form: a collapse in one leaves the
+        // other alone, and the statement count never changes.
+        Row {
+            case: "two statements, one collapsing and one not",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Sid":"Readers","Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/reader"]},"Action":"kinesis:GetRecords"},{"Sid":"Writers","Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/writer","arn:aws:iam::444455556666:role/writer"]},"Action":"kinesis:PutRecord"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Sid":"Readers","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":"kinesis:GetRecords"},{"Sid":"Writers","Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/writer","arn:aws:iam::444455556666:role/writer"]},"Action":"kinesis:PutRecord"}]}"#,
+        },
+        // A pretty-printed document: its whitespace is the caller's own and survives, while the
+        // whitespace INSIDE the collapsed list goes with the brackets it sat in.
+        Row {
+            case: "pretty-printed text keeps its whitespace and still collapses",
+            submitted: "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": {\n        \"AWS\": [\n          \"arn:aws:iam::111122223333:role/reader\"\n        ]\n      },\n      \"Action\": [\n        \"kinesis:ListShards\"\n      ]\n    }\n  ]\n}\n",
+            stored: "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": {\n        \"AWS\": \"arn:aws:iam::111122223333:role/reader\"\n      },\n      \"Action\": [\n        \"kinesis:ListShards\"\n      ]\n    }\n  ]\n}\n",
+        },
+        // A principal whose own text carries something that LOOKS like a list: it is a string
+        // value, so nothing inside it is read as a principal list.
+        Row {
+            case: "text inside a string is never read as a principal list",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Sid":"\"AWS\":[\"spoofed\"]","Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root"]},"Action":"kinesis:GetRecords"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Sid":"\"AWS\":[\"spoofed\"]","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"kinesis:GetRecords"}]}"#,
+        },
+    ]
+}
+
+/// The document `arn`'s policy reads as, asserting the read was served.
+async fn read_policy(emulator: &Emulator, case: &str, arn: &str) -> String {
+    let (status, response) = get(emulator, REGION, arn).await;
+    reported_policy(case, status, &response)
+}
+
+/// Attach `policy` to `arn`, asserting the attach was served at all.
+async fn attach(emulator: &Emulator, case: &str, arn: &str, policy: &str) {
+    let (status, response) = put(emulator, REGION, arn, policy).await;
+    assert_eq!(
+        status, 200,
+        "case {case}: expected PutResourcePolicy to answer 200, got {status} with body \
+         {response}"
+    );
+}
+
+/// Every document of the table is attached to one stream in turn, and each read reports it with
+/// its one-element principal lists written as the principals they name and every other byte as
+/// the attach carried it. The reported document is a fixed point: putting it back stores the
+/// very same bytes, and the parsed document says what the submitted one said.
+#[tokio::test]
+async fn a_lone_principal_is_reported_as_the_principal_it_names() {
+    let emulator = Emulator::new();
+    let arn = on_demand_stream(&emulator, "policy-principal-form").await;
+
+    for Row {
+        case,
+        submitted,
+        stored,
+    } in rows()
+    {
+        attach(&emulator, case, &arn, submitted).await;
+        let reported = read_policy(&emulator, case, &arn).await;
+        assert_eq!(
+            reported, stored,
+            "case {case}: expected the stored form of the submitted document, got {reported:?}"
+        );
+
+        // Collapsing a one-element list changes nothing the policy language reads: the
+        // document still names the very same principals, actions and statements.
+        let submitted_values: Value = serde_json::from_str(submitted)
+            .unwrap_or_else(|error| panic!("case {case}: the submitted row must be JSON: {error}"));
+        let reported_values: Value = serde_json::from_str(&reported).unwrap_or_else(|error| {
+            panic!("case {case}: the reported document must be JSON: {error}")
+        });
+        assert_eq!(
+            statement_count(&reported_values),
+            statement_count(&submitted_values),
+            "case {case}: the statement count must not change, got {reported:?}"
+        );
+        assert_eq!(
+            principals(&reported_values),
+            principals(&submitted_values),
+            "case {case}: the principals named must not change, got {reported:?}"
+        );
+
+        // A client that puts back what it read stores the same document again.
+        attach(&emulator, case, &arn, &reported).await;
+        let again = read_policy(&emulator, case, &arn).await;
+        assert_eq!(
+            again, stored,
+            "case {case}: the stored form must be a fixed point, got {again:?}"
+        );
+    }
+}
+
+/// How many statements a document holds, however its `Statement` element is written: a lone
+/// statement object counts as one, exactly as a one-element array of it does.
+fn statement_count(document: &Value) -> usize {
+    match document.get("Statement") {
+        Some(Value::Array(statements)) => statements.len(),
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+/// Every principal each statement of `document` names, as the policy language reads them: one
+/// entry per statement, principal type and value, so a list of one and the bare string read
+/// alike.
+fn principals(document: &Value) -> Vec<(usize, String, Vec<String>)> {
+    let statements = match document.get("Statement") {
+        Some(Value::Array(statements)) => statements.clone(),
+        Some(statement) => vec![statement.clone()],
+        None => Vec::new(),
+    };
+    let mut named = Vec::new();
+    for (index, statement) in statements.iter().enumerate() {
+        for element in ["Principal", "NotPrincipal"] {
+            match statement.get(element) {
+                Some(Value::String(wildcard)) => {
+                    named.push((index, element.to_string(), vec![wildcard.clone()]));
+                }
+                Some(Value::Object(types)) => {
+                    for (kind, value) in types {
+                        named.push((index, format!("{element}.{kind}"), strings(value)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    named
+}
+
+/// The values a "String or Array of strings" element names: the one string it holds, or every
+/// string its list holds.
+fn strings(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(one) => vec![one.clone()],
+        Value::Array(many) => many
+            .iter()
+            .map(|entry| entry.as_str().unwrap_or_default().to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The rule holds for every resource kind a `ResourceARN` may name, not for a data stream
+/// alone: a registered consumer's policy is stored and reported in the same form, and each
+/// resource keeps its own document.
+#[tokio::test]
+async fn a_consumers_policy_keeps_the_same_principal_form() {
+    let emulator = Emulator::new();
+    let stream = on_demand_stream(&emulator, "policy-principal-form-consumer").await;
+    let registered = emulator
+        .ok(
+            "consumer",
+            "RegisterStreamConsumer",
+            &serde_json::json!({ "StreamARN": stream, "ConsumerName": "principal-form" }),
+        )
+        .await;
+    let consumer = registered
+        .get("Consumer")
+        .and_then(|consumer| consumer.get("ConsumerARN"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the registration must carry a ConsumerARN, got {registered}"))
+        .to_string();
+
+    let row = &rows()[0];
+    attach(&emulator, "consumer", &consumer, row.submitted).await;
+    let reported = read_policy(&emulator, "consumer", &consumer).await;
+    assert_eq!(
+        reported, row.stored,
+        "case consumer: expected the stored form of the submitted document, got {reported:?}"
+    );
+
+    // The stream it was registered with carries its own document, in that same form.
+    let stream_document = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::444455556666:role/writer"]},"Action":"kinesis:PutRecord"}]}"#;
+    attach(&emulator, "stream", &stream, stream_document).await;
+    let reported = read_policy(&emulator, "stream", &stream).await;
+    assert_eq!(
+        reported,
+        r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::444455556666:role/writer"},"Action":"kinesis:PutRecord"}]}"#,
+        "case stream: expected the stored form of the stream's own document, got {reported:?}"
+    );
+    let consumer_again = read_policy(&emulator, "consumer after the stream's attach", &consumer).await;
+    assert_eq!(
+        consumer_again, row.stored,
+        "case consumer: the stream's own attach must leave the consumer's document alone, got \
+         {consumer_again:?}"
+    );
+}

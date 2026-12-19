@@ -3,8 +3,11 @@
 //! @op PutResourcePolicy
 //!
 //! ATTACHES the request's `Policy` to the Kinesis resource its `ResourceARN` names, inside
-//! the region the request was signed for: the document is stored on that resource as it
-//! arrived, replacing whatever policy the resource carried, and that stored document is what
+//! the region the request was signed for: the document is stored on that resource in the form
+//! this service keeps a policy in
+//! ([`crate::state::stored_resource_policy`] — a lone principal named as the string the policy
+//! language types it as, and every other byte of the caller's text untouched), replacing
+//! whatever policy the resource carried, and that stored document is what
 //! `GetResourcePolicy` then reports and `DeleteResourcePolicy` removes. ONE policy per
 //! resource, resolved through the one lookup all three share
 //! ([`crate::state::ComAmazonawsKinesisKinesis20131202State::resource_policy_by_arn_mut`]),
@@ -352,9 +355,11 @@ fn apply_attachment(
 
     // A resource carries ONE policy, so an attach REPLACES the document it carried: "a
     // policy attached to the specified data stream or consumer" (`GetResourcePolicy`) is
-    // what the last attach wrote. Stored as it arrived, so a read reports the caller's own
-    // document rather than one this service re-rendered.
-    *slot = Some(input.policy.clone());
+    // what the last attach wrote. Stored in the form this service keeps a policy in
+    // ([`crate::state::stored_resource_policy`]), so a read reports the caller's own document
+    // with the one element this store does not keep the caller's spelling of — a principal
+    // named by a list of one — written as the principal it names.
+    *slot = Some(crate::state::stored_resource_policy(&input.policy));
     Ok(())
 }
 
