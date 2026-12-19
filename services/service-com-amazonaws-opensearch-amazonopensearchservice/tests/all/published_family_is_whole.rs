@@ -110,13 +110,14 @@ const ROWS: [Row; 6] = [
         offered_on: "Elasticsearch_7.9",
         before: "Elasticsearch_7.8",
     },
-    // A family gated on an OpenSearch release rather than an Elasticsearch one.
+    // A family published for the OpenSearch engine alone rather than for a release of a
+    // line, so the release that offers none of it is one of the Elasticsearch line.
     Row {
         instance_type: "or1.2xlarge.search",
         roles: DATA_ONLY,
         storage: STORAGE_EBS,
         offered_on: "OpenSearch_2.11",
-        before: "OpenSearch_2.9",
+        before: "Elasticsearch_7.10",
     },
 ];
 

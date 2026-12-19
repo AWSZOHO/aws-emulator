@@ -61,8 +61,9 @@ const CURRENT_GENERATION: [(&str, &str, &str, &[&str]); 5] = [
     // EBS-backed family and the NVMe-backed one.
     ("r6g.12xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
     ("r6gd.16xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
-    // The OpenSearch-optimized family, offered for the OpenSearch engine alone.
-    ("or1.2xlarge.search", "OpenSearch_2.11", "OpenSearch_2.9", DATA_ONLY),
+    // The OpenSearch-optimized family, offered for the OpenSearch engine alone — so the
+    // release that offers none of it is one of the legacy Elasticsearch line.
+    ("or1.2xlarge.search", "OpenSearch_2.11", "Elasticsearch_7.10", DATA_ONLY),
 ];
 
 /// A release every row above is offered on, so one listing answers for the whole table.

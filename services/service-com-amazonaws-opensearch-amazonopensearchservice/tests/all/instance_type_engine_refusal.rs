@@ -35,8 +35,9 @@ use super::domain_lifecycle::{
 /// Pairings the service does not offer: an instance type together with an engine
 /// release that does not run it, one row per family the published instance-type
 /// catalog gates on a release (the UltraWarm family, the Graviton families, the
-/// OpenSearch-only family and the instance-storage families the service added with the
-/// fifth-generation wave), each asked on a release that does not offer it and, where
+/// OpenSearch-only family — which the legacy Elasticsearch line never offers, so its rows
+/// are releases of that line — and the instance-storage families the service added with
+/// the fifth-generation wave), each asked on a release that does not offer it and, where
 /// the family is gated across both engine lines, on each line.
 ///
 /// A family the catalog carries no engine prerequisite for is offered on every release
@@ -57,8 +58,8 @@ const UNOFFERED: [(&str, &str); 12] = [
     ("Elasticsearch_7.8", "r6g.2xlarge.search"),
     ("Elasticsearch_7.8", "t4g.small.search"),
     ("Elasticsearch_7.10", "or1.large.search"),
-    ("OpenSearch_1.3", "or1.medium.search"),
-    ("OpenSearch_2.3", "or1.medium.search"),
+    ("Elasticsearch_7.9", "or1.medium.search"),
+    ("Elasticsearch_1.5", "or1.medium.search"),
     ("Elasticsearch_5.1", "t2.micro.search"),
     ("OpenSearch_2.11", "t2.micro.search"),
     ("Elasticsearch_2.3", "i3.large.search"),
@@ -335,7 +336,7 @@ fn tier_rows() -> Vec<(&'static str, &'static str, &'static str, Value)> {
     vec![
         (
             "the data nodes",
-            "OpenSearch_2.3",
+            "Elasticsearch_7.10",
             "or1.medium.search",
             json!({ "InstanceType": "or1.medium.search", "InstanceCount": 2 }),
         ),
@@ -365,7 +366,7 @@ fn tier_rows() -> Vec<(&'static str, &'static str, &'static str, Value)> {
         ),
         (
             "a node option",
-            "OpenSearch_2.3",
+            "Elasticsearch_7.10",
             "or1.large.search",
             json!({
                 "InstanceType": "m5.large.search",
@@ -468,7 +469,7 @@ async fn an_update_refuses_the_same_pairing_and_keeps_the_stored_cluster() {
     // domain was created with.
     let rows: [(&str, &str, &str); 3] = [
         ("Elasticsearch_7.8", "m5.large.search", "c6g.large.search"),
-        ("OpenSearch_2.3", "m5.large.search", "or1.medium.search"),
+        ("Elasticsearch_7.10", "m5.large.search", "or1.medium.search"),
         ("Elasticsearch_6.7", "m5.large.search", "ultrawarm1.large.search"),
     ];
 

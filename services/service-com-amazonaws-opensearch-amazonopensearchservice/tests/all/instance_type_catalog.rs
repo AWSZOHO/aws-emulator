@@ -603,7 +603,7 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
     // The release gates, stated as the difference one release makes: the release a
     // family is offered from reports it and the release before it does not. One row per
     // published prerequisite the model lets a caller name a size of — the warm tier's,
-    // the Graviton families' and the OpenSearch-optimized generation's.
+    // the Graviton families' and the current fleet's.
     for (family_member, before, from) in [
         ("ultrawarm1.medium.search", "Elasticsearch_6.7", "Elasticsearch_6.8"),
         ("r6g.large.search", "Elasticsearch_7.8", "Elasticsearch_7.9"),
@@ -611,7 +611,6 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
         ("m6g.4xlarge.search", "Elasticsearch_7.8", "Elasticsearch_7.9"),
         ("c6g.8xlarge.search", "Elasticsearch_7.8", "Elasticsearch_7.9"),
         ("t4g.small.search", "Elasticsearch_7.8", "Elasticsearch_7.9"),
-        ("or1.medium.search", "OpenSearch_2.9", "OpenSearch_2.11"),
     ] {
         let absent = instance_types(&whole_listing(&emulator, before, "").await);
         let present = instance_types(&whole_listing(&emulator, from, "").await);
@@ -634,6 +633,9 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
         "or1.large.search",
         "or1.medium.search",
         "or1.16xlarge.search",
+        "or2.large.search",
+        "om2.2xlarge.search",
+        "oi2.8xlarge.search",
     ] {
         assert!(
             !last_elasticsearch.contains(&opensearch_only.to_string()),
@@ -643,10 +645,10 @@ async fn the_listing_is_the_catalog_the_named_release_offers() {
     }
 
     // A release offers at least what an earlier release of the succession offers, less the
-    // sizes the service has WITHDRAWN ([`WITHDRAWN_SIZES`]): a family is
-    // introduced for a release and is offered from it onwards, so the catalog grows along the
-    // succession and loses nothing — across the engine-line FORK as well, since a family is
-    // gated on the release it arrived in and on nothing else.
+    // sizes the service has WITHDRAWN ([`WITHDRAWN_SIZES`]): a family is offered for the
+    // engine it needs and from the release its fleet is published from, so the catalog
+    // grows along the succession and loses nothing — across the engine-line FORK as well,
+    // since the OpenSearch line offers every family the Elasticsearch line does.
     for earlier in VERSIONS {
         for later in VERSIONS {
             let same_line = parse(earlier).0 == parse(later).0;
@@ -1193,7 +1195,7 @@ async fn instance_type_filter_reports_exactly_that_type() {
     // listing, so the listing it narrows is empty rather than refused.
     for (not_offered, version) in [
         ("or1.medium.search", "Elasticsearch_7.10"),
-        ("or1.16xlarge.search", "OpenSearch_2.9"),
+        ("or1.16xlarge.search", "Elasticsearch_7.1"),
         ("m6g.large.search", "Elasticsearch_7.8"),
         ("c6g.8xlarge.search", "Elasticsearch_7.7"),
         ("ultrawarm1.medium.search", "Elasticsearch_6.7"),

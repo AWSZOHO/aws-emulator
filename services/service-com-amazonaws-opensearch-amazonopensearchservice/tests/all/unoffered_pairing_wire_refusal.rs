@@ -61,8 +61,8 @@ struct Pairing {
 /// release of that same line and on two OpenSearch releases, since a withdrawal holds for
 /// every later release of either line — a family the service introduced for a later
 /// release of the same line, the warm tier's family before the release its hardware
-/// arrived in, and a family published for the OpenSearch engine alone before the release
-/// it arrived in.
+/// arrived in, and a family published for the OpenSearch engine alone asked about on a
+/// release of the legacy Elasticsearch line, which offers no family of that engine at all.
 ///
 /// Source of the rows: the catalog `ListInstanceTypeDetails` publishes, which
 /// [`the_published_catalog_agrees_about_every_pairing`] reads for each row rather than
@@ -97,7 +97,7 @@ const PAIRINGS: [Pairing; 6] = [
         offered_on: "Elasticsearch_6.8",
     },
     Pairing {
-        release: "OpenSearch_2.3",
+        release: "Elasticsearch_7.10",
         instance_type: "or1.medium.search",
         offered_on: "OpenSearch_2.11",
     },

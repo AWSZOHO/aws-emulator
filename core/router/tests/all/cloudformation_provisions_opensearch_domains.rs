@@ -418,13 +418,13 @@ const RETRIED_ATTEMPTS: &str = "(SDK Attempt Count: 3)";
 
 const ROWS: &[Row] = &[
     Row {
-        // The OpenSearch-optimized family is offered from OpenSearch 2.11, so an earlier
-        // 2.x release does not run it.
-        case: "an OpenSearch-optimized data node on an earlier 2.x release",
+        // The OpenSearch-optimized family needs the OpenSearch engine, so no release of the
+        // legacy Elasticsearch line runs it.
+        case: "an OpenSearch-optimized data node on a release of the legacy engine line",
         stack: "sim-osrb-or1-early",
         domain: "sim-osrb-or1-early",
         topic: "sim-osrb-or1-early-alerts",
-        engine_version: "OpenSearch_2.5",
+        engine_version: "Elasticsearch_7.10",
         cluster: r#"{"InstanceType":"or1.medium.search","InstanceCount":2}"#,
         instance_type: "or1.medium.search",
         offered: false,
@@ -470,7 +470,7 @@ const ROWS: &[Row] = &[
         stack: "sim-osrb-master",
         domain: "sim-osrb-master",
         topic: "sim-osrb-master-alerts",
-        engine_version: "OpenSearch_2.9",
+        engine_version: "Elasticsearch_7.10",
         cluster: r#"{"InstanceType":"m5.large.search","InstanceCount":2,
              "DedicatedMasterEnabled":true,"DedicatedMasterType":"or1.large.search",
              "DedicatedMasterCount":3}"#,

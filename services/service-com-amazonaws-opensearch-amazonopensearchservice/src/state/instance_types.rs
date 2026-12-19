@@ -130,35 +130,31 @@ pub(super) const GRAVITON_SINCE_ELASTICSEARCH: (u32, u32) = (7, 9);
 /// release predating the generation offers neither half of it.
 pub(super) const NVME_STORAGE_GEN4_SINCE_ELASTICSEARCH: (u32, u32) = GRAVITON_SINCE_ELASTICSEARCH;
 
-/// The OpenSearch release the OpenSearch-optimized instance family is offered from.
-/// It is an OpenSearch-only family, so this gate is not an Elasticsearch one.
-pub(super) const OPENSEARCH_OPTIMIZED_SINCE: (u32, u32) = (2, 11);
-
-/// The OpenSearch release the SECOND OpenSearch-optimized generation is offered from:
-/// later families of the same line, so they are offered from a later release than
-/// [`OPENSEARCH_OPTIMIZED_SINCE`] and, like it, on no Elasticsearch release. It is the
-/// generation the recorded catalogs of two OpenSearch releases differ by, which is what
-/// fixes the gate at a release rather than at the engine.
-pub(super) const OPENSEARCH_OPTIMIZED_GEN2_SINCE: (u32, u32) = (2, 17);
-
-/// The OpenSearch release the seventh-generation Intel families are offered from.
+/// The OpenSearch release the OpenSearch-optimized instance families are offered from:
+/// the FIRST release of that engine, because what those families need is the OpenSearch
+/// ENGINE and not a particular release of it.
 ///
-/// That generation arrived after the engines forked, so no Elasticsearch release offers
-/// it and the gate is an OpenSearch one. AWS publishes no machine-readable boundary for
-/// an instance family, so the release itself is the emulator's own statement of
-/// published content, like the figures in the price and limit tables above: what these
-/// gates fix is that a release predating a family does not offer it, that an
-/// Elasticsearch release offers none of the generations that postdate the fork, and
-/// that those generations are offered in the order they arrived — this one, then the
-/// Graviton4 compute family ([`GRAVITON4_SINCE_OPENSEARCH`]), then the second
-/// OpenSearch-optimized generation, which is the one ordering the recorded catalogs of
-/// two OpenSearch releases show.
-pub(super) const SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH: (u32, u32) = (2, 13);
+/// Those families serve the engine's own storage path, so the service offers them on the
+/// OpenSearch line and on no Elasticsearch release at all — which is what separates the
+/// recorded listing of an OpenSearch release from that of an Elasticsearch one. A release
+/// of the line that is OLDER than a family of it still publishes that family: the recorded
+/// listings carry families the service added after the release the listing is for, so what
+/// a listing is keyed on is the engine a family needs, not the release the family arrived
+/// in.
+pub(super) const OPENSEARCH_OPTIMIZED_SINCE: (u32, u32) = (1, 0);
 
-/// The OpenSearch release the Graviton4 families are offered from — see
-/// [`SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH`] for what this gate fixes and what in
-/// it is the emulator's own statement.
-pub(super) const GRAVITON4_SINCE_OPENSEARCH: (u32, u32) = (2, 15);
+/// The Elasticsearch release the service's CURRENT hardware fleet is offered from — the
+/// generations it is still adding families to, the Intel ones and the Graviton ones
+/// alike.
+///
+/// A family of that fleet is published for every release at or past this one, OF EITHER
+/// ENGINE, however much later than the release the family itself arrived: the recorded
+/// listings of releases that predate those families carry them, so a supported release is
+/// offered the hardware the service has added since it. The value is the release the fleet
+/// begins at ([`GRAVITON_SINCE_ELASTICSEARCH`]) and is stated apart from it because the
+/// fleet, not the processor, is what it gates: the releases OLDER than it — which predate
+/// the whole fleet — publish the generations recorded for them and none of this one.
+pub(super) const CURRENT_FLEET_SINCE_ELASTICSEARCH: (u32, u32) = GRAVITON_SINCE_ELASTICSEARCH;
 
 /// The Elasticsearch release the FIFTH generation of the hot-tier line is offered from —
 /// the general-purpose, compute-optimized and memory-optimized families of that
@@ -451,6 +447,16 @@ pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
 /// them: it is computed from the published names themselves ([`in_held_order`]), and it is
 /// stable — element N of a release's listing is the same instance type on every call.
 ///
+/// What a family's release scope states is the ENGINE that family needs, not the release it
+/// arrived in: the OpenSearch-optimized families need the OpenSearch engine and are
+/// published for every release of that line ([`OPENSEARCH_OPTIMIZED_SINCE`]), while a
+/// hardware family needs no particular engine and is published for every release at or past
+/// the one the fleet it belongs to begins at ([`CURRENT_FLEET_SINCE_ELASTICSEARCH`] for the
+/// fleet the service is still adding families to) — whichever engine that release runs, and
+/// however much older than the family it is. A release the service supports is offered the
+/// hardware the service has added since, which is what the recorded listings carry: the
+/// listing of a release that predates these families publishes them.
+///
 /// Every other reader of an instance type — its roles, its limits, the validation of a
 /// cluster configuration — reads this one table, so no two of them can disagree about
 /// which instance types exist. Every value of the modelled enum has to be one of them,
@@ -471,7 +477,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "m8g.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(GRAVITON4_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "m7i",
@@ -486,7 +492,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "m7i.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "m7g",
@@ -566,7 +572,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "c7i.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "c8g",
@@ -581,7 +587,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "c8g.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(GRAVITON4_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "c6g",
@@ -638,7 +644,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "r8g.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(GRAVITON4_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "r8gd",
@@ -654,7 +660,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "r8gd.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(GRAVITON4_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "r7g",
@@ -699,7 +705,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "r7i.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceOpenSearch(SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "r6gd",
@@ -783,7 +789,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i8ge.24xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceOpenSearch(GRAVITON4_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "i8g",
@@ -798,7 +804,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i8g.24xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceOpenSearch(GRAVITON4_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "i7i",
@@ -813,7 +819,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i7i.24xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceOpenSearch(SEVENTH_GENERATION_INTEL_SINCE_OPENSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "i4i",
@@ -887,7 +893,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "om2.16xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceOpenSearch(OPENSEARCH_OPTIMIZED_GEN2_SINCE),
+        releases: OfferedReleases::SinceOpenSearch(OPENSEARCH_OPTIMIZED_SINCE),
     },
     CatalogFamily {
         family: "or2",
@@ -902,7 +908,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "or2.16xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceOpenSearch(OPENSEARCH_OPTIMIZED_GEN2_SINCE),
+        releases: OfferedReleases::SinceOpenSearch(OPENSEARCH_OPTIMIZED_SINCE),
     },
     CatalogFamily {
         family: "oi2",
@@ -917,7 +923,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "oi2.16xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceOpenSearch(OPENSEARCH_OPTIMIZED_GEN2_SINCE),
+        releases: OfferedReleases::SinceOpenSearch(OPENSEARCH_OPTIMIZED_SINCE),
     },
     CatalogFamily {
         family: "or1",

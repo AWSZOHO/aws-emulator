@@ -669,15 +669,15 @@ async fn a_pairing_the_release_does_not_offer_is_refused() {
 
     // One row per published engine-release prerequisite, each asked on a release just
     // before it: the UltraWarm family, the Graviton families and the OpenSearch-only
-    // family (asked on the last Elasticsearch release and on the OpenSearch release
-    // before it).
+    // family (asked on the last Elasticsearch release and on an earlier one, since no
+    // release of that line offers it).
     for (version, instance_type) in [
         ("Elasticsearch_6.7", "ultrawarm1.medium.search"),
         ("Elasticsearch_7.8", "c6g.large.search"),
         ("Elasticsearch_7.8", "r6g.2xlarge.search"),
         ("Elasticsearch_7.8", "t4g.small.search"),
         ("Elasticsearch_7.10", "or1.large.search"),
-        ("OpenSearch_2.9", "or1.large.search"),
+        ("Elasticsearch_7.1", "or1.large.search"),
     ] {
         let case = format!("{version} {instance_type}");
         let answer = describe_limits(&emulator, version, instance_type, "").await;

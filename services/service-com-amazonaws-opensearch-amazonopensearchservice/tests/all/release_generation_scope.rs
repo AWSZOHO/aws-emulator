@@ -53,16 +53,26 @@ const WAVES: [(&str, &str, &[&str]); 4] = [
     ("Elasticsearch_6.8", "Elasticsearch_6.7", &["ultrawarm1"]),
     // The Graviton wave, every half of it: the EBS-backed and the NVMe-backed
     // memory-optimized families, the general-purpose and compute-optimized ones, the
-    // burstable one, and the fourth generation of the storage-optimized line.
+    // burstable one, and the fourth generation of the storage-optimized line — together
+    // with the rest of the fleet the service is still adding families to, which this is
+    // the release it publishes from: a release at or past it is offered the hardware the
+    // service has added since, whichever engine it runs.
     (
         "Elasticsearch_7.9",
         "Elasticsearch_7.8",
         &[
-            "c6g", "i4i", "im4gn", "m6g", "m7g", "r6g", "r6gd", "r7g", "r7gd", "t4g",
+            "c6g", "i4i", "im4gn", "m6g", "m7g", "r6g", "r6gd", "r7g", "r7gd", "t4g", "c7i",
+            "c8g", "i7i", "i8g", "i8ge", "m7i", "m8g", "r7i", "r8g", "r8gd",
         ],
     ),
-    // The OpenSearch-optimized line, which no Elasticsearch release offers at all.
-    ("OpenSearch_2.11", "Elasticsearch_7.10", &["or1"]),
+    // The OpenSearch-optimized line, which no Elasticsearch release offers at all: every
+    // family of it is published for the OpenSearch engine, so crossing from the last
+    // Elasticsearch release to an OpenSearch one is what adds the whole line.
+    (
+        "OpenSearch_2.11",
+        "Elasticsearch_7.10",
+        &["oi2", "om2", "or1", "or2"],
+    ),
 ];
 
 /// The two oldest Elasticsearch releases the service still publishes, which predate every
