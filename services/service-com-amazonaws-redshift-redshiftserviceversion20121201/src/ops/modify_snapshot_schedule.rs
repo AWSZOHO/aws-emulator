@@ -272,7 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ModifySnapshotScheduleErrorModeled::SnapshotScheduleNotFoundFault(
                     SnapshotScheduleNotFoundFault {
                         message: Some(st::snapshot_schedule_not_found_message(
-                            st::SnapshotScheduleNotFoundWording::NoSnapshotScheduleForIdentifier,
+                            st::SnapshotScheduleNotFoundWording::QuotedScheduleThenNotFound,
                             &input.schedule_identifier,
                         )),
                     },

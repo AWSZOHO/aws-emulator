@@ -324,8 +324,8 @@ async fn a_cluster_is_associated_with_a_snapshot_schedule_and_released_from_it()
         "InvalidParameterCombination",
     );
 
-    // Releasing a cluster from a schedule it is not on is refused on the
-    // association's own state.
+    // Releasing a cluster from a schedule it is not on finds no schedule to
+    // release it from, which is the schedule's own not-found fault.
     let not_associated = emulator
         .call(
             "ModifyClusterSnapshotSchedule",
@@ -339,7 +339,7 @@ async fn a_cluster_is_associated_with_a_snapshot_schedule_and_released_from_it()
         "a cluster associated with no schedule",
         &not_associated,
         400,
-        "InvalidClusterSnapshotScheduleState",
+        "SnapshotScheduleNotFound",
     );
 
     // The association itself: the cluster reports the schedule and its state, and

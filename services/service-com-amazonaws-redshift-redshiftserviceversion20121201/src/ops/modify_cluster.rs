@@ -410,6 +410,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// Whether this request asks the service to modify anything at all.
+///
+/// A modify names the settings it moves, so every member BESIDE the
+/// `ClusterIdentifier` the call is addressed to is a modification being asked
+/// for — with one exception the operation's own documentation states: "when
+/// resizing a cluster, you must specify both the number of nodes and the node
+/// type even if one of the parameters does not change", so a `ClusterType`
+/// standing alone cannot resize anything and asks for no modification. Beside a
+/// `NodeType` or a `NumberOfNodes` it is part of a resize, which is a
+/// modification, and those two members carry that on their own.
+///
+/// `false` is what [`crate::state::NO_MODIFICATIONS_WERE_REQUESTED`] refuses.
+fn requests_a_modification(input: &ModifyClusterInput) -> bool {
+    input.node_type.is_some()
+        || input.number_of_nodes.is_some()
+        || input.cluster_security_groups.is_some()
+        || input.vpc_security_group_ids.is_some()
+        || input.master_user_password.is_some()
+        || input.cluster_parameter_group_name.is_some()
+        || input.automated_snapshot_retention_period.is_some()
+        || input.manual_snapshot_retention_period.is_some()
+        || input.preferred_maintenance_window.is_some()
+        || input.cluster_version.is_some()
+        || input.allow_version_upgrade.is_some()
+        || input.hsm_client_certificate_identifier.is_some()
+        || input.hsm_configuration_identifier.is_some()
+        || input.new_cluster_identifier.is_some()
+        || input.publicly_accessible.is_some()
+        || input.elastic_ip.is_some()
+        || input.enhanced_vpc_routing.is_some()
+        || input.maintenance_track_name.is_some()
+        || input.encrypted.is_some()
+        || input.kms_key_id.is_some()
+        || input.availability_zone_relocation.is_some()
+        || input.availability_zone.is_some()
+        || input.port.is_some()
+        || input.manage_master_password.is_some()
+        || input.master_password_secret_kms_key_id.is_some()
+        || input.ip_address_type.is_some()
+        || input.multi_az.is_some()
+        || input.extra_compute_for_automatic_optimization.is_some()
+        || input.identity_configuration.is_some()
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng> {
     /// The modify itself: the output it reports, and whether it changed the
     /// cluster's admin credentials — which is an event of its own.
@@ -493,6 +537,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             .into());
         };
 
+        // WHETHER ANYTHING WOULD CHANGE is settled before any member's VALUE is
+        // weighed: a request that asks for no modification is refused as a
+        // combination of parameters that cannot stand (400
+        // `InvalidParameterCombination`), so a caller can tell "my request was a
+        // no-op" from "my value is invalid" — the enum, range and format checks
+        // on the shape members below are only reached by a request that asks for
+        // something. (The cluster the request addresses is resolved first,
+        // because a `ClusterIdentifier` that resolves to nothing is what every
+        // cluster-scoped operation answers `ClusterNotFound` for.) See
+        // [`requests_a_modification`] for what counts as asking.
+        if !requests_a_modification(input) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                st::NO_MODIFICATIONS_WERE_REQUESTED,
+            ));
+        }
+
         if let Some(new_identifier) = input.new_cluster_identifier.as_deref() {
             if new_identifier != input.cluster_identifier
                 && store.cluster(new_identifier).is_some()
@@ -535,11 +595,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             input.cluster_type.as_deref(),
             input.number_of_nodes,
             Some((stored_type.as_str(), stored_nodes)),
+            // This operation's own family: a pair that cannot describe one
+            // cluster is refused as parameters it cannot honour TOGETHER.
+            st::ClusterShapeWording::Modify,
         ) {
             Ok(shape) => shape,
-            Err(message) => {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message))
-            }
+            // The kind of defect decides the code: a `ClusterType` the service
+            // does not publish is one member's value, while a type and a count
+            // that cannot describe one cluster are parameters this operation
+            // cannot honour together (see
+            // [`crate::state::ClusterShapeRefusal`]).
+            Err(refusal) => return Err(refusal.refuse()),
         };
         if let Some(automated_retention) = input.automated_snapshot_retention_period {
             if !(st::AUTOMATED_RETENTION_BOUNDS.0..=st::AUTOMATED_RETENTION_BOUNDS.1)

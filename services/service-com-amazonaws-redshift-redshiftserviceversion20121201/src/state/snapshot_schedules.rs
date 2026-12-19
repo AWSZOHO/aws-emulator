@@ -588,16 +588,15 @@ pub fn snapshot_schedule_quota_message() -> String {
 /// The same split as [`SnapshotCopyGrantNotFoundWording`]: the fault's status
 /// (400) and awsQuery code (`SnapshotScheduleNotFound`) are what the model
 /// fixes, while the fixed text around the `ScheduleIdentifier` is an attribute
-/// of the OPERATION. Neither sentence quotes the identifier and neither ends in
-/// a period.
+/// of the OPERATION. Neither sentence ends in a period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotScheduleNotFoundWording {
-    /// `No snapshot schedule found for schedule identifier <ScheduleIdentifier>`
-    /// — what the operations that DEREFERENCE a schedule answer: the change to
-    /// the schedule's definitions (`ModifySnapshotSchedule`) and the cluster
-    /// write that associates a cluster with one
-    /// (`ModifyClusterSnapshotSchedule`).
-    NoSnapshotScheduleForIdentifier,
+    /// `Schedule '<ScheduleIdentifier>' not found` — what the operations that
+    /// DEREFERENCE a schedule answer: the change to the schedule's definitions
+    /// (`ModifySnapshotSchedule`) and the cluster write that associates a
+    /// cluster with one (`ModifyClusterSnapshotSchedule`). The identifier is
+    /// single-quoted inside the sentence.
+    QuotedScheduleThenNotFound,
     /// `Schedule not found for schedule identifier <ScheduleIdentifier>` — what
     /// the operation whose TARGET is the schedule itself,
     /// `DeleteSnapshotSchedule`, answers.
@@ -618,8 +617,8 @@ pub fn snapshot_schedule_not_found_message(
     identifier: &str,
 ) -> String {
     match wording {
-        SnapshotScheduleNotFoundWording::NoSnapshotScheduleForIdentifier => {
-            format!("No snapshot schedule found for schedule identifier {identifier}")
+        SnapshotScheduleNotFoundWording::QuotedScheduleThenNotFound => {
+            format!("Schedule '{identifier}' not found")
         }
         SnapshotScheduleNotFoundWording::ScheduleNotFoundForIdentifier => {
             format!("Schedule not found for schedule identifier {identifier}")
@@ -630,15 +629,16 @@ pub fn snapshot_schedule_not_found_message(
 /// Why asking for a cluster to be released from a snapshot schedule it is not on
 /// is refused, naming the cluster.
 ///
-/// `smithy_query(query="shape", shape="InvalidClusterSnapshotScheduleStateFault")`
-/// — "The cluster snapshot schedule state is not valid" — which is the fixed text,
-/// and the cluster whose association could not take the change is the variable
-/// part.
+/// A release names no `ScheduleIdentifier` of its own — the schedule it removes
+/// is the one the CLUSTER is on — so a cluster on no schedule names no schedule
+/// at all, and the request is refused with the schedule's own not-found fault
+/// (`smithy_query(query="shape", shape="SnapshotScheduleNotFoundFault")` — "We
+/// could not find the specified snapshot schedule"), exactly as a release naming
+/// a schedule this account does not hold is. The fixed text is "Schedule is not
+/// associated with Cluster " and the cluster the request addressed is the one
+/// variable part, carried at the END of the sentence with no closing period.
 pub fn cluster_holds_no_snapshot_schedule_message(cluster_identifier: &str) -> String {
-    format!(
-        "The cluster snapshot schedule state is not valid: cluster {cluster_identifier} is not \
-         associated with a snapshot schedule."
-    )
+    format!("Schedule is not associated with Cluster {cluster_identifier}")
 }
 
 /// Why dropping a snapshot schedule a cluster still takes its snapshots on is

@@ -326,11 +326,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResizeCluster<Eng
             input.cluster_type.as_deref(),
             input.number_of_nodes,
             Some((stored_type.as_str(), stored_nodes)),
+            st::ClusterShapeWording::Provisioning,
         ) {
             Ok(shape) => shape,
-            Err(message) => {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message))
-            }
+            // This operation's family answers either kind of defect in the pair
+            // with `InvalidParameterValue` (see
+            // [`crate::state::ClusterShapeWording`]).
+            Err(refusal) => return Err(refusal.refuse()),
         };
 
         // "The identifier of the reserved node" and "the identifier of the target

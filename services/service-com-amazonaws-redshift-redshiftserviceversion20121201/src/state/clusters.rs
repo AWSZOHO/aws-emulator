@@ -873,6 +873,15 @@ pub const DB_REVISION_MODIFY_REQUIRES_AVAILABLE_CLUSTER: &str =
     "Cannot modify the cluster-db-revision right now because another operation is running. Check \
      the cluster's status and retry when the cluster is available.";
 
+/// What a modify that asks for no change at all is refused with.
+///
+/// A modify names the settings it moves, so a request that names none asks the
+/// service to do nothing: Amazon Redshift refuses it rather than reporting a
+/// change it did not make, and it decides that BEFORE it weighs any value a
+/// member carries. Fixed text with no variable part — the request names nothing
+/// the sentence could point at.
+pub const NO_MODIFICATIONS_WERE_REQUESTED: &str = "No modifications were requested";
+
 /// What a `ClusterType` outside the published pair is refused with.
 ///
 /// Recorded Amazon Redshift wording: fixed text naming the types a cluster can
@@ -887,6 +896,82 @@ pub fn invalid_cluster_type_message() -> String {
     )
 }
 
+/// Which family of refusal an operation words a `ClusterType` / `NumberOfNodes`
+/// mismatch with.
+///
+/// The RULE the pair has to satisfy is one and the same wherever a cluster's
+/// shape is written, but the refusal is an attribute of the OPERATION, exactly
+/// as the per-operation message catalogs of this service are: the operations
+/// that PROVISION a cluster answer a mismatch as one member's value, with the
+/// sentence closed by a period, while the operation that MODIFIES a serving
+/// cluster answers the same mismatch as parameters it cannot honour together,
+/// with the same sentence left unclosed. Passing the family in keeps the pair
+/// rule in one place and the wording at the operation that answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClusterShapeWording {
+    /// `CreateCluster`, `RestoreFromClusterSnapshot` and `ResizeCluster`: the
+    /// recorded sentences as the constants spell them, refused with
+    /// `InvalidParameterValue`.
+    Provisioning,
+    /// `ModifyCluster`: the recorded refusal is `InvalidParameterCombination` —
+    /// the type and the count are two parameters that cannot stand together —
+    /// and the sentence carries no closing period.
+    Modify,
+}
+
+impl ClusterShapeWording {
+    /// How this family refuses a pair that cannot describe one cluster: the
+    /// provisioning family carries the sentence as recorded, the modify carries
+    /// it with no closing period.
+    fn mismatch(self, recorded: &str) -> ClusterShapeRefusal {
+        match self {
+            Self::Provisioning => ClusterShapeRefusal::Value(recorded.to_string()),
+            Self::Modify => {
+                ClusterShapeRefusal::Combination(recorded.trim_end_matches('.').to_string())
+            }
+        }
+    }
+}
+
+/// Why a `ClusterType` / `NumberOfNodes` pair cannot be resolved, in the class
+/// the operation answers it as.
+///
+/// The two classes are the two different things that can be wrong with the pair:
+/// a `ClusterType` naming no type the service publishes is ONE member carrying a
+/// value no request could succeed with, while a type and a count that each stand
+/// on their own but cannot describe ONE cluster is a pair that cannot hold
+/// together — and which family of refusal that second one carries is
+/// [`ClusterShapeWording`]'s to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClusterShapeRefusal {
+    /// A member's own value: a `ClusterType` outside the published pair, or a
+    /// node count past the published maximum. `InvalidParameterValue`.
+    Value(String),
+    /// A `ClusterType` and a `NumberOfNodes` that cannot describe one cluster.
+    /// `InvalidParameterCombination`.
+    Combination(String),
+}
+
+impl ClusterShapeRefusal {
+    /// The sentence the refusal carries.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Value(message) | Self::Combination(message) => message,
+        }
+    }
+
+    /// The refusal itself, on any operation's error channel: the class decides
+    /// the code, so no caller can answer one class with the other's.
+    pub fn refuse<E>(self) -> crate::scaffolded::Scaffolded<E> {
+        match self {
+            Self::Value(message) => crate::scaffolded::Scaffolded::invalid_parameter_value(message),
+            Self::Combination(message) => {
+                crate::scaffolded::Scaffolded::invalid_parameter_combination(message)
+            }
+        }
+    }
+}
+
 /// Resolve the `ClusterType` / `NumberOfNodes` pair a request asks for, or say
 /// why the pair cannot hold.
 ///
@@ -898,8 +983,10 @@ pub fn invalid_cluster_type_message() -> String {
 ///
 /// `current` is the stored pair when a cluster is being MODIFIED, and `None` when
 /// it is being created; a create that names neither member takes the node-count
-/// default and the cluster type that node count describes. Shared by
-/// `CreateCluster` and `ModifyCluster` so the rule cannot drift between them.
+/// default and the cluster type that node count describes. Shared by every
+/// operation that writes a cluster's shape so the rule cannot drift between
+/// them; `wording` is the family the caller answers a mismatch as
+/// ([`ClusterShapeWording`]).
 ///
 /// The resolved count is BOUNDED on both ends: at least one node (two for a
 /// multi-node cluster) and at most [`MAX_NODES_PER_CLUSTER`].
@@ -907,11 +994,12 @@ pub fn resolve_cluster_shape(
     requested_type: Option<&str>,
     requested_nodes: Option<i32>,
     current: Option<(&str, i32)>,
-) -> Result<(String, i32), String> {
+    wording: ClusterShapeWording,
+) -> Result<(String, i32), ClusterShapeRefusal> {
     let kind = match requested_type {
         Some(CLUSTER_TYPE_SINGLE_NODE) => CLUSTER_TYPE_SINGLE_NODE,
         Some(CLUSTER_TYPE_MULTI_NODE) => CLUSTER_TYPE_MULTI_NODE,
-        Some(_) => return Err(invalid_cluster_type_message()),
+        Some(_) => return Err(ClusterShapeRefusal::Value(invalid_cluster_type_message())),
         // No `ClusterType`: a modify keeps the stored shape, and a create lets
         // the node count (default 1) say which shape is being asked for.
         None => match current {
@@ -935,18 +1023,21 @@ pub fn resolve_cluster_shape(
         // the same message a count of 1 is, rather than by a rule of its own.
         (None, _, _) => 1,
     };
+    // A count the cluster type does not admit is the two members failing to
+    // describe ONE cluster, so both halves of the rule are refused as the
+    // caller's family words a mismatch rather than as either member's own value.
     if kind == CLUSTER_TYPE_SINGLE_NODE && nodes != 1 {
-        return Err(SINGLE_NODE_COUNT_REFUSAL.to_string());
+        return Err(wording.mismatch(SINGLE_NODE_COUNT_REFUSAL));
     }
     if kind == CLUSTER_TYPE_MULTI_NODE && nodes < MIN_MULTI_NODE_NODES {
         // Two sentences for the two halves of the rule: a count the request
         // NAMED is only too small, while a request that named none has also left
         // out a member this cluster type requires.
-        return Err(if requested_nodes.is_some() {
-            MULTI_NODE_COUNT_REFUSAL.to_string()
+        return Err(wording.mismatch(if requested_nodes.is_some() {
+            MULTI_NODE_COUNT_REFUSAL
         } else {
-            MULTI_NODE_COUNT_NOT_SUPPLIED.to_string()
-        });
+            MULTI_NODE_COUNT_NOT_SUPPLIED
+        }));
     }
     // The UPPER bound belongs here too, beside the lower ones: this is the one
     // resolver every cluster write goes through, so no caller can carry a node
@@ -956,7 +1047,9 @@ pub fn resolve_cluster_shape(
     // it gets here (see [`exceeds_nodes_per_cluster_limit`]); this is the floor
     // under every other caller.
     if exceeds_nodes_per_cluster_limit(nodes) {
-        return Err(nodes_per_cluster_limit_message(nodes));
+        return Err(ClusterShapeRefusal::Value(nodes_per_cluster_limit_message(
+            nodes,
+        )));
     }
     Ok((kind.to_string(), nodes))
 }

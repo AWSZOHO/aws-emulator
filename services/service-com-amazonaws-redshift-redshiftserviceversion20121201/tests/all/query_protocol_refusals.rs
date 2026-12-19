@@ -666,7 +666,8 @@ async fn the_service_owned_default_parameter_group_takes_no_change_from_a_caller
 
 /// A create under a name the account already holds a group under is refused with
 /// the modelled `ClusterParameterGroupAlreadyExists`, worded as AWS words it:
-/// the fixed text around the requested `ParameterGroupName`.
+/// the fixed text around the STORED (lower-case) `ParameterGroupName` of the
+/// group that already exists.
 #[tokio::test]
 async fn a_duplicate_parameter_group_create_names_the_group_that_already_exists() {
     let emulator = Emulator::new();
@@ -674,7 +675,8 @@ async fn a_duplicate_parameter_group_create_names_the_group_that_already_exists(
 
     // Rows differ along the name the loser requests: the name as created, and
     // the same name in another case (a group name is stored lower-case, so
-    // these are the SAME group) — uniqueness is on the stored name alone.
+    // these are the SAME group) — uniqueness is on the stored name alone, and
+    // the stored name is the one the refusal names whatever case was asked for.
     create_group(&emulator, "taken-group").await;
     let rows: Vec<(&str, String, String)> = vec![
         (
@@ -685,12 +687,12 @@ async fn a_duplicate_parameter_group_create_names_the_group_that_already_exists(
         (
             "the same name in another case",
             "Taken-Group".to_string(),
-            "Taken-Group".to_string(),
+            "taken-group".to_string(),
         ),
         (
             "the same name in upper case",
             "TAKEN-GROUP".to_string(),
-            "TAKEN-GROUP".to_string(),
+            "taken-group".to_string(),
         ),
     ];
 

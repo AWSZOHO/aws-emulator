@@ -696,11 +696,14 @@ pub fn cluster_parameter_group_not_found_message(
 }
 
 /// Why a create under a name the account already holds a parameter group under
-/// is refused, naming the `ParameterGroupName` the request carried.
+/// is refused, naming the group that already exists.
 ///
 /// The NAME is what an account's parameter groups are unique on, so the refusal
-/// names it and nothing is overwritten. The sentence carries no trailing
-/// punctuation.
+/// names it and nothing is overwritten. A group's name is held case-insensitively
+/// ("This value is stored as a lower-case string", see
+/// [`normalized_parameter_group_name`]), so the name this sentence carries is the
+/// STORED one — the folded form the colliding group reports — and not the case the
+/// losing request happened to spell. The sentence carries no trailing punctuation.
 pub fn cluster_parameter_group_already_exists_message(parameter_group_name: &str) -> String {
     format!("Parameter group {parameter_group_name} already exists")
 }

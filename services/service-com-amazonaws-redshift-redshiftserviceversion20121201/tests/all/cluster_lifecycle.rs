@@ -1627,7 +1627,13 @@ async fn the_cluster_type_and_the_node_count_must_describe_one_another() {
 
     // The same rule governs a MODIFY: switching to `single-node` without naming
     // a count is the one-node shape ("the NumberOfNodes parameter is not
-    // required"), while switching to `multi-node` must say how many.
+    // required"), while switching to `multi-node` must say how many — and on a
+    // modify a type and a count that cannot describe ONE cluster are refused as
+    // parameters that cannot hold together (`InvalidParameterCombination`),
+    // rather than as one member's value. A cluster type standing ALONE resizes
+    // nothing — "when resizing a cluster, you must specify both the number of
+    // nodes and the node type" — so such a request asks for no modification at
+    // all (`crate::aws_worded_write_refusals`).
     let host = emulator
         .call(
             "CreateCluster",
@@ -1643,7 +1649,7 @@ async fn the_cluster_type_and_the_node_count_must_describe_one_another() {
         .await;
     assert_eq!(host.status, 200, "case seed a 4-node cluster: {}", host.body);
 
-    let to_multi_without_count = emulator
+    let type_alone = emulator
         .call(
             "ModifyCluster",
             &[
@@ -1653,16 +1659,36 @@ async fn the_cluster_type_and_the_node_count_must_describe_one_another() {
         )
         .await;
     assert_eq!(
-        to_multi_without_count.status, 200,
-        "case modify to single-node without a count: expected 200, got {} / {:?}",
-        to_multi_without_count.status,
-        to_multi_without_count.error_code()
+        (type_alone.status, type_alone.error_code()),
+        (400, Some("InvalidParameterCombination".to_string())),
+        "case modify to single-node with no count and no node type: expected the \
+         no-modifications refusal, got {} / {:?}",
+        type_alone.status,
+        type_alone.error_code()
+    );
+
+    let to_single = emulator
+        .call(
+            "ModifyCluster",
+            &[
+                ("ClusterIdentifier", "shape-host"),
+                ("ClusterType", "single-node"),
+                ("NodeType", "dc2.large"),
+                ("NumberOfNodes", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        to_single.status, 200,
+        "case modify to single-node: expected 200, got {} / {:?}",
+        to_single.status,
+        to_single.error_code()
     );
     assert_eq!(
-        to_multi_without_count.text("NumberOfNodes").as_deref(),
+        to_single.text("NumberOfNodes").as_deref(),
         Some("1"),
-        "case modify to single-node without a count: expected NumberOfNodes=1, got {:?}",
-        to_multi_without_count.text("NumberOfNodes")
+        "case modify to single-node: expected NumberOfNodes=1, got {:?}",
+        to_single.text("NumberOfNodes")
     );
 
     let back_to_multi = emulator
@@ -1671,12 +1697,13 @@ async fn the_cluster_type_and_the_node_count_must_describe_one_another() {
             &[
                 ("ClusterIdentifier", "shape-host"),
                 ("ClusterType", "multi-node"),
+                ("NodeType", "dc2.large"),
             ],
         )
         .await;
     assert_eq!(
         (back_to_multi.status, back_to_multi.error_code()),
-        (400, Some("InvalidParameterValue".to_string())),
+        (400, Some("InvalidParameterCombination".to_string())),
         "case modify to multi-node without a count: expected a 400 refusal, got {} / {:?}",
         back_to_multi.status,
         back_to_multi.error_code()

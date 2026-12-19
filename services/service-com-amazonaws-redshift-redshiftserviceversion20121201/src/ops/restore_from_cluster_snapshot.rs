@@ -862,11 +862,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
             None,
             requested_nodes,
             None,
+            st::ClusterShapeWording::Provisioning,
         ) {
             Ok(shape) => shape,
-            Err(message) => {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message))
-            }
+            // This operation's family answers either kind of defect in the pair
+            // with `InvalidParameterValue` (see
+            // [`crate::state::ClusterShapeWording`]).
+            Err(refusal) => return Err(refusal.refuse()),
         };
 
         // The weekly maintenance window the request asks for, checked against its

@@ -217,21 +217,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The schedule the request NAMES is resolved first, whatever it asks to
+        // be done with it: a `ScheduleIdentifier` this account holds no schedule
+        // under names no schedule to associate a cluster with and none to
+        // release it from, so the schedule's own modelled fault answers before
+        // the cluster's association is weighed at all.
+        if let Some(identifier) = input.schedule_identifier.as_deref() {
+            if store.snapshot_schedule(identifier).is_none() {
+                return Err(
+                    ModifyClusterSnapshotScheduleErrorModeled::SnapshotScheduleNotFoundFault(
+                        SnapshotScheduleNotFoundFault {
+                            message: Some(st::snapshot_schedule_not_found_message(
+                                st::SnapshotScheduleNotFoundWording::QuotedScheduleThenNotFound,
+                                identifier,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // "A boolean to indicate whether to remove the assoiciation between the
         // cluster and the schedule": the two arms of this operation, decided by
         // that member alone.
         if input.disassociate_schedule == Some(true) {
-            // A cluster the request asks to be released from a schedule it is not
-            // on is a cluster whose snapshot schedule cannot take that change,
-            // which is the modelled state fault for this association.
+            // A release takes the cluster off the schedule it is ON, so a cluster
+            // that is on none names no schedule for this call to find: the
+            // schedule's own modelled not-found fault is what says so, the same
+            // fault a release naming a schedule this account does not hold is
+            // refused with.
             if store.clusters[position]
                 .cluster
                 .snapshot_schedule_identifier
                 .is_none()
             {
                 return Err(
-                    ModifyClusterSnapshotScheduleErrorModeled::InvalidClusterSnapshotScheduleStateFault(
-                        InvalidClusterSnapshotScheduleStateFault {
+                    ModifyClusterSnapshotScheduleErrorModeled::SnapshotScheduleNotFoundFault(
+                        SnapshotScheduleNotFoundFault {
                             message: Some(st::cluster_holds_no_snapshot_schedule_message(
                                 &input.cluster_identifier,
                             )),
@@ -248,25 +271,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The association arm names the schedule, and only a schedule this
         // account holds can be associated: "a unique alphanumeric identifier for
-        // the schedule that you want to associate with the cluster".
+        // the schedule that you want to associate with the cluster" — resolved
+        // above, before either arm.
         let Some(identifier) = input.schedule_identifier.clone() else {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
                 st::SNAPSHOT_SCHEDULE_OR_DISASSOCIATE_REQUIRED,
             ));
         };
-        if store.snapshot_schedule(&identifier).is_none() {
-            return Err(
-                ModifyClusterSnapshotScheduleErrorModeled::SnapshotScheduleNotFoundFault(
-                    SnapshotScheduleNotFoundFault {
-                        message: Some(st::snapshot_schedule_not_found_message(
-                            st::SnapshotScheduleNotFoundWording::NoSnapshotScheduleForIdentifier,
-                            &identifier,
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // The association is reported as being applied while the cluster itself
         // is not serving and as active from then on — the same rule

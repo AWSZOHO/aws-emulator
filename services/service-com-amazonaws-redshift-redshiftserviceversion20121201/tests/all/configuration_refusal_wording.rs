@@ -309,7 +309,7 @@ async fn every_parameter_group_operation_words_its_not_found_refusal_its_own_way
 }
 
 #[tokio::test]
-async fn a_parameter_group_name_already_taken_is_refused_naming_the_requested_name() {
+async fn a_parameter_group_name_already_taken_is_refused_naming_the_stored_name() {
     let emulator = Emulator::new();
 
     // Rows differing along the shape of the name and along HOW the second
@@ -347,12 +347,13 @@ async fn a_parameter_group_name_already_taken_is_refused_naming_the_requested_na
             400,
             "ClusterParameterGroupAlreadyExists",
         );
-        // The fixed text, with the name the REQUEST carried as its only
-        // variable part — not the folded name the store holds.
+        // The fixed text, with the name the group is STORED under as its only
+        // variable part — the folded form, whatever case the losing request
+        // spelled.
         assert_message(
             case,
             &duplicate,
-            &format!("Parameter group {requested} already exists"),
+            &format!("Parameter group {stored} already exists"),
         );
     }
 }

@@ -232,13 +232,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateClusterPara
         }
 
         // Identity before capacity: a request that would create nothing keeps the
-        // more specific fault even when the account is at its quota.
-        if store.parameter_group(&name).is_some() {
+        // more specific fault even when the account is at its quota. The group
+        // the refusal NAMES is the one that already exists, under the name it is
+        // stored as — the folded form — and not the case the request spelled,
+        // since that is the name every read of the colliding group reports.
+        if let Some(existing) = store.parameter_group(&name) {
+            let existing_name = existing
+                .group
+                .parameter_group_name
+                .clone()
+                .unwrap_or_else(|| name.clone());
             return Err(
                 CreateClusterParameterGroupErrorModeled::ClusterParameterGroupAlreadyExistsFault(
                     ClusterParameterGroupAlreadyExistsFault {
                         message: Some(st::cluster_parameter_group_already_exists_message(
-                            &input.parameter_group_name,
+                            &existing_name,
                         )),
                     },
                 )

@@ -539,11 +539,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCluster<Eng
         // The node count and the cluster type describe one another, so both are
         // resolved by the one shared rule in `state.rs`.
         let (cluster_type, number_of_nodes) =
-            match st::resolve_cluster_shape(input.cluster_type.as_deref(), input.number_of_nodes, None) {
+            match st::resolve_cluster_shape(
+                input.cluster_type.as_deref(),
+                input.number_of_nodes,
+                None,
+                st::ClusterShapeWording::Provisioning,
+            ) {
                 Ok(shape) => shape,
-                Err(message) => {
-                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message))
-                }
+                // This operation's family answers either kind of defect in the
+                // pair with `InvalidParameterValue` (see
+                // [`crate::state::ClusterShapeWording`]).
+                Err(refusal) => return Err(refusal.refuse()),
             };
 
         // The weekly maintenance window the request asks for, checked against

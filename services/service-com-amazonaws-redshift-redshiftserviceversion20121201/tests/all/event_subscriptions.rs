@@ -1544,17 +1544,18 @@ async fn the_modify_path_refuses_an_unrecognized_value_with_the_same_sentence() 
     }
 }
 
-/// The sentence `CreateEventSubscription` refuses an unresolvable topic with:
-/// the write that failed, then the topic ARN it could not resolve.
+/// The sentence an event-subscription write refuses an unresolvable topic with:
+/// the write that failed, then the topic ARN it could not resolve. Amazon
+/// Redshift words this fault the same for the create and the modify.
 fn expected_create_topic_refusal(topic_arn: &str) -> String {
     format!("Failed to create Subscription. Topic: {topic_arn} not found.")
 }
 
 /// RULE under test: the status (404) and the awsQuery code
-/// (`SNSTopicArnNotFound`) of this fault are what the model fixes, but the
-/// MESSAGE is an attribute of the OPERATION — the create states the write that
-/// failed and the topic ARN the request carried, whatever that ARN looks like,
-/// and the topic ARN is its only variable part.
+/// (`SNSTopicArnNotFound`) of this fault are what the model fixes, and the
+/// MESSAGE states the write that failed and the topic ARN the request carried,
+/// whatever that ARN looks like — the topic ARN is its only variable part, and
+/// the modify path words it the same way.
 ///
 /// The rows differ along what the rule generalises over: the Region, the account
 /// and the form and length of the topic name inside the ARN — none of which the
@@ -1634,44 +1635,52 @@ async fn a_create_refused_on_its_topic_states_the_write_that_failed() {
         served.status, served.body
     );
 
-    // The sentence belongs to the CREATE: the modify path refuses the same
-    // unresolvable topic on the same channel while wording it as its own
-    // operation does, and the subscription keeps the topic it had.
-    let missing = topic_arn("no-such-topic");
-    let moved = call_with(
+    // The same fault from the MODIFY path, over the SAME rows: Amazon Redshift
+    // words this fault the same whichever event-subscription write raised it, so
+    // the modify answers the create's sentence — and the subscription keeps the
+    // topic it had, whatever ARN the refused modify named.
+    for (case, missing) in rows.iter() {
+        let moved = call_with(
+            &emulator,
+            "ModifyEventSubscription",
+            &[
+                ("SubscriptionName".to_string(), served_name.to_string()),
+                ("SnsTopicArn".to_string(), missing.clone()),
+            ],
+        )
+        .await;
+        assert_refused(case, &moved, 404, "SNSTopicArnNotFound");
+        let modify_expected = expected_create_topic_refusal(missing);
+        assert_eq!(
+            moved.text("Message").as_deref(),
+            Some(modify_expected.as_str()),
+            "case {case:?} on the modify path: expected {modify_expected:?}, got {:?}",
+            moved.text("Message")
+        );
+        let described = describe_one(&emulator, served_name).await;
+        assert_eq!(
+            described.text("SnsTopicArn").as_deref(),
+            Some(held.as_str()),
+            "case {case:?} on the modify path: expected the topic unchanged, got {:?}",
+            described.text("SnsTopicArn")
+        );
+    }
+
+    // The control on the modify path: the held topic IS admitted, so the
+    // sentences above answer the topic rather than every modify.
+    let moved_to_held = call_with(
         &emulator,
         "ModifyEventSubscription",
         &[
             ("SubscriptionName".to_string(), served_name.to_string()),
-            ("SnsTopicArn".to_string(), missing.clone()),
+            ("SnsTopicArn".to_string(), held.clone()),
         ],
     )
     .await;
-    assert_refused("a modify onto an unresolvable topic", &moved, 404, "SNSTopicArnNotFound");
-    // The modify words the same fault its own way — the sentence the fault's
-    // documentation states — so the two paths are shown not to share one.
-    let modify_expected = format!(
-        "An Amazon SNS topic with the specified Amazon Resource Name (ARN) {missing} does not \
-         exist."
-    );
     assert_eq!(
-        moved.text("Message").as_deref(),
-        Some(modify_expected.as_str()),
-        "case \"a modify onto an unresolvable topic\": expected {modify_expected:?}, got {:?}",
-        moved.text("Message")
-    );
-    assert_ne!(
-        moved.text("Message").as_deref(),
-        Some(expected_create_topic_refusal(&missing).as_str()),
-        "case \"a modify onto an unresolvable topic\": expected a sentence of the modify's own, \
-         got the create's"
-    );
-    let described = describe_one(&emulator, served_name).await;
-    assert_eq!(
-        described.text("SnsTopicArn").as_deref(),
-        Some(held.as_str()),
-        "case \"a modify onto an unresolvable topic\": expected the topic unchanged, got {:?}",
-        described.text("SnsTopicArn")
+        moved_to_held.status, 200,
+        "case \"a modify onto the held topic\": expected 200, got {} with body {}",
+        moved_to_held.status, moved_to_held.body
     );
 }
 
