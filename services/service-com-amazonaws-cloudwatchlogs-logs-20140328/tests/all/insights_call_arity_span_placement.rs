@@ -11,8 +11,9 @@
 //! text). A command acts on ONE operand clause, so that clause is the whole command — except in
 //! the one command whose operand is a LIST of expressions the compiler reads as expressions of
 //! its own (the aggregations a `stats` folds and the keys it groups by), where each expression
-//! is counted on its own, so the clause is the offending CALL: its own name through its own
-//! closing bracket, and not the aggregation written before it.
+//! is counted on its own, so the clause runs from the offending CALL's own name through the last
+//! character of the EXPRESSION it stands in, its `as <alias>` clause included, and not from the
+//! aggregation written before it.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so an answer a
@@ -77,8 +78,11 @@ struct SpanCase {
     query_string: &'static str,
     /// Which way the refusal says the operands are wrong.
     label: &'static str,
-    /// The text of the clause the span has to cover, as the submitted string writes it.
+    /// The text whose FIRST character the span opens at, as the submitted string writes it.
     clause: &'static str,
+    /// The text whose LAST character the span closes on, as the submitted string writes it —
+    /// the same text as `clause` wherever the clause counted is one the span covers whole.
+    expression: &'static str,
 }
 
 /// Stand up each of `groups` with one stream holding one event, and answer the window a query of
@@ -165,6 +169,7 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "stats count(*) as n by bin(5)",
             label: TOO_FEW_ARGUMENTS,
             clause: "bin(5)",
+            expression: "bin(5)",
         },
         SpanCase {
             // The same fault over a log group whose name is longer: both offsets move by
@@ -174,15 +179,17 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "stats count(*) as n by bin(5)",
             label: TOO_FEW_ARGUMENTS,
             clause: "bin(5)",
+            expression: "bin(5)",
         },
         SpanCase {
             // The bucket is ALIASED, so its own closing bracket is not the last character of
-            // the command: the span still ends there.
+            // the expression it heads: the span closes on the alias instead.
             case: "an aliased bucket whose period names no unit",
             group: GROUP,
             query_string: "stats count(*) as n by bin(5) as slot",
             label: TOO_FEW_ARGUMENTS,
             clause: "bin(5)",
+            expression: "bin(5) as slot",
         },
         SpanCase {
             case: "a bucket whose period is separated from its unit",
@@ -190,23 +197,39 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "stats count(*) as n by bin(5 m)",
             label: TOO_FEW_ARGUMENTS,
             clause: "bin(5 m)",
+            expression: "bin(5 m)",
         },
         SpanCase {
-            // The offending call is the AGGREGATION itself rather than a key it groups by.
+            // The offending call is the AGGREGATION itself rather than a key it groups by, so
+            // the expression it heads is the aliased aggregate and the grouping clause after it
+            // is a clause of its own.
             case: "an aggregation given no field",
             group: GROUP,
             query_string: "stats sum() as total by bin(1m)",
             label: TOO_FEW_ARGUMENTS,
             clause: "sum()",
+            expression: "sum() as total",
+        },
+        SpanCase {
+            // The same aggregation beside one the signature admits: the span closes where the
+            // offending ITEM of the list ends and not at the end of the whole clause.
+            case: "an aggregation given no field beside one that compiles",
+            group: GROUP,
+            query_string: "stats sum() as total, count(*) as n",
+            label: TOO_FEW_ARGUMENTS,
+            clause: "sum()",
+            expression: "sum() as total",
         },
         SpanCase {
             // The other direction of the count, and a call standing INSIDE another call: the
-            // span is the call whose own operands the signature does not admit.
+            // span opens at the call whose own operands the signature does not admit and closes
+            // on the expression that carries it.
             case: "a nested call given one argument too many",
             group: LONGER_GROUP,
             query_string: "stats sum(ispresent(v, note)) as n by bin(1m)",
             label: TOO_MANY_ARGUMENTS,
             clause: "ispresent(v, note)",
+            expression: "sum(ispresent(v, note)) as n",
         },
         SpanCase {
             // The offending stage stands after a stage that compiles, so the span is that
@@ -216,6 +239,7 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "fields v | stats sum() as total",
             label: TOO_FEW_ARGUMENTS,
             clause: "sum()",
+            expression: "sum() as total",
         },
         SpanCase {
             // Every OTHER command acts on one operand clause, so the span is the whole command,
@@ -225,6 +249,7 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "fields datefloor(@timestamp, 1x) as floored",
             label: TOO_FEW_ARGUMENTS,
             clause: "fields datefloor(@timestamp, 1x) as floored",
+            expression: "fields datefloor(@timestamp, 1x) as floored",
         },
         SpanCase {
             case: "the same truncation over a much longer log group name",
@@ -232,6 +257,7 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "fields datefloor(@timestamp, 1x) as floored",
             label: TOO_FEW_ARGUMENTS,
             clause: "fields datefloor(@timestamp, 1x) as floored",
+            expression: "fields datefloor(@timestamp, 1x) as floored",
         },
         SpanCase {
             case: "a call in a projection given one argument too many",
@@ -239,6 +265,7 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "fields ispresent(v, note) as p",
             label: TOO_MANY_ARGUMENTS,
             clause: "fields ispresent(v, note) as p",
+            expression: "fields ispresent(v, note) as p",
         },
         SpanCase {
             case: "a call in a filter given no argument",
@@ -246,6 +273,7 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
             query_string: "filter ispresent() and v > 0",
             label: TOO_FEW_ARGUMENTS,
             clause: "filter ispresent() and v > 0",
+            expression: "filter ispresent() and v > 0",
         },
     ];
 
@@ -255,18 +283,20 @@ async fn an_operand_count_refusal_spans_the_clause_whose_operands_were_counted()
         query_string,
         label,
         clause,
+        expression,
     } in cases
     {
         let said = refused(&logs, case, group, window, query_string).await;
         let byte = query_string
             .find(clause)
             .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {clause:?}"));
-        let first = compiled_offset(&[group], window.0, window.1, query_string)
-            + query_string[..byte].chars().count();
-        let expected = format!(
-            "{label} ([{first},{}])",
-            first + clause.chars().count() - 1
-        );
+        let opens = compiled_offset(&[group], window.0, window.1, query_string);
+        let first = opens + query_string[..byte].chars().count();
+        let closes = query_string
+            .find(expression)
+            .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {expression:?}"));
+        let last = opens + query_string[..closes].chars().count() + expression.chars().count() - 1;
+        let expected = format!("{label} ([{first},{last}])");
         assert_eq!(
             said, expected,
             "case {case:?}: expected {expected:?}, got {said:?}"

@@ -203,23 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(message));
         }
 
-        // "You must specify either tableBody or queryId, but not both" — a rule ACROSS two
-        // members, which no single member's constraint can express, refused with the sentence
-        // the operation itself states for the pair
-        // ([`crate::state::LOOKUP_TABLE_SOURCE_EXCLUSIVE`]) under the
+        // "Exactly one of tableBody or queryId must be provided" — a rule ACROSS two members,
+        // which no single member's constraint can express: a create naming both, and one naming
+        // neither, each break that one rule and are refused with the one sentence the operation
+        // states for it ([`crate::state::LOOKUP_TABLE_SOURCE_EXCLUSIVE`]) under the
         // `InvalidParameterException` it models for a parameter specified incorrectly.
         let source = crate::state::resolve_lookup_table_source(
             input.table_body.as_deref(),
             input.query_id.as_deref(),
         )
         .map_err(invalid)?;
-        // A create builds the table "by uploading CSV data or from CloudWatch Logs query
-        // results", so a request naming neither names nothing to build it from.
-        let Some(source) = source else {
-            return Err(validation(
-                crate::state::LOOKUP_TABLE_SOURCE_REQUIRED.to_string(),
-            ));
-        };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateLookupTableError::from(

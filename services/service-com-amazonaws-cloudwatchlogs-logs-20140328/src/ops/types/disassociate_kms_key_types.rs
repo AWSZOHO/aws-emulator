@@ -14,9 +14,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // Declared from this crate's overlay model rather than from the snapshot: the character
 // class `resourceIdentifier` admits includes `#`, which the snapshot's `ResourceIdentifier`
 // does not (see `smithy-model/LOCAL-ADDITIONS.md`).
+//
+// `resourceIdentifier` carries `skip_validation` for the reason given on
+// `AssociateKmsKeyInput`: the surface quotes an identifier it could not parse verbatim, which
+// only the handler holds (`crate::ops::disassociate_kms_key`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#DisassociateKmsKeyRequest",
-    model = "smithy-model/local-additions.json"
+    model = "smithy-model/local-additions.json",
+    skip_validation = ["resourceIdentifier"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct DisassociateKmsKeyInput {

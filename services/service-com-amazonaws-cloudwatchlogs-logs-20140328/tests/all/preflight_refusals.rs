@@ -483,8 +483,8 @@ async fn an_identifier_no_log_group_name_can_be_is_refused_before_resolution() {
 
 /// The KMS-key association reads `resourceIdentifier` as an ARN before it resolves a target,
 /// so a value it cannot parse carries that surface's sentence around the identifier the
-/// request submitted — while a well-formed ARN naming neither target kind stays the bad value
-/// it is.
+/// request submitted — whatever the value's LENGTH, and while a well-formed ARN naming neither
+/// target kind stays the bad value it is.
 #[tokio::test]
 async fn a_key_target_identifier_that_is_no_arn_is_refused_as_one_that_would_not_parse() {
     let logs = Logs::new();
@@ -494,12 +494,48 @@ async fn a_key_target_identifier_that_is_no_arn_is_refused_as_one_that_would_not
         engine::emulator_account_id()
     );
 
-    // (case, a resourceIdentifier that parses as no ARN)
-    let no_arn = [
-        ("a bare word", "a"),
-        ("a log group name", "/preflight/encrypted"),
-        ("an ARN prefix with no fields", "arn:"),
-        ("an ARN missing its account and resource", "arn:aws:logs"),
+    // The characters `resourceIdentifier` admits: `AssociateKmsKey` input `resourceIdentifier`
+    // is `@length(1, 2048)` (`smithy_query(query="operation",operation="AssociateKmsKey")`).
+    const MEMBER_BOUND: usize = 2048;
+    // A log group's own ARN, which parses — PADDED, it no longer names the group and no longer
+    // parses as the ARN of one.
+    let (_, group_arn) = logs.group_arns("/preflight/encrypted").await;
+    let padded = |characters: usize| {
+        format!(
+            "{group_arn}{}",
+            "x".repeat(characters.saturating_sub(group_arn.chars().count()))
+        )
+    };
+
+    // (case, a resourceIdentifier that parses as no ARN). The rows span what the rule
+    // generalises over: a value that is no ARN at all, one that opens as an ARN and stops short
+    // of its fields, a padded log-group ARN AT the member's bound and one character PAST it —
+    // where the modelled walk reports the value before the handler reads it — and a name-shaped
+    // value past that bound, so neither the length nor the shape of the value changes the
+    // sentence.
+    let no_arn: Vec<(String, String)> = vec![
+        ("a bare word".to_string(), "a".to_string()),
+        (
+            "a log group name".to_string(),
+            "/preflight/encrypted".to_string(),
+        ),
+        ("an ARN prefix with no fields".to_string(), "arn:".to_string()),
+        (
+            "an ARN missing its account and resource".to_string(),
+            "arn:aws:logs".to_string(),
+        ),
+        (
+            format!("a log-group ARN padded to the member's {MEMBER_BOUND} characters"),
+            padded(MEMBER_BOUND),
+        ),
+        (
+            "the same ARN padded one character past that bound".to_string(),
+            padded(MEMBER_BOUND + 1),
+        ),
+        (
+            "a value that is no ARN at all, far past that bound".to_string(),
+            "n".repeat(MEMBER_BOUND * 2),
+        ),
     ];
     for (case, identifier) in no_arn {
         let expected = format!("Failed to parse {identifier} to ARN");
@@ -522,6 +558,17 @@ async fn a_key_target_identifier_that_is_no_arn_is_refused_as_one_that_would_not
             );
         }
     }
+
+    // The refusal is effect-free and the group's own un-padded ARN still associates a key: the
+    // length of the value is what the rows above vary, not whether the surface works.
+    let described = logs
+        .describe_group("/preflight/encrypted")
+        .await
+        .unwrap_or_else(|| panic!("case the padded ARNs: the log group must exist"));
+    assert!(
+        described.get("kmsKeyId").is_none(),
+        "case the padded ARNs: a refused association encrypts nothing, got {described}"
+    );
 
     // The boundary: a value that IS an ARN, of neither target kind, is the incorrectly
     // specified parameter it was before — not the ARN the surface could not parse.

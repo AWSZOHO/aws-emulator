@@ -33,8 +33,8 @@ use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     lookup_table_arn, mint_query_id, query_not_found_message,
-    ComAmazonawsCloudwatchlogsLogs20140328State, LOOKUP_TABLE_SOURCE_EXCLUSIVE,
-    LOOKUP_TABLE_SOURCE_REQUIRED, MILLIS_PER_SECOND, QUERY_STATUS_COMPLETE,
+    ComAmazonawsCloudwatchlogsLogs20140328State, LOOKUP_TABLE_SOURCE_EXCLUSIVE, MILLIS_PER_SECOND,
+    QUERY_STATUS_COMPLETE,
 };
 
 use crate::harness::{now_ms, Logs, REGION};
@@ -48,10 +48,6 @@ const GET: &str = "GetLookupTable";
 /// The code CloudWatch Logs answers for a parameter it will not accept ("A parameter is
 /// specified incorrectly").
 const INVALID_PARAMETER: &str = "InvalidParameterException";
-
-/// The code answered for a request refused on a rule spanning two members, which no single
-/// member's constraint can express.
-const VALIDATION: &str = "ValidationException";
 
 /// The code answered when the resource a request names is not there.
 const NOT_FOUND: &str = "ResourceNotFoundException";
@@ -502,15 +498,15 @@ fn refusals() -> Vec<Refusal> {
             case: "neither content source, so there is nothing to replace the content with",
             own_arn: true,
             request: json!({}),
-            code: VALIDATION,
-            in_message: LOOKUP_TABLE_SOURCE_REQUIRED.to_string(),
+            code: INVALID_PARAMETER,
+            in_message: LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string(),
         },
         Refusal {
             case: "neither content source, with only a description to change",
             own_arn: true,
             request: json!({"description": "a description on its own"}),
-            code: VALIDATION,
-            in_message: LOOKUP_TABLE_SOURCE_REQUIRED.to_string(),
+            code: INVALID_PARAMETER,
+            in_message: LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string(),
         },
         Refusal {
             case: "a queryId naming no query of this account",

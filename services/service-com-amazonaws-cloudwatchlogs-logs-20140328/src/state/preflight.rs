@@ -16,7 +16,10 @@
 //! in is refused with the expression that form is published as
 //! ([`anomaly_detector_arn_refusal`]), the key association states
 //! [`failed_to_parse_arn_message`], and an identifier read as a log group name is held to the
-//! bound the service states for both log names ([`log_group_identifier_length_refusal`]).
+//! bound the service states for both log names ([`log_group_identifier_length_refusal`]). Where a
+//! member's own CONSTRAINT is judged here too, because the boundary walk no longer sees it, the
+//! clause it states is the one that walk would have stated
+//! ([`resource_identifier_class_refusal`]).
 
 use super::*;
 
@@ -164,8 +167,50 @@ fn emulator_arn_partition() -> String {
 /// AWS's sentence for an identifier a surface reads as an ARN and cannot parse into one, in
 /// the wording the KMS-key association states it: fixed text around the one value it carries,
 /// the identifier the request submitted.
+///
+/// ONE sentence for the whole class, whatever is wrong with the value and however long it is: a
+/// value that is no ARN at all, an ARN naming no target this surface resolves, and a value
+/// longer than the member admits — which is no ARN of any resource either — are all identifiers
+/// this surface could not read, and the refusal quotes what it was handed rather than naming a
+/// bound it checked.
 pub fn failed_to_parse_arn_message(value: &str) -> String {
     format!("Failed to parse {value} to ARN")
+}
+
+/// The member the KMS-key surface carries the identifier of the resource whose data a key
+/// encrypts on, as a clause about it spells it.
+pub const RESOURCE_IDENTIFIER_MEMBER: &str = "resourceIdentifier";
+
+/// The character class that member's value is held to, as this crate's overlay model declares
+/// it (`ResourceIdentifier` `@pattern` in `smithy-model/local-additions.json`, whose class
+/// admits the `#` the snapshot's does not — see `smithy-model/LOCAL-ADDITIONS.md`).
+pub const RESOURCE_IDENTIFIER_PATTERN: &str = r"^[\w#+=/:,.@\-\*]*$";
+
+/// [`RESOURCE_IDENTIFIER_PATTERN`] compiled once, over the WHOLE value the way the boundary
+/// walk's own check reads an anchored expression.
+static RESOURCE_IDENTIFIER_CLASS: ::std::sync::LazyLock<::regex::Regex> =
+    ::std::sync::LazyLock::new(|| {
+        ::regex::Regex::new(RESOURCE_IDENTIFIER_PATTERN)
+            .expect("the declared resourceIdentifier expression compiles")
+    });
+
+/// The refusal for a `resourceIdentifier` outside the character class the member declares, or
+/// `None` for a value inside it.
+///
+/// The member carries `skip_validation` (see `crate::ops::types::AssociateKmsKeyInput`), so the
+/// constraint the boundary walk would have reported is judged HERE instead — against the same
+/// class, stated as the same one clause in the same envelope
+/// (`crate::service::one_violation_message`) and with the submitted value withheld, so a value
+/// outside the class reads exactly as it did while the walk judged it. Asked FIRST by both
+/// handlers, which is where the walk would have reported it: a value outside the class is the
+/// member's own constraint failure rather than an identifier this surface tried to read.
+pub fn resource_identifier_class_refusal(value: &str) -> Option<String> {
+    (!RESOURCE_IDENTIFIER_CLASS.is_match(value)).then(|| {
+        crate::service::one_violation_message(
+            RESOURCE_IDENTIFIER_MEMBER,
+            &crate::service::published_pattern_requirement(RESOURCE_IDENTIFIER_PATTERN),
+        )
+    })
 }
 
 /// The resource type a log group's ARN names, and the suffix such an ARN carries when it names

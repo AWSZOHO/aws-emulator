@@ -519,8 +519,9 @@ async fn an_undiagnosed_compile_fault_is_refused_with_the_fixed_text_alone() {
 
 /// RULE: a call handed a number of arguments its function does not take is refused with WHICH
 /// WAY the count is wrong and the span, in the compiled query, of the clause whose operands the
-/// compiler counted — the offending command, or the offending call itself inside the one command
-/// acting on a LIST of expressions each read on its own — for a
+/// compiler counted — the offending command, or, inside the one command acting on a LIST of
+/// expressions each read on its own, the offending call through the end of the expression it
+/// stands in — for a
 /// function the compiler resolves BY NAME; a function the grammar admits only in a form of its
 /// own (the arithmetic functions, and the selections a `stats` command computes) is no
 /// expression at all when it is written that way, so its query is refused with the fixed text of
@@ -533,7 +534,8 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
     let window = window();
 
     // (case, the log group, the submitted query, the label the refusal states — `None` where the
-    // sentence is the undiagnosed one — and the command the span covers).
+    // sentence is the undiagnosed one — and the text the span covers, from its first character
+    // to its last).
     // `jsonParse(logField)` takes ONE argument and `abs(a)` one operand — the
     // operations-and-functions list of the query syntax `StartQuery` refers to — so a call of
     // none is too few and a call of two or more is too many.
@@ -604,19 +606,20 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
         ),
         (
             // A selection a `stats` command computes over its group, on the same terms — placed,
-            // like every other call inside that command, at the call itself.
+            // like every other call inside that command, from the call itself through the end
+            // of the expression it heads, its alias included.
             "a selection given no field",
             GROUP,
             "stats earliest() as e by k",
             None,
-            "earliest()",
+            "earliest() as e",
         ),
         (
             "another selection given no field",
             GROUP,
             "stats sortsFirst() as first_v",
             None,
-            "sortsFirst()",
+            "sortsFirst() as first_v",
         ),
     ];
 

@@ -141,9 +141,10 @@ pub(super) fn function_call_failure(
     // counts them in ([`ArgumentCountClause`]).
     let counted_clause = |call: &Call| match counted {
         ArgumentCountClause::Command(span) => span,
-        ArgumentCountClause::OffendingCall => {
-            (arguments_offset + call.at, arguments_offset + call.end)
-        }
+        ArgumentCountClause::OffendingCall => (
+            arguments_offset + call.at,
+            arguments_offset + counted_expression_end(&characters, call),
+        ),
     };
     for call in calls(&characters) {
         if !is_named_function(&call.name) {
@@ -507,13 +508,82 @@ pub(super) enum ArgumentCountClause {
     /// clause has its calls counted in (recorded: the pair spans the whole command, the command
     /// word before the call included).
     Command((usize, usize)),
-    /// The offending CALL itself — its name through the bracket that closes it — which is what a
+    /// The EXPRESSION the offending call stands in — the offending call's own name through the
+    /// last character of that expression, its `as <alias>` clause included — which is what a
     /// command acting on a LIST of expressions, each read as an expression of its own, has its
-    /// calls counted in (recorded: a bucketing call in the grouping clause of a `stats` is
-    /// reported from its own name to its own closing bracket, and not from the aggregation
-    /// before it).
+    /// calls counted in (recorded: a spread given a second argument inside a `stats` is reported
+    /// from its own name through the end of the aliased expression it heads, and a bucketing call
+    /// in the grouping clause of a `stats` from its own name to its own closing bracket, which is
+    /// where the expression it stands in ends, and not from the aggregation before it).
     OffendingCall,
 }
+
+/// One PAST the last character of the EXPRESSION `call` stands in, inside a clause written as a
+/// LIST of expressions ([`ArgumentCountClause::OffendingCall`]).
+///
+/// Such a clause is read expression by expression, and ONE expression is everything from where it
+/// opens up to the next separator of the list: a comma standing at the clause's own bracket
+/// depth, or the keyword that opens the clause a `stats` command groups by, which is a clause of
+/// its own rather than another item of the list. An expression's `as <alias>` clause is part of
+/// it — the alias names what the expression computes — so a count failure about a call inside one
+/// is placed through the end of the aliased expression and not at the call's own closing bracket.
+/// The blanks between one expression and the next belong to neither, so the span closes on the
+/// last character the expression itself wrote.
+///
+/// A call standing INSIDE another call reads the expression that carries it, because the
+/// expression the compiler could not build is the whole item either way; the span still OPENS at
+/// the offending call ([`function_call_failure`]).
+fn counted_expression_end(characters: &[char], call: &Call) -> usize {
+    let at = call.at.min(characters.len());
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    let mut end = characters.len();
+    while index < characters.len() {
+        match characters[index] {
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let separator = if depth == 0 {
+            expression_separator(characters, index)
+        } else {
+            None
+        };
+        match separator {
+            Some(_) if index > at => {
+                end = index;
+                break;
+            }
+            Some(width) => index += width,
+            None => index += 1,
+        }
+    }
+    while end > at && characters[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    end.max(call.end.min(characters.len()))
+}
+
+/// How many characters the separator standing at `index` is long, or `None` where no separator of
+/// a list of expressions stands there ([`counted_expression_end`]): a comma, and the whole word
+/// that opens the clause a `stats` command groups by.
+fn expression_separator(characters: &[char], index: usize) -> Option<usize> {
+    if characters[index] == ',' {
+        return Some(1);
+    }
+    let width = GROUPING_CLAUSE_KEYWORD.chars().count();
+    let opens = index == 0 || !is_name_character(characters[index - 1]);
+    let ends = characters
+        .get(index + width)
+        .is_none_or(|character| !is_name_character(*character));
+    let word: String = characters[index..].iter().take(width).collect();
+    (opens && ends && word.eq_ignore_ascii_case(GROUPING_CLAUSE_KEYWORD)).then_some(width)
+}
+
+/// The keyword a `stats` command writes the keys it groups by after, which separates that clause
+/// from the aggregations before it: "the aggregates come first and the grouping follows a `by`
+/// clause" (`stats count(*) as total by level, bin(5m)`).
+const GROUPING_CLAUSE_KEYWORD: &str = "by";
 
 /// A call handed a number of arguments its function is not written over, as the failure the
 /// query is refused with: `detail` is the compiler's own account of what is wrong, which the
@@ -1192,21 +1262,24 @@ mod tests {
     }
 
     /// RULE: a refusal about the OPERANDS a call was given is placed at the clause whose
-    /// operands the compiler counted — the offending CALL itself, its own name through its own
-    /// closing bracket, where each expression of the clause is counted on its own, and the span
-    /// of the whole clause where the command acts on ONE operand clause.
+    /// operands the compiler counted — from the offending CALL's own name through the end of the
+    /// EXPRESSION it stands in, its `as <alias>` clause included, where each expression of the
+    /// clause is counted on its own, and the span of the whole clause where the command acts on
+    /// ONE operand clause.
     ///
     /// The rows span which way the operands are wrong (too few, too many, and a period that
     /// names no span of time), where the offending call stands (the aggregation, the grouping
-    /// clause, aliased, and nested inside another call), and both placements over the same text.
+    /// clause, aliased and unaliased, and nested inside another call), and both placements over
+    /// the same text.
     #[test]
     fn an_operand_count_failure_is_placed_at_the_clause_whose_operands_were_counted() {
-        // (case, the arguments text, the call the span covers where each expression is counted
-        // on its own, the label the refusal states)
-        let cases: [(&str, &str, &str, &str); 6] = [
+        // (case, the arguments text, the call the span opens at, the expression it closes on,
+        // the label the refusal states)
+        let cases: [(&str, &str, &str, &str, &str); 7] = [
             (
                 "a bucket whose period names no unit",
                 " count(*) as n by bin(5)",
+                "bin(5)",
                 "bin(5)",
                 TOO_FEW_ARGUMENTS_LABEL,
             ),
@@ -1214,11 +1287,13 @@ mod tests {
                 "an aliased bucket whose period names no unit",
                 " count(*) as n by bin(5) as slot",
                 "bin(5)",
+                "bin(5) as slot",
                 TOO_FEW_ARGUMENTS_LABEL,
             ),
             (
                 "a bucket whose period is separated from its unit",
                 " count(*) as n by bin(5 m)",
+                "bin(5 m)",
                 "bin(5 m)",
                 TOO_FEW_ARGUMENTS_LABEL,
             ),
@@ -1226,30 +1301,43 @@ mod tests {
                 "an aggregation given no field",
                 " sum() as total by bin(1m)",
                 "sum()",
+                "sum() as total",
                 TOO_FEW_ARGUMENTS_LABEL,
             ),
             (
                 "a nested call given one argument too many",
                 " sum(ispresent(v, note)) as n",
                 "ispresent(v, note)",
+                "sum(ispresent(v, note)) as n",
                 TOO_MANY_ARGUMENTS_LABEL,
+            ),
+            (
+                // The offending expression is one ITEM of the list, so the span closes where
+                // that item ends and not at the end of the whole clause.
+                "an aggregation given no field beside another the signature admits",
+                " sum() as total, count(*) as n",
+                "sum()",
+                "sum() as total",
+                TOO_FEW_ARGUMENTS_LABEL,
             ),
             (
                 "a bucketing call given one argument too many",
                 " count(*) as n by bin(a, b, 1m)",
                 "bin(a, b, 1m)",
+                "bin(a, b, 1m)",
                 TOO_MANY_ARGUMENTS_LABEL,
             ),
         ];
-        for (case, arguments, clause, label) in cases {
+        for (case, arguments, clause, expression, label) in cases {
             let byte = arguments
                 .find(clause)
                 .unwrap_or_else(|| panic!("case {case:?}: the row's text carries {clause:?}"));
             let first = arguments[..byte].chars().count();
-            let at_the_call = format!(
-                "{label} ([{first},{}])",
-                first + clause.chars().count() - 1
-            );
+            let closes = arguments
+                .find(expression)
+                .unwrap_or_else(|| panic!("case {case:?}: the row's text carries {expression:?}"));
+            let last = arguments[..closes].chars().count() + expression.chars().count() - 1;
+            let at_the_call = format!("{label} ([{first},{last}])");
             let found =
                 function_call_failure("stats", arguments, 0, ArgumentCountClause::OffendingCall);
             let said = found.as_ref().and_then(|failure| failure.refusal.clone());

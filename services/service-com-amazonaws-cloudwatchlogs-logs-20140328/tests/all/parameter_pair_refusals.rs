@@ -16,8 +16,8 @@
 //! submitted request — no value, no length, no count — is interpolated into it.
 //!
 //! The table below spans what the rule generalises over: which of the three forms, which
-//! operation and member pair (seven operations, from the log-group selector pair to the
-//! lookup table's content sources), which half of a pair is the one supplied, the error
+//! operation and member pair (six operations, from the log-group selector pair to the
+//! KMS-key association's target members), which half of a pair is the one supplied, the error
 //! shape the operation answers the pair with (its own `InvalidParameterException`, or the
 //! `ValidationException` a cross-member check is answered with), and — row by row — the
 //! values the request carries, which the sentence must be invariant to.
@@ -209,18 +209,11 @@ fn cases() -> Vec<Case> {
             message: metric_pair,
             sent: vec!["Latency".to_string()],
         },
-        // The lookup table's content sources: the NEITHER half, which is worded by the
-        // either-required form. Naming BOTH is not in this class — those two operations state
-        // their own sentence for that pair ("You must specify either tableBody or queryId, but
-        // not both"), which `crate::lookup_tables` and `crate::lookup_table_updates` pin.
-        Case {
-            name: "CreateLookupTable naming neither content source",
-            operation: "CreateLookupTable",
-            body: json!({"lookupTableName": "pairs"}),
-            code: VALIDATION,
-            message: either_required("tableBody", "queryId"),
-            sent: vec!["pairs".to_string()],
-        },
+        // The lookup table's content sources are NOT in this class: those two operations hold
+        // their pair to a rule of its own — exactly one of the two is provided — and state one
+        // sentence of their own for a request naming both and for one naming neither, which
+        // `crate::lookup_table_source_exclusion`, `crate::lookup_tables` and
+        // `crate::lookup_table_updates` pin.
     ]
 }
 

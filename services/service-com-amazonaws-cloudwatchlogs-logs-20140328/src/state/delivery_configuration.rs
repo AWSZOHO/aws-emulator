@@ -290,8 +290,11 @@ pub fn delivery_suffix_path_refusal(
 /// Fixed text for that error class: it names neither the delimiter that was asked for, nor the
 /// set the service offers, nor the member it arrived on — the way every other refusal about a
 /// delivery's configuration carries nothing of the request
-/// ([`INVALID_RECORD_FIELDS_MESSAGE`], [`REPEATED_RECORD_FIELDS_MESSAGE`]).
-pub const INVALID_FIELD_DELIMITER_MESSAGE: &str = "Provided field delimiter is not offered";
+/// ([`INVALID_RECORD_FIELDS_MESSAGE`], [`REPEATED_RECORD_FIELDS_MESSAGE`]). What it states is
+/// the diagnosis: the delimiter is not one a delivery to a destination of THIS KIND is written
+/// with, which is the question the offered set answers.
+pub const INVALID_FIELD_DELIMITER_MESSAGE: &str =
+    "Provided field delimiter is invalid for delivery destination's type";
 
 /// Why a delivery's `fieldDelimiter` is refused, or `None` for one the service accepts.
 ///
@@ -365,21 +368,13 @@ pub fn unsupported_delivery_destination_type_message(
         .all(|template| {
             template.delivery_destination_type.as_deref() != Some(delivery_destination_type)
         })
-        .then(|| {
-            unsupported_delivery_destination_type(delivery_destination_type, &source.log_type)
-        })
+        .then(|| UNSUPPORTED_DELIVERY_DESTINATION_TYPE_MESSAGE.to_string())
 }
 
-/// The whole message that refusal carries: the kind of destination the create pointed at and the
-/// log type its source sends, which are the two things the pair is judged by, around fixed text.
-/// Both variable parts come from the request and the stored source rather than from the
-/// catalogue.
-fn unsupported_delivery_destination_type(
-    delivery_destination_type: &str,
-    log_type: &str,
-) -> String {
-    format!(
-        "Delivery of {log_type} to a {delivery_destination_type} delivery destination is not \
-         offered"
-    )
-}
+/// The whole message that refusal carries: FIXED text for the class, naming neither the kind of
+/// destination the create pointed at nor the log type its source sends — the two things the pair
+/// is judged by are what the sentence is ABOUT ("this resource and log type") rather than values
+/// it interpolates, the way every other refusal about a delivery's configuration carries nothing
+/// of the request ([`INVALID_FIELD_DELIMITER_MESSAGE`], [`INVALID_RECORD_FIELDS_MESSAGE`]).
+pub const UNSUPPORTED_DELIVERY_DESTINATION_TYPE_MESSAGE: &str =
+    "Invalid destination type provided for this resource and log type.";

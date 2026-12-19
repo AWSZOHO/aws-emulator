@@ -187,6 +187,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries only request metadata; this operation needs none of it.
         let _ = ctx;
 
+        // `resourceIdentifier` carries `skip_validation` (see
+        // [`crate::ops::types::DisassociateKmsKeyInput`]), so the character class the member
+        // declares is judged HERE, in the position the boundary walk would have reported it:
+        // before anything is read or resolved, as the member's own constraint failure under
+        // this operation's parameter error
+        // ([`crate::state::resource_identifier_class_refusal`]).
+        if let Some(message) = input
+            .resource_identifier
+            .as_deref()
+            .and_then(crate::state::resource_identifier_class_refusal)
+        {
+            return Err(DisassociateKmsKeyErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DisassociateKmsKeyError::from(
                 DisassociateKmsKeyErrorModeled::ServiceUnavailableException(

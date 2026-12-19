@@ -14,9 +14,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // Declared from this crate's overlay model rather than from the snapshot: the character
 // class `resourceIdentifier` admits includes `#`, which the snapshot's `ResourceIdentifier`
 // does not (see `smithy-model/LOCAL-ADDITIONS.md`).
+//
+// `resourceIdentifier` carries `skip_validation`: this surface reads the member AS AN ARN and
+// refuses one it cannot parse with a sentence that quotes the identifier VERBATIM
+// (`crate::state::failed_to_parse_arn_message`), while the boundary walk's violation carries
+// the value ELIDED, so the member is judged in the handler, where the whole value is in hand
+// (`crate::ops::associate_kms_key`). `skip_validation` drops only this member's constraint
+// traits, so every other member of the input is still judged by the walk.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#AssociateKmsKeyRequest",
-    model = "smithy-model/local-additions.json"
+    model = "smithy-model/local-additions.json",
+    skip_validation = ["resourceIdentifier"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct AssociateKmsKeyInput {

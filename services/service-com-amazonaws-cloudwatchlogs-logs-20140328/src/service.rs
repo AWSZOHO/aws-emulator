@@ -513,10 +513,6 @@ struct RefusalWording {
     /// carries, which is worded before the modelled walk is reported
     /// ([`IDENTIFIER_PREFLIGHT_OPERATIONS`]).
     preflights_log_group_identifier: bool,
-    /// Whether this operation reads its `resourceIdentifier` as an ARN before any modelled
-    /// constraint of that member is reported
-    /// ([`RESOURCE_IDENTIFIER_PREFLIGHT_OPERATIONS`]).
-    preflights_resource_identifier: bool,
     /// Whether this operation belongs to the generic resource-tagging surface, which reads its
     /// `resourceArn` as an ARN before any modelled constraint of that member is reported
     /// ([`TAGGING_OPERATIONS`]).
@@ -538,9 +534,6 @@ fn refusal_wording(operation: &str) -> RefusalWording {
         stated_member_name: stated_member_name(operation),
         words_query_id_bound: QUERY_ID_SENTENCE_OPERATIONS.binary_search(&operation).is_ok(),
         preflights_log_group_identifier: IDENTIFIER_PREFLIGHT_OPERATIONS
-            .binary_search(&operation)
-            .is_ok(),
-        preflights_resource_identifier: RESOURCE_IDENTIFIER_PREFLIGHT_OPERATIONS
             .binary_search(&operation)
             .is_ok(),
         preflights_resource_arn: TAGGING_OPERATIONS.binary_search(&operation).is_ok(),
@@ -950,54 +943,6 @@ fn preflighted_identifier_code(
     .then_some(VALIDATION_EXCEPTION)
 }
 
-/// The operations that read their `resourceIdentifier` AS AN ARN before the modelled walk's
-/// clause is reported: the two that bind a resource's data to a KMS key, whose member is "the
-/// ARN of the CloudWatch Logs resource" the key is associated with. That surface resolves the
-/// value into a target by parsing it, so a value it cannot parse — one that is no ARN, and one
-/// LONGER than the member admits, which is no ARN either — is refused with the sentence that
-/// surface states for an unparsable one ([`crate::state::failed_to_parse_arn_message`]) rather
-/// than with a clause naming the member's bound. The same reading runs in those handlers for a
-/// value the modelled walk admits, so one identifier is answered alike wherever it is refused.
-///
-/// Sorted, like [`VALIDATION_EXCEPTION_OPERATIONS`].
-const RESOURCE_IDENTIFIER_PREFLIGHT_OPERATIONS: &[&str] =
-    &["AssociateKmsKey", "DisassociateKmsKey"];
-
-/// The member those operations carry that identifier on, as a violation's path spells it.
-const RESOURCE_IDENTIFIER_MEMBER: &str = "resourceIdentifier";
-
-/// The refusal such an operation states for a `resourceIdentifier` the modelled walk found
-/// LONGER than the member admits, or `None` for a violation of another class, which keeps its
-/// clause.
-///
-/// A value past that bound is no ARN of any resource, so the surface answers it as the identifier
-/// it could not read rather than with the member's bound: an ARN-shaped value with the sentence
-/// this service's request validation states for an identifier it could not parse as an ARN
-/// ([`UNPARSABLE_ARN_MESSAGE`], the same sentence the log-group identifier pre-flight states),
-/// and a value that does not even open as an ARN with the sentence this surface states for one
-/// ([`crate::state::failed_to_parse_arn_message`]), which quotes what it was handed. Both under
-/// this surface's own request-validation code.
-fn preflighted_resource_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
-    violations.iter().find_map(|violation| {
-        if violation.path != RESOURCE_IDENTIFIER_MEMBER {
-            return None;
-        }
-        if !matches!(violation.kind, ViolationKind::MaxLength(_)) {
-            return None;
-        }
-        let value = violation.value.as_deref()?;
-        let message = if value.starts_with(ARN_PREFIX) {
-            UNPARSABLE_ARN_MESSAGE.to_string()
-        } else {
-            crate::state::failed_to_parse_arn_message(value)
-        };
-        Some(Refused {
-            code: VALIDATION_EXCEPTION.to_string(),
-            message,
-        })
-    })
-}
-
 /// The whole refusal the served operation answers for `violations`: the code and the message,
 /// chosen together because every class a SURFACE words carries both halves of its own
 /// ([`tagging_resource_arn_refusal`], [`required_identifiers_refusal`],
@@ -1020,11 +965,6 @@ fn served_refusal(wording: &RefusalWording, violations: &[Violation]) -> Option<
     }
     if wording.preflights_log_group_identifier {
         if let Some(refused) = preflighted_identifier_refusal(violations) {
-            return Some(refused);
-        }
-    }
-    if wording.preflights_resource_identifier {
-        if let Some(refused) = preflighted_resource_identifier_refusal(violations) {
             return Some(refused);
         }
     }
@@ -1163,6 +1103,14 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 /// ([`published_member_classes`]) state it alike.
 pub(crate) fn pattern_requirement(expression: &str) -> String {
     format!("Member must satisfy regular expression pattern: {expression}")
+}
+
+/// The requirement a value outside the `@pattern` the model spells `declared` failed, in the
+/// expression this service states for it ([`PUBLISHED_PATTERNS`]) — for a HANDLER judging a
+/// member whose constraints the boundary walk no longer sees (one carrying `skip_validation`),
+/// so the clause it states and the clause the walk states for that expression are one.
+pub(crate) fn published_pattern_requirement(declared: &str) -> String {
+    pattern_requirement(published_pattern(declared))
 }
 
 /// The requirement one violation reported AT `member` states: [`requirement`]'s sentence, with

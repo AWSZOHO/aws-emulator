@@ -328,12 +328,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
     // `strcontains(string1, string2)` and `isIpInSubnet(fieldName, string)` over two,
     // `replace(string1, string2, string3)` over three, `substr(string1, number1[, number2])`
     // over two or three, and a trim over one or two.
-    type RefusedCase<'a> = (&'a str, &'a str, &'a str, &'a str);
+    type RefusedCase<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
     let refused: Vec<RefusedCase> = vec![
         (
             "a fromMillis given two arguments",
             "fields fromMillis(ms, 1) as t",
             TOO_MANY_ARGUMENTS,
+            "fields fromMillis(ms, 1) as t",
             "fields fromMillis(ms, 1) as t",
         ),
         (
@@ -341,11 +342,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields fromMillis() as t",
             TOO_FEW_ARGUMENTS,
             "fields fromMillis() as t",
+            "fields fromMillis() as t",
         ),
         (
             "an isEmpty given two fields",
             "fields isempty(note, n) as e",
             TOO_MANY_ARGUMENTS,
+            "fields isempty(note, n) as e",
             "fields isempty(note, n) as e",
         ),
         (
@@ -353,11 +356,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields strcontains(v, 'a', 'b', 1) as c",
             TOO_MANY_ARGUMENTS,
             "fields strcontains(v, 'a', 'b', 1) as c",
+            "fields strcontains(v, 'a', 'b', 1) as c",
         ),
         (
             "a strcontains given one",
             "fields strcontains(v) as c",
             TOO_FEW_ARGUMENTS,
+            "fields strcontains(v) as c",
             "fields strcontains(v) as c",
         ),
         (
@@ -365,11 +370,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields unmask(v, note) as u",
             TOO_MANY_ARGUMENTS,
             "fields unmask(v, note) as u",
+            "fields unmask(v, note) as u",
         ),
         (
             "a presence test given two fields",
             "filter ispresent(v, note)",
             TOO_MANY_ARGUMENTS,
+            "filter ispresent(v, note)",
             "filter ispresent(v, note)",
         ),
         (
@@ -377,11 +384,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields strlen(v, 2) as n",
             TOO_MANY_ARGUMENTS,
             "fields strlen(v, 2) as n",
+            "fields strlen(v, 2) as n",
         ),
         (
             "a replace given four arguments",
             "fields replace(v, 'a', 'b', 'c') as r",
             TOO_MANY_ARGUMENTS,
+            "fields replace(v, 'a', 'b', 'c') as r",
             "fields replace(v, 'a', 'b', 'c') as r",
         ),
         (
@@ -389,11 +398,13 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields substr(v, 0, 1, 2) as s",
             TOO_MANY_ARGUMENTS,
             "fields substr(v, 0, 1, 2) as s",
+            "fields substr(v, 0, 1, 2) as s",
         ),
         (
             "a trim given a third argument",
             "fields trim(v, 'a', 'b') as t",
             TOO_MANY_ARGUMENTS,
+            "fields trim(v, 'a', 'b') as t",
             "fields trim(v, 'a', 'b') as t",
         ),
         (
@@ -401,19 +412,22 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             "fields isIpInSubnet(v, '10.0.0.0/8', 1) as i",
             TOO_MANY_ARGUMENTS,
             "fields isIpInSubnet(v, '10.0.0.0/8', 1) as i",
+            "fields isIpInSubnet(v, '10.0.0.0/8', 1) as i",
         ),
         (
             // Inside the one command whose operand is a LIST of expressions the compiler reads
-            // on their own, each expression is counted on its own, so the span is the offending
-            // CALL — here the nested presence test, not the aggregation that carries it.
+            // on their own, each expression is counted on its own, so the span opens at the
+            // offending CALL — here the nested presence test, not the aggregation that carries
+            // it — and closes on the end of the expression it stands in, its alias included.
             "a call that is wrong further along the pipeline",
             "fields @message | stats sum(ispresent(v, note)) as n",
             TOO_MANY_ARGUMENTS,
             "ispresent(v, note)",
+            "sum(ispresent(v, note)) as n",
         ),
     ];
 
-    for (case, query_string, label, clause) in refused {
+    for (case, query_string, label, clause, expression) in refused {
         let (status, body) = logs
             .call(
                 START,
@@ -439,17 +453,19 @@ async fn a_call_outside_its_signatures_argument_count_starts_no_query() {
             .unwrap_or_else(|| panic!("case {case:?}: a refusal carries a message, got {body}"))
             .to_string();
         let sentence = without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED);
-        // The clause at fault is the offending command, placed in the text the service
-        // COMPILED: the clause the request's parameters stand for, then the submitted string.
+        // The clause at fault opens at the offending call and closes on the expression it
+        // stands in, placed in the text the service COMPILED: the clause the request's
+        // parameters stand for, then the submitted string.
         let at = query_string
             .rfind(clause)
             .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {clause:?}"));
-        let start = compiled_offset(&[GROUP], window.0, window.1, query_string)
-            + query_string[..at].chars().count();
-        let expected = format!(
-            "{label} ([{start},{}])",
-            start + clause.chars().count() - 1
-        );
+        let opens = compiled_offset(&[GROUP], window.0, window.1, query_string);
+        let start = opens + query_string[..at].chars().count();
+        let closes = query_string
+            .rfind(expression)
+            .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {expression:?}"));
+        let last = opens + query_string[..closes].chars().count() + expression.chars().count() - 1;
+        let expected = format!("{label} ([{start},{last}])");
         assert_eq!(
             sentence, expected,
             "case {case:?}: expected {expected:?}, got {sentence:?}"

@@ -35,8 +35,7 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     log_group_arn, lookup_table_arn, parse_table_body, query_not_found_message,
     ComAmazonawsCloudwatchlogsLogs20140328State, LookupTableRecord, TableBodyShape,
-    LOOKUP_TABLE_SOURCE_EXCLUSIVE, LOOKUP_TABLE_SOURCE_REQUIRED, MAX_LOOKUP_TABLES,
-    MAX_LOOKUP_TABLE_BYTES_TOTAL,
+    LOOKUP_TABLE_SOURCE_EXCLUSIVE, MAX_LOOKUP_TABLES, MAX_LOOKUP_TABLE_BYTES_TOTAL,
 };
 
 use crate::harness::{now_ms, Logs, REGION};
@@ -49,10 +48,6 @@ const GET: &str = "GetLookupTable";
 /// `CreateLookupTable` and `GetLookupTable` both declare for one ("A parameter is specified
 /// incorrectly").
 const INVALID_PARAMETER: &str = "InvalidParameterException";
-
-/// The code answered for a request refused on a rule spanning two members, which no single
-/// member's constraint can express.
-const VALIDATION: &str = "ValidationException";
 
 /// The code answered when the resource a request names is not there.
 const NOT_FOUND: &str = "ResourceNotFoundException";
@@ -426,8 +421,8 @@ fn refusals() -> Vec<Refusal> {
         Refusal {
             case: "neither content source",
             request: json!({"lookupTableName": "refused"}),
-            code: VALIDATION,
-            in_message: LOOKUP_TABLE_SOURCE_REQUIRED.to_string(),
+            code: INVALID_PARAMETER,
+            in_message: LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string(),
         },
         Refusal {
             case: "a queryId naming no completed or cancelled query",

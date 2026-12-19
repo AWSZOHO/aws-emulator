@@ -928,10 +928,12 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
 
     // A period that is no span of time is the same fault, stated at the same clause as every
     // other argument-count refusal of this service: the whole command, and inside a `stats` —
-    // whose operand is a LIST of expressions each read on its own — the offending call alone.
-    for (case, query_string, clause) in [
+    // whose operand is a LIST of expressions each read on its own — from the offending call
+    // through the end of the expression it stands in.
+    for (case, query_string, clause, expression) in [
         (
             "a date truncation whose period is no span of time",
+            "fields datefloor(@timestamp, 1x) as floored",
             "fields datefloor(@timestamp, 1x) as floored",
             "fields datefloor(@timestamp, 1x) as floored",
         ),
@@ -939,29 +941,34 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
             "a bucket whose period names no unit",
             "stats count(*) as n by bin(5)",
             "bin(5)",
+            "bin(5)",
         ),
         (
             "a bucket whose period is separated from its unit",
             "stats count(*) as n by bin(5 m)",
             "bin(5 m)",
+            "bin(5 m)",
         ),
         (
             // The same fault with the bucket ALIASED, so the call's own closing bracket is not
-            // the last character of the command either.
+            // the last character of the expression it heads either.
             "an aliased bucket whose period names no unit",
             "stats count(*) as n by bin(5) as slot",
             "bin(5)",
+            "bin(5) as slot",
         ),
     ] {
         let said = refused(&logs, case, GROUP, window, query_string).await;
-        let at = compiled_offset(&[GROUP], window.0, window.1, query_string)
+        let opens = compiled_offset(&[GROUP], window.0, window.1, query_string);
+        let at = opens
             + query_string
                 .find(clause)
                 .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {clause:?}"));
-        let expected = format!(
-            "{TOO_FEW_ARGUMENTS} ([{at},{}])",
-            at + clause.chars().count() - 1
-        );
+        let closes = query_string
+            .find(expression)
+            .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {expression:?}"));
+        let last = opens + query_string[..closes].chars().count() + expression.chars().count() - 1;
+        let expected = format!("{TOO_FEW_ARGUMENTS} ([{at},{last}])");
         assert_eq!(
             said, expected,
             "case {case:?}: expected {expected:?}, got {said:?}"

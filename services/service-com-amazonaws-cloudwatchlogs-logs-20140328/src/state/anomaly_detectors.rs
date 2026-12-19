@@ -488,41 +488,35 @@ pub enum LookupTableSource {
     QueryId(String),
 }
 
-/// The refusal for a request that names BOTH of a lookup table's content sources.
+/// The refusal for a request that names the WRONG NUMBER of a lookup table's content sources.
 ///
-/// The sentence is the one the operations themselves state for the pair — "You must specify
-/// either `tableBody` or `queryId`, but not both"
-/// (`smithy_query(query="doc",shape="CreateLookupTableRequest",member="queryId")`) — rather than
-/// this service's generic exclusive-pair form, and it names the two members and nothing of the
-/// request. It is answered with the `InvalidParameterException` these operations model for a
-/// parameter specified incorrectly.
+/// A lookup table is filled from EXACTLY ONE of them — a table is created "by uploading CSV data
+/// or from CloudWatch Logs query results" and updated by "replacing all of its content with new
+/// CSV data or CloudWatch Logs query results" — so the sentence states that rule, and it answers
+/// a request naming BOTH and a request naming NEITHER alike: one sentence for the one rule
+/// either of them broke. It is FIXED text for the class: the two member names are part of the
+/// sentence the rule is stated in and nothing of the request appears in it, and it is answered
+/// with the `InvalidParameterException` these operations model for a parameter specified
+/// incorrectly.
 pub const LOOKUP_TABLE_SOURCE_EXCLUSIVE: &str =
-    "You must specify either tableBody or queryId, but not both.";
+    "Exactly one of tableBody or queryId must be provided, but not both";
 
-/// The refusal for a lookup-table write that names neither content source: a table is
-/// created "by uploading CSV data or from CloudWatch Logs query results" and updated by
-/// "replacing all of its content with new CSV data or CloudWatch Logs query results", so a
-/// create or an update naming neither names nothing to fill the table from. Answered with the
-/// `ValidationException` those operations model, as its recorded refusal carries.
-pub static LOOKUP_TABLE_SOURCE_REQUIRED: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| super::parameter_pairs::either_required("tableBody", "queryId"));
-
-/// Resolve what a lookup-table request populates the table from. `Ok(None)` is a request
-/// that names NEITHER source, which neither a create nor an update may be: both state "You
-/// must specify either tableBody or queryId, but not both", and an update is itself a
-/// content replacement ("Updates an existing lookup table by replacing all of its content
-/// with new CSV data or CloudWatch Logs query results"). The `Err` carries the message to
-/// refuse a request naming BOTH with; a caller refuses `Ok(None)` with
-/// [`LOOKUP_TABLE_SOURCE_REQUIRED`].
+/// Resolve what a lookup-table request populates the table from, or the message a request that
+/// names the wrong number of content sources is refused with
+/// ([`LOOKUP_TABLE_SOURCE_EXCLUSIVE`]).
+///
+/// Neither a create nor an update may name both or neither: a create builds the table from one
+/// of the two, and an update is itself a content replacement ("Updates an existing lookup table
+/// by replacing all of its content with new CSV data or CloudWatch Logs query results"), so the
+/// same rule governs both and they state the same sentence for it.
 pub fn resolve_lookup_table_source(
     table_body: Option<&str>,
     query_id: Option<&str>,
-) -> Result<Option<LookupTableSource>, String> {
+) -> Result<LookupTableSource, String> {
     match (table_body, query_id) {
-        (Some(body), None) => Ok(Some(LookupTableSource::TableBody(body.to_string()))),
-        (None, Some(query_id)) => Ok(Some(LookupTableSource::QueryId(query_id.to_string()))),
-        (Some(_), Some(_)) => Err(LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string()),
-        (None, None) => Ok(None),
+        (Some(body), None) => Ok(LookupTableSource::TableBody(body.to_string())),
+        (None, Some(query_id)) => Ok(LookupTableSource::QueryId(query_id.to_string())),
+        (Some(_), Some(_)) | (None, None) => Err(LOOKUP_TABLE_SOURCE_EXCLUSIVE.to_string()),
     }
 }
 

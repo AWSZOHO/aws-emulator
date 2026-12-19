@@ -45,7 +45,14 @@ const VALIDATION: &str = "ValidationException";
 
 /// The whole message a delimiter the service does not offer is refused with: fixed text for the
 /// class, written out here rather than read from the crate.
-const INVALID_DELIMITER: &str = "Provided field delimiter is not offered";
+const INVALID_DELIMITER: &str = "Provided field delimiter is invalid for delivery destination's \
+                                type";
+
+/// The whole message a pairing the service publishes no delivery of is refused with: fixed text
+/// for the class as well — neither the log type nor the kind of destination appears in it — and
+/// written out here rather than read from the crate.
+const INVALID_DESTINATION_TYPE: &str =
+    "Invalid destination type provided for this resource and log type.";
 
 /// A delivery source over one log group of this account.
 async fn log_group_source(logs: &Logs, name: &str, group: &str) {
@@ -407,13 +414,9 @@ async fn a_create_pairs_a_source_only_with_a_published_kind_of_destination() {
                 code, VALIDATION,
                 "case {case:?}: expected {VALIDATION}, got {code} {message:?}"
             );
-            let expected = format!(
-                "Delivery of {} to a XRAY delivery destination is not offered",
-                pairing.log_type
-            );
             assert_eq!(
-                message, expected,
-                "case {case:?}: expected {expected:?}, got {message:?}"
+                message, INVALID_DESTINATION_TYPE,
+                "case {case:?}: expected {INVALID_DESTINATION_TYPE:?}, got {message:?}"
             );
             let deliveries = logs.ok("DescribeDeliveries", &json!({})).await;
             let stored = deliveries["deliveries"]

@@ -115,8 +115,9 @@ fn requests(identifier: &str, key: &str, is_arn: bool) -> Vec<(&'static str, Val
 /// are `@length(1, 2048)`) is no ARN of any resource and no log group name either, so each
 /// surface that READS it answers it as the identifier it could not read rather than with the
 /// member's own bound: the ARN sentence this service's request validation states for an
-/// identifier it could not parse as one, or — where the value was read as a NAME — the bound the
-/// two log names share.
+/// identifier it could not parse as one — the KMS-key surface quoting the identifier it was
+/// handed, whatever its length — or, where the value was read as a NAME, the bound the two log
+/// names share.
 #[tokio::test]
 async fn an_identifier_past_the_members_bound_is_answered_as_an_unreadable_one() {
     let logs = Logs::new();
@@ -136,7 +137,7 @@ async fn an_identifier_past_the_members_bound_is_answered_as_an_unreadable_one()
             past_identifier_bound.clone(),
             true,
             UNPARSABLE,
-            UNPARSABLE.to_string(),
+            format!("Failed to parse {past_identifier_bound} to ARN"),
         ),
         (
             "a bare name past the identifier's own length bound",

@@ -387,9 +387,10 @@ fn compile_stage(
         // counted in it — except in the one command whose operand is a LIST of expressions the
         // compiler reads as expressions of its own, the aggregations a `stats` folds and the
         // keys it groups by, where each of those expressions is counted on its own, so the
-        // clause is the offending CALL (recorded: a call given a number of arguments its
-        // function does not take is placed at the whole command, and at the offending call
-        // alone inside a `stats`).
+        // clause runs from the offending CALL through the end of the expression it stands in
+        // (recorded: a call given a number of arguments its function does not take is placed at
+        // the whole command, and inside a `stats` from the offending call's own name through the
+        // last character of the aliased expression it heads).
         let call_clause = if lowercased == STATS {
             functions::ArgumentCountClause::OffendingCall
         } else {
