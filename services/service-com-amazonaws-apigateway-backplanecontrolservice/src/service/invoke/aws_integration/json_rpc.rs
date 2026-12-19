@@ -90,6 +90,12 @@ pub(super) struct JsonRpcApi {
     /// addresses the ARN's resource. A name becomes the
     /// `{resource-type}{delimiter}{name}` resource field of an ARN in the call's own
     /// partition, Region and account ([`JsonRpcApi::resource_delimiter`]).
+    ///
+    /// A member AWS publishes as taking every spelling of its resource's identifier belongs
+    /// here: a value of it that is itself an ARN of that type names the resource outright, and
+    /// one that names another resource type of the api is an indirection this plane does not
+    /// resolve ([`named_resource`]). They are one identifier under several spellings of the
+    /// same resource, so one member carries them all.
     pub(super) name_members: &'static [(&'static str, &'static str)],
     /// What this api's frontend names an AUTHORIZATION REFUSAL in the body's `__type`, or
     /// `None` where it names it by the bare error code ([`ACCESS_DENIED_TYPE`]).
@@ -111,6 +117,7 @@ const SERVED: &[&JsonRpcApi] = &[
     &super::firehose::API,
     &super::states::API,
     &super::events::API,
+    &super::kms::API,
 ];
 
 /// The status one of these apis refuses a call the caller may not make with: each declares
@@ -384,12 +391,43 @@ fn addressed_resource(api: &JsonRpcApi, body: &[u8]) -> Addressed {
         .iter()
         .find_map(|(member, resource_type)| text(member).map(|name| (*resource_type, name)))
     {
-        return Addressed::Named {
-            resource_type,
-            name,
-        };
+        return named_resource(api, resource_type, name);
     }
     Addressed::Any
+}
+
+/// What a value a NAME member of `api` carries addresses, which is not always a bare name:
+/// such a member is published as taking every spelling of the identifier its resource is
+/// named by — "use its key ID, key ARN, alias name, or alias ARN" — so the value is read as
+/// what it IS rather than as what the member usually carries.
+///
+/// * an ARN of THIS api whose resource is of the type the member publishes names that resource
+///   outright, wherever it is held — an ARN is the resource, whichever member it arrived in;
+/// * a value that names something else — an ARN of another resource type of the api, an ARN of
+///   another service altogether, or a name already written with another type in front of it, as
+///   such an api writes an alias (`alias/ExampleAlias`) — reaches the addressed resource only
+///   through an INDIRECTION the service itself resolves, or names nothing this api holds at
+///   all. Which resource the call then addresses is that service's own record and not a fact
+///   this plane holds, so the call names no resource of its own and the service it is made to
+///   decides what it addresses — the same standing as a request that identifies its resource
+///   through a token the service minted ([`Call::names_its_resource`]). An ARN of another
+///   vendor is never this api's resource, so stating it as one would ask IAM about a resource
+///   no grant for this api can be written on;
+/// * anything else is a bare name of the type the member publishes.
+fn named_resource(api: &JsonRpcApi, resource_type: &'static str, name: String) -> Addressed {
+    if let Some(arn) = ::service_common::arn::parse(&name) {
+        if arn.vendor != api.subdomain || arn.resource_type() != resource_type {
+            return Addressed::Any;
+        }
+        return Addressed::Arn(name);
+    }
+    if name.contains(api.resource_delimiter) {
+        return Addressed::Any;
+    }
+    Addressed::Named {
+        resource_type,
+        name,
+    }
 }
 
 /// What one of these apis answers a call the integration's role may not make: the refusal its
@@ -620,6 +658,41 @@ mod tests {
                 "firehose:ListDeliveryStreams",
                 "arn:aws:firehose:eu-west-1:000000000000:deliverystream/*",
             ),
+            (
+                "a key action naming its key by the bare key id, a member that takes either \
+                 spelling",
+                &super::super::kms::API,
+                "Decrypt",
+                r#"{"CiphertextBlob":"AQID","KeyId":"1234abcd-12ab-34cd-56ef-1234567890ab"}"#,
+                "kms:Decrypt",
+                "arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+            ),
+            (
+                "the same key named by its key ARN, which names the resource outright",
+                &super::super::kms::API,
+                "Encrypt",
+                r#"{"KeyId":"arn:aws:kms:us-east-2:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab","Plaintext":"aGk="}"#,
+                "kms:Encrypt",
+                "arn:aws:kms:us-east-2:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+            ),
+            (
+                "the same key named by an alias, which reaches the key only through a record \
+                 the service holds",
+                &super::super::kms::API,
+                "Decrypt",
+                r#"{"CiphertextBlob":"AQID","KeyId":"alias/ExampleAlias"}"#,
+                "kms:Decrypt",
+                "arn:aws:kms:eu-west-1:000000000000:key/*",
+            ),
+            (
+                "a key request naming no key, which a symmetric ciphertext's own metadata \
+                 names instead",
+                &super::super::kms::API,
+                "Decrypt",
+                r#"{"CiphertextBlob":"AQID"}"#,
+                "kms:Decrypt",
+                "arn:aws:kms:eu-west-1:000000000000:key/*",
+            ),
         ];
         for (case, api, action, body, expected_action, expected_resource) in rows {
             let call = call(api, action, body);
@@ -731,6 +804,50 @@ mod tests {
                 "a delivery-stream listing, which names no stream",
                 &super::super::firehose::API,
                 r#"{"Limit":10}"#,
+                Addressed::Any,
+            ),
+            (
+                "a key id, the bare spelling of a member that takes either",
+                &super::super::kms::API,
+                r#"{"KeyId":"1234abcd-12ab-34cd-56ef-1234567890ab","Plaintext":"aGk="}"#,
+                Addressed::Named {
+                    resource_type: "key",
+                    name: "1234abcd-12ab-34cd-56ef-1234567890ab".to_string(),
+                },
+            ),
+            (
+                "a key ARN in that same member, which names the resource outright",
+                &super::super::kms::API,
+                r#"{"KeyId":"arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab"}"#,
+                Addressed::Arn(
+                    "arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+                        .to_string(),
+                ),
+            ),
+            (
+                "an alias ARN in that same member, a resource of another type of the api, \
+                 which stands for a key only the service can name",
+                &super::super::kms::API,
+                r#"{"KeyId":"arn:aws:kms:eu-west-1:000000000000:alias/ExampleAlias"}"#,
+                Addressed::Any,
+            ),
+            (
+                "an alias name in that same member, the same indirection spelled as a name",
+                &super::super::kms::API,
+                r#"{"KeyId":"alias/ExampleAlias"}"#,
+                Addressed::Any,
+            ),
+            (
+                "an ARN of another service in that same member, which names no resource of \
+                 this api",
+                &super::super::kms::API,
+                r#"{"KeyId":"arn:aws:dynamodb:eu-west-1:000000000000:key/1234abcd"}"#,
+                Addressed::Any,
+            ),
+            (
+                "a key request naming no key at all",
+                &super::super::kms::API,
+                r#"{"CiphertextBlob":"AQID"}"#,
                 Addressed::Any,
             ),
         ];

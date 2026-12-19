@@ -384,6 +384,22 @@ pub(crate) fn gateway_with_acm_and_kms() -> Gateway {
     gateway
 }
 
+/// One emulator with this service, AWS KMS and AWS IAM mounted on ONE shared engine.
+///
+/// A deployed method whose `AWS` integration names a key action is served by MAKING that call
+/// against the service that holds the key, and the role the integration names is IAM's record,
+/// so all three have to be mounted on the same router for such a method to be driven end to
+/// end. Built on [`gateway_with_iam`], so there is still one place each of those services is
+/// mounted.
+pub(crate) fn gateway_with_kms_and_iam() -> Gateway {
+    let mut gateway = gateway_with_iam();
+    let engine = Arc::clone(&gateway.engine);
+    gateway
+        .router
+        .register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(engine));
+    gateway
+}
+
 /// One emulator with this service AND AWS KMS mounted on one shared engine, and NO
 /// Certificate Manager.
 ///

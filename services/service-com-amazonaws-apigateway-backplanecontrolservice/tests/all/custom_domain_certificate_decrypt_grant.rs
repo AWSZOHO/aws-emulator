@@ -97,7 +97,12 @@ const CERTIFICATE_NOT_OWNED: &str =
 /// That service speaks `awsJson1_1`: a POST carrying the operation in `x-amz-target`. The
 /// request goes through the SAME router the apigateway calls go through, so both services
 /// read one engine.
-async fn kms_call(gateway: &Gateway, operation: &str, body: Value) -> (u16, Value) {
+///
+/// `pub(crate)` for the sibling suite that observes the same service through it — the
+/// `kms_service_integration` suite, whose methods front key actions — so the wire facts of that
+/// api live in ONE place in this test target, as the sibling per-service callers do
+/// (`dynamodb_service_integration::dynamodb`).
+pub(crate) async fn kms_call(gateway: &Gateway, operation: &str, body: Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
