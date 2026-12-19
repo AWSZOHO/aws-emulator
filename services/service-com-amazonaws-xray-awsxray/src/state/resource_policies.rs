@@ -122,8 +122,9 @@ pub fn delete_revision_conflict_message(policy_name: &str) -> String {
 /// hold, under the one client-error class that call models
 /// (`InvalidRequestException`).
 ///
-/// The name is the request's own, so a caller addressing several policies can tell
-/// which call was refused.
+/// X-Ray's own sentence for the class, the closing full stop included; the name is
+/// the request's own, so a caller addressing several policies can tell which call
+/// was refused.
 pub fn no_such_policy_message(policy_name: &str) -> String {
     format!("The resource policy {policy_name} does not exist.")
 }

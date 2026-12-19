@@ -34,6 +34,12 @@
 //! recomputed from the derived graph's own node spans, so they report the
 //! interval the answered graph covers rather than the window that was asked for.
 //!
+//! The pagination this operation MODELS is not served: a `NextToken` is refused
+//! with `InvalidRequestException` (400) in this operation's own words
+//! ([`crate::state::PARAMETER_PAGINATION_UNSUPPORTED_MESSAGE`]) BEFORE the
+//! insight is resolved, and no cursor is handed out — one call answers for the
+//! whole derived graph.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -198,6 +204,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let start = crate::state::epoch_seconds(&input.start_time);
         let end = crate::state::epoch_seconds(&input.end_time);
+        // VALIDATED BEFORE THE INSIGHT IS RESOLVED: the pagination this operation
+        // MODELS is not available on it — one call answers for the whole graph,
+        // so this read hands out no cursor and can resume from none. ANY token is
+        // refused, for being a token at all rather than for not being recognised,
+        // and it is refused ahead of the insight lookup: a caller paginating the
+        // impact graph is told the paging is unavailable rather than that its
+        // insight does not exist.
+        if input.next_token.is_some() {
+            return Err(refuse(
+                crate::state::PARAMETER_PAGINATION_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
         // The crate's ONE window check, so every operation taking a required
         // `[StartTime, EndTime]` refuses the same windows with the same wording.
         if let Err(window) =
@@ -267,16 +285,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let graph_start = node_bound(&services, |service| service.start_time.as_ref(), f64::min);
         let graph_end = node_bound(&services, |service| service.end_time.as_ref(), f64::max);
 
-        // Paged after the graph is derived, so a node's `ReferenceId` is the
-        // same on whichever page it lands and an edge's names a node of the same
-        // graph.
-        let page = crate::state::page_service_graph(
-            &services,
-            input.next_token.as_deref(),
-            crate::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE,
-        )
-        .map_err(refuse)?;
-
+        // Answered whole: this read hands out no cursor (the token it would
+        // resume from is refused above), so every node of the derived graph
+        // travels in the one answer and a node's `ReferenceId` names a node of
+        // that same graph.
         Ok(GetInsightImpactGraphOutput {
             // The stored insight's own id, which is the id it is keyed by.
             insight_id: insight
@@ -288,8 +300,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             end_time: Some(input.end_time),
             service_graph_start_time: graph_start.map(crate::state::timestamp_of),
             service_graph_end_time: graph_end.map(crate::state::timestamp_of),
-            services: Some(page.services.iter().map(structural).collect()),
-            next_token: page.next_token,
+            services: Some(services.iter().map(structural).collect()),
+            next_token: None,
         })
     }
 }

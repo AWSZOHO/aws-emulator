@@ -76,6 +76,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+pub mod applied_patterns;
 pub mod authorization;
 pub mod request_layer;
 

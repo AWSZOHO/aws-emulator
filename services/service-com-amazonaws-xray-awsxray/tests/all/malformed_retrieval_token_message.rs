@@ -8,12 +8,16 @@
 //! operation's own clause naming the parameter and the value the request
 //! submitted, then the clause of the execution-id decoder the value was handed
 //! to. The submitted value is the sentence's only variable, and WHICH decoder
-//! clause follows depends on how far the value got: a value carrying a character
-//! outside the alphabet a token is encoded in never decoded, so the clause
-//! states only that the execution id was invalid and names nothing; a value
-//! written in that alphabet WAS read as an encoded execution id and rejected —
-//! for its width or for its integrity check — so the clause names the value it
-//! could not decode. Both classes are the same refusal class — 400
+//! clause follows depends on how far the value got and on what the outer clause
+//! already said: a value carrying a character outside the alphabet a token is
+//! encoded in never decoded, so the clause states only that the execution id was
+//! invalid and names nothing; a value written in that alphabet WAS read as an
+//! encoded execution id and rejected — for its width or for its integrity check —
+//! so the clause names the value it could not decode, in the operation whose
+//! outer clause names the retrieval token rather than the execution id encoded in
+//! it. A reader whose outer clause already reads "Invalid execution id <value>"
+//! states the fixed cause clause instead of repeating that value under a second
+//! label. Both classes are the same refusal class — 400
 //! `InvalidRequestException`, before any lookup.
 //!
 //! Rows differ along what that rule generalises over: how the value misses the
@@ -77,17 +81,23 @@ fn expected_message(member: &str, token: &str, class: Class) -> String {
     match class {
         Class::NotTokenForm => format!("Invalid {member} {token} passed: {DECODER_CLAUSE}"),
         Class::Undecodable => {
-            format!("Invalid {member} {token} passed: {UNDECODABLE_CLAUSE}{token}")
+            super::retrieval_token_exact_byte_integrity::undecodable_message(member, token)
         }
     }
 }
 
 /// How often the rule has the sentence name the submitted value: once for a
-/// value that never decoded, twice for one the decoder rejected by name.
-fn expected_echoes(class: Class) -> usize {
+/// value that never decoded — and once for one the decoder rejected where the
+/// outer clause already named the execution id — twice where that clause names
+/// it under its own label.
+fn expected_echoes(member: &str, class: Class) -> usize {
     match class {
-        Class::NotTokenForm => 1,
-        Class::Undecodable => 2,
+        Class::Undecodable
+            if super::retrieval_token_exact_byte_integrity::names_the_decoded_value(member) =>
+        {
+            2
+        }
+        _ => 1,
     }
 }
 
@@ -246,7 +256,14 @@ async fn a_malformed_retrieval_token_is_refused_in_the_words_of_its_own_class() 
             );
             let expected_inner = match class {
                 Class::NotTokenForm => DECODER_CLAUSE.to_string(),
-                Class::Undecodable => format!("{UNDECODABLE_CLAUSE}{token}"),
+                Class::Undecodable
+                    if super::retrieval_token_exact_byte_integrity::names_the_decoded_value(
+                        member,
+                    ) =>
+                {
+                    format!("{UNDECODABLE_CLAUSE}{token}")
+                }
+                Class::Undecodable => DECODER_CLAUSE.to_string(),
             };
             assert_eq!(
                 inner, expected_inner,
@@ -254,9 +271,9 @@ async fn a_malformed_retrieval_token_is_refused_in_the_words_of_its_own_class() 
             );
             assert_eq!(
                 said.matches(token.as_str()).count(),
-                expected_echoes(*class),
+                expected_echoes(member, *class),
                 "case {case:?} on {operation}: expected the value named {} time(s), got {said:?}",
-                expected_echoes(*class)
+                expected_echoes(member, *class)
             );
         }
     }

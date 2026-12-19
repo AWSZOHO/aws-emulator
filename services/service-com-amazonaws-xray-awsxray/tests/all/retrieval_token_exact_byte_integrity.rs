@@ -9,10 +9,16 @@
 //! an issued one in ANY single character — the CASE of a digit included — is a
 //! value this service could not have issued, and a value of the token form that
 //! does not verify is refused as a malformed parameter
-//! (`InvalidRequestException`, HTTP 400) naming the value the execution-id
-//! decoder could not decode, never as a retrieval that is gone
-//! (`ResourceNotFoundException`, HTTP 404) and never served. The 404 belongs to a
-//! value that verifies character for character and yet names no live retrieval.
+//! (`InvalidRequestException`, HTTP 400) in the words of the operation that was
+//! called, never as a retrieval that is gone (`ResourceNotFoundException`, HTTP
+//! 404) and never served. The 404 belongs to a value that verifies character for
+//! character and yet names no live retrieval.
+//!
+//! Which words those are is the operation's own: the decoder's clause names the
+//! value it could not decode only where the OUTER clause has not named the
+//! execution id already — the operation naming the retrieval token — while a
+//! reader whose outer clause reads "Invalid execution id <value>" states the
+//! fixed cause clause rather than repeating that value under a second label.
 //!
 //! Rows differ along what that rule generalises over: WHICH character of a token
 //! is mutated (swept over both halves and, on a genuine token, over the first,
@@ -25,7 +31,8 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::state::{
-    retrieval_token_check, RETRIEVAL_STATUS_CANCELLED, RETRIEVAL_TOKEN_HEX_DIGITS,
+    retrieval_token_check, EXECUTION_ID_MEMBER, RETRIEVAL_STATUS_CANCELLED,
+    RETRIEVAL_TOKEN_HEX_DIGITS,
 };
 
 use super::xray_wire::{root_document, trace_id, Xray};
@@ -72,16 +79,28 @@ pub(crate) fn body(path: &str, token: &str) -> Value {
     body
 }
 
+/// Whether the sentence of the operation whose outer clause names `member`
+/// names the decoded value a SECOND time: only where that outer clause has not
+/// named the execution id already.
+pub(crate) fn names_the_decoded_value(member: &str) -> bool {
+    member != EXECUTION_ID_MEMBER
+}
+
 /// What a value written in the token alphabet that the decode rejected is
-/// refused with: the submitted value in the outer clause and again in the
-/// decoder's.
+/// refused with: the submitted value in the outer clause, and again in the
+/// decoder's clause for the operation that states one
+/// ([`names_the_decoded_value`]).
 pub(crate) fn undecodable_message(member: &str, token: &str) -> String {
-    format!("Invalid {member} {token} passed: {UNDECODABLE_CLAUSE}{token}")
+    if names_the_decoded_value(member) {
+        format!("Invalid {member} {token} passed: {UNDECODABLE_CLAUSE}{token}")
+    } else {
+        not_token_form_message(member, token)
+    }
 }
 
 /// What a value that is not of the issued form at all is refused with: the
 /// submitted value in the outer clause only.
-fn not_token_form_message(member: &str, token: &str) -> String {
+pub(crate) fn not_token_form_message(member: &str, token: &str) -> String {
     format!("Invalid {member} {token} passed: {NOT_TOKEN_FORM_CLAUSE}")
 }
 
@@ -339,8 +358,14 @@ async fn each_bad_token_class_keeps_its_own_words() {
                 "case {case:?} on {operation}: expected {expected:?}, got {said:?}"
             );
             // How often the sentence names the submitted value is what separates
-            // the classes: twice when the decoder read it, once when it did not.
-            let expected_echoes = if undecodable_class { 2 } else { 1 };
+            // the classes, where the operation states the decoder's naming
+            // clause at all: twice when the decoder read it, once when it did
+            // not.
+            let expected_echoes = if undecodable_class && names_the_decoded_value(member) {
+                2
+            } else {
+                1
+            };
             assert_eq!(
                 said.matches(token.as_str()).count(),
                 expected_echoes,

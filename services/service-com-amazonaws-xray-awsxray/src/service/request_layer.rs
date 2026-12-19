@@ -438,10 +438,13 @@ pub fn refusal_for<Eng: Send + Sync + 'static>(
 /// unchanged by this layer.
 ///
 /// The constraint walk is the framework's own (`constraints::validate` over the
-/// built input, the same call the dispatch sequence makes), so this layer can
-/// never find a different set of violations from the walk that follows it; only
-/// the value each clause quotes is restored, by `service_common`'s own walk over
-/// the SAME built input.
+/// built input, the same call the dispatch sequence makes), so the violations
+/// this layer states are the walk's: only the value each clause quotes is
+/// restored, by `service_common`'s own walk over the SAME built input. One set is
+/// ADDED to them, and it is one the walk cannot find: a `@pattern` whose class
+/// the engine that walk compiles it with reads more widely than the validator in
+/// front of this service does ([`crate::service::applied_patterns`]), which is
+/// the requirement the model states for that member reaching no request at all.
 fn probe<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -470,14 +473,41 @@ fn probe<O: Operation>(
         return found.into_inner().map(PreDispatchRefusal::Unreadable);
     };
     let violations = constraints::validate(&input, O::INPUT_SCHEMA);
-    if violations.is_empty() {
+    // The other half of the model's own `@pattern` requirements: an expression
+    // whose class the engine that walk validates with reads MORE WIDELY than the
+    // validator in front of this service does is applied as the class it states
+    // ([`crate::service::applied_patterns`]), through `service_common`'s shared
+    // entry point for exactly that gap. A value the walk itself refused is left
+    // out there, so no member's one broken requirement is stated twice.
+    let outside: Vec<Violation> =
+        service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+            protocol,
+            req,
+            crate::service::applied_patterns::applied_class,
+            &[],
+        )
+        .into_iter()
+        // The violation already carries the value a clause of this service
+        // quotes, so the echo beside it is dropped.
+        .map(|(violation, _echo)| violation)
+        .collect();
+    if violations.is_empty() && outside.is_empty() {
         return None;
     }
     let restored =
         service_common::validation::with_submitted_values(violations.clone(), &input, O::INPUT_SCHEMA);
     let restored = quoting_submitted_collections(restored, violations, &input, O::INPUT_SCHEMA);
+    let restored = quoting_submitted_maps(restored, req);
     Some(PreDispatchRefusal::Invalid(RefusedValues {
-        violations: quoting_submitted_maps(restored, req),
+        // Both sets state ONE refusal: a request breaking a constraint the walk
+        // found and one it could not apply is one counted refusal with a clause
+        // for each, the clauses placed where their members are declared and
+        // otherwise in the order they were collected.
+        violations: service_common::unapplied_patterns::stated_together_keeping_clause_order(
+            O::INPUT_SCHEMA,
+            restored,
+            outside,
+        ),
         input_schema: O::INPUT_SCHEMA,
         // The LISTS the request carried, collected by the same shared walk over
         // the same built input, under its own bounds: a clause stated at a

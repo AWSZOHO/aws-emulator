@@ -150,11 +150,24 @@ async fn a_trace_id_that_is_not_well_formed_is_refused() {
 
     // A trace id is `1-<8 hex>-<24 hex>` — the three-part form the
     // PutTraceSegments documentation states (version, 8 hexadecimal digits of
-    // request time, 24 hexadecimal digits of unique id). Rows walk the ways a
-    // value misses it, plus two that hit it.
+    // request time, 24 hexadecimal digits of unique id). The time field is read
+    // as a hexadecimal NUMBER, so either case of a digit names the same instant,
+    // while the unique field is the identifier's own lower-case text, so an
+    // upper-case digit there is no identifier this service issues. Rows walk the
+    // ways a value misses the form, plus those that hit it.
     let rows: Vec<(&str, &str, bool)> = vec![
         ("the documented example", "1-58406520-a006649127e371903a2de979", true),
-        ("upper-case hexadecimal", "1-58406520-A006649127E371903A2DE979", true),
+        (
+            "an upper-case digit in the time field",
+            "1-58406ABC-a006649127e371903a2de979",
+            true,
+        ),
+        (
+            "an upper-case digit in the unique field",
+            "1-58406520-a006649127e371903a2de97A",
+            false,
+        ),
+        ("upper-case hexadecimal throughout", "1-58406520-A006649127E371903A2DE979", false),
         ("no version prefix", "58406520-a006649127e371903a2de979", false),
         ("a version other than 1", "2-58406520-a006649127e371903a2de979", false),
         ("a short time field", "1-5840652-a006649127e371903a2de979", false),

@@ -516,8 +516,13 @@ async fn a_tagging_call_on_an_arn_naming_no_resource_is_refused_with_not_found()
             "another service's ARN",
             "arn:aws:s3:us-east-1::some-bucket".to_string(),
         ),
-        // `AmazonResourceName`'s published @length min is 1.
-        ("the shortest ARN the model allows", "x".to_string()),
+        // ARN-shaped and as short as this region's ARNs get: the form is judged
+        // before the lookup, so a value that is no ARN at all is a different
+        // class (`malformed_input_precedes_resource_lookup.rs`).
+        (
+            "the shortest ARN of this region",
+            "arn:aws:xray:us-east-1::x".to_string(),
+        ),
     ];
 
     for (label, arn) in &cases {

@@ -5,8 +5,10 @@
 //! Applies tags to the resource an `AmazonResourceName` names, as an upsert on
 //! the tag set that resource already holds: a key not yet present is added, a
 //! key already present has its value REPLACED, and every other tag is left
-//! alone. An ARN naming a region other than the one the request was signed for
-//! is refused with `InvalidRequestException` BEFORE any lookup
+//! alone. A `ResourceARN` that is not written in ARN form at all is refused with
+//! `InvalidRequestException` BEFORE any lookup
+//! ([`crate::state::INVALID_ARN_FORMAT_MESSAGE`]); an ARN naming a region other
+//! than the one the request was signed for likewise
 //! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region that
 //! names no stored resource is refused with
 //! `ResourceNotFoundException`; a call that would carry the resource past
@@ -164,11 +166,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The ARN is PARSED before it is resolved: a value naming another
-        // region addresses a resource no call to this endpoint can reach, which
-        // is the request being wrong about where it was sent rather than the
-        // resource being absent, so it is refused ahead of the lookup that
-        // would otherwise report it as merely missing.
+        // The ARN is PARSED before it is resolved: a value that is not an ARN at
+        // all could never have named a resource, which is the request being
+        // malformed rather than the resource being absent; and a value naming
+        // another region addresses a resource no call to this endpoint can
+        // reach, which is the request being wrong about where it was sent. Both
+        // are refused ahead of the lookup that would otherwise report either as
+        // merely missing.
+        if !crate::state::is_arn_form(&input.resource_arn) {
+            return Err(TagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::INVALID_ARN_FORMAT_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         let region = crate::state::request_region(ctx.parts());
         if crate::state::is_cross_region_arn(&input.resource_arn, &region) {
             return Err(TagResourceErrorModeled::InvalidRequestException(

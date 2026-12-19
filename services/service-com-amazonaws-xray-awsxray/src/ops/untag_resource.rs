@@ -4,10 +4,12 @@
 //!
 //! Removes the named keys from the tag set of the resource an
 //! `AmazonResourceName` names. A key the resource does not hold is not an
-//! error — removal is idempotent — and every key not named is left alone. An
-//! ARN naming another region than the request was signed for is refused with
+//! error — removal is idempotent — and every key not named is left alone. A
+//! `ResourceARN` that is not written in ARN form at all, and an ARN naming
+//! another region than the request was signed for, are refused with
 //! `InvalidRequestException` before any lookup
-//! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an
+//! ([`crate::state::INVALID_ARN_FORMAT_MESSAGE`],
+//! [`crate::state::CROSS_REGION_ARN_MESSAGE`]); an
 //! ARN of this region that names no stored resource is refused with
 //! `ResourceNotFoundException`, and a key using the reserved `aws:` prefix with
 //! `InvalidRequestException`, since system tags cannot be deleted. Every key is
@@ -155,8 +157,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ARN is PARSED before it is resolved, exactly as on the other
-        // tagging operations: a value naming another region addresses a resource
+        // tagging operations: a value that is not an ARN at all could never have
+        // named a resource, and one naming another region addresses a resource
         // no call to this endpoint can reach.
+        if !crate::state::is_arn_form(&input.resource_arn) {
+            return Err(UntagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::INVALID_ARN_FORMAT_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         let region = crate::state::request_region(ctx.parts());
         if crate::state::is_cross_region_arn(&input.resource_arn, &region) {
             return Err(UntagResourceErrorModeled::InvalidRequestException(

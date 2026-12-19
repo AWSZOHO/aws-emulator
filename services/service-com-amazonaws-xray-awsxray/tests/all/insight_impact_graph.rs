@@ -28,12 +28,11 @@
 //!   derived graph covers;
 //! * the graph is narrowed by the `FilterExpression` of the group the insight
 //!   belongs to, and by nothing else;
-//! * a window wider than the published maximum, and a `NextToken` this service
-//!   never issued, are refused rather than answered;
-//! * the operation is paginated: a `NextToken` appears only when the graph was
-//!   truncated, resuming from it yields the remainder exactly once, and an
-//!   edge's `ReferenceId` names a node of the same graph on whatever page that
-//!   node lands.
+//! * a window wider than the published maximum, and ANY `NextToken`, are refused
+//!   rather than answered;
+//! * the pagination the operation MODELS is not served: one call answers for the
+//!   whole derived graph, no cursor is handed out, and an edge's `ReferenceId`
+//!   names a node of that same graph.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -47,6 +46,7 @@ use service_com_amazonaws_xray_awsxray::ops::get_insight_impact_graph::{
 use service_com_amazonaws_xray_awsxray::ops::get_service_graph::SERVICE_GRAPH_PAGE_SIZE;
 use service_com_amazonaws_xray_awsxray::ops::types::Insight;
 use service_com_amazonaws_xray_awsxray::state::ComAmazonawsXrayAwsxrayState;
+use service_com_amazonaws_xray_awsxray::state::PARAMETER_PAGINATION_UNSUPPORTED_MESSAGE;
 
 use crate::trace_ingest_and_groups::{array, close, root_document, trace_id, Answer, Xray};
 
@@ -677,18 +677,19 @@ async fn a_window_wider_than_the_published_maximum_is_refused() {
 }
 
 // =============================================================================
-// 6. Paging answers every node exactly once, and an unissued token is refused
+// 6. The whole graph is answered at once, and any token is refused
 // =============================================================================
 
 #[tokio::test]
-async fn paging_answers_every_node_exactly_once() {
+async fn the_whole_graph_is_answered_at_once_and_any_token_is_refused() {
     let base = now() - 900.0;
     let insight_id = "66666666-7777-4888-8999-aaaaaaaaaaaa";
     let (xray, engine) = Xray::with_engine();
     seed_insight(&engine, insight_id, None);
 
-    // Enough distinct services that the graph outgrows one page: each root
-    // segment adds its own node plus the `client` node that called it.
+    // Enough distinct services that a graph cut into pages would be: each root
+    // segment adds its own node plus the `client` node that called it, so this
+    // graph outgrows the page size every PAGINATED reader of this crate cuts at.
     let services = SERVICE_GRAPH_PAGE_SIZE + 1;
     for n in 0..services {
         let trace = trace_id(u32::try_from(n).unwrap_or_default() + 31);
@@ -706,81 +707,64 @@ async fn paging_answers_every_node_exactly_once() {
         );
     }
 
-    let mut seen: BTreeMap<i64, String> = BTreeMap::new();
-    let mut edges: BTreeSet<(i64, i64)> = BTreeSet::new();
-    let mut token: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let answered = impact_graph(&xray, insight_id, base - 1.0, base + 600.0, token.as_deref()).await;
-        assert_eq!(
-            answered.status, 200,
-            "page {pages}: the insight must be answered, got {answered:?}"
-        );
-        let page = node_labels(&answered);
-        assert!(
-            page.len() <= SERVICE_GRAPH_PAGE_SIZE,
-            "page {pages}: a page carries at most {SERVICE_GRAPH_PAGE_SIZE} nodes, got {answered:?}"
-        );
-        for (reference, node) in page {
-            assert!(
-                seen.insert(reference, node.clone()).is_none(),
-                "page {pages}: node {node:?} was answered twice, got {answered:?}"
-            );
-        }
-        for service in array(&answered.body, "Services") {
-            let upstream = service
-                .get("ReferenceId")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1);
-            for edge in array(service, "Edges") {
-                edges.insert((
-                    upstream,
-                    edge.get("ReferenceId").and_then(Value::as_i64).unwrap_or(-1),
-                ));
-            }
-        }
-        pages += 1;
-        token = answered
-            .get("NextToken")
-            .as_str()
-            .map(str::to_string);
-        assert!(
-            pages <= services * 2 + 1,
-            "paging must terminate; it has answered {pages} pages"
-        );
-        if token.is_none() {
-            break;
-        }
-    }
-
-    assert!(
-        pages > 1,
-        "a graph of {} nodes must take more than one page of {SERVICE_GRAPH_PAGE_SIZE}",
-        seen.len()
+    // One call answers for the whole derived graph: no cursor is handed out, so
+    // there is no page to resume from.
+    let answered = impact_graph(&xray, insight_id, base - 1.0, base + 600.0, None).await;
+    assert_eq!(
+        answered.status, 200,
+        "the insight must be answered, got {answered:?}"
     );
+    let seen = node_labels(&answered);
     assert_eq!(
         seen.len(),
         services * 2,
-        "every reported service and its client node must be answered exactly once, got {seen:?}"
+        "every reported service and its client node must be answered in the one answer, got \
+         {seen:?}"
     );
-    for (upstream, downstream) in &edges {
-        assert!(
-            seen.contains_key(downstream),
-            "the edge {upstream} -> {downstream} must name a node of the same graph, got {seen:?}"
-        );
+    assert!(
+        seen.len() > SERVICE_GRAPH_PAGE_SIZE,
+        "the graph must outgrow the page size a paginated reader cuts at, got {} nodes",
+        seen.len()
+    );
+    assert!(
+        answered.get("NextToken").is_null(),
+        "a read that serves the whole graph hands out no cursor, got {answered:?}"
+    );
+    for service in array(&answered.body, "Services") {
+        let upstream = service
+            .get("ReferenceId")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        for edge in array(service, "Edges") {
+            let downstream = edge.get("ReferenceId").and_then(Value::as_i64).unwrap_or(-1);
+            assert!(
+                seen.contains_key(&downstream),
+                "the edge {upstream} -> {downstream} must name a node of the same graph, got \
+                 {seen:?}"
+            );
+        }
     }
 
-    // A token this service never issued is refused rather than answered from
-    // the start of the graph.
+    // ANY token is refused, for being a token at all rather than for not being
+    // recognised: rows differ in what the token looks like — prose, a reference
+    // into this graph, one past it, and the longest value the modelled `Token`
+    // admits (@length 1..2000).
     for (case, bad) in [
-        ("prose", "not-a-reference"),
-        ("a reference past the graph", "9999"),
+        ("prose", "not-a-reference".to_string()),
+        ("a reference into the graph", "1".to_string()),
+        ("a reference past the graph", "9999".to_string()),
+        ("the longest token the model allows", "t".repeat(2_000)),
     ] {
-        let refused = impact_graph(&xray, insight_id, base - 1.0, base + 600.0, Some(bad)).await;
+        let refused = impact_graph(&xray, insight_id, base - 1.0, base + 600.0, Some(&bad)).await;
         assert_eq!(
             (refused.status, refused.error_type.as_deref()),
             (400, Some("InvalidRequestException")),
-            "case {case:?}: a token this service never issued must be refused, got {refused:?}"
+            "case {case:?}: a token must be refused rather than resumed from, got {refused:?}"
+        );
+        assert_eq!(
+            refused.message(),
+            Some(PARAMETER_PAGINATION_UNSUPPORTED_MESSAGE),
+            "case {case:?}: expected {PARAMETER_PAGINATION_UNSUPPORTED_MESSAGE:?}, got {refused:?}"
         );
     }
 }

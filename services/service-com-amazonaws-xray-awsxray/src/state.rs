@@ -425,15 +425,26 @@ fn segment_member_code(prefix: &str, member: &str) -> String {
 }
 
 /// Whether `value` is a well-formed X-Ray trace id: `1-<8 hex>-<24 hex>`, the
-/// form `PutTraceSegments` documents for a segment's `trace_id` and the only
-/// form a stored trace is indexed under (`TraceId` is 1..=35 characters, which
-/// this form occupies exactly).
+/// form `PutTraceSegments` documents for a segment's `trace_id`
+/// ("1-58406520-a006649127e371903a2de979") and the only form a stored trace is
+/// indexed under (`TraceId` is 1..=35 characters, which this form occupies
+/// exactly).
 ///
-/// The form itself is read through the ONE shared reading of it
+/// The three-part form itself is read through the ONE shared reading of it
 /// (`service_common::xray_trace`), which a service that merely CARRIES a trace
-/// header asks as well, so no two services judge one id differently.
+/// header asks as well, so no two services judge one id's SHAPE differently. What
+/// this API adds is the ALPHABET of the LAST field: the time field is read as a
+/// hexadecimal NUMBER, so either case of a digit names the same instant, while
+/// the unique field is the 96-bit identifier's own text and X-Ray writes it in
+/// lower case — an upper-case digit there is not that identifier, so the value
+/// names no trace this service could ever hold and is refused as an id of the
+/// wrong format rather than answered as a trace that is absent.
 pub fn is_trace_id(value: &str) -> bool {
     ::service_common::xray_trace::is_trace_id(value)
+        && value
+            .split('-')
+            .next_back()
+            .is_some_and(|unique| !unique.chars().any(|digit| digit.is_ascii_uppercase()))
 }
 
 /// Whether `value` is a well-formed segment id: the 16 hexadecimal digits the
@@ -1498,6 +1509,32 @@ pub fn resource_not_found_message(resource_arn: &str) -> String {
     format!("Resource {resource_arn} not found")
 }
 
+/// What a tagging call whose `ResourceARN` is not an ARN at all is refused with.
+///
+/// Entirely fixed text: what is wrong with the value is its FORM, which the
+/// sentence states without echoing it — the ARN is still the request's own
+/// parameter, so a client reading the message learns which rule it broke rather
+/// than which value broke it. Recorded behaviour of the tagging surface: the form
+/// of the value is judged ahead of any lookup, so a value that could never have
+/// named a resource is answered as a malformed parameter
+/// (`InvalidRequestException`, HTTP 400) rather than as a resource that happens
+/// to be absent ([`resource_not_found_message`], HTTP 404) — the distinction
+/// between an input a client must fix and a resource it may create.
+pub const INVALID_ARN_FORMAT_MESSAGE: &str = "Invalid ARN format";
+
+/// Whether `candidate` is written in the form of an ARN at all:
+/// `arn:<partition>:<service>:<region>:<account>:<resource>`, the six
+/// colon-delimited fields every ARN carries ([`arn_fields`]).
+///
+/// SYNTAX only, and no field is judged: a value of this form may still name no
+/// stored resource, which is the lookup's answer, while a value that is not of it
+/// could never have named one and is refused as a malformed parameter
+/// ([`INVALID_ARN_FORMAT_MESSAGE`]) before the store is consulted.
+#[must_use]
+pub fn is_arn_form(candidate: &str) -> bool {
+    arn_fields(candidate).is_some()
+}
+
 /// What a tagging call whose `ResourceARN` names another region than the
 /// endpoint it reached is refused with.
 ///
@@ -1516,8 +1553,8 @@ pub const CROSS_REGION_ARN_MESSAGE: &str = "Invalid ARN. Cross-region calls are 
 /// lives in (a group's minted ARN and `sampling_rule_arn` alike), so an ARN
 /// naming another region — the empty region included, which names no region this
 /// endpoint serves — addresses a resource no call to this endpoint can reach. A
-/// value that is not in ARN form at all carries no region to judge, so it is
-/// left to the resource lookup, which reports that it names nothing.
+/// value that is not in ARN form at all carries no region to judge, and is
+/// refused for its FORM instead ([`is_arn_form`]), ahead of this check.
 #[must_use]
 pub fn is_cross_region_arn(resource_arn: &str, region: &str) -> bool {
     arn_fields(resource_arn)
@@ -4054,6 +4091,16 @@ pub const MALFORMED_RETRIEVAL_TOKEN_CAUSE: &str = "Invalid Execution Id";
 /// rejected is refused with ([`malformed_retrieval_token_message`]): fixed text,
 /// sentence cased, followed by the value the decoder could not decode.
 pub const UNDECODABLE_EXECUTION_ID_CAUSE: &str = "Invalid execution id provided: ";
+
+/// The name the operation that CANCELS a retrieval gives the member in its outer
+/// clause ([`malformed_retrieval_token_message`]): the parameter as the model
+/// names it, which says nothing about the execution id encoded inside it.
+pub const RETRIEVAL_TOKEN_MEMBER: &str = "retrieval token";
+
+/// The name the operations that READ a retrieval give the member in their outer
+/// clause ([`malformed_retrieval_token_message`]): the execution id the token
+/// carries, which the outer clause therefore already names.
+pub const EXECUTION_ID_MEMBER: &str = "execution id";
 
 // ---------------------------------------------------------------------------
 // Timestamps

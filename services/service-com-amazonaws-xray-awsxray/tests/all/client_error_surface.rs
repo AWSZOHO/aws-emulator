@@ -190,10 +190,6 @@ async fn a_tagging_arn_of_another_region_is_refused_before_the_resource_is_looke
             "a sampling-rule ARN of this region naming no rule",
             format!("arn:aws:xray:{DEFAULT_REGION}:000000000000:sampling-rule/absent"),
         ),
-        (
-            "a value that is not an ARN at all, so it carries no region",
-            "not-an-arn".to_string(),
-        ),
     ] {
         for (operation, path, body) in tagging_calls(&arn) {
             let refused = xray.call(path, &body).await;
@@ -204,6 +200,26 @@ async fn a_tagging_arn_of_another_region_is_refused_before_the_resource_is_looke
                  {refused:?}"
             );
         }
+    }
+
+    // The other boundary: a value that is no ARN at all carries no region to
+    // judge, so it is refused for its FORM — ahead of both this check and the
+    // lookup (`malformed_input_precedes_resource_lookup.rs` states that rule).
+    for (operation, path, body) in tagging_calls("not-an-arn") {
+        let refused = xray.call(path, &body).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("InvalidRequestException")),
+            "on {operation}: a value that is no ARN at all must be refused for its form, got \
+             {refused:?}"
+        );
+        assert_ne!(
+            said(&refused),
+            CROSS_REGION,
+            "on {operation}: a value carrying no region cannot be refused as a cross-region \
+             call, got {:?}",
+            said(&refused)
+        );
     }
 
     // And the live group still reads, with the tags it was created with: none of

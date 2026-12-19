@@ -44,3 +44,13 @@ pub const PAGINATION_UNSUPPORTED_MESSAGE: &str = "NextToken is currently not sup
 /// state, so the two are written down separately rather than one being made to
 /// stand for both.
 pub const GROUP_LISTING_PAGINATION_UNSUPPORTED_MESSAGE: &str = "Next Token not supported";
+
+/// The refusal message `GetInsightImpactGraph` answers ANY `NextToken` with.
+///
+/// The same rule as [`PAGINATION_UNSUPPORTED_MESSAGE`] and FIXED text for the
+/// same reason, in this operation's own words: X-Ray states this refusal per
+/// operation, naming the PARAMETER here, so the impact graph's sentence is
+/// written down separately rather than one of the others being made to stand for
+/// it.
+pub const PARAMETER_PAGINATION_UNSUPPORTED_MESSAGE: &str =
+    "Parameter NextToken is currently not supported";

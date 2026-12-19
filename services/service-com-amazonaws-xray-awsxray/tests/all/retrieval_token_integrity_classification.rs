@@ -54,9 +54,11 @@ fn body(path: &str, token: &str) -> Value {
 
 /// What a value of the issued form whose integrity check does not verify is
 /// refused with, by the message rule the sibling suite
-/// [`super::malformed_retrieval_token_message`] owns.
+/// [`super::retrieval_token_exact_byte_integrity`] owns: the decoder's clause
+/// names the value only for the operation whose outer clause has not named the
+/// execution id already.
 fn undecodable_message(member: &str, token: &str) -> String {
-    format!("Invalid {member} {token} passed: Invalid execution id provided: {token}")
+    super::retrieval_token_exact_byte_integrity::undecodable_message(member, token)
 }
 
 /// A genuine `RetrievalToken`, and the trace it was started for: one segment

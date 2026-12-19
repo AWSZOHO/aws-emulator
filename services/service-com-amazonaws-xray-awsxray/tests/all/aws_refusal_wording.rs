@@ -367,10 +367,10 @@ async fn an_unresolvable_tag_target_is_reported_with_the_not_found_template() {
 
     // Rows differ along the FORM of the unresolvable ARN: a deleted group's, a
     // group name never created, another X-Ray resource type, another vendor's
-    // ARN, and the shortest value `AmazonResourceName` @length admits (min 1).
-    // Every ARN-shaped row names THIS region, because an ARN of another region
-    // is a different class and is refused on the ARN itself
-    // (`client_error_surface.rs`).
+    // ARN, and the shortest ARN of this region. Every row is ARN-SHAPED and names
+    // THIS region, because a value that is no ARN at all and an ARN of another
+    // region are each a different class, refused on the ARN itself
+    // (`malformed_input_precedes_resource_lookup.rs`, `client_error_surface.rs`).
     let arns: Vec<(&str, String)> = vec![
         ("the ARN of a deleted group", deleted),
         (
@@ -382,7 +382,13 @@ async fn an_unresolvable_tag_target_is_reported_with_the_not_found_template() {
             "arn:aws:xray:us-east-1:000000000000:sampling-rule/absent".to_string(),
         ),
         ("another vendor's ARN", "arn:aws:s3:us-east-1::some-bucket".to_string()),
-        ("the shortest ARN the model allows", "x".to_string()),
+        // ARN-shaped and as short as this region's ARNs get: the form of the
+        // value is judged before the lookup, so a value that is no ARN at all is
+        // a different class (`malformed_input_precedes_resource_lookup.rs`).
+        (
+            "the shortest ARN of this region",
+            "arn:aws:xray:us-east-1::x".to_string(),
+        ),
     ];
 
     // Every operation that resolves a `ResourceARN` words the miss the same way.

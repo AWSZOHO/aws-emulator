@@ -9,11 +9,11 @@
 //! the refusal wording of a damaged token are stated once.
 
 use super::{
-    ComAmazonawsXrayAwsxrayState, TraceRecord, MALFORMED_RETRIEVAL_TOKEN_CAUSE,
-    MAX_TRACE_RETRIEVALS, RETRIEVAL_STATUS_CANCELLED, RETRIEVAL_STATUS_COMPLETE,
-    RETRIEVAL_STATUS_RUNNING, RETRIEVAL_STATUS_SCHEDULED, TRACE_RETRIEVAL_RUNNING_SPAN_SECONDS,
-    TRACE_RETRIEVAL_SCHEDULED_SPAN_SECONDS, TRACE_RETRIEVAL_TIMEOUT_SECONDS,
-    UNDECODABLE_EXECUTION_ID_CAUSE,
+    ComAmazonawsXrayAwsxrayState, TraceRecord, EXECUTION_ID_MEMBER,
+    MALFORMED_RETRIEVAL_TOKEN_CAUSE, MAX_TRACE_RETRIEVALS, RETRIEVAL_STATUS_CANCELLED,
+    RETRIEVAL_STATUS_COMPLETE, RETRIEVAL_STATUS_RUNNING, RETRIEVAL_STATUS_SCHEDULED,
+    TRACE_RETRIEVAL_RUNNING_SPAN_SECONDS, TRACE_RETRIEVAL_SCHEDULED_SPAN_SECONDS,
+    TRACE_RETRIEVAL_TIMEOUT_SECONDS, UNDECODABLE_EXECUTION_ID_CAUSE,
 };
 
 /// One started trace retrieval: what `StartTraceRetrieval` was asked for, under
@@ -265,7 +265,9 @@ pub enum RetrievalTokenDefect {
     /// encoded execution id — and then rejected, for a width other than
     /// [`RETRIEVAL_TOKEN_HEX_DIGITS`] or a check half that does not derive from
     /// its identifying half ([`retrieval_token_check`]), the case of a digit
-    /// included. The decoder names the value it could not decode.
+    /// included. The decoder names the value it could not decode, in the
+    /// sentences whose outer clause has not named the execution id already
+    /// ([`malformed_retrieval_token_message`]).
     UndecodableExecutionId,
 }
 
@@ -325,31 +327,32 @@ pub fn retrieval_token_defect(token: &str) -> Option<RetrievalTokenDefect> {
 /// the value the request submitted — "Invalid <member> <value> passed: " — and
 /// then the clause of the execution-id decoder the value was handed to. The
 /// request's value is the sentence's ONLY variable; how often it appears is what
-/// the decoder's clause decides:
+/// the decoder's clause decides, and that is decided by the two facts below
+/// together:
 ///
 /// * a value carrying a character outside the token alphabet got no further
 ///   than the decoder's own entry check, which states that the execution id was
-///   invalid and names nothing ([`MALFORMED_RETRIEVAL_TOKEN_CAUSE`]) — so the
-///   value appears once, in the outer clause; and
-/// * a value written in that alphabet was DECODED and
-///   rejected, and the decoder names the value it could not decode
-///   ([`UNDECODABLE_EXECUTION_ID_CAUSE`]) — so the value appears twice, once per
-///   clause.
+///   invalid and names nothing ([`MALFORMED_RETRIEVAL_TOKEN_CAUSE`]); and
+/// * the decoder names the value it could not decode
+///   ([`UNDECODABLE_EXECUTION_ID_CAUSE`]) only where the OUTER clause has not
+///   named the execution id already — that is, for the operation whose outer
+///   clause names the retrieval token ([`RETRIEVAL_TOKEN_MEMBER`]) rather than
+///   the execution id encoded in it ([`EXECUTION_ID_MEMBER`]). A sentence whose
+///   outer clause already reads "Invalid execution id <value>" states the fixed
+///   cause clause rather than repeating that value after a second label.
 ///
-/// The sentence is built here once and each reader passes the member name it uses
-/// (`retrieval token`, `execution id`), so the two readers of one class never
-/// disagree about its wording.
+/// The sentence is built here once and each operation passes the member name it
+/// uses, so two operations of one class never disagree about its wording.
 pub fn malformed_retrieval_token_message(
     member: &str,
     token: &str,
     defect: RetrievalTokenDefect,
 ) -> String {
-    match defect {
-        RetrievalTokenDefect::NotTokenForm => {
-            format!("Invalid {member} {token} passed: {MALFORMED_RETRIEVAL_TOKEN_CAUSE}")
-        }
-        RetrievalTokenDefect::UndecodableExecutionId => {
-            format!("Invalid {member} {token} passed: {UNDECODABLE_EXECUTION_ID_CAUSE}{token}")
-        }
-    }
+    let decoded = defect == RetrievalTokenDefect::UndecodableExecutionId;
+    let cause = if decoded && member != EXECUTION_ID_MEMBER {
+        format!("{UNDECODABLE_EXECUTION_ID_CAUSE}{token}")
+    } else {
+        MALFORMED_RETRIEVAL_TOKEN_CAUSE.to_string()
+    };
+    format!("Invalid {member} {token} passed: {cause}")
 }

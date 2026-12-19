@@ -197,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetRetrievedTracesGraphErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: Some(crate::state::malformed_retrieval_token_message(
-                            "execution id",
+                            crate::state::EXECUTION_ID_MEMBER,
                             &input.retrieval_token,
                             defect,
                         )),

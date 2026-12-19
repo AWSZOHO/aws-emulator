@@ -8,9 +8,11 @@
 //! holds up to [`TAGS_PAGE_SIZE`] entries, the bound the modelled `TagList`
 //! publishes, which is above the ceiling on the tags one resource holds
 //! ([`crate::state::MAX_TAGS_PER_RESOURCE`]) — so a listing is never truncated
-//! and no `NextToken` is handed out. An ARN naming another region than the
-//! request was signed for is refused with `InvalidRequestException` before any
-//! lookup ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region
+//! and no `NextToken` is handed out. A `ResourceARN` that is not written in ARN
+//! form at all, and an ARN naming another region than the request was signed
+//! for, are refused with `InvalidRequestException` before any lookup
+//! ([`crate::state::INVALID_ARN_FORMAT_MESSAGE`],
+//! [`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region
 //! that names no stored resource is refused with
 //! `ResourceNotFoundException`, and a token this service did not issue with
 //! `InvalidRequestException`.
@@ -166,8 +168,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ARN is PARSED before it is resolved, exactly as on the other
-        // tagging operations: a value naming another region addresses a resource
+        // tagging operations: a value that is not an ARN at all could never have
+        // named a resource, and one naming another region addresses a resource
         // no call to this endpoint can reach.
+        if !crate::state::is_arn_form(&input.resource_arn) {
+            return Err(ListTagsForResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::INVALID_ARN_FORMAT_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         let region = crate::state::request_region(ctx.parts());
         if crate::state::is_cross_region_arn(&input.resource_arn, &region) {
             return Err(ListTagsForResourceErrorModeled::InvalidRequestException(

@@ -216,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // answer for THIS operation uses — "execution id", as
             // `GetRetrievedTracesGraph`'s does — not the member's modelled name.
             return Err(refuse(crate::state::malformed_retrieval_token_message(
-                "execution id",
+                crate::state::EXECUTION_ID_MEMBER,
                 &input.retrieval_token,
                 defect,
             )));

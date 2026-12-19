@@ -174,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CancelTraceRetrievalErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(crate::state::malformed_retrieval_token_message(
-                        "retrieval token",
+                        crate::state::RETRIEVAL_TOKEN_MEMBER,
                         &input.retrieval_token,
                         defect,
                     )),

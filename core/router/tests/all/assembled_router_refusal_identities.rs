@@ -323,9 +323,10 @@ fn token_reader_body(path: &str, token: &str) -> Value {
 /// The sentence a value the service could not have ISSUED is refused with: an outer clause
 /// naming the member and the submitted value, then the clause of the decoder the value was
 /// handed to — which names the value a second time only when the value was written in the
-/// token alphabet and so was read as an encoded execution id.
+/// token alphabet, and so was read as an encoded execution id, AND the outer clause has not
+/// named the execution id already.
 fn malformed_token_message(member: &str, token: &str, read_as_an_execution_id: bool) -> String {
-    if read_as_an_execution_id {
+    if read_as_an_execution_id && member != "execution id" {
         format!("Invalid {member} {token} passed: Invalid execution id provided: {token}")
     } else {
         format!("Invalid {member} {token} passed: Invalid Execution Id")
