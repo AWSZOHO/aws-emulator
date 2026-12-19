@@ -356,9 +356,11 @@ impl EntitySetRecord {
 
     /// Apply the status change the CLOCK already made due, if any.
     ///
-    /// The move out of [`ENTITY_SET_ACTIVATING`], [`ENTITY_SET_DEACTIVATING`] or
-    /// [`ENTITY_SET_DELETE_PENDING`] was owed at [`Self::status_due_millis`] whether
-    /// or not anybody called, which is why a reporting operation may apply it.
+    /// The move out of [`ENTITY_SET_ACTIVATING`] or [`ENTITY_SET_DEACTIVATING`] —
+    /// the only transitional statuses an entity set has, because a delete takes the
+    /// record away ([`delete_entity_set`]) rather than parking it in a deletion
+    /// status — was owed at [`Self::status_due_millis`] whether or not anybody
+    /// called, which is why a reporting operation may apply it.
     /// `UpdatedAt` records the instant it was OWED, not the instant somebody looked,
     /// so two reads of a settled set agree.
     pub fn settle(&mut self, now: i64) {

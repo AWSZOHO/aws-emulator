@@ -6,11 +6,10 @@
 //!
 //! `threat_entity_set_delete.rs` and `trusted_entity_set_delete.rs` own one delete
 //! each and `entity_set_delete_observability.rs` what a single delete leaves on the id
-//! it named; this suite owns what MANY of them do. A delete is accepted rather than
-//! carried out, so the record it leaves is retained to be reported — and the rule a
-//! caller can observe under churn is that the retention is BOUNDED: no cycle's set
-//! occupies a slot the allowance bounds, none comes back into the collection, and only
-//! the newest handful of deletions are still reported.
+//! it named; this suite owns what MANY of them do. A delete TAKES THE RECORD AWAY when
+//! it is served, so the rule a caller can observe under churn is that nothing
+//! accumulates: no cycle's set occupies a slot the allowance bounds, none comes back
+//! into the collection, and no deleted set is still reported.
 //! Every request goes through
 //! [`smithy_server_runtime::MultiServiceRouter::dispatch`] (the harness lives in the
 //! `detector_lifecycle` suite), so routing, restJson1 (de)serialization and the

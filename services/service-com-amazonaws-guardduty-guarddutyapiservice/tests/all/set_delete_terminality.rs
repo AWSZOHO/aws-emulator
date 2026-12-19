@@ -247,10 +247,10 @@ struct Family {
     absence: Absence,
 }
 
-/// Every detector-scoped set family. All four RETAIN a readable record when a delete
-/// is served, reporting the delete members of their own status enum; the entity sets
-/// reach the terminal one through the `DELETE_PENDING` the clock settles, while the
-/// uploaded lists are there at once. They
+/// Every detector-scoped set family. The two UPLOADED LISTS retain a readable record
+/// when a delete is served, reporting the delete member of their own status enum,
+/// while the two ENTITY SETS keep no record at all: their delete takes it away, so the
+/// id it named resolves to nothing from that instant. They
 /// differ too in the sentence an id they hold no record for earns, and in whether
 /// that id's form is constrained.
 fn families() -> Vec<Family> {

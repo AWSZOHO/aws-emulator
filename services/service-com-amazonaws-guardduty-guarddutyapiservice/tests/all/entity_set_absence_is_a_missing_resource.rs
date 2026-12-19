@@ -10,12 +10,11 @@
 //!
 //! The rules under test, each asserted over a TABLE rather than over one call:
 //!
-//! 1. An identifier that resolves to NO RESOURCE is refused as the one client
-//!    rejection this service answers: HTTP 400 under the `InvalidInputException`
-//!    class in the body's `__type` and its `type` member, enveloped in the modelled
-//!    `BadRequestException` the `x-amzn-errortype` header names — the only client
-//!    error these operations declare (`httpError` 400:
-//!    `smithy_query(operation="GetThreatEntitySet")`) — carrying the family's one
+//! 1. An identifier that resolves to NO RESOURCE is refused as the resource that is
+//!    not there: HTTP 404 under the `ResourceNotFoundException` class in the body's
+//!    `__type`, in its `type` member and in the `x-amzn-errortype` header an SDK
+//!    resolves the error shape from (`httpError` 404:
+//!    `smithy_query(shape="ResourceNotFoundException")`), carrying the family's one
 //!    fixed sentence
 //!    ([`crate::set_delete_terminality::assert_entity_set_absent`]).
 //! 2. That answer does not depend on HOW the id came to name no record: a
