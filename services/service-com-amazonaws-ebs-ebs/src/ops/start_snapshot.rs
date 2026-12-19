@@ -4,7 +4,9 @@
 //!
 //! Implemented: mints a snapshot, persists it in [`crate::state`] and answers from the
 //! stored record. `ClientToken` makes the call idempotent, remembering the answer this
-//! call gave so a retry returns that answer rather than the snapshot's later life;
+//! call gave so a retry returns that answer rather than the snapshot's later life — and
+//! returns it without resolving, reading or counting anything the request only needed on
+//! the way to CREATING a snapshot, which a retry does not do;
 //! `ParentSnapshotId` seeds the
 //! new snapshot with a copy of the parent's blocks, so the volume the request asks for
 //! must address at least as much as the parent's does, and it hands the new snapshot the
@@ -294,6 +296,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation("INVALID_TAG", too_many_tags_message()));
         }
 
+        let state = crate::state::service_state(&*self.engine).ok_or_else(no_state)?;
+        // The instant this request is served AS OF, read once: every status the clock owes
+        // is materialised against it and, where this call creates, the record it mints is
+        // stamped with it, so the two can never place the one request at two instants. It is
+        // read before any reference the request carries is resolved, so the instant a
+        // snapshot records is the one this service began serving the request at rather than
+        // however long a dependency took to answer about it.
+        let now = SystemTime::now();
+
+        // The `Timeout` the new snapshot GETS: the one the request carries, or the
+        // documented default when it carries none. Derived ONCE, before anything reads it,
+        // because it is both the value the record is built with and the value the
+        // `ClientToken` fingerprint is scoped to — two uses that must never disagree.
+        let timeout_minutes = input.timeout.unwrap_or(DEFAULT_SNAPSHOT_TIMEOUT_MINUTES);
+
+        // `ClientToken` idempotency: the same token replays the original answer, a
+        // different request under the same token is the modeled `ConflictException`.
+        let fingerprint = request_fingerprint(&input, timeout_minutes);
+
+        // Consulted BEFORE this call resolves, reads or grows anything OUTSIDE the request
+        // it was handed: "The subsequent retries with the same client token return the
+        // result from the original successful request and they have no additional effect",
+        // so a retry of a call that succeeded owes the caller that result whatever has
+        // become of the resources the request references — and owes the rest of the
+        // emulator nothing, no read of another service included. What stays ahead of it is
+        // only what the request answers for on its own: the identity the call is made under
+        // and the parameters it carries, neither of which can answer differently to a retry
+        // carrying the same bytes.
+        //
+        // The record a replay reads is the one the original call left and nothing since has
+        // touched: no status a transition owes moves it, because it is that call's ANSWER
+        // and not the snapshot it named ([`crate::state::StartSnapshotIdempotencyRecord`]).
+        // What the clock owes is still materialised first, as it is on every request: it was
+        // owed at this instant whether or not anybody called, so a retry neither brings it
+        // forward nor holds it back.
+        let replayed = {
+            let mut store = state.lock();
+            store.apply_due_transitions(now);
+            replayed_response(&store, input.client_token.as_deref(), &fingerprint)?
+        };
+        if let Some(response) = replayed {
+            return Ok(response);
+        }
+
         // `KmsKeyArn` is a reference to a KEY ANOTHER SERVICE holds, and all the model
         // constrains is the ARN's form, so the reference is resolved through that service
         // before this one creates a snapshot that claims to be encrypted under it. A key
@@ -309,40 +355,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let state = crate::state::service_state(&*self.engine).ok_or_else(no_state)?;
-        let now = SystemTime::now();
         let mut store = state.lock();
+        // Against the same instant as above, so this request materialises what the clock
+        // owed when it arrived and not what a longer dependency round trip would have made
+        // due in the meantime; a snapshot that was already transitioned is left as it is.
         store.apply_due_transitions(now);
 
-        // The `Timeout` the new snapshot GETS: the one the request carries, or the
-        // documented default when it carries none. Derived ONCE, before anything reads it,
-        // because it is both the value the record is built with and the value the
-        // `ClientToken` fingerprint is scoped to — two uses that must never disagree.
-        let timeout_minutes = input.timeout.unwrap_or(DEFAULT_SNAPSHOT_TIMEOUT_MINUTES);
-
-        // `ClientToken` idempotency: the same token replays the original answer, a
-        // different request under the same token is the modeled `ConflictException`.
-        let fingerprint = request_fingerprint(&input, timeout_minutes);
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(record) = store.client_tokens.get(token) {
-                if record.request_fingerprint != fingerprint {
-                    return Err(StartSnapshotErrorModeled::ConflictException(
-                        ConflictException {
-                            // Fixed and request-independent: the refusal echoes neither
-                            // the token nor the operation.
-                            message: Some(CLIENT_TOKEN_CONFLICT_MESSAGE.to_string()),
-                        },
-                    )
-                    .into());
-                }
-                // "The subsequent retries with the same client token return the result
-                // from the original successful request and they have no additional
-                // effect": the result is the one that call RETURNED, which the record
-                // holds, so a retry reports neither what the snapshot has become since
-                // (its seal, its cancellation) nor anything the retry itself did — it did
-                // nothing.
-                return Ok(response_for(&record.answer));
-            }
+        // The token is consulted once more, under the very lock this call creates in: the
+        // store was open to every other caller while the reference above was resolved, so a
+        // token recorded in the meantime replays that call's answer here rather than minting
+        // a second snapshot under one token.
+        if let Some(response) =
+            replayed_response(&store, input.client_token.as_deref(), &fingerprint)?
+        {
+            return Ok(response);
         }
 
         // `ParentSnapshotId` must name a snapshot that is stored and whose content is
@@ -568,6 +594,36 @@ fn quota_exceeded(message: String) -> StartSnapshotError {
         reason: None,
     })
     .into()
+}
+
+/// What a `ClientToken` already recorded, as this operation's output: the answer the
+/// original successful call returned for a retry of THAT request, `None` for a token the
+/// store holds no record under (and for a request carrying no token), and the modelled
+/// `ConflictException` for a DIFFERENT request made under the same token.
+///
+/// "The subsequent retries with the same client token return the result from the original
+/// successful request and they have no additional effect": the result is the one that call
+/// RETURNED, which the record holds, so a retry reports neither what the snapshot has become
+/// since (its seal, its cancellation) nor anything the retry itself did — it did nothing,
+/// which is why this is read before the request's references are resolved and before
+/// anything is read, minted or counted.
+fn replayed_response(
+    store: &crate::state::ComAmazonawsEbsEbsState,
+    client_token: Option<&str>,
+    fingerprint: &str,
+) -> Result<Option<StartSnapshotOutput>, StartSnapshotError> {
+    let Some(record) = client_token.and_then(|token| store.client_tokens.get(token)) else {
+        return Ok(None);
+    };
+    if record.request_fingerprint != fingerprint {
+        return Err(StartSnapshotErrorModeled::ConflictException(ConflictException {
+            // Fixed and request-independent: the refusal echoes neither the token nor the
+            // operation.
+            message: Some(CLIENT_TOKEN_CONFLICT_MESSAGE.to_string()),
+        })
+        .into());
+    }
+    Ok(Some(response_for(&record.answer)))
 }
 
 /// A stable digest of the request members a `ClientToken` is scoped to, so a retry of

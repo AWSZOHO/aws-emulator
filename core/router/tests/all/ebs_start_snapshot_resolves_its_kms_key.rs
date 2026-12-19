@@ -29,6 +29,12 @@
 //! The rows span what the rule generalises over: which key the reference names (one KMS
 //! holds, a second one it holds, and three it does not, differing in the key id), and the
 //! encryption requests that name NO key, which have nothing to resolve.
+//!
+//! The reference is resolved on the way to CREATING a snapshot, so a call that creates
+//! nothing resolves nothing: a retry carrying the `ClientToken` of a call that already
+//! succeeded returns that call's result and "have no additional effect"
+//! (`smithy_query(query="doc",shape="com.amazonaws.ebs#StartSnapshotRequest",member="ClientToken")`),
+//! whatever has since become of the key it named — the last test here.
 
 use std::sync::Arc;
 
@@ -66,8 +72,8 @@ const DEPENDENCY_REASON: &str = "INVALID_DEPENDENCY_REQUEST";
 const KMS_KEY_ARN_MAX_LENGTH: usize = 2048;
 
 /// The two services this rule spans, over ONE engine, as `core/router/src/lib.rs` mounts
-/// them.
-fn build_router() -> MultiServiceRouter {
+/// them, answering that engine as well so a test can read back what each service stored.
+fn build_router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Nothing here signs: the `Authorization` header carries only the credential scope,
@@ -76,10 +82,15 @@ fn build_router() -> MultiServiceRouter {
     router.register_service(service_com_amazonaws_ebs_ebs::EmulatedService::new(
         Arc::clone(&engine),
     ));
-    router.register_service(
-        service_com_amazonaws_kms_trentservice::EmulatedService::new(engine),
-    );
-    router
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    (router, engine)
+}
+
+/// The same two services, for a row that needs no reading behind the wire.
+fn build_router() -> MultiServiceRouter {
+    build_router_with_engine().0
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`.
@@ -170,6 +181,146 @@ fn member(body: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// Make KMS stop holding the key `arn` names, which is the state its store is in once the
+/// key is gone: `DescribeKey` then answers its not-found class for that identifier, exactly
+/// as it does for an identifier the endpoint never issued.
+fn forget_key(engine: &engine::InMemoryEngine, case: &str, arn: &str) {
+    let state = service_com_amazonaws_kms_trentservice::state::service_state(engine)
+        .unwrap_or_else(|| panic!("case {case:?}: KMS's own store must be reachable"));
+    let mut store = state.lock();
+    store.keys.remove(arn);
+    store.key_order.retain(|held| held != arn);
+}
+
+/// How many snapshots the EBS store holds, which is what says whether a call minted one.
+fn stored_snapshots(engine: &engine::InMemoryEngine, case: &str) -> usize {
+    let state = service_com_amazonaws_ebs_ebs::state::service_state(engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the EBS store must be reachable"));
+    let store = state.lock();
+    store.snapshots.len()
+}
+
+/// One row of the replay table: its name, and the create request it words around the key ARN
+/// it is handed.
+type ReplayRow = (&'static str, fn(&str) -> Value);
+
+/// RULE: a retry carrying the `ClientToken` of a call that SUCCEEDED returns that call's
+/// result and has no additional effect — "The subsequent retries with the same client token
+/// return the result from the original successful request and they have no additional
+/// effect"
+/// (`smithy_query(query="doc",shape="com.amazonaws.ebs#StartSnapshotRequest",member="ClientToken")`).
+/// So the recorded answer is what the retry gets however the resources the request
+/// REFERENCES have moved on, and the retry resolves none of them: the reference to a key
+/// ANOTHER service holds is resolved only on the way to creating a snapshot, which a retry
+/// does not do.
+///
+/// The rows span what the rule generalises over: what the create request carries beside the
+/// key reference (nothing, a description and tags, a `Timeout` and a larger volume), and
+/// whether the retry repeats the original request (which replays) or a different one under
+/// the same token (which is still the token conflict, not the dependency refusal).
+///
+/// Two services have to agree for this to hold, so this is the suite that can pin it: the
+/// EBS crate's own tests see no KMS, and an emulator assembled without one accepts every key
+/// reference as given.
+#[tokio::test]
+async fn a_retry_replays_the_original_answer_for_a_key_kms_no_longer_holds() {
+    let rows: &[ReplayRow] = &[
+        (
+            "a bare key reference",
+            |arn| json!({ "VolumeSize": 1, "KmsKeyArn": arn }),
+        ),
+        ("a key reference with a description and tags", |arn| {
+            json!({
+                "VolumeSize": 2,
+                "KmsKeyArn": arn,
+                "Description": "encrypted under a key that goes away",
+                "Tags": [{ "Key": "team", "Value": "backup" }],
+            })
+        }),
+        ("a key reference with a Timeout and a larger volume", |arn| {
+            json!({ "VolumeSize": 4, "KmsKeyArn": arn, "Timeout": 30 })
+        }),
+    ];
+
+    for (case, request) in rows {
+        let (router, engine) = build_router_with_engine();
+        let arn = create_key(&router, case).await;
+        // `ClientToken`'s pattern `^[\S]+$` admits no whitespace, so the row's name is
+        // joined into one token.
+        let token = format!("token-{}", case.replace(' ', "-"));
+        let mut body = request(&arn);
+        body["ClientToken"] = json!(token);
+
+        let (status, error_code, original) = start_snapshot(&router, &body).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: the create must answer 201, got {status} {error_code} {original}"
+        );
+        let minted = stored_snapshots(&engine, case);
+        assert_eq!(
+            minted, 1,
+            "case {case:?}: the create must have stored its snapshot, got {minted} stored"
+        );
+
+        forget_key(&engine, case, &arn);
+
+        // The key really did stop resolving, so the replay below is not just a create whose
+        // reference still resolves: the same request under a FREE token is now the
+        // dependent-service refusal.
+        let mut fresh = body.clone();
+        fresh["ClientToken"] = json!(format!("{token}-free"));
+        let (refused_status, refused_code, refused_body) = start_snapshot(&router, &fresh).await;
+        assert_eq!(
+            refused_status, 400,
+            "case {case:?}: a key KMS no longer holds must be refused 400, got \
+             {refused_status} {refused_code} {refused_body}"
+        );
+        assert_eq!(
+            member(&refused_body, "Reason"),
+            DEPENDENCY_REASON,
+            "case {case:?}: expected Reason {DEPENDENCY_REASON}, got {refused_body}"
+        );
+
+        // The retry of the request that SUCCEEDED replays its answer, byte for byte.
+        let (retry_status, retry_code, retry) = start_snapshot(&router, &body).await;
+        assert_eq!(
+            retry_status, 201,
+            "case {case:?}: expected the retry to replay the original 201, got {retry_status} \
+             {retry_code} {retry}"
+        );
+        assert_eq!(
+            retry, original,
+            "case {case:?}: expected the retry to return the original body {original}, got {retry}"
+        );
+
+        // "they have no additional effect": the retry minted no snapshot, and the refused
+        // create under the free token minted none either.
+        let after = stored_snapshots(&engine, case);
+        assert_eq!(
+            after, minted,
+            "case {case:?}: expected the retry to mint no snapshot, got {after} stored"
+        );
+
+        // A DIFFERENT request under the same token is the token conflict, whatever has
+        // become of the key it names: the token is consulted before the reference is, so
+        // which refusal a mismatched retry earns does not depend on another service either.
+        let mut different = body.clone();
+        different["VolumeSize"] = json!(64);
+        let (conflict_status, conflict_code, conflict_body) =
+            start_snapshot(&router, &different).await;
+        assert_eq!(
+            conflict_status, 409,
+            "case {case:?}: a different request under the same token must be refused 409, got \
+             {conflict_status} {conflict_code} {conflict_body}"
+        );
+        assert!(
+            conflict_code.ends_with("ConflictException"),
+            "case {case:?}: expected the ConflictException error code, got {conflict_code:?} with \
+             {conflict_body}"
+        );
+    }
 }
 
 #[tokio::test]
