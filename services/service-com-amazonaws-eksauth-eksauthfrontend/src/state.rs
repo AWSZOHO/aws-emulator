@@ -1030,11 +1030,15 @@ pub enum TokenMalformation {
 /// 1. the header segment must read as a JOSE header at all — base64url of a JSON object
 ///    whose `alg` is there and is a string, and whose `kid`, if it carries one, is a
 ///    string or `null` — otherwise it did not parse ([`TokenMalformation::NotJoseHeader`]);
-/// 2. `alg` must name the algorithm clusters sign projected tokens with
+/// 2. `alg` must name something — a parameter holding the empty string or whitespace only
+///    names no algorithm, exactly as an absent one does, so it is the missing header
+///    ([`string_header`] is the one reading of "a header that has to name something", and
+///    every header this service requires is read through it);
+/// 3. `alg` must name the algorithm clusters sign projected tokens with
 ///    ([`TOKEN_SIGNING_ALGORITHM`]), otherwise it names a signature nothing here produces;
-/// 3. `kid` must name something — absent, `null`, empty and blank all name nothing, so all
+/// 4. `kid` must name something — absent, `null`, empty and blank all name nothing, so all
 ///    four are the missing header;
-/// 4. `kid` must have the form every key id in a JWKS takes ([`is_signing_key_id`]); a
+/// 5. `kid` must have the form every key id in a JWKS takes ([`is_signing_key_id`]); a
 ///    value outside it resolves to no key under any provider, which is the part of
 ///    resolving a key id that needs no state.
 ///
@@ -1077,12 +1081,12 @@ pub fn parse_service_account_token(token: &str) -> Result<JoseHeaders, TokenMalf
     // algorithm its signature was produced with, so an object that does not carry `alg`
     // as a string is not one, and the value is reported as unparseable rather than as a
     // header with a member to fix.
-    let Some(algorithm) = header
-        .get(ALGORITHM_HEADER)
-        .and_then(::serde_json::Value::as_str)
-    else {
+    if !matches!(
+        header.get(ALGORITHM_HEADER),
+        Some(::serde_json::Value::String(_))
+    ) {
         return Err(TokenMalformation::NotJoseHeader);
-    };
+    }
     // `kid` is read the same way, one value apart: `null` names nothing, which is what an
     // absent member names too, so it falls to the missing-header layer below; any other
     // non-string value is a member no key id could ever be, so the header does not read.
@@ -1091,20 +1095,28 @@ pub fn parse_service_account_token(token: &str) -> Result<JoseHeaders, TokenMalf
         Some(_) => return Err(TokenMalformation::NotJoseHeader),
     }
 
-    // LAYER 2: a cluster's Kubernetes API server signs projected service account tokens
+    // LAYER 2: the header has to name an algorithm. A parameter that is there holding
+    // nothing but blank space names no more than an absent one does, so it is read the
+    // same way every required header is — the report is to add it, not to correct a value
+    // that was never there.
+    let Some(algorithm) = string_header(&header, ALGORITHM_HEADER) else {
+        return Err(TokenMalformation::MissingHeader(ALGORITHM_HEADER));
+    };
+
+    // LAYER 3: a cluster's Kubernetes API server signs projected service account tokens
     // with exactly one algorithm, so a header naming any other names a signature no
     // cluster's OIDC provider publishes a key for.
     if algorithm != TOKEN_SIGNING_ALGORITHM {
         return Err(TokenMalformation::InvalidHeader(ALGORITHM_HEADER));
     }
 
-    // LAYER 3: the header has to name a key. Absent, `null`, empty and blank all name
+    // LAYER 4: the header has to name a key. Absent, `null`, empty and blank all name
     // nothing — no key is selected by blank space — so each is the same report: add it.
     let Some(key_id) = string_header(&header, KEY_ID_HEADER) else {
         return Err(TokenMalformation::MissingHeader(KEY_ID_HEADER));
     };
 
-    // LAYER 4, the part of resolving a key id that needs no state: a value outside the
+    // LAYER 5, the part of resolving a key id that needs no state: a value outside the
     // form every key id in a JWKS takes names no key under any OIDC provider, so it is a
     // `kid` to fix. WHICH provider publishes a well-formed one is state's answer.
     if !is_signing_key_id(key_id) {

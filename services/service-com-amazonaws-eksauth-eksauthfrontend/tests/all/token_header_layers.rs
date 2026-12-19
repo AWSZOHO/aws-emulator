@@ -11,21 +11,23 @@
 //!    there and is a string, and whose `kid`, if it carries one, is a string or `null`.
 //!    Anything else did not parse, exactly like a segment that is not base64url or not a
 //!    JSON object -> "Failed to parse the token included in the request.";
-//! 2. `alg` must name the algorithm a cluster's Kubernetes API server signs projected
+//! 2. `alg` must name something — a parameter holding the empty string or whitespace only
+//!    names no algorithm, exactly as an absent one does -> "... has missing header - alg.";
+//! 3. `alg` must name the algorithm a cluster's Kubernetes API server signs projected
 //!    service account tokens with -> "... has invalid header - alg.";
-//! 3. `kid` must name something — absent, `null`, empty and whitespace-only all name
+//! 4. `kid` must name something — absent, `null`, empty and whitespace-only all name
 //!    nothing -> "... has missing header - kid.";
-//! 4. the `kid` must resolve to a key some cluster this service holds publishes, and then
+//! 5. the `kid` must resolve to a key some cluster this service holds publishes, and then
 //!    to one the NAMED cluster publishes; a value outside the form every key id takes, one
 //!    no cluster publishes, and one published by a DIFFERENT cluster all resolve to nothing
 //!    -> "... has invalid header - kid.".
 //!
-//! A header wrong at several layers is reported only on the shallowest, so the four
-//! layers stay four distinct diagnoses: that is what lets an operator tell "the projected
+//! A header wrong at several layers is reported only on the shallowest, so the five
+//! layers stay five distinct diagnoses: that is what lets an operator tell "the projected
 //! token is not a JWT" from "the cluster's signing key rotated".
 //!
-//! Layers 1 to 3 are decided from the VALUE, so they are the answer whichever cluster the
-//! URI names. Layer 4 is the one layer that READS STATE for a key id in the form a key id
+//! Layers 1 to 4 are decided from the VALUE, so they are the answer whichever cluster the
+//! URI names. Layer 5 is the one layer that READS STATE for a key id in the form a key id
 //! takes, and it resolves that id against the key material the SERVICE holds before the
 //! `clusterName` label is resolved as a resource: a key id no cluster published is this
 //! layer's refusal whichever cluster the URI names, registered or not, and only a key id
@@ -61,11 +63,13 @@ const REGISTERED: &[&str] = &[CLUSTER, OTHER_CLUSTER];
 enum Layer {
     /// 1: the header segment does not read as a JOSE header.
     Parse,
-    /// 2: `alg` names an algorithm no cluster signs with.
+    /// 2: `alg` is there holding nothing but blank space, so it names no algorithm.
+    MissingAlgorithm,
+    /// 3: `alg` names an algorithm no cluster signs with.
     Algorithm,
-    /// 3: `kid` names nothing.
+    /// 4: `kid` names nothing.
     MissingKeyId,
-    /// 4: `kid` names no key the cluster's OIDC provider publishes.
+    /// 5: `kid` names no key the cluster's OIDC provider publishes.
     UnresolvableKeyId,
 }
 
@@ -75,6 +79,9 @@ impl Layer {
     fn message(self) -> &'static str {
         match self {
             Layer::Parse => "Failed to parse the token included in the request.",
+            Layer::MissingAlgorithm => {
+                "The token included in the request has missing header - alg."
+            }
             Layer::Algorithm => "The token included in the request has invalid header - alg.",
             Layer::MissingKeyId => "The token included in the request has missing header - kid.",
             Layer::UnresolvableKeyId => {
@@ -87,6 +94,7 @@ impl Layer {
 /// Every layer, shallowest first.
 const LAYERS: &[Layer] = &[
     Layer::Parse,
+    Layer::MissingAlgorithm,
     Layer::Algorithm,
     Layer::MissingKeyId,
     Layer::UnresolvableKeyId,
@@ -279,7 +287,26 @@ async fn every_header_defect_is_reported_at_its_own_layer() {
             serde_json::json!({ "alg": "RS256", "kid": true }),
             Layer::Parse,
         ),
-        // LAYER 2: `alg` reads, and names an algorithm no cluster signs with. Each row
+        // LAYER 2: `alg` reads as a string and names nothing — empty or whitespace only —
+        // which is what an absent member names too, so the report is to add it.
+        (
+            "an empty algorithm",
+            serde_json::json!({ "alg": "", "kid": key_id(1) }),
+            Layer::MissingAlgorithm,
+        ),
+        (
+            "an algorithm of spaces over a well-formed kid",
+            serde_json::json!({ "alg": "   ", "kid": key_id(1) }),
+            Layer::MissingAlgorithm,
+        ),
+        (
+            // Blank at layer 2 is reported even though the `kid` beneath it is blank too:
+            // the shallowest failing layer is the one answered.
+            "an algorithm of other whitespace over a blank kid",
+            serde_json::json!({ "alg": "\t\n ", "kid": "" }),
+            Layer::MissingAlgorithm,
+        ),
+        // LAYER 3: `alg` reads, and names an algorithm no cluster signs with. Each row
         // is also wrong deeper down, which is never what is reported.
         (
             "another algorithm over a blank kid",
@@ -308,16 +335,11 @@ async fn every_header_defect_is_reported_at_its_own_layer() {
             Layer::Algorithm,
         ),
         (
-            "an empty algorithm",
-            serde_json::json!({ "alg": "", "kid": key_id(1) }),
-            Layer::Algorithm,
-        ),
-        (
             "another algorithm beside no kid at all",
             serde_json::json!({ "alg": "ES256", "typ": "JWT" }),
             Layer::Algorithm,
         ),
-        // LAYER 3: the algorithm is right and the header names no key. Absent, null,
+        // LAYER 4: the algorithm is right and the header names no key. Absent, null,
         // empty and whitespace-only all name nothing.
         (
             "no kid member",
@@ -344,7 +366,7 @@ async fn every_header_defect_is_reported_at_its_own_layer() {
             serde_json::json!({ "alg": TOKEN_SIGNING_ALGORITHM, "kid": null }),
             Layer::MissingKeyId,
         ),
-        // LAYER 4: the header reads and names a key, and the key resolves to nothing.
+        // LAYER 5: the header reads and names a key, and the key resolves to nothing.
         (
             "a key id of the right form that nothing published",
             serde_json::json!({
@@ -629,8 +651,8 @@ async fn the_whole_parse_class_is_one_message() {
     }
 }
 
-/// The four layers are four DISTINCT diagnoses, and fixing one layer moves the answer
-/// exactly one layer deeper: the shallowest failing layer is the one reported.
+/// The layers are DISTINCT diagnoses, and fixing one layer moves the answer exactly one
+/// layer deeper: the shallowest failing layer is the one reported.
 #[tokio::test]
 async fn fixing_one_layer_moves_the_answer_to_the_next() {
     let harness = Harness::seeded();
@@ -639,6 +661,10 @@ async fn fixing_one_layer_moves_the_answer_to_the_next() {
     // and leaving the deeper defects in place.
     let chain: &[(&str, serde_json::Value)] = &[
         ("no alg, blank kid", serde_json::json!({ "kid": "" })),
+        (
+            "alg present but blank, blank kid",
+            serde_json::json!({ "alg": "", "kid": "" }),
+        ),
         (
             "alg present but another algorithm, blank kid",
             serde_json::json!({ "alg": "HS256", "kid": "" }),
@@ -674,7 +700,7 @@ async fn fixing_one_layer_moves_the_answer_to_the_next() {
         answered.push(reply.message);
     }
 
-    // Four layers, four messages a client can tell apart.
+    // One message per layer, each a message a client can tell apart from the others.
     let mut distinct = answered.clone();
     distinct.sort();
     distinct.dedup();
