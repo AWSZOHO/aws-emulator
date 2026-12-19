@@ -364,3 +364,373 @@ fn any_of(list: &str, value: &str) -> bool {
         .map(str::trim)
         .any(|alternative| same_value(value, alternative))
 }
+
+#[cfg(test)]
+mod published_walk {
+    //! What a PAGE of this operation is: a window on the catalog's one published order
+    //! of the selection the filters make.
+    //!
+    //! The rules these cases pin, over tables of selections rather than one request:
+    //!
+    //! * the products a selection holds are published in ONE order, and a page is the
+    //!   window on it that begins at the boundary the request's token names — so walking
+    //!   a selection one product per page reads exactly the products a single large page
+    //!   holds, in the same order, and a token comes back only while products remain
+    //!   behind the page;
+    //! * that order is the catalog's: across the sizes of one instance family it opens
+    //!   with the SMALLEST size and climbs, measured by the `vcpu` and `memory` each
+    //!   product publishes for itself;
+    //! * the page continued at ANY boundary of the selection holds exactly the products
+    //!   behind that boundary, so a client resuming a walk reads the remainder rather
+    //!   than another part of the selection.
+    //!
+    //! What a published document STATES — the attribute inventory, the published member
+    //! order, the amounts, and the SKU's form and invariants — is read by this crate's
+    //! `tests/all/published_catalog.rs` and `tests/all/get_products_offers.rs`; these
+    //! cases are about WHICH product a page holds at which offset.
+    //!
+    //! The model types a `PriceList` element only as text of media type
+    //! `application/json` and states nothing about which product a page opens at
+    //! (`smithy_query(query="operation",operation="GetProducts")`), so the published
+    //! catalog order is what these cases read it against.
+
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    /// The emulator's front door with only this service mounted.
+    fn router() -> MultiServiceRouter {
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // These cases exercise the service, not SigV4.
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(engine));
+        router
+    }
+
+    /// Call `GetProducts` over the wire and require it to succeed.
+    async fn get_products(router: &MultiServiceRouter, body: &Value) -> Value {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", "AWSPriceListService.GetProducts")
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 \
+                 Credential=AKIDEXAMPLE/20240101/us-east-1/pricing/aws4_request, \
+                 SignedHeaders=host;x-amz-target, Signature=0000",
+            )
+            .body(Bytes::from(body.to_string()))
+            .expect("build the request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        assert_eq!(
+            status, 200,
+            "case {body}: expected HTTP 200, got {status} with {parsed}"
+        );
+        parsed
+    }
+
+    /// The `PriceList` elements of a response, each as the TEXT the service published.
+    fn price_list(response: &Value) -> Vec<String> {
+        response
+            .get("PriceList")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One published offer document, parsed.
+    fn document(text: &str) -> Value {
+        serde_json::from_str(text).unwrap_or_else(|_| panic!("an offer document parses: {text}"))
+    }
+
+    /// One attribute a product publishes for itself, or an empty string.
+    fn attribute(text: &str, name: &str) -> String {
+        document(text)
+            .pointer(&format!("/product/attributes/{name}"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// A product's own SKU, as its document publishes it.
+    fn product_sku(text: &str) -> String {
+        document(text)
+            .pointer("/product/sku")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// A published memory figure in hundredths of its unit (`"0.5 GiB"` is 50), so sizes
+    /// compare as whole numbers.
+    fn memory_hundredths(case: &str, memory: &str) -> u64 {
+        let figure = memory.split_whitespace().next().unwrap_or_default();
+        let (whole, fraction) = figure.split_once('.').unwrap_or((figure, ""));
+        let fraction: String = fraction.chars().chain("00".chars()).take(2).collect();
+        let whole: u64 = whole
+            .parse()
+            .unwrap_or_else(|_| panic!("case {case}: a product publishes its memory as a \
+                                        figure and a unit, got {memory:?}"));
+        let fraction: u64 = fraction
+            .parse()
+            .unwrap_or_else(|_| panic!("case {case}: a product publishes its memory as a \
+                                        figure and a unit, got {memory:?}"));
+        whole * 100 + fraction
+    }
+
+    /// How big the instance a document prices is: its published vCPU count, then its
+    /// published memory. Both are REQUIRED to be published and to read as figures — a
+    /// size that defaulted to zero would make the ordering rule below unfalsifiable.
+    fn size_of(case: &str, text: &str) -> (u64, u64) {
+        let vcpu = attribute(text, "vcpu");
+        let memory = attribute(text, "memory");
+        (
+            vcpu.parse::<u64>().unwrap_or_else(|_| {
+                panic!("case {case}: a compute product publishes its vCPU count, got {vcpu:?}")
+            }),
+            memory_hundredths(case, &memory),
+        )
+    }
+
+    /// One selection of the catalog: the sizes of one instance family, in one Region,
+    /// under one platform and one way of buying the hour.
+    struct Selection {
+        /// The instance family the selection is restricted to.
+        family: &'static str,
+        region_code: &'static str,
+        operating_system: &'static str,
+        tenancy: &'static str,
+        capacity_status: &'static str,
+    }
+
+    impl Selection {
+        /// How a case names this selection.
+        fn case(&self) -> String {
+            format!(
+                "{}.* / {} / {} / {} / {}",
+                self.family,
+                self.region_code,
+                self.operating_system,
+                self.tenancy,
+                self.capacity_status
+            )
+        }
+
+        /// The `GetProducts` request this selection is read with: the sizes of the family
+        /// (`CONTAINS` the family's own prefix, which a family NAME — what a dedicated
+        /// host prices — does not hold), pinned to one Region, platform, tenancy and
+        /// capacity status, so the selection spans SIZES and nothing else.
+        fn query(&self) -> Value {
+            json!({
+                "ServiceCode": "AmazonEC2",
+                "Filters": [
+                    { "Type": "CONTAINS", "Field": "instanceType",
+                      "Value": format!("{}.", self.family) },
+                    { "Type": "TERM_MATCH", "Field": "regionCode", "Value": self.region_code },
+                    { "Type": "TERM_MATCH", "Field": "operatingSystem",
+                      "Value": self.operating_system },
+                    { "Type": "TERM_MATCH", "Field": "tenancy", "Value": self.tenancy },
+                    { "Type": "TERM_MATCH", "Field": "capacitystatus",
+                      "Value": self.capacity_status },
+                    { "Type": "TERM_MATCH", "Field": "preInstalledSw", "Value": "NA" },
+                ],
+            })
+        }
+    }
+
+    /// The selections every case below is read over. The rows differ along what the rule
+    /// generalises over: the instance family and its generation, the processor vendor
+    /// (Intel, AMD, AWS Graviton), the platform, the Region — one that prices the whole
+    /// fleet and one that prices the set every Region carries — and how the hour is
+    /// bought (shared capacity in use, and a reservation's unused dedicated hour).
+    const SELECTIONS: &[Selection] = &[
+        Selection {
+            family: "t3",
+            region_code: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        Selection {
+            family: "t2",
+            region_code: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        Selection {
+            family: "m5",
+            region_code: "us-east-1",
+            operating_system: "Windows",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        Selection {
+            family: "c6g",
+            region_code: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Dedicated",
+            capacity_status: "UnusedCapacityReservation",
+        },
+        Selection {
+            family: "m5a",
+            region_code: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "AllocatedCapacityReservation",
+        },
+        Selection {
+            family: "t3",
+            region_code: "eu-west-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+    ];
+
+    /// The largest page the model admits (`MaxResults` range 1..100), which is what reads
+    /// a selection of this size whole in one answer.
+    const WHOLE_PAGE: usize = 100;
+
+    /// Every product a selection holds, read in ONE answer at the largest page the model
+    /// admits.
+    async fn whole_selection(router: &MultiServiceRouter, query: &Value) -> Vec<String> {
+        let mut body = query.clone();
+        body["MaxResults"] = json!(WHOLE_PAGE);
+        price_list(&get_products(router, &body).await)
+    }
+
+    /// Walk a selection `page_size` products at a time, continuing on the token each page
+    /// is answered with, and return the documents it read in the order it read them.
+    ///
+    /// Asserts the pagination rule itself as it goes: no page is longer than it asked
+    /// for, and a page carries a token only while the walk has products left to read.
+    async fn walk(
+        router: &MultiServiceRouter,
+        case: &str,
+        query: &Value,
+        page_size: usize,
+        selected: usize,
+    ) -> Vec<String> {
+        let mut body = query.clone();
+        body["MaxResults"] = json!(page_size);
+        let mut read: Vec<String> = Vec::new();
+        loop {
+            let response = get_products(router, &body).await;
+            let page = price_list(&response);
+            assert!(
+                page.len() <= page_size,
+                "case {case}: a page holds at most the {page_size} products it asked \
+                 for, got {}",
+                page.len()
+            );
+            read.extend(page);
+            let token = response
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            assert_eq!(
+                token.is_some(),
+                read.len() < selected,
+                "case {case} at MaxResults={page_size}: a token comes back only while \
+                 products remain behind the page ({} of {selected} read), got {response}",
+                read.len()
+            );
+            match token {
+                Some(token) => body["NextToken"] = json!(token),
+                None => return read,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_is_a_window_on_the_one_published_order_of_its_selection() {
+        let router = router();
+
+        for selection in SELECTIONS {
+            let case = selection.case();
+            let query = selection.query();
+            let whole = whole_selection(&router, &query).await;
+            assert!(
+                whole.len() > 3,
+                "case {case}: the selection must span several sizes for this rule to \
+                 read, got {}",
+                whole.len()
+            );
+
+            // However the walk is bounded, it reads the SAME products in the SAME order
+            // as the one answer that holds them all.
+            for page_size in [1, 2, 3] {
+                let read = walk(&router, &case, &query, page_size, whole.len()).await;
+                assert_eq!(
+                    read, whole,
+                    "case {case} at MaxResults={page_size}: a bounded walk must read the \
+                     published order of the selection once"
+                );
+            }
+
+            // That order opens with the smallest size of the family and climbs.
+            let sizes: Vec<(String, (u64, u64))> = whole
+                .iter()
+                .map(|text| (attribute(text, "instanceType"), size_of(&case, text)))
+                .collect();
+            let mut smallest_first = sizes.clone();
+            smallest_first.sort_by_key(|(_, size)| *size);
+            assert_eq!(
+                sizes, smallest_first,
+                "case {case}: the published order of a family's sizes opens with the \
+                 smallest one"
+            );
+
+            // And the walk can be RESUMED at any boundary of that order: the page
+            // continued on the token answered there holds exactly the products behind it,
+            // which is what a page token names.
+            let mut bounded = query.clone();
+            bounded["MaxResults"] = json!(1);
+            for boundary in 1..whole.len() {
+                let response = get_products(&router, &bounded).await;
+                let token = response
+                    .get("NextToken")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: boundary {boundary} must carry a token, got {response}")
+                    })
+                    .to_string();
+                let mut continued = query.clone();
+                continued["NextToken"] = json!(token.clone());
+                let remainder = whole_selection(&router, &continued).await;
+                assert_eq!(
+                    remainder,
+                    whole[boundary..],
+                    "case {case}: the page continued at boundary {boundary} holds the \
+                     products behind it"
+                );
+                bounded["NextToken"] = json!(token);
+            }
+
+            // Each of those products is a DISTINCT product of the catalog, so no boundary
+            // of the walk repeats one.
+            let mut read: Vec<String> = whole.iter().map(|text| product_sku(text)).collect();
+            let published = read.len();
+            read.sort_unstable();
+            read.dedup();
+            assert_eq!(
+                read.len(),
+                published,
+                "case {case}: the published order holds each product of the selection once"
+            );
+        }
+    }
+}
