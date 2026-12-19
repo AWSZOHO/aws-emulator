@@ -8,8 +8,12 @@
 //! (`smithy_query(query="shape",shape="ResourceNotFoundException")`, whose own doc
 //! sentence says 400 instead), so the annotation is not what a client sees on any
 //! reading of the model: the status the service answers with is the requirement, and it
-//! is the same status for every operation of this API that can refuse a request for
-//! this reason.
+//! is the status every operation BELOW answers a refusal of this class on. It is not
+//! the status of every refusal this API can make: a `DeletePackage` naming an id that
+//! resolves to no package is answered as a bad input value instead — HTTP 400
+//! `ValidationException` with the service's own fixed sentence (the service crate's
+//! `state::PACKAGE_NOT_FOUND_MESSAGE`, pinned by `super::package_removal`) — which is
+//! why that operation is not a row here.
 //!
 //! The rule is asserted over a TABLE, not over one call: every operation of this crate
 //! that resolves a named resource, both resource kinds it addresses (a domain and a

@@ -1375,6 +1375,35 @@ pub const DOMAIN_PACKAGE_STATUS_ACTIVE: &str = "ACTIVE";
 /// being ONE resource published through two API versions.
 pub const PACKAGE_IN_USE_MESSAGE: &str = "Operation not allowed. Package is in use.";
 
+/// The sentence `DeletePackage` refuses a `PackageID` that resolves to no package of
+/// this account with.
+///
+/// The service treats such an id as a bad input VALUE rather than as a resource that is
+/// missing — a package that was deleted leaves no record behind, so there is no state
+/// for the call to conflict with and nothing about the request will ever make it
+/// succeed — which is why the refusal is the client-input one, `ValidationException` on
+/// HTTP 400, and not the conflict-shaped missing-resource one. The wording is the
+/// service's fixed text for the condition and has NO variable part: the rejected id is
+/// NOT interpolated into it, so two callers naming two absent packages read the same
+/// message.
+///
+/// That CLASS, that status and this wording are RECORDED behaviour of this operation
+/// rather than a reading of the model, which declares `ValidationException` (400),
+/// `ResourceNotFoundException` (`@httpError(409)`, documented "Gives http status code
+/// of 400") and `ConflictException` (409) side by side and so settles none of it. A
+/// package is ONE resource of the service published through two API versions, and this
+/// is the same class, status and sentence the 2021-01-01 surface answers an
+/// unresolvable package id with.
+pub const PACKAGE_NOT_FOUND_MESSAGE: &str = "Package not found.";
+
+/// The refusal [`PACKAGE_NOT_FOUND_MESSAGE`] describes, built where every caller of it
+/// reaches it, so no two of them can word this condition differently.
+pub fn package_not_found() -> ValidationException {
+    ValidationException {
+        message: Some(PACKAGE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
 /// How many packages one domain may hold associated with it.
 ///
 /// AWS documents a quota of 100 packages per domain. Enforcing it keeps the

@@ -3,13 +3,17 @@
 //! End-to-end tests for ONE rule of a package's revision bookkeeping, driven as real
 //! restJson1 requests through the router.
 //!
-//! RULE: `PackageDetails$AvailablePackageVersion` ("the package version") names the
-//! revision of the package's content that is IN PLACE at the moment of the call. An
-//! import records its revision in the version history at once and leaves the package
-//! `COPYING`, so the revision it added is NOT available until that copy has landed: until
-//! then every call reporting the package — the import's own answer, a listing, and the
-//! DELETE that takes the package out of the account — names the revision the import
-//! replaces, and a package whose FIRST copy is still in flight names none at all.
+//! RULE: `PackageDetails$AvailablePackageVersion` ("the package version") names, in
+//! every READ of a package, the revision of the package's content that is IN PLACE at the
+//! moment of the call. An import records its revision in the version history at once and
+//! leaves the package `COPYING`, so the revision it added is NOT available until that copy
+//! has landed: until then the import's own answer and every listing name the revision the
+//! import replaces, and a package whose FIRST copy is still in flight names none at all.
+//! The DELETE is the one answer that is not that live value: it reports the package as its
+//! last import left it, naming the revision the content the removal takes away superseded
+//! — none for a package whose only import is its create's — which is the sibling suite
+//! `super::package_delete_version`'s ground and is asserted here beside the listing that
+//! precedes it.
 //!
 //! ```text
 //! smithy_query(query="shape",shape="PackageDetails",model_path="services/service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015/smithy-model/com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015.json")
@@ -23,13 +27,12 @@
 //!
 //! The rows differ along what the rule generalises over: how many revisions the package's
 //! content has had (one, two, three) and whether the newest of them is still being copied
-//! or in place. Each row asserts the SAME value through two paths — the listing read just
-//! before the delete and the delete's own answer — so neither call can report a different
-//! revision as available from the one its neighbour reports. The settled delete is the
-//! sibling suite `super::package_removal`'s ground; what is new here is the delete of a
-//! package whose newest copy is still in flight, and the package whose content was
-//! imported twice over with no wait between the two, which has two copies in flight at
-//! once and so no revision in place at all.
+//! or in place. Each row asserts the listing read just before the delete and the delete's
+//! own answer, so the live value and the one the removal reports are both pinned on the
+//! same package. The settled delete is the sibling suite `super::package_removal`'s
+//! ground; what is new here is the delete of a package whose newest copy is still in
+//! flight, and the package whose content was imported twice over with no wait between the
+//! two, which has two copies in flight at once and so no revision in place at all.
 
 use std::time::{Duration, Instant};
 
@@ -158,12 +161,16 @@ async fn deleted(router: &MultiServiceRouter, package_id: &str) -> Answer {
 }
 
 /// One row: how many revisions of the package's content have been imported, whether the
-/// newest of them has landed, and the revision the package must then report as available.
+/// newest of them has landed, the revision the package must then report as available, and
+/// the one the delete that takes it out of the account must report.
 struct Row {
     case: &'static str,
     revisions: u32,
     landed: bool,
     available: Option<&'static str>,
+    /// The revision the newest import SUPERSEDED: what the delete reports, whatever the
+    /// clock has done to the copy since that import.
+    superseded: Option<&'static str>,
 }
 
 fn rows() -> Vec<Row> {
@@ -173,36 +180,42 @@ fn rows() -> Vec<Row> {
             revisions: 1,
             landed: false,
             available: None,
+            superseded: None,
         },
         Row {
             case: "the create's content in place",
             revisions: 1,
             landed: true,
             available: Some("v1"),
+            superseded: None,
         },
         Row {
             case: "a second revision still being copied",
             revisions: 2,
             landed: false,
             available: Some("v1"),
+            superseded: Some("v1"),
         },
         Row {
             case: "the second revision in place",
             revisions: 2,
             landed: true,
             available: Some("v2"),
+            superseded: Some("v1"),
         },
         Row {
             case: "a third revision still being copied",
             revisions: 3,
             landed: false,
             available: Some("v2"),
+            superseded: Some("v2"),
         },
         Row {
             case: "the third revision in place",
             revisions: 3,
             landed: true,
             available: Some("v3"),
+            superseded: Some("v2"),
         },
     ]
 }
@@ -298,8 +311,9 @@ async fn a_revision_is_available_only_once_its_copy_has_landed() {
             );
         }
 
-        // A listing made just before the delete reports the same revision, so the delete's
-        // answer below cannot disagree with the read before it.
+        // A listing made just before the delete reports the revision in place, which the
+        // delete's answer below is then compared against: the two answer different
+        // questions about the same record.
         let before = listed(&router, &package_id, row.case).await;
         assert_eq!(
             before
@@ -329,10 +343,10 @@ async fn a_revision_is_available_only_once_its_copy_has_landed() {
                 .body
                 .pointer("/PackageDetails/AvailablePackageVersion")
                 .and_then(Value::as_str),
-            row.available,
+            row.superseded,
             "case {:?}: expected the delete to name {:?} as available, got {}",
             row.case,
-            row.available,
+            row.superseded,
             answer.body
         );
     }

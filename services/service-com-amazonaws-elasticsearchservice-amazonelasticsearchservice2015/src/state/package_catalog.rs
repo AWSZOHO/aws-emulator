@@ -231,6 +231,18 @@ impl Package {
             .map(|revision| revision.version.as_str())
     }
 
+    /// The label of the version that was in place when the package's content was LAST
+    /// IMPORTED — the revision the content now in place SUPERSEDED — and `None` for a
+    /// package whose only import is the one its create made.
+    ///
+    /// Read off the record's own instants ([`Self::last_updated_at`] is written by the
+    /// create and by every later import, and by nothing else), so it is the same answer
+    /// however long after the import it is asked for: it is the state of the record as
+    /// its last import left it, not a state of the clock.
+    pub fn superseded_version(&self) -> Option<&str> {
+        self.available_version(self.last_updated_at)
+    }
+
     /// Take new content: the package's source becomes `source`, the clock starts
     /// copying it again, and the history grows by the next version.
     ///
@@ -302,21 +314,25 @@ impl Package {
     /// This record as the `PackageDetails` the delete that took it out of the
     /// store answers with — "PackageDetails" of the package that was deleted.
     ///
-    /// Served from the REMOVED record, so what the delete reports and what a read
-    /// made just before it reported cannot disagree, and in the terminal
-    /// [`PACKAGE_STATUS_DELETED`] rather than a transient one: the record is out
-    /// of the store by the time the call returns, so nothing would ever move the
+    /// Served from the REMOVED record — the package it names, its name, type and
+    /// description are the ones a read made just before it reported — and in the
+    /// terminal [`PACKAGE_STATUS_DELETED`] rather than a transient one: the record is
+    /// out of the store by the time the call returns, so nothing would ever move the
     /// package on from a transient status. `LastUpdatedAt` is the removal's own
     /// instant, the last thing that happened to the package.
     ///
-    /// `AvailablePackageVersion` is the version whose content is IN PLACE, the
-    /// one a read made just before the removal reported: the delete answers from
-    /// the record as it stood, so a package whose first copy had not landed has
-    /// none to report and one that had reports the revision it held.
+    /// `AvailablePackageVersion` is NOT recomputed from the clock here the way a read
+    /// of the package computes it ([`Self::available_version`]): the delete answers the
+    /// record as its last content import left it, so the version it reports as available
+    /// is the one that import SUPERSEDED ([`Self::superseded_version`]) — the content the
+    /// delete takes away with the package is the content that import put in place, and a
+    /// package whose only import is its create's therefore reports no available version
+    /// at all, whether or not that first copy had landed by the time of the removal.
     pub fn to_deleted_details(&self, now: SystemTime) -> PackageDetails {
         PackageDetails {
             package_status: Some(PACKAGE_STATUS_DELETED.to_string()),
             last_updated_at: Some(datetime_of(now)),
+            available_package_version: self.superseded_version().map(str::to_string),
             ..self.to_details(now)
         }
     }

@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::{
-    published_packages, PACKAGE_IN_USE_MESSAGE, PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_DELETED,
+    published_packages, PACKAGE_IN_USE_MESSAGE, PACKAGE_NOT_FOUND_MESSAGE,
+    PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_DELETED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -314,22 +315,25 @@ async fn a_removed_package_is_reported_by_no_later_read() {
             removed.body
         );
         assert_eq!(
-            removed.text(case, "/PackageDetails/AvailablePackageVersion"),
-            format!("v{}", row.updates + 1),
-            "case {case:?}: the delete must report the revision the package held, got {}",
+            removed
+                .body
+                .pointer("/PackageDetails/AvailablePackageVersion")
+                .and_then(Value::as_str),
+            (row.updates > 0).then(|| format!("v{}", row.updates)).as_deref(),
+            "case {case:?}: the delete must report the version the content it took away \
+             superseded, got {}",
             removed.body
         );
 
         // The record the delete answers from is the one the read just before it
         // reported — the package was settled, so nothing of the service's was
-        // left to move it — with only the removal's own two members changed.
+        // left to move it — with only the removal's own members changed.
         for member in [
             "PackageID",
             "PackageName",
             "PackageType",
             "PackageDescription",
             "CreatedAt",
-            "AvailablePackageVersion",
         ] {
             assert_eq!(
                 removed.body.pointer(&format!("/PackageDetails/{member}")),
@@ -434,19 +438,19 @@ async fn a_delete_that_removes_nothing_leaves_every_read_as_it_was() {
     for (case, package_id) in rows {
         let answer = delete_in(&router, REGION, package_id).await;
         assert_eq!(
-            answer.status, 404,
+            answer.status, 400,
             "case {case:?}: {package_id} must be refused, got {} {}",
             answer.status, answer.body
         );
         assert!(
-            answer.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the refusal must be ResourceNotFoundException, got {:?} / {}",
+            answer.error_type.contains("ValidationException"),
+            "case {case:?}: the refusal must be ValidationException, got {:?} / {}",
             answer.error_type,
             answer.body
         );
         assert_eq!(
             answer.text(case, "/message"),
-            format!("Package not found: {package_id}"),
+            PACKAGE_NOT_FOUND_MESSAGE,
             "case {case:?}: unexpected message, got {}",
             answer.body
         );

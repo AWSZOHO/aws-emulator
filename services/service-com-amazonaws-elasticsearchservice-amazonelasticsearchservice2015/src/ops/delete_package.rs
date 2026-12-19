@@ -3,9 +3,12 @@
 //! @op DeletePackage
 //!
 //! Takes one package of this account OUT of the store and answers the record it
-//! removed, through the same `PackageDetails` projection the create and the reads
-//! report a package through — so what this call reports and a read made just before
-//! the removal cannot disagree, and no later read reports the package at all.
+//! removed as the last import of its content left it, so no later read reports the
+//! package at all. The package the answer names, its name, type and description are
+//! the ones a read made just before the removal reported; the version it reports as
+//! available is the one the content the removal took away SUPERSEDED, which is none
+//! for a package whose only import is its create's
+//! ([`crate::state::Package::superseded_version`]).
 //!
 //! A package a domain still holds is not one this call can remove: its content is in
 //! place on that domain, so letting the package go would leave the domain pointing at
@@ -212,20 +215,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read reports it — neither a listing nor a per-id read — and its name and the
         // slot it counted against the store's bound are free at once.
         let Some(removed) = store.remove_package(&region, &input.package_id) else {
-            // The resource named is not there: HTTP 404
-            // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`), not the
-            // `@httpError(409)` the model annotates on the shape.
-            return Err(crate::scaffolded::Scaffolded::not_found(
-                DeletePackageErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!("Package not found: {}", input.package_id)),
-                    },
-                ),
-            ));
+            // An id that resolves to no package of this account is refused as the bad
+            // input VALUE the service treats it as — `ValidationException` on the
+            // status that shape is modelled with, carrying the service's fixed
+            // sentence for the condition and none of the request's values. See
+            // [`crate::state::PACKAGE_NOT_FOUND_MESSAGE`] for what records that.
+            return Err(DeletePackageErrorModeled::ValidationException(
+                crate::state::package_not_found(),
+            )
+            .into());
         };
 
         // "PackageDetails" of the package that was deleted, served from the record this
-        // call removed and in the terminal status the removal left it in.
+        // call removed, in the terminal status the removal left it in and naming the
+        // version the content this removal takes away superseded.
         Ok(DeletePackageAnswer(DeletePackageOutput {
             package_details: Some(removed.to_deleted_details(now)),
         }))
