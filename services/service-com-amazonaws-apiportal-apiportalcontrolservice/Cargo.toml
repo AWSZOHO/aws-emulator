@@ -23,6 +23,9 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # `nextToken` coding: a page token is the hex of the resource id a page stopped on.
 hex = { workspace = true }
+# The one reading of the IAM JSON policy language this tree shares: whether a
+# `policyDocument` a sharing-policy put carries is a resource-based policy document.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

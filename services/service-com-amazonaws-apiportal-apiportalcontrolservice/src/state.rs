@@ -7,16 +7,19 @@
 //! resource of API Portal — lives in [`products`], which also owns the rules the
 //! product handlers share (its id and ARN forms, its API-selection validation and the
 //! shape every response reports it in). The pages a product publishes, and the parsing
-//! a page reference in its navigation order goes through, live in [`pages`].
-//! [`tagging`] owns the rule the ARN-addressed tagging operations share: which resource
-//! an ARN names, and how a tag set is reported.
+//! a page reference in its navigation order goes through, live in [`pages`]; the sharing
+//! policy a product may carry, and the reading a policy document goes through, live in
+//! [`sharing_policy`]. [`tagging`] owns the rule the ARN-addressed tagging operations
+//! share: which resource an ARN names, and how a tag set is reported.
 
 mod pages;
 mod products;
+mod sharing_policy;
 mod tagging;
 
 pub use pages::*;
 pub use products::*;
+pub use sharing_policy::*;
 pub use tagging::*;
 
 use std::collections::BTreeMap;
@@ -93,8 +96,7 @@ pub fn merge_tags(
 /// holds no record of, naming the kind of resource the ARN designates.
 ///
 /// A tagging request names its resource by ARN rather than by id, so the refusal names
-/// the resource the ARN designates: the page sentences are fixed text, and a product's
-/// is the one the product handlers already share.
+/// the resource the ARN designates; every one of those sentences is fixed text.
 pub fn resource_not_found_message(arn: &str) -> String {
     if parse_product_page_arn(arn).is_some() {
         return PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string();
@@ -103,7 +105,7 @@ pub fn resource_not_found_message(arn: &str) -> String {
         return PRODUCT_API_PAGE_NOT_FOUND_MESSAGE.to_string();
     }
     match parse_product_arn(arn) {
-        Some(product_id) => product_not_found_message(product_id),
+        Some(_) => PRODUCT_NOT_FOUND_MESSAGE.to_string(),
         None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }

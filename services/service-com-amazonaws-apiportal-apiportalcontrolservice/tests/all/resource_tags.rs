@@ -166,6 +166,10 @@ const RESOURCE_NOT_FOUND: &str = "Resource not found";
 /// The sentence it states for a page of a product it holds no such page of.
 const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
 
+/// The sentence it states for a product it does not hold — fixed text, in the same form
+/// as the two above.
+const PRODUCT_NOT_FOUND: &str = "Product not found";
+
 /// The `productId` a product ARN ends in.
 fn product_id_of(arn: &str) -> &str {
     arn.rsplit('/')
@@ -192,10 +196,9 @@ fn refusal_cases() -> Vec<RefusalCase> {
             resource_arn: |_| {
                 format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:products/zzzzzzzzzz")
             },
-            // A product ARN names the product that is missing, as every product read of
-            // this service does.
-            message: |_| "Product zzzzzzzzzz does not exist, or you do not have access to it."
-                .to_string(),
+            // A product ARN names the product resource as missing, in the same fixed
+            // sentence every product read of this service states.
+            message: |_| PRODUCT_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "the ARN of an existing product under another account",

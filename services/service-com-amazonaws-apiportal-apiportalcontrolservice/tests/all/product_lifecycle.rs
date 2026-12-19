@@ -37,6 +37,12 @@ const ACTIVE: &str = "ACTIVE";
 /// The status a product reports while its `ruleFilters` are still being evaluated.
 const IN_PROGRESS: &str = "IN_PROGRESS";
 
+/// The `ResourceNotFoundException` message every operation that names a product the
+/// service does not hold answers with: the resource's name, then `not found`, as this
+/// control plane words every missing resource (`ProductPage not found` and its siblings).
+/// The whole sentence is fixed text, so no refusal carries the id the request named.
+const PRODUCT_NOT_FOUND: &str = "Product not found";
+
 /// One create the table drives, with what every later read of that product must report.
 struct CreateCase {
     case: &'static str,
@@ -534,9 +540,10 @@ async fn a_deleted_product_is_gone_from_every_read() {
         "GetProduct on a deleted product must answer ResourceNotFoundException, got {:?}",
         read.body
     );
-    assert!(
-        read.message().contains(&deleted),
-        "the refusal must name the product that was asked for, got {:?}",
+    assert_eq!(
+        read.message(),
+        PRODUCT_NOT_FOUND,
+        "GetProduct on a deleted product must answer the resource-gone sentence, got {:?}",
         read.message()
     );
 
@@ -756,9 +763,10 @@ async fn an_unknown_product_id_is_the_modelled_not_found() {
                 "case {case:?}: {operation} must answer ResourceNotFoundException, got {:?}",
                 answer.body
             );
-            assert!(
-                answer.message().contains(&product_id),
-                "case {case:?}: {operation}'s refusal must name the product asked for, got {:?}",
+            assert_eq!(
+                answer.message(),
+                PRODUCT_NOT_FOUND,
+                "case {case:?}: {operation} must answer the resource-gone sentence, got {:?}",
                 answer.message()
             );
         }

@@ -197,6 +197,39 @@ impl Emulator {
         .await
     }
 
+    /// `PutProductSharingPolicy` with the request body `request`.
+    pub async fn put_product_sharing_policy(&self, product_id: &str, request: &Value) -> Answer {
+        self.call(
+            "PUT",
+            &format!("/products/{}/sharingpolicy", encode(product_id)),
+            request,
+        )
+        .await
+    }
+
+    /// `PutProductSharingPolicy` carrying only `policyDocument`.
+    pub async fn put_sharing_policy_document(
+        &self,
+        product_id: &str,
+        policy_document: &str,
+    ) -> Answer {
+        self.put_product_sharing_policy(
+            product_id,
+            &serde_json::json!({ "policyDocument": policy_document }),
+        )
+        .await
+    }
+
+    /// `GetProductSharingPolicy`.
+    pub async fn get_product_sharing_policy(&self, product_id: &str) -> Answer {
+        self.call(
+            "GET",
+            &format!("/products/{}/sharingpolicy", encode(product_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
     /// Create a product with `display_name` and answer its `productId`, for a test
     /// whose subject is what happens AFTER the create.
     pub async fn product_with_name(&self, display_name: &str) -> String {

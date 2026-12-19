@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::pages::ProductPage;
+use super::sharing_policy::SharingPolicy;
 use crate::ops::types::{
     ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter,
     API_SELECTION_MODE_VALUES,
@@ -87,13 +88,13 @@ pub fn is_emulator_account(account_id: &str) -> bool {
 
 /// The `ResourceNotFoundException` message for a product the store does not hold.
 ///
-/// `ResourceNotFoundException` is documented as "The requested resource does not exist,
-/// or you do not have access to it."
-/// (`smithy_query(query="shape", shape="ResourceNotFoundException")`); the product the
-/// request named is what makes it actionable.
-pub fn product_not_found_message(product_id: &str) -> String {
-    format!("Product {product_id} does not exist, or you do not have access to it.")
-}
+/// The whole sentence is fixed text, in the same form as the other resources of this
+/// control plane ([`super::PRODUCT_PAGE_NOT_FOUND_MESSAGE`] and its siblings): the
+/// resource's name, then `not found`. The shape's own documentation ("The requested
+/// resource does not exist, or you do not have access to it.") describes the error CLASS
+/// and is not the wire message, and the id the request named is part of the request
+/// rather than of the sentence.
+pub const PRODUCT_NOT_FOUND_MESSAGE: &str = "Product not found";
 
 /// The `productId` for the `sequence`-th product this store minted.
 ///
@@ -239,6 +240,13 @@ pub struct Product {
     /// `CreateProductApiPage` is the only operation that mints one and is still
     /// scaffolded, so this set is empty and every such reference resolves to nothing.
     pub api_page_ids: BTreeSet<String>,
+    /// The sharing policy this product carries, the sub-resource addressed under it at
+    /// `/products/{productId}/sharingpolicy`.
+    ///
+    /// `None` until a put creates one, and `None` again once a delete removes it: the
+    /// policy is a sub-resource of the product, so a product that was never shared holds
+    /// none and removing the product removes its policy with it.
+    pub sharing_policy: Option<SharingPolicy>,
     /// The Managed APIs that are members of this product, as the store holds them.
     ///
     /// Membership is what `ListProducts`' `managedApiId` filter selects on. The
@@ -274,6 +282,7 @@ impl Product {
             evaluation_due_millis: now_millis,
             tags,
             pages: BTreeMap::new(),
+            sharing_policy: None,
             api_page_ids: BTreeSet::new(),
             member_managed_api_ids: BTreeSet::new(),
         };

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutProductSharingPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutProductSharingPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutProductSharingPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes the product's sharing policy, the sub-resource addressed under the
+//! product at `/products/{productId}/sharingpolicy`. The policy belongs to that product,
+//! so a request naming a product this service does not hold is refused and nothing is
+//! written; a put that is refused leaves the policy the product already had exactly as it
+//! was, and a put that succeeds REPLACES the whole document.
 //!
 //! ## Shape of an operation
 //!
@@ -110,13 +106,22 @@ impl ::aws_smithy_schema::serde::SerializableStruct for PutProductSharingPolicyO
 // here — hence the `PutProductSharingPolicyError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#PutProductSharingPolicy")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#PutProductSharingPolicy",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum PutProductSharingPolicyErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -170,18 +175,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutProductSharingPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutProductSharingPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutProductSharingPolicy"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(PutProductSharingPolicyErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // The policy is a sub-resource of the product the URI names, so the PRODUCT is
+        // what has to exist: no product, nothing to carry a policy. Weighed before the
+        // document itself, so a request addressing no product is told that rather than
+        // judged on what it carries.
+        let Some(product) = store.products.get_mut(&input.product_id) else {
+            return Err(PutProductSharingPolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::PRODUCT_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Both refusals below are weighed BEFORE anything is written, so a refused put
+        // leaves the policy the product already had — document and tags — untouched.
+        if let Err(message) = crate::state::validate_policy_document(&input.policy_document) {
+            return Err(
+                PutProductSharingPolicyErrorModeled::BadRequestException(BadRequestException {
+                    message,
+                })
+                .into(),
+            );
+        }
+
+        // A put REPLACES the policy document as a whole, whether the product carried one
+        // before or not, so repeating the call leaves the same document stored. Tags are
+        // added or updated the way every other tagging path of this service applies them:
+        // a key the request names takes the request's value and one it does not name keeps
+        // the value the policy already carried, since removing a tag is `UntagResource`'s
+        // job and not a side effect of writing a policy.
+        let mut policy = product.sharing_policy.clone().unwrap_or_default();
+        if let Err(message) =
+            crate::state::merge_tags(&mut policy.tags, input.tags.unwrap_or_default())
+        {
+            return Err(PutProductSharingPolicyErrorModeled::LimitExceededException(
+                LimitExceededException { message },
+            )
+            .into());
+        }
+        policy.policy_document = input.policy_document;
+        product.sharing_policy = Some(policy);
+
+        Ok(PutProductSharingPolicyOutput)
     }
 }

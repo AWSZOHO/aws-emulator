@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let not_found = || {
             GetProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::product_not_found_message(&input.product_id),
+                message: crate::state::PRODUCT_NOT_FOUND_MESSAGE.to_string(),
             })
         };
 
