@@ -6,10 +6,11 @@
 //! The RULE under test, over every resource of this service that is announced in
 //! a transient status: the call that announces the transition reports the
 //! transient status on its own answer, the resource keeps reporting that status
-//! until the transition's span has passed — so a caller acting straight after the
-//! announcing call still observes the work in flight, and the state gates Amazon
-//! Redshift raises from it are reachable — and it reports the settled status from
-//! the due instant on, which is what a client polling the resource converges to.
+//! until the transition's span has passed — so a caller inside that window still
+//! observes the work in flight, and the state gates Amazon Redshift raises from
+//! it are reachable — and it reports the settled status from the due instant on,
+//! which is what a client that only READS the resource converges to, whatever
+//! wall-clock budget its session has left.
 //!
 //! The table spans what the rule generalises over: WHICH call announces the work
 //! (a create, a restart, a key rotation, a suspension, a resumption, a snapshot,
@@ -19,10 +20,11 @@
 //!
 //! Both halves are asserted over that same table:
 //!
-//! * with the emulator's clock RUNNING, the read a client takes straight after
-//!   the announcing call still reports the transient status, and a client that
-//!   polls the resource reaches the settled status — the halves the service owes
-//!   a client of the SERVED emulator;
+//! * with the emulator's clock RUNNING, the announcing call reports the
+//!   transient status on its own answer and a client that only reads the
+//!   resource back reaches the settled status — the convergence the service owes
+//!   a client of the SERVED emulator, which cannot move this clock and need not
+//!   wait for it;
 //! * with the clock STOPPED, the read after the announcing call reports the
 //!   transient status still, and the advance across the span is what settles it —
 //!   the half that keeps the transient status, and the state gates that go with
@@ -195,10 +197,17 @@ async fn read_status(emulator: &Emulator, row: &Transition) -> Option<String> {
     read.text(row.member)
 }
 
-/// On a RUNNING clock, the read straight after the announcing call still reports
-/// the work in flight, and a client that polls the resource reaches the settled
-/// status: every transition this service announces is observable and converges
-/// without anything but reads.
+/// On a RUNNING clock the announcing call reports the work in flight on its own
+/// answer, and a client that does nothing but read the resource reaches the
+/// settled status: every transition this service announces is observable and
+/// converges without the client waiting for, or moving, this emulator's clock.
+///
+/// The transient status is asserted on the ANNOUNCING call rather than on a read
+/// taken after it, because the span is shorter than the round trip of the next
+/// call a client of the served emulator makes (see
+/// [`state::PROVISIONING_SPAN`]) — which is exactly what makes those reads
+/// converge. The window itself, and the state gates that go with it, are pinned
+/// by the stopped-clock case below.
 ///
 /// The loop waits for the CONDITION rather than for a fixed time (it is the
 /// harness's [`Emulator::poll_until`]), so a slow or loaded host only costs it
@@ -209,20 +218,6 @@ async fn a_polling_client_reaches_the_settled_status_past_the_transient_one() {
 
     for row in transitions() {
         announce(&emulator, &row).await;
-        // The read a client takes STRAIGHT after the announcing call is served
-        // from inside the window that call opened, so it still reports the
-        // transient status: the work is observably in flight before it converges.
-        let inside = read_status(&emulator, &row).await;
-        assert_eq!(
-            inside.as_deref(),
-            Some(row.transient),
-            "case {}: expected the read after {} to still report {}={}, got {:?}",
-            row.case,
-            row.action,
-            row.member,
-            row.transient,
-            inside
-        );
         let settled = row.settled;
         let member = row.member;
         let (reported, _) = emulator
