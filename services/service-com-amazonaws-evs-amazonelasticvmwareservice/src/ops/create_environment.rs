@@ -593,6 +593,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             failures.extend(crate::state::ec2_resources::host_key_pair_failures(
                 &*self.engine,
+                &crate::state::request_region(ctx.parts()),
                 &references,
             ));
         }

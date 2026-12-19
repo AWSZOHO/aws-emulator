@@ -107,6 +107,9 @@ fn seeded_network(emulator: &Emulator) -> Network {
     let key_name = "deploy-key".to_string();
     store.insert_key_pair(ec2::KeyPairSpec {
         key_name: key_name.clone(),
+        // A key pair is an Amazon EC2 resource of ONE Region, so the fixture pair belongs to
+        // the Region these calls are signed for.
+        region: TEST_REGION.to_string(),
         key_type: "rsa",
         key_fingerprint: "00:11:22:33:44:55:66:77".to_string(),
         public_key: "ssh-rsa AAAA deploy-key".to_string(),

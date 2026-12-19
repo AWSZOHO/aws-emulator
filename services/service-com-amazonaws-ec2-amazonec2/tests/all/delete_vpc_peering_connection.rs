@@ -399,9 +399,9 @@ struct UndeletableCase {
     state: &'static str,
 }
 
-/// A delete is refused for every state a connection no longer peers its two VPCs in — the
-/// failed and rejected states the operation names, a request nobody answered in time, and a
-/// connection a delete has already acted on — and the connection is left exactly as it was.
+/// A delete is refused for every state a connection no longer peers its two VPCs in without a
+/// delete having acted on it — the failed and rejected states the operation names, and a
+/// request nobody answered in time — and the connection is left exactly as it was.
 #[tokio::test]
 async fn a_delete_of_a_connection_that_no_longer_peers_is_refused_and_writes_nothing() {
     let (router, engine) = super::ec2_query::emulator();
@@ -418,14 +418,6 @@ async fn a_delete_of_a_connection_that_no_longer_peers_is_refused_and_writes_not
         UndeletableCase {
             name: "a request nobody answered in time",
             state: status_code("expired"),
-        },
-        UndeletableCase {
-            name: "a connection already on its way out",
-            state: status_code("deleting"),
-        },
-        UndeletableCase {
-            name: "a connection already deleted",
-            state: status_code("deleted"),
         },
     ];
 
@@ -468,6 +460,66 @@ async fn a_delete_of_a_connection_that_no_longer_peers_is_refused_and_writes_not
         assert_eq!(
             owed, None,
             "case {name:?}: a refused delete must owe the clock nothing, got {owed:?}",
+            name = case.name
+        );
+    }
+}
+
+/// A delete of a connection a DELETE has already acted on asks for the state that connection
+/// is already in or already reaching, so it is answered on what holds rather than refused:
+/// HTTP 200 with `true`, and nothing written a second time.
+///
+/// The rows are the two states a deletion puts a connection through — the transient one the
+/// call leaves it in and the terminal one the clock owes it — so a caller that deletes twice,
+/// and a teardown that deletes what something else already deleted, are both served. The same
+/// reading `RejectVpcPeeringConnection` gives a rejection of an already-`rejected` connection.
+#[tokio::test]
+async fn a_second_delete_is_answered_on_the_state_that_already_holds() {
+    let (router, engine) = super::ec2_query::emulator();
+
+    let cases = [
+        UndeletableCase {
+            name: "a connection already on its way out",
+            state: status_code("deleting"),
+        },
+        UndeletableCase {
+            name: "a connection already deleted",
+            state: status_code("deleted"),
+        },
+    ];
+
+    for (index, case) in cases.iter().enumerate() {
+        let requester = create_vpc(&router, &format!("172.{}.0.0/16", 2 * index + 26)).await;
+        let accepter = create_vpc(&router, &format!("172.{}.0.0/16", 2 * index + 27)).await;
+        let id = create_peering(&router, &requester, &accepter).await;
+        seed_status(&engine, &id, case.state);
+
+        let (status, body) = delete(&router, &id, false).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: expected HTTP 200 from the second delete, got {status} with body \
+             {body}",
+            name = case.name
+        );
+        assert_eq!(
+            element(&body, "return").as_deref(),
+            Some("true"),
+            "case {name:?}: expected the delete to report true, got {body}",
+            name = case.name
+        );
+
+        // Nothing was written again: the connection is still in the state it was in, and the
+        // clock is owed no second move.
+        let (code, _message) = stored_status(&engine, &id);
+        assert_eq!(
+            code, case.state,
+            "case {name:?}: a second delete must write nothing, got {code:?}",
+            name = case.name
+        );
+        let (_has_expiry, owed) = stored_expiry_and_owed_move(&engine, &id);
+        assert_eq!(
+            owed, None,
+            "case {name:?}: a second delete must owe the clock nothing, got {owed:?}",
             name = case.name
         );
     }

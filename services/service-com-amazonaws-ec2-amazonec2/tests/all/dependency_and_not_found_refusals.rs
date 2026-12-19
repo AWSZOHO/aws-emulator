@@ -719,7 +719,7 @@ async fn a_launch_cannot_apply_a_security_group_from_another_vpc() {
         let group_id = member(case, &body, "groupId");
         networks.push((vpc_id, subnet_id, group_id));
     }
-    let (_first_vpc, first_subnet, first_group) = networks[0].clone();
+    let (first_vpc, first_subnet, first_group) = networks[0].clone();
     let (_, _, second_group) = networks[1].clone();
 
     // A group of the subnet's own VPC launches.
@@ -763,10 +763,15 @@ async fn a_launch_cannot_apply_a_security_group_from_another_vpc() {
             "The parameter groupName cannot be used with the parameter subnet".to_string(),
         ),
         (
+            // A launch resolves the group it names IN the VPC it is placed in — it applies
+            // the group to an interface of that VPC — so the sentence names that VPC, exactly
+            // as it does for a group named by name. RECORDED: a launch naming a group id this
+            // Region holds none of (a group of another Region among them) is refused in these
+            // words.
             "a group the account holds none of",
             param("SecurityGroupId.1", "sg-0ffffffffffffffff"),
             INVALID_GROUP_NOT_FOUND.to_string(),
-            "The security group 'sg-0ffffffffffffffff' does not exist".to_string(),
+            format!("The security group 'sg-0ffffffffffffffff' does not exist in VPC '{first_vpc}'"),
         ),
     ];
 

@@ -170,9 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state;
 
-        // Nothing about a key pair depends on the Region the request was signed for: the
-        // record carries no Region member and no ARN.
-        let _ = ctx;
+        // A key pair is a resource of the Region its endpoint serves, so the Region this
+        // request was signed for is what the key pair is created IN: it is both the domain the
+        // name must be unique in and the only Region a later read resolves it from.
+        let region = state::request_region(ctx.parts());
 
         // "A unique name for the key pair. Constraints: Up to 255 ASCII characters"
         // (`$KeyName`), through the ONE reading of that sentence this crate has — the same
@@ -227,14 +228,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let store = state_handle.lock();
             // "If a key with the specified name already exists, Amazon EC2 returns an error"
-            // (`CreateKeyPair`). This emulator's store IS that one account's resources, held
-            // the way it holds its placement groups — in one map rather than one per Region —
-            // so the uniqueness domain here is the whole store.
-            if store.key_pair_id_for_name(key_name).is_some() {
+            // (`CreateKeyPair`). A key pair is a resource of ONE Region — "you can have up to
+            // 5,000 key pairs per Amazon Web Services Region" — so the uniqueness domain is the
+            // Region this create was signed for: a key pair of that name in another Region is
+            // another Region's resource and is not seen here at all
+            // ([`state::ComAmazonawsEc2Amazonec2State::key_pair_id_for_name`]).
+            if store.key_pair_id_for_name(&region, key_name).is_some() {
                 return Err(state::invalid_key_pair_duplicate());
             }
             // "You can have up to 5,000 key pairs per Amazon Web Services Region"
-            // (`CreateKeyPair`).
+            // (`CreateKeyPair`) — asked of the store's own ceiling, which is what bounds the
+            // records this process holds ([`state::ComAmazonawsEc2Amazonec2State::has_key_pair_capacity`]).
             if !store.has_key_pair_capacity() {
                 return Err(state::key_pair_limit_exceeded());
             }
@@ -281,6 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let spec = state::KeyPairSpec {
             key_name: key_name.to_string(),
+            region: region.clone(),
             key_type,
             key_fingerprint: generated.key_fingerprint,
             public_key: generated.public_key,
@@ -292,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Asked again under the lock the record is stored through: a key pair another request
         // stored under this name while the key was being generated is still a key pair of
         // that name, so this one is refused rather than stored beside it.
-        if store.key_pair_id_for_name(key_name).is_some() {
+        if store.key_pair_id_for_name(&region, key_name).is_some() {
             return Err(state::invalid_key_pair_duplicate());
         }
         // ONE formula for the charge: the same helper `insert_key_pair` charges, so the

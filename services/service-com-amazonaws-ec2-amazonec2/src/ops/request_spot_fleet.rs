@@ -522,12 +522,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             if let Some(subnet_id) = launch.subnet_id.as_deref() {
-                if !store.subnets.contains_key(subnet_id) {
+                if store.subnet_in_region(&region, subnet_id).is_none() {
                     return Err(invalid_subnet_id_not_found(subnet_id));
                 }
             }
             for group in launch.security_groups.iter().flatten() {
-                require_known_group(&store, group)?;
+                require_known_group(&store, &region, group)?;
             }
             // "The name of the key pair" (`$KeyName`): the key pair is the credential the
             // instances this pool launches are reachable with, so a name the account holds no
@@ -539,7 +539,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .filter(|key_name| !key_name.is_empty())
             {
-                if store.key_pair_id_for_name(key_name).is_none() {
+                if store.key_pair_id_for_name(&region, key_name).is_none() {
                     return Err(crate::state::invalid_key_pair_name_not_found(key_name));
                 }
             }
@@ -706,26 +706,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse a security group a launch specification names that the account holds none of.
+/// Refuse a security group a launch specification names that the Region this request was
+/// signed for holds none of.
 ///
 /// A group is named by id or by name ("the IDs of the security groups" is the supported
 /// spelling, and a name is resolved against the groups the account holds, which is the only
 /// way a name can be answered for at all) — the same resolution `RequestSpotInstances` makes.
+/// A security group belongs to one VPC and a VPC to one Region, so a group of another Region is
+/// as absent as one that was never created ([`crate::state::ComAmazonawsEc2Amazonec2State::vpc_is_in_region`],
+/// the crate's one reading of that scope).
 fn require_known_group<E>(
     store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    region: &str,
     group: &GroupIdentifier,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
     if let Some(group_id) = group.group_id.as_deref() {
-        if !store.security_groups.contains_key(group_id) {
+        if !store
+            .security_groups
+            .get(group_id)
+            .is_some_and(|held| store.vpc_is_in_region(held.vpc_id.as_deref(), region))
+        {
             return Err(crate::state::invalid_group_not_found(group_id));
         }
         return Ok(());
     }
     if let Some(group_name) = group.group_name.as_deref() {
-        let known = store
-            .security_groups
-            .values()
-            .any(|held| held.group_name.as_deref() == Some(group_name));
+        let known = store.security_groups.values().any(|held| {
+            held.group_name.as_deref() == Some(group_name)
+                && store.vpc_is_in_region(held.vpc_id.as_deref(), region)
+        });
         if !known {
             return Err(crate::state::invalid_group_not_found(group_name));
         }

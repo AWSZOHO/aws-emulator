@@ -336,6 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this name onto the instance either way.
         failures.extend(crate::state::ec2_resources::host_key_pair_failures(
             &*self.engine,
+            &region,
             &[crate::state::ec2_resources::HostKeyPairReference {
                 member: "host.keyName",
                 key_name: &input.host.key_name,

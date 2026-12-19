@@ -120,6 +120,31 @@ impl ComAmazonawsEc2Amazonec2State {
         vpc_id.and_then(|vpc_id| self.vpc_region(vpc_id)) == Some(region)
     }
 
+    /// The subnet `subnet_id` names IN `region`, or `None` when this store holds no subnet of
+    /// that id there.
+    ///
+    /// [`Self::vpc_is_in_region`] applied to a NAMED subnet, so an operation that resolves a
+    /// subnet id states the Region it resolves it in and reads the same scope every describe of
+    /// a subnet already reads: a subnet of another Region names no subnet at all, and an
+    /// operation that cannot find one answers the sentence it words an ABSENT subnet with.
+    pub fn subnet_in_region(&self, region: &str, subnet_id: &str) -> Option<&Subnet> {
+        self.subnets
+            .get(subnet_id)
+            .filter(|subnet| self.vpc_is_in_region(subnet.vpc_id.as_deref(), region))
+    }
+
+    /// The security group `group_id` names IN `region`, or `None` when this store holds no
+    /// group of that id there.
+    ///
+    /// The same reading as [`Self::subnet_in_region`], for the other resource a launch names:
+    /// a security group belongs to one VPC and a VPC to one Region, so a group of another
+    /// Region is as absent as one that was never created.
+    pub fn security_group_in_region(&self, region: &str, group_id: &str) -> Option<&SecurityGroup> {
+        self.security_groups
+            .get(group_id)
+            .filter(|group| self.vpc_is_in_region(group.vpc_id.as_deref(), region))
+    }
+
     /// Whether another subnet fits inside the store's ceiling ([`MAX_SUBNETS`]).
     ///
     /// The same contract as [`Self::has_vpc_capacity`]: a create asks first and refuses

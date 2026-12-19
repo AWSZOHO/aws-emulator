@@ -132,9 +132,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // Nothing about a key pair depends on the Region the request was signed for: the
-        // record carries no Region member and no ARN, so `ctx` is read for nothing here.
-        let _ = ctx;
+        // A key pair is a resource of ONE Region, so the delete acts only on the key pairs of
+        // the Region this request was signed for.
+        let region = state::request_region(ctx.parts());
 
         // "The ID of the key pair" (`$KeyPairId`) and "the name of the key pair"
         // (`$KeyName`): which key pair this call is about, read through the ONE reading of
@@ -163,12 +163,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
 
-        let Some(key_pair_id) = store.key_pair_id_for_selector(selector)? else {
+        let Some(key_pair_id) = store.key_pair_id_for_selector(&region, selector)? else {
             // "Deletes the specified key pair, by removing the public key from Amazon EC2"
-            // (`DeleteKeyPair`): EC2 holds no public key under what this request named, so
-            // the account is ALREADY in the state the call asked for and the delete reports
-            // that it succeeded — the same answer a caller deleting twice, or tearing down
-            // a key pair it never created, gets. No key pair was removed, so there is no
+            // (`DeleteKeyPair`): this Region holds no public key under what this request
+            // named, so the account is ALREADY in the state the call asked for and the delete
+            // reports that it succeeded — the same answer a caller deleting twice, tearing
+            // down a key pair it never created, or naming another Region's key pair, gets. No key pair was removed, so there is no
             // id to report with it.
             return Ok(DeleteKeyPairOutput {
                 r#return: Some(true),

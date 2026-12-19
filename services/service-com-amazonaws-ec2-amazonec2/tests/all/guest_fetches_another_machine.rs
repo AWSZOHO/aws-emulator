@@ -556,6 +556,80 @@ async fn a_guest_fetches_from_another_machine_only_where_the_network_carries_it(
     }
 }
 
+/// RULE, the other half of "only where the network carries it": a destination NOTHING of the
+/// account's own network answers at is reported by the client for what it is. An ADDRESS is
+/// addressed whether or not anything has it, so the packets go nowhere and the attempt ends at
+/// the client's own deadline — its TIMEOUT (28), the same thing it reports for a packet
+/// something dropped. A NAME nothing resolves is a packet that was never addressed at all,
+/// which the client reports as the host it could not resolve (6).
+///
+/// The rows span what that generalises over: an unused address of the client's OWN subnet, one
+/// of a network the account does not have at all, a public address outside it, and a name
+/// nothing of the account's resolver answers — the address rows written with the probe that
+/// reports the response code and the name row with the plain fetch, so neither reading of the
+/// client's own command line is the specification.
+#[tokio::test]
+async fn a_destination_nothing_of_the_account_answers_at_is_reported_for_what_it_is() {
+    // (case, the destination the probe names, the status the client must exit with)
+    let rows: [(&str, &str, i32); 4] = [
+        (
+            "an unused address of the client's own subnet",
+            "10.70.1.231",
+            TIMED_OUT,
+        ),
+        (
+            "an address of a network the account does not have",
+            "10.99.99.99",
+            TIMED_OUT,
+        ),
+        // TEST-NET-3, the block RFC 5737 reserves for documentation, so the row names no
+        // address anything of the internet answers at either.
+        (
+            "a public address outside the account",
+            "203.0.113.10",
+            TIMED_OUT,
+        ),
+        (
+            "a name nothing of the account's resolver answers",
+            "no-such-host.invalid",
+            // "6  Couldn't resolve host. The given remote host could not be resolved" (the curl
+            // manual's exit codes): nothing was addressed, so nothing was waited for.
+            6,
+        ),
+    ];
+
+    let (router, engine, image_id) = emulator();
+    let case = "the client machine";
+    let vpc_a = create_vpc(case, &router, VPC_A_CIDR).await;
+    let subnet_a = create_subnet(case, &router, &vpc_a, SUBNET_A_CIDR).await;
+    let (client_id, _client_address, _client_group) =
+        launch(case, &router, &image_id, &subnet_a, None).await;
+    await_boot(case, &router, &engine, &client_id).await;
+
+    for (case, destination, expected) in rows {
+        // An address is probed with the form that also reports the response code, which is what
+        // a program deriving "did this reach anything" reads; a name with the plain fetch.
+        let addressed = destination.parse::<std::net::IpAddr>().is_ok();
+        let script = match addressed {
+            true => probe(destination, SERVED_PORT),
+            false => format!("curl -s http://{destination}:{SERVED_PORT}/index.html"),
+        };
+        let (status, output) = run_in_guest(case, &engine, &client_id, &[script]);
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected the client to exit {expected}, got {status} and {output:?}"
+        );
+        if addressed {
+            assert_eq!(
+                output.last().map(String::as_str),
+                Some(NO_STATUS),
+                "case {case:?}: expected the response code {NO_STATUS:?} for a transfer nothing \
+                 answered, got {output:?}"
+            );
+        }
+    }
+}
+
 /// RULE: what the client gets is computed by the SERVER machine's own server out of that
 /// machine's own storage, so a document that machine's later command writes is the document the
 /// next fetch answers — and a path its document root holds nothing at is the server's own

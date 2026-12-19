@@ -191,6 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::too_many_option_settings_message(requested_settings.len()),
             ));
         }
+        // The list of options to REMOVE is the caller's too, and every entry of it is
+        // resolved against the platform version's catalog and the stored settings below,
+        // under the store's lock — so it is held to the same bound, before anything is
+        // resolved and before that lock is taken.
+        let options_to_remove = input.options_to_remove.as_deref().unwrap_or_default();
+        if options_to_remove.len() > crate::state::MAX_CONFIGURATION_OPTION_SETTINGS {
+            return Err(UpdateConfigurationTemplateError::invalid_parameter_value(
+                crate::state::too_many_option_settings_message(options_to_remove.len()),
+            ));
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateConfigurationTemplateError::internal_failure(
@@ -254,19 +264,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller's to take out; an option the catalog publishes at a default
         // the caller overrode IS, and so is one the catalog does not define at
         // all — the caller's own option, whose removal is no such removal.
-        let options_to_remove = input.options_to_remove.as_deref().unwrap_or_default();
+        //
+        // The catalog's service-owned options are collected ONCE into a set, so the
+        // walk below costs one lookup per entry rather than a scan of the whole catalog
+        // for each of them: both factors are the request's and the store's, and their
+        // PRODUCT is what this loop would otherwise pay while holding the store's lock.
         let catalog = store.published_option_catalog(crate::state::configuration_platform(
             &region,
             template.solution_stack_name.as_deref(),
             template.platform_arn.as_deref(),
         ));
+        let service_owned: ::std::collections::BTreeSet<(&str, &str)> = catalog
+            .iter()
+            .filter(|option| option.service_owned)
+            .map(|option| (option.namespace, option.name))
+            .collect();
         for specification in options_to_remove {
             let (namespace, option_name, _) =
                 crate::state::option_specification_key(specification);
-            let service_owned = catalog.iter().any(|option| {
-                option.namespace == namespace && option.name == option_name && option.service_owned
-            });
-            if service_owned {
+            if service_owned.contains(&(namespace.as_str(), option_name.as_str())) {
                 return Err(UpdateConfigurationTemplateError::invalid_parameter_value(
                     format!(
                         "Configuration option '{namespace}:{option_name}' is not a UserDefined \
@@ -299,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::ec2_resource_options`). Asked of the configuration the
         // template would HOLD after the removals and the request's own settings.
         if let Some(message) =
-            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+            crate::state::ec2_option_reference_refusal(&*self.engine, &region, &option_settings)
         {
             return Err(UpdateConfigurationTemplateError::configuration_validation(
                 message,

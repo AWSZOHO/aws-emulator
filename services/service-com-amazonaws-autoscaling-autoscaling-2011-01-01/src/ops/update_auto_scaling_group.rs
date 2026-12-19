@@ -595,6 +595,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::group_configuration::unresolvable_key_pair_error`]).
         if let Some(refusal) = crate::state::group_configuration::unresolvable_key_pair_error(
             &*self.engine,
+            &region,
             input.launch_template.as_ref(),
             input.mixed_instances_policy.as_ref(),
         ) {

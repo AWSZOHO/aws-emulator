@@ -154,10 +154,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing about a key pair depends on the Region the request was signed for: the
-        // record carries no Region member and no ARN, the same reading `CreateKeyPair` takes
-        // of the store the two share.
-        let _ = ctx;
+        // A key pair is a resource of the Region its endpoint serves, so the Region this
+        // request was signed for is the Region the imported pair belongs to — the same reading
+        // `CreateKeyPair` takes of the store the two share.
 
         // "A unique name for the key pair" (`$KeyName`) — required, and the model lets a
         // client omit it (`clientOptional`), so an empty name is refused rather than stored
@@ -196,6 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let spec = state::KeyPairSpec {
             key_name: key_name.to_string(),
+            // The Region the import was signed for is the Region the key pair becomes a
+            // resource of, exactly as it is for a generated one.
+            region: state::request_region(ctx.parts()),
             key_type: imported.key_type,
             key_fingerprint: imported.key_fingerprint,
             public_key: imported.public_key,
@@ -206,10 +208,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
 
-        // "A unique name for the key pair": a name the account already holds a pair under is
+        // "A unique name for the key pair": a name this Region already holds a pair under is
         // refused, so one name never resolves to two pairs — the same check, in the same
         // domain, `CreateKeyPair` makes.
-        if store.key_pair_id_for_name(key_name).is_some() {
+        if store
+            .key_pair_id_for_name(&spec.region, key_name)
+            .is_some()
+        {
             return Err(state::invalid_key_pair_duplicate());
         }
         // A count ceiling first ("you can have up to 5,000 key pairs per Amazon Web Services

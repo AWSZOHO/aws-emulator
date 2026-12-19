@@ -635,8 +635,13 @@ fn absent_key_pair_detail(key_name: &str) -> Option<String> {
 /// [`launch_template_identity_error`] reads them all. `None` covers a version the account does
 /// not hold and an engine carrying no Amazon EC2 store: a refusal has to be grounded in what
 /// the account's Amazon EC2 state answered, never assumed.
+///
+/// A key pair is a resource of ONE Amazon EC2 Region, so `region` — the Region this request was
+/// signed for — is the Region the name is resolved in: a key pair of another Region is one no
+/// launch from here could use either.
 pub fn unresolvable_key_pair_error<Eng: Send + Sync + 'static, E>(
     engine: &Eng,
+    region: &str,
     launch_template: Option<&LaunchTemplateSpecification>,
     mixed_instances_policy: Option<&MixedInstancesPolicy>,
 ) -> Option<Scaffolded<E>> {
@@ -657,7 +662,7 @@ pub fn unresolvable_key_pair_error<Eng: Send + Sync + 'static, E>(
         let store = state.lock();
         key_names
             .into_iter()
-            .find(|key_name| store.key_pair_id_for_name(key_name).is_none())?
+            .find(|key_name| store.key_pair_id_for_name(region, key_name).is_none())?
     };
     absent_key_pair_detail(&absent)
         .map(|detail| Scaffolded::validation_error(format!("{INVALID_LAUNCH_SOURCE} {detail}")))

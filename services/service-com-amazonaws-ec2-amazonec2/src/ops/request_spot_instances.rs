@@ -459,23 +459,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there is nothing to launch without one the account can see in this Region.
         require_visible_image(&store, &region, &image_id)?;
         if let Some(subnet_id) = launch.subnet_id.as_deref() {
-            if !store.subnets.contains_key(subnet_id) {
+            if store.subnet_in_region(&region, subnet_id).is_none() {
                 return Err(invalid_subnet_id_not_found(subnet_id));
             }
         }
         for group_id in launch.security_group_ids.iter().flatten() {
-            if !store.security_groups.contains_key(group_id) {
+            if store.security_group_in_region(&region, group_id).is_none() {
                 return Err(invalid_group_not_found(group_id));
             }
         }
         // "The IDs of the security groups" is the supported spelling; a group named by NAME
-        // is resolved against the groups the account holds, which is the only way a name
+        // is resolved against the groups THIS REGION holds, which is the only way a name
         // can be answered for at all.
         for group_name in launch.security_groups.iter().flatten() {
-            let known = store
-                .security_groups
-                .values()
-                .any(|group| group.group_name.as_deref() == Some(group_name.as_str()));
+            let known = store.security_groups.values().any(|group| {
+                group.group_name.as_deref() == Some(group_name.as_str())
+                    && store.vpc_is_in_region(group.vpc_id.as_deref(), &region)
+            });
             if !known {
                 return Err(invalid_group_not_found(group_name));
             }

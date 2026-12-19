@@ -165,8 +165,12 @@ impl ComAmazonawsEc2Amazonec2State {
         let Some(key_name) = instance.key_name.clone() else {
             return;
         };
+        // The key pair is resolved in the Region the instance runs in, which is the Region its
+        // launch named the pair from ([`super::instance_region`]): a key pair of another Region
+        // is another Region's resource and encrypts nothing here.
+        let region = super::instance_region(instance).to_string();
         let Some(public_key) = self
-            .key_pair_id_for_name(&key_name)
+            .key_pair_id_for_name(&region, &key_name)
             .and_then(|key_pair_id| self.key_pairs.get(&key_pair_id))
             .map(|record| record.public_key.clone())
         else {

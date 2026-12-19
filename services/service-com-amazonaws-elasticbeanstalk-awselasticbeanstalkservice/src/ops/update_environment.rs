@@ -672,7 +672,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         // environment keeps the configuration it ran
         // (`crate::state::ec2_resource_options`).
         if let Some(message) =
-            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+            crate::state::ec2_option_reference_refusal(&*self.engine, &region, &option_settings)
         {
             return Err(UpdateEnvironmentError::configuration_validation(message));
         }

@@ -162,9 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        // A key pair is a resource of ONE Region, reached through that Region's endpoint, so
+        // the key pairs this read reports and resolves ids against are the ones of the Region
+        // the request was signed for.
+        let region = crate::state::request_region(ctx.parts());
 
         // "Checks whether you have the required permissions for the action, without actually
         // making the request" (`$DryRun`). Every caller of this emulator is permitted, so a
@@ -264,23 +265,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // "The key pair names" / "the IDs of the key pairs" (`$KeyNames`, `$KeyPairIds`): a
-        // name or an id that names no key pair of the account is an error, not an absent row.
+        // name or an id that names no key pair OF THIS REGION is an error, not an absent row —
+        // a key pair of another Region is as absent here as one that was never created, which
+        // is the one reading of that scope this crate has
+        // (`crate::state::ComAmazonawsEc2Amazonec2State::key_pair_in_region`).
         // Sets, so narrowing below costs one lookup per key pair rather than a scan of the
         // asked-for lists.
         let wanted_ids: HashSet<&str> = requested_ids.iter().map(String::as_str).collect();
         if let Some(unknown) = requested_ids
             .iter()
-            .find(|id| !store.key_pairs.contains_key(id.as_str()))
+            .find(|id| store.key_pair_in_region(&region, id.as_str()).is_none())
         {
             return Err(crate::state::invalid_key_pair_id_not_found(unknown));
         }
         let wanted_names: HashSet<&str> = requested_names.iter().map(String::as_str).collect();
         if !wanted_names.is_empty() {
-            // The names the store holds, collected ONCE rather than rescanned per name.
+            // The names THIS REGION holds, collected ONCE rather than rescanned per name.
             let stored_names: HashSet<&str> = store
-                .key_pairs
-                .values()
-                .filter_map(|record| record.info.key_name.as_deref())
+                .key_pairs_in_region(&region)
+                .filter_map(|(_, record)| record.info.key_name.as_deref())
                 .collect();
             if let Some(unknown) = requested_names
                 .iter()
@@ -307,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reported in `KeyPairId` order: the store is an ordered map, so its iteration order
         // already gives every caller the same stable order.
         let mut selected: Vec<KeyPairInfo> = Vec::new();
-        for record in store.key_pairs.values() {
+        for (_, record) in store.key_pairs_in_region(&region) {
             if budget.exhausted() {
                 break;
             }

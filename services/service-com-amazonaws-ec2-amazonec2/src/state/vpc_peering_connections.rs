@@ -328,11 +328,31 @@ pub fn vpc_peering_connection_is_rejectable(code: Option<&str>) -> bool {
 /// connection that's in the failed or rejected state" (`DeleteVpcPeeringConnection`): what a
 /// delete acts on is a connection that still peers its two VPCs
 /// ([`vpc_peering_connection_holds_its_pair`]) — a request on its way in, one waiting to be
-/// answered, one being set up, and an active connection. Every other state is one the
-/// connection stopped peering in (`failed`, `rejected`, `expired`) or one a delete has already
-/// put it in (`deleting`, `deleted`), and there is nothing left for a delete to take.
+/// answered, one being set up, and an active connection. `failed`, `rejected` and `expired` are
+/// states the connection STOPPED peering in without a delete, and there is nothing for a delete
+/// to take in any of them.
+///
+/// `deleting` and `deleted` are the states a DELETE itself puts a connection in, so a second
+/// delete of one asks for the state it is already in or already reaching: it asks for no
+/// transition at all and is answered on what already holds
+/// ([`vpc_peering_connection_is_already_deleted`]) rather than refused — the same reading
+/// [`vpc_peering_connection_is_rejectable`] gives a rejection of an already-`rejected`
+/// connection, which is why they count as deletable here.
 pub fn vpc_peering_connection_is_deletable(code: Option<&str>) -> bool {
-    vpc_peering_connection_holds_its_pair(code)
+    vpc_peering_connection_holds_its_pair(code) || vpc_peering_connection_is_already_deleted(code)
+}
+
+/// Whether a delete has ALREADY acted on a connection in this state, so a further delete has
+/// nothing left to do and reports that the account is in the state it asked for.
+///
+/// The two states a deletion puts a connection through: the transient one the call leaves it in
+/// and the terminal one the clock owes it. Told apart from the states a delete may still act on
+/// so the one writer of a deletion is never asked to delete a connection twice.
+pub fn vpc_peering_connection_is_already_deleted(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(VPC_PEERING_CONNECTION_STATE_DELETING) | Some(VPC_PEERING_CONNECTION_STATE_DELETED)
+    )
 }
 
 /// The caller-chosen bytes a stored peering connection holds: its tags. Everything else on

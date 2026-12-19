@@ -1087,8 +1087,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the subnet to launch the instance into" (`RunInstancesRequest$SubnetId`):
         // the subnet is where every part of the instance's network identity comes from — its
         // VPC, its Availability Zone, its primary private address and the groups applied to
-        // its interface — so an id the account holds no subnet under names a network no
-        // instance could be placed in. Refused with the subnet's own not-found class
+        // its interface — so an id the Region this launch was signed for holds no subnet under
+        // names a network no instance could be placed in. A subnet belongs to one VPC and a VPC
+        // to one Region, so a subnet of ANOTHER Region names no subnet here at all
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::subnet_in_region`], the crate's one
+        // reading of that scope, which every describe of a subnet already reads). Refused with
+        // the subnet's own not-found class
         // ([`crate::state::invalid_subnet_id_not_found`], the same refusal an interface
         // specification naming an unknown subnet is already given, so one launch cannot read
         // the member two ways) rather than served as an instance with no network at all.
@@ -1099,7 +1103,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .filter(|subnet_id| !subnet_id.is_empty())
         {
-            if !store.subnets.contains_key(subnet_id) {
+            if store.subnet_in_region(&region, subnet_id).is_none() {
                 return Err(crate::state::invalid_subnet_id_not_found(subnet_id));
             }
         }
@@ -1113,6 +1117,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // takes exactly the path a launch that spelled them out takes.
         let planned_interfaces = plan_launch_interfaces(
             &store,
+            &region,
             &interface_requests,
             input.subnet_id.as_deref(),
             &availability_zone,
@@ -1416,19 +1421,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MONITORING_STATE_DISABLED
         };
         // "The name of the key pair" (`RunInstancesRequest$KeyName`): the key pair is the
-        // credential every instance of this launch is reachable with, so a name the account
-        // holds no key pair under names a credential no instance of it could ever carry, and
-        // the launch is refused with the key pair's own not-found class rather than placed
-        // with a name that resolves to nothing — the reading `RequestSpotFleet` already gives
-        // a launch specification's key pair, so one launch path cannot accept a key pair name
-        // another refuses. Read BEFORE the DryRun arm, with the rest of the resources the
-        // request NAMES.
+        // credential every instance of this launch is reachable with, so a name the Region
+        // this launch was signed for holds no key pair under names a credential no instance of
+        // it could ever carry, and the launch is refused with the key pair's own not-found
+        // class rather than placed with a name that resolves to nothing — the reading
+        // `RequestSpotFleet` already gives a launch specification's key pair, so one launch
+        // path cannot accept a key pair name another refuses. Read BEFORE the DryRun arm, with
+        // the rest of the resources the request NAMES.
         if let Some(key_name) = input
             .key_name
             .as_deref()
             .filter(|key_name| !key_name.is_empty())
         {
-            if store.key_pair_id_for_name(key_name).is_none() {
+            if store.key_pair_id_for_name(&region, key_name).is_none() {
                 return Err(crate::state::invalid_key_pair_name_not_found(key_name));
             }
         }
@@ -1889,6 +1894,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for the reason given where `security_groups` is built.
         refuse_incompatible_security_groups(
             &store,
+            &region,
             store
                 .launch_subnet(input.subnet_id.as_deref(), &availability_zone)
                 .map(|subnet| {
@@ -1917,6 +1923,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             refuse_incompatible_security_groups(
                 &store,
+                &region,
                 Some((interface.subnet_id.clone(), interface.vpc_id.clone())),
                 &named,
             )?;
@@ -2635,36 +2642,51 @@ fn template_placement(placement: &LaunchTemplatePlacementRequest) -> Placement {
 /// ([`crate::state::ComAmazonawsEc2Amazonec2State::launch_subnet`]), or `None` when the account
 /// holds no subnet for it — there is then no network to read the groups against, so nothing is
 /// refused here. `named` is the launch's groups as ids and names, in the order the request
-/// gave them, so the group the refusal names is the one the caller sent.
+/// gave them, so the group the refusal names is the one the caller sent. `region` is the Region
+/// the launch was signed for.
 ///
 /// Two rules, both about one reference:
 ///
-/// * a group the account holds none of is a reference to nothing, so the launch is refused with
-///   the group's own `InvalidGroup.NotFound` rather than answered with an instance reporting a
-///   group no describe can report. A NAME is resolved in the VPC the launch is placed in —
-///   "[Default VPC] The names of the security groups" (`RunInstancesRequest$SecurityGroups`),
-///   and a name is unique within one VPC — which is the same reading
-///   [`crate::state::ComAmazonawsEc2Amazonec2State::group_identifier_of`] completes a named
-///   group with;
-/// * a security group belongs to ONE VPC, while the instance's primary network interface sits
-///   in the subnet's VPC, so a group of another VPC could never be applied to this instance:
-///   EC2 refuses the launch `InvalidParameter`, naming the group and the subnet that do not
-///   meet.
+/// * a group this launch's VPC has none of is a reference to nothing, so the launch is refused
+///   with the group's own `InvalidGroup.NotFound` rather than answered with an instance
+///   reporting a group no describe can report. Both selectors are resolved IN the VPC the
+///   launch is placed in — a NAME because "[Default VPC] The names of the security groups"
+///   (`RunInstancesRequest$SecurityGroups`) and a name is unique within one VPC, which is the
+///   same reading [`crate::state::ComAmazonawsEc2Amazonec2State::group_identifier_of`]
+///   completes a named group with; an ID because the launch applies the group to an interface
+///   of that VPC, so the VPC is the network the id is looked up in. Hence one sentence for
+///   both, naming the VPC the lookup was scoped to: that is also what a group of ANOTHER
+///   REGION earns, a security group belonging to one VPC and a VPC to one Region
+///   ([`crate::state::ComAmazonawsEc2Amazonec2State::security_group_in_region`]), so a launch
+///   cannot reach across Regions for a group;
+/// * a group of ANOTHER VPC of the SAME Region is a group that exists and could still never be
+///   applied to this instance, because the instance's primary network interface sits in the
+///   subnet's VPC: EC2 refuses that launch `InvalidParameter`, naming the group and the subnet
+///   that do not meet.
 fn refuse_incompatible_security_groups(
     store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    region: &str,
     launch_subnet: Option<(String, String)>,
     named: &[(Option<String>, Option<String>)],
 ) -> Result<(), RunInstancesError> {
     let Some((subnet_id, vpc_id)) = launch_subnet else {
         return Ok(());
     };
+    // The sentence EC2 answers for either selector the launch's VPC cannot resolve, named as
+    // the request named it.
+    let not_in_vpc = |group: &str| {
+        crate::scaffolded::Scaffolded::service_error(
+            crate::state::INVALID_GROUP_NOT_FOUND,
+            400,
+            format!("The security group '{group}' does not exist in VPC '{vpc_id}'"),
+        )
+    };
     for (group_id, group_name) in named {
         let resolved_group_id = match (group_id.as_deref(), group_name.as_deref()) {
             (Some(group_id), _) => store
-                .security_groups
-                .get(group_id)
+                .security_group_in_region(region, group_id)
                 .map(|_| group_id.to_string())
-                .ok_or_else(|| crate::state::invalid_group_not_found(group_id))?,
+                .ok_or_else(|| not_in_vpc(group_id))?,
             (None, Some(group_name)) => store
                 .security_groups
                 .values()
@@ -2673,22 +2695,7 @@ fn refuse_incompatible_security_groups(
                         && group.vpc_id.as_deref() == Some(vpc_id.as_str())
                 })
                 .map(|group| group.group_id.clone().unwrap_or_default())
-                .ok_or_else(|| {
-                    // The name was resolved IN the launch subnet's VPC, so the sentence names
-                    // the network the lookup was scoped to: a name is only a name INSIDE one
-                    // network, so which network it was looked up in is what the caller has to
-                    // correct. A RULE's referenced group is named by an id instead, which
-                    // identifies one group account-wide, so that path answers EC2's generic
-                    // different-networks sentence rather than this one
-                    // (`crate::state::RESOURCES_IN_DIFFERENT_NETWORKS`).
-                    crate::scaffolded::Scaffolded::service_error(
-                        crate::state::INVALID_GROUP_NOT_FOUND,
-                        400,
-                        format!(
-                            "The security group '{group_name}' does not exist in VPC '{vpc_id}'"
-                        ),
-                    )
-                })?,
+                .ok_or_else(|| not_in_vpc(group_name))?,
             (None, None) => continue,
         };
         // A security group is applied to the instance's primary network interface, which
@@ -3267,8 +3274,13 @@ fn refuse_interface_and_instance_level_members(
 /// don't specify a subnet ID, we choose a default subnet from your default VPC for you"
 /// (`RunInstances`), read through the one resolution of that
 /// ([`crate::state::ComAmazonawsEc2Amazonec2State::launch_subnet`]).
+///
+/// `region` is the Region the launch was signed for: every subnet an entry names is resolved
+/// IN it ([`crate::state::ComAmazonawsEc2Amazonec2State::subnet_in_region`]), so an entry
+/// naming another Region's subnet is refused exactly as the launch's own `SubnetId` is.
 fn plan_launch_interfaces(
     store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    region: &str,
     requests: &[InterfaceRequest],
     launch_subnet_id: Option<&str>,
     availability_zone: &str,
@@ -3299,7 +3311,7 @@ fn plan_launch_interfaces(
                 .filter(|subnet_id| !subnet_id.is_empty())
             {
                 Some(named) => {
-                    if !store.subnets.contains_key(named) {
+                    if store.subnet_in_region(region, named).is_none() {
                         return Err(crate::state::invalid_subnet_id_not_found(named));
                     }
                     named.to_string()
@@ -3315,7 +3327,7 @@ fn plan_launch_interfaces(
                 }
             },
         };
-        let Some(subnet) = store.subnets.get(&subnet_id) else {
+        let Some(subnet) = store.subnet_in_region(region, &subnet_id) else {
             return Err(crate::state::invalid_subnet_id_not_found(&subnet_id));
         };
         planned.push(PlannedInterface {

@@ -32,7 +32,11 @@
 //! decided in the one place this crate decides it, and this module only words what the client
 //! answers for each outcome: a document for a request that was served, a refusal for a port
 //! nothing is listening on, and the client's own TIMEOUT for packets nothing carried, which is
-//! what tells a dropped packet from a refused connection.
+//! what tells a dropped packet from a refused connection. An ADDRESS nothing of the account's
+//! network has is the same thing to the client as a dropped packet — nothing comes back, so the
+//! attempt ends at its deadline — while a NAME nothing resolves is a packet that was never
+//! addressed, which is the transfer program's own could-not-resolve answer
+//! ([`super::guest_agents::downloaded`]).
 //!
 //! The command line itself is read by the workspace's ONE reading of that client's invocation
 //! ([`::service_common::instance_metadata_service::Invocation`]) — the same one a node's own
@@ -183,9 +187,21 @@ pub fn fetched(
             GuestFetch::NotServed(GuestConnection::Dropped) => {
                 Some(timed_out(&invocation, &target))
             }
-            // The API's own endpoint is no machine of this account, so it is answered here;
-            // every other such address is one this module carries no request to at all.
+            // The API's own endpoint is no machine of this account, so it is answered here.
             GuestFetch::NotServed(_) if addresses_the_api => served_by_the_api(files),
+            // An ADDRESS nothing of the account's network has is a packet this emulator carries
+            // nowhere, which is the same thing the client sees as a packet something dropped:
+            // no refusal comes back, so the attempt ends at the deadline rather than at an
+            // answer ([`timed_out`]). An address outside every CIDR of the account's own
+            // networks is exactly such an address, so a probe into one is answered the client's
+            // TIMEOUT rather than left as a command this guest could not run.
+            GuestFetch::NotServed(_) if target.is_address => {
+                Some(timed_out(&invocation, &target))
+            }
+            // A NAME is the other case: nothing resolved it, so no packet was ever addressed at
+            // all, and what the client answers for that is its own could-not-resolve status,
+            // which is the transfer program's answer for a host it cannot reach
+            // ([`super::guest_agents::downloaded`]).
             GuestFetch::NotServed(_) => None,
         };
     }
@@ -233,6 +249,11 @@ struct Target {
     own_machine: bool,
     /// The port the request is made to.
     port: i32,
+    /// Whether the host is an IP ADDRESS literal rather than a name: a packet to an address is
+    /// addressed whether or not anything has it, while a name nothing resolves is a packet that
+    /// was never addressed at all — which is the difference between the client's TIMEOUT and its
+    /// could-not-resolve status.
+    is_address: bool,
     /// The path it asks for, with the query it carries.
     path: String,
 }
@@ -263,6 +284,9 @@ impl Target {
             host: host.to_string(),
             own_machine: is_own_machine(host),
             port: parsed.port_u16().map_or(default_port, i32::from),
+            // A bracketed IPv6 literal is reported without its brackets by the parser, so both
+            // families are read the same way.
+            is_address: host.parse::<::std::net::IpAddr>().is_ok(),
             path: parsed
                 .path_and_query()
                 .map_or_else(|| "/".to_string(), |path| path.as_str().to_string()),

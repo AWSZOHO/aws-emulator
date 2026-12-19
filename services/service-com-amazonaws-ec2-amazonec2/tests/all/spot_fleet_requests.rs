@@ -97,25 +97,39 @@ fn image_id() -> String {
     catalog_image(0)
 }
 
-/// A subnet of the account's default VPC, read out of the service's own state for the same
-/// reason as [`catalog_image`].
-fn default_subnet_id() -> String {
-    Ec2State::default()
-        .subnets
-        .keys()
+/// A subnet of the account's default VPC IN THE REGION these calls are signed for, read
+/// through the describe a client would use.
+///
+/// EC2 resources are Region-scoped — a subnet belongs to one VPC and a VPC to one Region — so
+/// a launch specification of this suite names a subnet of its OWN Region, which is the one the
+/// describe reports. Read over the wire rather than out of a freshly constructed store, whose
+/// ambient network is the EMULATOR's own Region's and not this suite's.
+async fn default_subnet_id(router: &MultiServiceRouter) -> String {
+    let (status, body) = call(router, REGION, "DescribeSubnets", &[]).await;
+    assert_eq!(
+        status, 200,
+        "DescribeSubnets must succeed, got {status} with body {body}"
+    );
+    super::ec2_query::elements(&body, "subnetId")
+        .into_iter()
         .next()
-        .cloned()
-        .expect("a fresh account must hold the default VPC's subnets")
+        .unwrap_or_else(|| panic!("the account must hold the default VPC's subnets in {REGION}"))
 }
 
-/// The id of the account's default security group.
-fn default_group_id() -> String {
-    Ec2State::default()
-        .security_groups
-        .keys()
+/// The id of the account's default security group in that same Region, read the same way and
+/// for the same reason.
+async fn default_group_id(router: &MultiServiceRouter) -> String {
+    let (status, body) = call(router, REGION, "DescribeSecurityGroups", &[]).await;
+    assert_eq!(
+        status, 200,
+        "DescribeSecurityGroups must succeed, got {status} with body {body}"
+    );
+    super::ec2_query::elements(&body, "groupId")
+        .into_iter()
         .next()
-        .cloned()
-        .expect("a fresh account must hold the default VPC's default security group")
+        .unwrap_or_else(|| {
+            panic!("the account must hold the default VPC's default security group in {REGION}")
+        })
 }
 
 async fn request_fleet(router: &MultiServiceRouter, params: &[(String, String)]) -> (u16, String) {
@@ -1171,8 +1185,8 @@ async fn the_report_is_narrowed_by_id_and_paged_by_max_results() {
 async fn a_fleet_launches_into_the_subnet_and_group_its_specification_names() {
     let case = "a launch specification naming resources of the account";
     let (router, _engine) = emulator();
-    let subnet_id = default_subnet_id();
-    let group_id = default_group_id();
+    let subnet_id = default_subnet_id(&router).await;
+    let group_id = default_group_id(&router).await;
     let mut params = one_fleet();
     params.push(c("LaunchSpecifications.1.SubnetId", subnet_id.clone()));
     params.push(c(

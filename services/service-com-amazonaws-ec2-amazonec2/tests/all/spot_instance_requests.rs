@@ -85,31 +85,44 @@ fn windows_image_id() -> String {
         .expect("a fresh account must publish a Windows AMI")
 }
 
-/// A subnet of the account's default VPC, read out of the service's own state for the same
-/// reason as [`catalog_image`].
-fn default_subnet_id() -> String {
-    Ec2State::default()
-        .subnets
-        .keys()
+/// A subnet of the account's default VPC IN THE REGION these calls are signed for, read
+/// through the describe a client would use.
+///
+/// EC2 resources are Region-scoped — a subnet belongs to one VPC and a VPC to one Region — so
+/// a launch specification of this suite names a subnet of its OWN Region, which is the one the
+/// describe reports. Read over the wire rather than out of a freshly constructed store, whose
+/// ambient network is the EMULATOR's own Region's and not this suite's.
+async fn default_subnet_id(router: &MultiServiceRouter) -> String {
+    let (status, body) = call(router, REGION, "DescribeSubnets", &[]).await;
+    assert_eq!(
+        status, 200,
+        "DescribeSubnets must succeed, got {status} with body {body}"
+    );
+    super::ec2_query::elements(&body, "subnetId")
+        .into_iter()
         .next()
-        .cloned()
-        .expect("a fresh account must hold the default VPC's subnets")
+        .unwrap_or_else(|| panic!("the account must hold the default VPC's subnets in {REGION}"))
 }
 
-/// The id and the name of the account's default security group.
-fn default_group() -> (String, String) {
-    let state = Ec2State::default();
-    state
-        .security_groups
-        .iter()
-        .next()
-        .map(|(group_id, group)| {
-            (
-                group_id.clone(),
-                group.group_name.clone().unwrap_or_default(),
-            )
-        })
-        .expect("a fresh account must hold the default VPC's default security group")
+/// The id and the name of the account's default security group in that same Region, read the
+/// same way and for the same reason.
+async fn default_group(router: &MultiServiceRouter) -> (String, String) {
+    let (status, body) = call(router, REGION, "DescribeSecurityGroups", &[]).await;
+    assert_eq!(
+        status, 200,
+        "DescribeSecurityGroups must succeed, got {status} with body {body}"
+    );
+    let parsed = document("the default security group", &body);
+    let group = parsed
+        .descendants()
+        .find(|node| node.is_element() && child(*node, "groupId").is_some())
+        .unwrap_or_else(|| {
+            panic!("the account must hold the default VPC's default security group in {REGION}")
+        });
+    (
+        child_text(group, "groupId").unwrap_or_default(),
+        child_text(group, "groupName").unwrap_or_default(),
+    )
 }
 
 /// One request's form parameters, as the ec2Query harness takes them.
@@ -382,19 +395,13 @@ async fn every_request_parameter_round_trips_through_the_describe() {
         vec![("launchSpecification.instanceType", "c5.xlarge".to_string())],
     ));
     rows.push((
-        "the key pair and the subnet are the specification's",
+        "the key pair the specification names is the one reported",
         [
             one_request(),
-            vec![
-                p("LaunchSpecification.KeyName", "deploy"),
-                p("LaunchSpecification.SubnetId", default_subnet_id()),
-            ],
+            vec![p("LaunchSpecification.KeyName", "deploy")],
         ]
         .concat(),
-        vec![
-            ("launchSpecification.keyName", "deploy".to_string()),
-            ("launchSpecification.subnetId", default_subnet_id()),
-        ],
+        vec![("launchSpecification.keyName", "deploy".to_string())],
     ));
     rows.push((
         "user data and EBS optimisation round-trip",
@@ -621,6 +628,31 @@ async fn tag_specifications_tag_the_spot_instance_request() {
     }
 }
 
+/// RULE 1 for the launch specification's SUBNET, which the table above cannot carry: a subnet
+/// is a resource of one Region, so the subnet a specification names has to be read out of the
+/// account's network IN the Region the request is signed for — through the describe a client
+/// would use — rather than written down. What the request named is what the describe reports.
+#[tokio::test]
+async fn the_subnet_a_specification_names_round_trips() {
+    let case = "the subnet is the specification's";
+    let (router, _engine) = emulator();
+    let subnet_id = default_subnet_id(&router).await;
+    let params = [
+        one_request(),
+        vec![p("LaunchSpecification.SubnetId", subnet_id.clone())],
+    ]
+    .concat();
+    let request_id = requested(&router, case, &params).await;
+    let body = describe_one(&router, case, &request_id).await;
+    let reported = member(case, &body, "launchSpecification.subnetId");
+    assert_eq!(
+        reported.as_deref(),
+        Some(subnet_id.as_str()),
+        "case {case:?}: expected <launchSpecification.subnetId> {subnet_id:?}, got {reported:?} \
+         in {body}"
+    );
+}
+
 /// RULE 1: the groups the specification names — by id, by name, or both — are reported as
 /// the launch specification's group set. Every group is one the account holds, because a
 /// launch specification that names one it does not is refused (see the refusal table).
@@ -636,7 +668,7 @@ async fn the_security_groups_the_specification_names_round_trip() {
     ];
     for (case, first_id, second_id, by_name) in rows {
         let (router, _engine) = emulator();
-        let (default_id, default_name) = default_group();
+        let (default_id, default_name) = default_group(&router).await;
         let (other_id, _other_name) = created_group(&router, "spot-suite-group").await;
         let mut ids: Vec<String> = Vec::new();
         if first_id {
@@ -1127,7 +1159,7 @@ async fn one_client_token_names_the_requests_of_one_call() {
 #[tokio::test]
 async fn every_documented_filter_selects_the_requests_that_hold_the_value() {
     let (router, _engine) = emulator();
-    let (left_group_id, left_group_name) = default_group();
+    let (left_group_id, left_group_name) = default_group(&router).await;
     let (right_group_id, right_group_name) = created_group(&router, "spot-suite-right").await;
     // Two requests that differ in every filterable attribute, so a filter that selected
     // both (or neither) fails the case.

@@ -60,9 +60,14 @@ pub(super) const SECURITY_GROUP_ID_PREFIX: &str = "sg-";
 /// settings with the request's over them — because a reference is resolved
 /// against the configuration as a whole: the VPC a subnet has to sit in may come
 /// from the record the request only partly rewrites.
+///
+/// `region` is the Region the write was signed for, which is the Region an Amazon EC2 resource
+/// it names is resolved in: those resources are Region-scoped, so one of another Region is one
+/// the environment could not launch with either.
 #[must_use]
 pub fn ec2_option_reference_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     settings: &[ConfigurationOptionSetting],
 ) -> Option<String> {
     // The architecture check reads no store at all — an instance type's
@@ -76,7 +81,7 @@ pub fn ec2_option_reference_refusal<Eng: Send + Sync + 'static>(
     let state = ec2::service_state(engine)?;
     let store = state.lock();
     let message = missing_security_group_refusal(&store, settings)
-        .or_else(|| missing_key_pair_refusal(&store, settings))
+        .or_else(|| missing_key_pair_refusal(&store, region, settings))
         .or_else(|| foreign_subnet_refusal(&store, settings))?;
     Some(format!("{CONFIGURATION_VALIDATION_PREFIX}{message}"))
 }
@@ -116,15 +121,16 @@ fn missing_security_group_refusal(
 }
 
 /// The refusal an `EC2KeyName` naming a key pair Amazon EC2 holds no record of
-/// earns.
+/// in `region` earns — a key pair being a resource of one Amazon EC2 Region.
 fn missing_key_pair_refusal(
     store: &ec2::ComAmazonawsEc2Amazonec2State,
+    region: &str,
     settings: &[ConfigurationOptionSetting],
 ) -> Option<String> {
     let key_name = option_value(settings, NAMESPACE_LAUNCH_CONFIGURATION, OPTION_EC2_KEY_NAME)
         .map(str::trim)
         .filter(|key_name| !key_name.is_empty())?;
-    if store.key_pair_id_for_name(key_name).is_some() {
+    if store.key_pair_id_for_name(region, key_name).is_some() {
         return None;
     }
     Some(invalid_option_value(

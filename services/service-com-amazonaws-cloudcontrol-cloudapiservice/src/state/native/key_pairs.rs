@@ -111,9 +111,10 @@ impl NativeResourceProvider for KeyPairProvider {
     }
 
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
-        let _ = region;
         let store = self.state.lock();
-        let key_pair_id = store.key_pair_id_for_name(identifier)?;
+        // A key pair is a resource of ONE Amazon EC2 Region, so the name is resolved in the
+        // Region this request was made in and a key pair of another Region is not found here.
+        let key_pair_id = store.key_pair_id_for_name(region, identifier)?;
         store.key_pairs.get(&key_pair_id).map(model)
     }
 
@@ -126,15 +127,14 @@ impl NativeResourceProvider for KeyPairProvider {
     }
 
     fn list(&self, region: &str, after: Option<&str>, limit: usize) -> Vec<(String, Value)> {
-        let _ = region;
         let store = self.state.lock();
         // The owning store holds key pairs by id, and a Cloud Control listing pages over the
         // type's primary identifier — the NAME — so the window it is about to report is taken
-        // in name order.
+        // in name order. Only the key pairs of THIS Region are listed, those being the
+        // resources this Region holds.
         let mut held: Vec<(String, Value)> = store
-            .key_pairs
-            .values()
-            .filter_map(|record| {
+            .key_pairs_in_region(region)
+            .filter_map(|(_, record)| {
                 let name = record.info.key_name.clone()?;
                 after
                     .is_none_or(|after| name.as_str() > after)
@@ -153,7 +153,6 @@ impl NativeResourceProvider for KeyPairProvider {
         properties: &Value,
         at: SystemTime,
     ) -> Result<Value, NativeRefusal> {
-        let _ = region;
         let desired = DesiredModel::read(identifier, properties, None)?;
         // The name is held to the owning service's own rule: "a unique name for the key pair.
         // Constraints: up to 255 ASCII characters" (`CreateKeyPairRequest$KeyName`), whose
@@ -203,17 +202,20 @@ impl NativeResourceProvider for KeyPairProvider {
         let mut store = self.state.lock();
         // "If a key with the specified name already exists, Amazon EC2 returns an error"
         // (`CreateKeyPair`), which is the verdict the handler reports as an existing resource.
-        if store.key_pair_id_for_name(identifier).is_some() {
+        // Asked of THIS Region's key pairs: a name is unique within a Region, that service's
+        // quota being stated per Region.
+        if store.key_pair_id_for_name(region, identifier).is_some() {
             return Err(NativeRefusal::AlreadyExists);
         }
         // "You can have up to 5,000 key pairs per Amazon Web Services Region"
-        // (`CreateKeyPair`) — the owning service's own quota, stated in its own terms.
+        // (`CreateKeyPair`) — the owning service's own quota, asked of its own store ceiling.
         if !store.has_key_pair_capacity() {
             return Err(NativeRefusal::AtCapacity(key_pair_limit_message()));
         }
         let stored = store
             .insert_key_pair(ec2::KeyPairSpec {
                 key_name: identifier.to_string(),
+                region: region.to_string(),
                 key_type: material.key_type,
                 key_fingerprint: material.key_fingerprint,
                 public_key: material.public_key,
@@ -233,10 +235,10 @@ impl NativeResourceProvider for KeyPairProvider {
         properties: &Value,
         at: SystemTime,
     ) -> Result<Value, NativeRefusal> {
-        let _ = (region, at);
+        let _ = at;
         let mut store = self.state.lock();
         let key_pair_id = store
-            .key_pair_id_for_name(identifier)
+            .key_pair_id_for_name(region, identifier)
             .ok_or(NativeRefusal::NotFound)?;
         let held = store
             .key_pairs
@@ -253,10 +255,10 @@ impl NativeResourceProvider for KeyPairProvider {
     }
 
     fn delete(&self, region: &str, identifier: &str, at: SystemTime) -> Result<(), NativeRefusal> {
-        let _ = (region, at);
+        let _ = at;
         let mut store = self.state.lock();
         let key_pair_id = store
-            .key_pair_id_for_name(identifier)
+            .key_pair_id_for_name(region, identifier)
             .ok_or(NativeRefusal::NotFound)?;
         store
             .remove_key_pair(&key_pair_id)

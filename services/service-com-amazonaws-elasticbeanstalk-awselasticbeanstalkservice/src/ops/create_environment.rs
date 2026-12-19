@@ -788,7 +788,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // request is refused and no environment is left behind
         // (`crate::state::ec2_resource_options`).
         if let Some(message) =
-            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+            crate::state::ec2_option_reference_refusal(&*self.engine, &region, &option_settings)
         {
             return Err(CreateEnvironmentError::configuration_validation(message));
         }

@@ -486,7 +486,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::ec2_resource_options`). Asked of the configuration the
         // template would HOLD, inherited settings included.
         if let Some(message) =
-            crate::state::ec2_option_reference_refusal(&*self.engine, &option_settings)
+            crate::state::ec2_option_reference_refusal(&*self.engine, &region, &option_settings)
         {
             return Err(CreateConfigurationTemplateError::configuration_validation(
                 message,

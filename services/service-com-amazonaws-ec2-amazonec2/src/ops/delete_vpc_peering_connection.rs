@@ -3,8 +3,10 @@
 //! @op DeleteVpcPeeringConnection
 //! IMPLEMENTED: deletes the VPC peering connection the request names — the connection moves
 //! into the transient `deleting` state with the clock owing it `deleted`, every route whose
-//! target it was reads back as a blackhole, and the answer is `true`. A connection whose state
-//! admits no delete is refused with `InvalidStateTransition`, an id this account holds no
+//! target it was reads back as a blackhole, and the answer is `true`. A connection a delete has
+//! already acted on is in the state this call asks for, so it is answered `true` with nothing
+//! written again. A connection whose state admits no delete is refused with
+//! `InvalidStateTransition`, an id this account holds no
 //! connection for with `InvalidVpcPeeringConnectionID.NotFound`, and a value that is no
 //! connection id at all with that pair's `.Malformed` half (see
 //! [`crate::state::ComAmazonawsEc2Amazonec2State::delete_vpc_peering_connection`]).
@@ -197,12 +199,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::VPC_PEERING_CONNECTION_STATE_DELETING,
             ));
         }
+        // A connection a delete has already acted on is in the state THIS call asks for — on
+        // its way out, or gone — so the call asks for no transition at all and is answered on
+        // what already holds: `true`, with nothing written a second time. That is the reading
+        // `RejectVpcPeeringConnection` already gives a connection that is already `rejected`,
+        // and what lets a teardown delete what it created without having to know whether
+        // something else already did. The DryRun arm is below rather than above it, because a
+        // dry run reports whether the request WOULD have succeeded and this one would.
+        let already_deleted =
+            state::vpc_peering_connection_is_already_deleted(Some(status_code.as_str()));
 
         // The request is one that would have succeeded, so a dry run stops HERE: "If you have
         // the required permissions, the error response is DryRunOperation" (`$DryRun`).
         // Nothing has been written yet, and nothing is.
         if input.dry_run.unwrap_or(false) {
             return Err(state::dry_run_operation());
+        }
+
+        if already_deleted {
+            return Ok(DeleteVpcPeeringConnectionOutput {
+                r#return: Some(true),
+            });
         }
 
         // The deletion itself, through the store's ONE writer of it: the account this emulator

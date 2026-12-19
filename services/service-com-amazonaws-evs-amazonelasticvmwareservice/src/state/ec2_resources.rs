@@ -592,8 +592,13 @@ pub struct HostKeyPairReference<'a> {
 /// An unreadable EC2 store reports no failure at all, the "evidence of nothing" answer
 /// every function here gives for it. An EMPTY store is not that case: it is a readable
 /// store stating the account holds no key pair of that name.
+///
+/// A key pair is a resource of ONE Amazon EC2 Region, so `region` — the Region this request was
+/// signed for — is the Region the name is resolved in: a key pair of another Region is one no
+/// host of this environment could be reached with either.
 pub fn host_key_pair_failures<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     key_pairs: &[HostKeyPairReference<'_>],
 ) -> Vec<ValidationExceptionField> {
     let Some(state) = ec2_state(engine) else {
@@ -602,7 +607,11 @@ pub fn host_key_pair_failures<Eng: Send + Sync + 'static>(
     let store = state.lock();
     key_pairs
         .iter()
-        .filter(|reference| store.key_pair_id_for_name(reference.key_name).is_none())
+        .filter(|reference| {
+            store
+                .key_pair_id_for_name(region, reference.key_name)
+                .is_none()
+        })
         .map(|reference| invalid_key_pair_clause(reference.member, reference.key_name))
         .collect()
 }
