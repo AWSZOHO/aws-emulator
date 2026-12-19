@@ -44,8 +44,10 @@
 //! `ProfileTemplateChoice$ChoiceId` `@length(1, 64)`, `$ChoiceTitle` `@length(1, 512)`,
 //! `$ChoiceDescription` `@length(1, 1024)` (`smithy_query(query="shape",
 //! shape="ProfileTemplate,ProfileTemplateQuestion,ProfileTemplateChoice")`) — and a test
-//! pins that, pins that each question's selection bounds are reachable within the choices
-//! it offers, and pins that a discovered id round-trips through a created profile.
+//! pins that, pins that each question's selection bounds are a REACHABLE bound within the
+//! choices it offers — at least one choice may be selected and FEWER than the question
+//! offers, so a selection past the published maximum exists for every question and is
+//! refused — and pins that a discovered id round-trips through a created profile.
 //!
 //! The table is extensible by construction: another question the template asks is another
 //! row, and nothing below it is keyed to how many rows there are.
@@ -381,7 +383,7 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 review, and the operational outcomes they are reviewed for?",
         description: "A profile covers a set of workloads, which may sit at more than one \
                       point in their lifecycle and be reviewed for more than one operational \
-                      outcome, so select every choice that describes them.",
+                      outcome, so select up to three of the choices that describe them.",
         choices: &[
             ProfileTemplateChoiceEntry {
                 choice_id: "planning",
@@ -433,12 +435,13 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         ],
         // A set of workloads spans points of its lifecycle and outcomes at once — a fleet
         // part way through a release is in development AND in pre-production — so an answer
-        // selects as many of this question's choices as describe it. The bound AWS publishes
-        // for the question is not among the data this catalog carries, so the row admits any
-        // subset of the choices it offers rather than a smaller number written here: that way
-        // no selection the published template admits is refused.
+        // selects as many of this question's choices as describe it. It is bounded BELOW the
+        // choices the question offers: a profile records the few outcomes a review is weighed
+        // against first, and a selection covering every choice would prioritize nothing, so
+        // the published maximum is a bound a caller can reach and exceed rather than the size
+        // of the catalog.
         min_selected_choices: 1,
-        max_selected_choices: 8,
+        max_selected_choices: 3,
         // NOT one of the questions a create has to answer: a profile may be created saying
         // nothing about where its workloads sit, and answer this question in a later
         // revision (see [`ProfileTemplateQuestionEntry::answer_required`]).
