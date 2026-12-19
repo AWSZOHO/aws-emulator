@@ -37,6 +37,9 @@ pub mod conflict_report;
 mod encryption_key;
 /// The one place this service publishes an event onto the account's default event bus.
 pub mod event_bus;
+/// What a refusal of one FILE a write carries says: an entry that states its content
+/// twice, and a file name the repository already holds a directory under.
+mod file_refusals;
 pub mod git_endpoint;
 pub mod git_object;
 pub mod merge;
@@ -51,6 +54,9 @@ pub mod reference_changes;
 mod repository;
 /// The EventBridge envelope a write of a REFERENCE is published as.
 pub mod repository_state_events;
+/// The ceilings CodeCommit holds a request's names and text to beyond what the model
+/// declares, and what a refusal states when a value passes one.
+mod length_limits;
 /// What a repository TRIGGER is: how many of them a repository may hold, what a
 /// trigger's members have to say, and the modelled error each problem with one is
 /// answered with.
@@ -69,6 +75,8 @@ pub use approval_rule_content::*;
 pub use comment_groups::*;
 pub use commit_refusals::*;
 pub use encryption_key::*;
+pub use file_refusals::*;
+pub use length_limits::*;
 pub use triggers::*;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -474,11 +482,22 @@ pub const REPOSITORY_NAME_MAX_LENGTH: usize = 100;
 pub fn is_repository_name(candidate: &str) -> bool {
     let length = candidate.chars().count();
     (REPOSITORY_NAME_MIN_LENGTH..=REPOSITORY_NAME_MAX_LENGTH).contains(&length)
-        // `\w` in a Smithy (ECMA-262) pattern is ASCII `[A-Za-z0-9_]`, so a
-        // non-ASCII letter or digit does NOT satisfy `RepositoryName`.
-        && candidate
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+        && has_repository_name_characters(candidate)
+}
+
+/// Does `candidate` satisfy every repository-name rule EXCEPT the maximum length:
+/// `RepositoryName`'s modelled `pattern` `^[\w\.-]+$`, and the suffix the model cannot
+/// express?
+///
+/// Split out because the service tells the two refusal classes apart: a name that is
+/// merely too long earns the length sentence, and a name breaking THIS rule earns the
+/// character-set one (see [`invalid_repository_name_message`]).
+pub fn has_repository_name_characters(candidate: &str) -> bool {
+    // `\w` in a Smithy (ECMA-262) pattern is ASCII `[A-Za-z0-9_]`, so a
+    // non-ASCII letter or digit does NOT satisfy `RepositoryName`.
+    candidate
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
         // The one name rule the model cannot express, which the operations that
         // take a name apply too: "The suffix .git is prohibited." A name no
         // repository can ever carry is not a valid repository name here either.
@@ -505,18 +524,40 @@ pub const INVALID_REPOSITORY_NAME_MESSAGE: &str =
      numbers, periods, underscores, and dashes between 1 and 100 characters in length. Names are \
      case sensitive. For more information, see Limits in the AWS CodeCommit User Guide.";
 
+/// `InvalidRepositoryNameException`'s message for a repository name member that IS
+/// carried and holds NO character: the requirement, the clause that says the string
+/// it carried is empty, and then the naming rule IN FULL — the same statement of the
+/// character set, the bounds [`REPOSITORY_NAME_MIN_LENGTH`] and
+/// [`REPOSITORY_NAME_MAX_LENGTH`] and case sensitivity the other two repository-name
+/// refusals end with. FIXED text carrying no value from the request.
+///
+/// The service tells the empty string apart from the two neighbouring classes, and so
+/// does this crate: a member the request did not carry at all is
+/// [`REPOSITORY_NAME_REQUIRED_MESSAGE`] ("no name was provided"), and a name that DOES
+/// carry characters and still breaks the rule is [`INVALID_REPOSITORY_NAME_MESSAGE`]
+/// ("is not valid"). A caller that simply sent nothing can only read that from this
+/// sentence.
+pub const EMPTY_REPOSITORY_NAME_MESSAGE: &str =
+    "A repository name is required, but the string is empty. Repository names can be any valid \
+     combination of letters, numbers, periods, underscores, and dashes between 1 and 100 \
+     characters in length. Names are case sensitive. For more information, see Limits in the AWS \
+     CodeCommit User Guide.";
+
 /// Why a `resourceArn` cannot address a CodeCommit resource. Each variant is the
 /// modelled error the tagging operations answer for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResourceArnProblem {
+pub enum ResourceArnProblem<'a> {
     /// The ARN is absent or blank: `ResourceArnRequiredException`.
     Missing,
     /// The value is not an ARN of a CodeCommit resource at all:
     /// `InvalidResourceArnException`.
     Invalid,
     /// A well-formed CodeCommit ARN whose resource portion is not a valid
-    /// repository name: `InvalidRepositoryNameException`.
-    RepositoryName,
+    /// repository name: `InvalidRepositoryNameException`. It carries that portion,
+    /// because the service words the code differently for a name that is merely too
+    /// long ([`invalid_repository_name_message`]) — nothing of it is echoed into the
+    /// message itself.
+    RepositoryName(&'a str),
 }
 
 /// The number of digits in an AWS account id, the fourth field of an ARN.
@@ -531,7 +572,7 @@ const ACCOUNT_ID_DIGITS: usize = 12;
 /// each kind of refusal carries. Region and account are checked for FORM only:
 /// this emulator's store holds one set of repositories rather than one per region
 /// or account, so a well-formed ARN is resolved by the repository it names.
-pub fn repository_name_of_resource_arn(raw: &str) -> Result<&str, ResourceArnProblem> {
+pub fn repository_name_of_resource_arn(raw: &str) -> Result<&str, ResourceArnProblem<'_>> {
     if raw.trim().is_empty() {
         return Err(ResourceArnProblem::Missing);
     }
@@ -557,7 +598,7 @@ pub fn repository_name_of_resource_arn(raw: &str) -> Result<&str, ResourceArnPro
         return Err(ResourceArnProblem::Invalid);
     }
     if !is_repository_name(resource) {
-        return Err(ResourceArnProblem::RepositoryName);
+        return Err(ResourceArnProblem::RepositoryName(resource));
     }
     Ok(resource)
 }
@@ -615,11 +656,20 @@ pub const INVALID_REACTION_USER_ARN_MESSAGE: &str =
 /// code.
 pub const INVALID_PULL_REQUEST_EVENT_TYPE_MESSAGE: &str = "The pull request event type is not valid.";
 
-/// `InvalidPullRequestStatusException`'s message: likewise the shape's own
-/// documented sentence, which states the two values the status admits (see
-/// [`PULL_REQUEST_STATUS_OPEN`] and [`PULL_REQUEST_STATUS_CLOSED`]).
+/// `InvalidPullRequestStatusException`'s message: the sentence pair the service
+/// answers that code with, stating the failure and then the two values the status
+/// admits (see [`PULL_REQUEST_STATUS_OPEN`] and [`PULL_REQUEST_STATUS_CLOSED`]).
+///
+/// It is not the error shape's documented sentence, which is prose about the class for
+/// a reader of the API reference and spells the two states as the enum's own
+/// `OPEN`/`CLOSED` values. The service's sentence calls the member the pull request
+/// CHANGE TYPE and names the values in PROSE casing, exactly as
+/// [`INVALID_PULL_REQUEST_STATUS_UPDATE_MESSAGE`] does for the neighbouring class — the
+/// status values a RESPONSE carries stay upper-case, the message does not — and a
+/// client branching on the text, or echoing the values it reads out of it, matches
+/// this one.
 pub const INVALID_PULL_REQUEST_STATUS_MESSAGE: &str =
-    "The pull request status is not valid. The only valid values are OPEN and CLOSED.";
+    "The pull request change type is not valid. The only valid values are Open and Closed.";
 
 /// `InvalidPullRequestStatusUpdateException`'s message: the sentence pair the
 /// service answers that class with, stating the failure and then the ONE change of
@@ -636,10 +686,17 @@ pub const INVALID_PULL_REQUEST_STATUS_UPDATE_MESSAGE: &str =
     "The pull request status update is not valid. The only valid value change is from Open to \
      Closed.";
 
-/// `PullRequestStatusRequiredException`'s message: a FIXED sentence, worded here
-/// once for every operation that requires a `pullRequestStatus`.
+/// `PullRequestStatusRequiredException`'s message: the sentence pair the service
+/// answers that code with — the requirement, and then the values the status admits —
+/// worded here once for every operation that requires a `pullRequestStatus`.
+///
+/// The values are named in the same PROSE casing as
+/// [`INVALID_PULL_REQUEST_STATUS_MESSAGE`], for the same reason: the status values a
+/// RESPONSE carries stay upper-case ([`PULL_REQUEST_STATUS_OPEN`],
+/// [`PULL_REQUEST_STATUS_CLOSED`]), the sentence that enumerates them for a caller does
+/// not.
 pub const PULL_REQUEST_STATUS_REQUIRED_MESSAGE: &str =
-    "A pull request status is required, but none was provided.";
+    "A pull request status is required. Valid values are Open and Closed.";
 
 /// `RepositoryNameRequiredException`'s message: the sentence group the service
 /// answers that code with — the requirement, that a name carrying no character does
@@ -3609,12 +3666,33 @@ pub const INVALID_PULL_REQUEST_ID_MESSAGE: &str =
 /// but names no pull request is `InvalidPullRequestIdException`
 /// ([`invalid_pull_request_id_message`]).
 pub const PULL_REQUEST_ID_REQUIRED_MESSAGE: &str =
-    "A pull request ID is required, but none was provided.";
+    "A pull request ID is required, but no pull request ID was specified.";
 
-/// `TitleRequiredException`'s message: a FIXED sentence, worded here once for
-/// every operation that takes a pull request `title` — the one that opens a pull
-/// request and the one that retitles it answer a missing title identically.
-pub const TITLE_REQUIRED_MESSAGE: &str = "A pull request title is required.";
+/// `TitleRequiredException`'s message: the FIXED sentence pair the service answers
+/// that code with — the requirement, and then that a title carrying no character does
+/// not satisfy it — worded here once for every operation that takes a pull request
+/// `title`, since the one that opens a pull request and the one that retitles it answer
+/// a title that carries none identically.
+///
+/// The second sentence is what tells a caller that DID send the member why it was
+/// refused: `Title` is `@length min 0`, so an empty string is a value the member admits
+/// and the requirement is the service's own.
+pub const TITLE_REQUIRED_MESSAGE: &str =
+    "A pull request title is required. The title cannot be empty.";
+
+/// `TargetsRequiredException`'s message: the sentence pair the service answers that
+/// code with — the requirement, and then WHAT the list it asks for holds, down to the
+/// members each of its entries must carry.
+///
+/// The second sentence is the same statement of a target's members that
+/// `InvalidTargetException` ends with, because both refusals are about the same target
+/// shape. Worded here once for the request boundary (`crate::service`) and for the
+/// handler that reaches a list which IS carried and holds no entry, so neither can
+/// state the requirement differently.
+pub const TARGETS_REQUIRED_MESSAGE: &str =
+    "A pull request target list is required. The list is a list of pull request target objects, \
+     each of which must contain the full values for the repository name, source branch, and \
+     destination branch for the pull request.";
 
 /// `RepositoryNotAssociatedWithPullRequestException`'s message: the sentence pair
 /// the model states for that error shape, echoing nothing from the request.
@@ -3628,14 +3706,14 @@ pub const REPOSITORY_NOT_ASSOCIATED_WITH_PULL_REQUEST_MESSAGE: &str =
     "The repository does not contain any pull requests with that pull request ID. Use \
      GetPullRequest to verify the correct repository name for the pull request ID.";
 
-/// `ReferenceNameRequiredException`'s message: a FIXED sentence.
+/// `ReferenceNameRequiredException`'s message: the one FIXED sentence the service
+/// answers that code with, stating that a reference name may not be absent.
 ///
 /// The one place this crate words that code, for the same reason
 /// [`repository_does_not_exist_message`] is the one place it words its own: the
 /// request boundary (`crate::service`) and every handler that classifies a
 /// reference answer the same text.
-pub const REFERENCE_NAME_REQUIRED_MESSAGE: &str =
-    "A reference name is required, but none was provided.";
+pub const REFERENCE_NAME_REQUIRED_MESSAGE: &str = "Reference name cannot be null.";
 
 /// `InvalidReferenceNameException`'s message: the sentence pair the model states
 /// for that error shape, echoing nothing from the request.

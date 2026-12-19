@@ -992,8 +992,10 @@ async fn empty_branch_name_message_is_the_constant() {
     .await;
     const EXPECTED_EMPTY: &str = "Branch name cannot be empty";
     // `BranchName` is `len 1..256`, so a 257-character name is the other way a
-    // branch member fails its modelled constraint.
-    const EXPECTED_INVALID: &str = "The specified reference name is not valid.";
+    // branch member fails its modelled constraint — and CodeCommit words THAT case
+    // with its own sentence, which states the branch-name limit it publishes rather
+    // than calling the name invalid.
+    const EXPECTED_TOO_LONG: &str = "Branch name cannot exceed 100 characters.";
 
     for (operation, member, body) in branch_requests() {
         for (label, sent, expected) in [
@@ -1001,7 +1003,7 @@ async fn empty_branch_name_message_is_the_constant() {
             (
                 "a branch name one character past the maximum",
                 "z".repeat(257),
-                EXPECTED_INVALID,
+                EXPECTED_TOO_LONG,
             ),
         ] {
             let mut body = body.clone();

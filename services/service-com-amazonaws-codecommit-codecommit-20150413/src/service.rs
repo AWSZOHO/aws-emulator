@@ -250,6 +250,29 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "RepositoryNameRequiredException",
             crate::state::REPOSITORY_NAME_REQUIRED_MESSAGE,
         ),
+        // A name LONGER than `RepositoryName` admits is its own refusal class: the
+        // leading sentence names the length violation, where the character-set
+        // sentence below is what a name breaking the pattern earns.
+        (_, ViolationKind::MaxLength(_))
+            if member == "repositoryName" || leaf == "repositoryName" =>
+        {
+            (
+                "InvalidRepositoryNameException",
+                crate::state::REPOSITORY_NAME_TOO_LONG_MESSAGE,
+            )
+        }
+        // A name that IS carried and holds no character is refused by
+        // `RepositoryName`'s `@length min 1`, and the service words that case
+        // distinctly: the member was supplied and the string it carried is empty,
+        // which a caller cannot read off either neighbouring sentence.
+        (_, ViolationKind::MinLength(_))
+            if member == "repositoryName" || leaf == "repositoryName" =>
+        {
+            (
+                "InvalidRepositoryNameException",
+                crate::state::EMPTY_REPOSITORY_NAME_MESSAGE,
+            )
+        }
         (_, _) if member == "repositoryName" || leaf == "repositoryName" => (
             "InvalidRepositoryNameException",
             crate::state::INVALID_REPOSITORY_NAME_MESSAGE,
@@ -262,6 +285,14 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "RepositoryNameRequiredException",
             crate::state::REPOSITORY_NAME_REQUIRED_MESSAGE,
         ),
+        ("oldName" | "newName", ViolationKind::MaxLength(_)) => (
+            "InvalidRepositoryNameException",
+            crate::state::REPOSITORY_NAME_TOO_LONG_MESSAGE,
+        ),
+        ("oldName" | "newName", ViolationKind::MinLength(_)) => (
+            "InvalidRepositoryNameException",
+            crate::state::EMPTY_REPOSITORY_NAME_MESSAGE,
+        ),
         ("oldName" | "newName", _) => (
             "InvalidRepositoryNameException",
             crate::state::INVALID_REPOSITORY_NAME_MESSAGE,
@@ -270,24 +301,54 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "RepositoryNamesRequiredException",
             "A repository names object is required, but was not specified.",
         ),
+        // A description past `RepositoryDescription`'s modelled maximum is told apart
+        // from every other way a description can be refused: the sentence states the
+        // number of characters it may not exceed, which is the maximum the walk
+        // rejected the value against rather than one written here, so no fixed row of
+        // this table could state it. Worded in one place
+        // (`crate::state::repository_description_too_long_message`).
+        ("repositoryDescription", ViolationKind::MaxLength(max)) => {
+            return Some(Refused {
+                code: "InvalidRepositoryDescriptionException".to_string(),
+                message: crate::state::repository_description_too_long_message(*max),
+            })
+        }
         ("repositoryDescription", _) => (
             "InvalidRepositoryDescriptionException",
             "The specified repository description is not valid.",
         ),
         // Every member that carries a `BranchName` names a branch, so each takes the
-        // branch errors: `defaultBranchName` is `UpdateDefaultBranch`'s name for one.
-        ("branchName" | "defaultBranchName", _) if missing => (
+        // branch errors: `defaultBranchName` is `UpdateDefaultBranch`'s name for one,
+        // and `targetBranch` is what a merge is applied to.
+        ("branchName" | "defaultBranchName" | "targetBranch", _) if missing => (
             "BranchNameRequiredException",
             crate::state::BRANCH_NAME_REQUIRED_MESSAGE,
         ),
         // A `branchName` that is PRESENT but empty is refused by `BranchName`'s
         // `@length min 1`, and CodeCommit words that case with its own sentence
         // rather than the generic not-a-valid-reference-name text.
-        ("branchName" | "defaultBranchName", ViolationKind::MinLength(_)) => (
+        (
+            "branchName" | "defaultBranchName" | "targetBranch",
+            ViolationKind::MinLength(_),
+        ) => (
             "InvalidBranchNameException",
             crate::state::EMPTY_BRANCH_NAME_MESSAGE,
         ),
-        ("branchName" | "defaultBranchName", _) => (
+        // A name past `BranchName`'s modelled maximum earns the service's own
+        // sentence about the length of a branch name, which states the branch-name
+        // limit CodeCommit publishes. Worded in one place
+        // (`crate::state::branch_name_too_long_message`), for every member that
+        // carries a branch name.
+        (
+            "branchName" | "defaultBranchName" | "targetBranch",
+            ViolationKind::MaxLength(_),
+        ) => {
+            return Some(Refused {
+                code: "InvalidBranchNameException".to_string(),
+                message: crate::state::branch_name_too_long_message(),
+            })
+        }
+        ("branchName" | "defaultBranchName" | "targetBranch", _) => (
             "InvalidBranchNameException",
             "The specified reference name is not valid.",
         ),
@@ -548,6 +609,17 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "InvalidApprovalRuleContentException",
             crate::state::APPROVAL_RULE_CONTENT_REQUIRED_MESSAGE,
         ),
+        // Content past the member's modelled maximum is a document this service never
+        // read, so it is refused for the ceiling it passed rather than told to review
+        // JSON that is already well formed. The number in each sentence is the maximum
+        // the walk rejected the value against rather than one written here, so no fixed
+        // row of this table could state it.
+        ("approvalRuleContent", ViolationKind::MaxLength(max)) => {
+            return Some(Refused {
+                code: "InvalidApprovalRuleContentException".to_string(),
+                message: crate::state::approval_rule_content_too_long_message(*max),
+            })
+        }
         ("approvalRuleContent", _) => (
             "InvalidApprovalRuleContentException",
             crate::state::INVALID_APPROVAL_RULE_CONTENT_MESSAGE,
@@ -560,6 +632,12 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "ApprovalRuleTemplateContentRequiredException",
             crate::state::APPROVAL_RULE_TEMPLATE_CONTENT_REQUIRED_MESSAGE,
         ),
+        ("approvalRuleTemplateContent", ViolationKind::MaxLength(max)) => {
+            return Some(Refused {
+                code: "InvalidApprovalRuleTemplateContentException".to_string(),
+                message: crate::state::approval_rule_template_content_too_long_message(*max),
+            })
+        }
         ("approvalRuleTemplateContent", _) => (
             "InvalidApprovalRuleTemplateContentException",
             crate::state::INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE,
@@ -598,17 +676,39 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "TitleRequiredException",
             crate::state::TITLE_REQUIRED_MESSAGE,
         ),
+        // A title LONGER than `Title` admits earns the sentence that states the rule a
+        // title has to satisfy, with the bound the walk measured against
+        // (`crate::state::invalid_title_message`). `Title` carries no other constraint
+        // than its length, so the arm below answers only a kind the model cannot
+        // produce for this member.
+        ("title", ViolationKind::MaxLength(max)) => {
+            return Some(Refused {
+                code: "InvalidTitleException".to_string(),
+                message: crate::state::invalid_title_message(*max),
+            })
+        }
         ("title", _) => (
             "InvalidTitleException",
             "The title of the pull request is not valid.",
         ),
+        // A description LONGER than `Description` admits earns the sentence that states
+        // the length a description is limited to, with the bound the walk measured
+        // against (`crate::state::invalid_description_message`). `Description` carries
+        // no other constraint than its length, so the arm below answers only a kind the
+        // model cannot produce for this member.
+        ("description", ViolationKind::MaxLength(max)) => {
+            return Some(Refused {
+                code: "InvalidDescriptionException".to_string(),
+                message: crate::state::invalid_description_message(*max),
+            })
+        }
         ("description", _) => (
             "InvalidDescriptionException",
             "The pull request description is not valid.",
         ),
         ("targets", _) if missing && leaf == "targets" => (
             "TargetsRequiredException",
-            "An array of target objects is required. It cannot be empty or null.",
+            crate::state::TARGETS_REQUIRED_MESSAGE,
         ),
         // `sourceReference` and `destinationReference` are members of the nested
         // `Target` shape, so each is the path's LEAF rather than its top-level

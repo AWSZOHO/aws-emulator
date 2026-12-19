@@ -69,7 +69,8 @@ const SECOND_SOURCE: &str = "second-feature";
 /// The sentences the refused calls carry, written out here rather than read from the
 /// service, so each refusal is checked against the words CodeCommit answers that
 /// error class with.
-const PULL_REQUEST_ID_REQUIRED: &str = "A pull request ID is required, but none was provided.";
+const PULL_REQUEST_ID_REQUIRED: &str =
+    "A pull request ID is required, but no pull request ID was specified.";
 const REVISION_ID_REQUIRED: &str = "A revision ID is required, but was not provided.";
 
 /// An emulator holding one repository with two diverged branches and one open pull

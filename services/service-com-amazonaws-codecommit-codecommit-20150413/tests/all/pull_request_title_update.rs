@@ -53,17 +53,22 @@ pub(crate) const STATUS_CLOSED: &str = "CLOSED";
 /// replacement below is measured against. It opens with no description at all.
 pub(crate) const ORIGINAL_TITLE: &str = "a change to review";
 
-/// The message `TitleRequiredException` carries.
-const TITLE_REQUIRED_MESSAGE: &str = "A pull request title is required.";
+/// The message `TitleRequiredException` carries: the requirement, and then that a
+/// title carrying no character does not satisfy it.
+const TITLE_REQUIRED_MESSAGE: &str = "A pull request title is required. The title cannot be \
+                                      empty.";
 
 /// The message `InvalidTitleException` carries when the boundary refuses a title
-/// the member does not admit.
-const INVALID_TITLE_MESSAGE: &str = "The title of the pull request is not valid.";
+/// the member does not admit: the refusal, and then the rule a title has to satisfy,
+/// whose bound is `Title`'s modelled maximum.
+const INVALID_TITLE_MESSAGE: &str = "The title of the pull request is not valid. Titles must \
+                                     contain at least one valid character, and cannot exceed 150 \
+                                     valid characters.";
 
 /// The message `PullRequestIdRequiredException` carries, for a request that named
 /// no `pullRequestId` member at all.
 pub(crate) const ID_REQUIRED_MESSAGE: &str =
-    "A pull request ID is required, but none was provided.";
+    "A pull request ID is required, but no pull request ID was specified.";
 
 /// The message `InvalidPullRequestIdException` carries for each id the rows below
 /// name: the value the request carried, in the sentence CodeCommit words that error

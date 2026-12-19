@@ -516,8 +516,8 @@ async fn a_listing_that_cannot_be_served_is_refused_with_the_modeled_error() {
             case: "a status outside the values the model declares",
             body: json!({ "repositoryName": REPOSITORY, "pullRequestStatus": "MERGED" }),
             code: "InvalidPullRequestStatusException",
-            message: "The pull request status is not valid. The only valid values are OPEN and \
-                      CLOSED."
+            message: "The pull request change type is not valid. The only valid values are Open \
+                      and Closed."
                 .to_string(),
         },
         Refusal {

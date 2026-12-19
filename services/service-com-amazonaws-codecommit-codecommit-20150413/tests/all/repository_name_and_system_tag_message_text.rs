@@ -16,13 +16,14 @@
 //!   pattern ^[\w\.-]+$` (`smithy_query(query="shape",shape="RepositoryName")`,
 //!   also quoted in each `src/ops/<op>.rs` "## Input" header) — so the tables
 //!   below span the ways a name falls outside it (a space, punctuation the pattern
-//!   excludes, one character and far past the maximum length, a letter outside the
-//!   ASCII set an ECMA-262 `\w` stands for, and the prohibited `.git` suffix),
-//!   across the operations that take a name as a member, inside a pull request
-//!   target, and inside a resource ARN. A second test pins that the rule the
-//!   message STATES is the one the service applies: both published length bounds
-//!   are served, a name combining every character class it names is served, and
-//!   two names differing only in case are two repositories.
+//!   excludes, a letter outside the ASCII set an ECMA-262 `\w` stands for, and the
+//!   prohibited `.git` suffix), across the operations that take a name as a member,
+//!   inside a pull request target, and inside a resource ARN. A name that breaks the
+//!   LENGTH rule alone is the code's OTHER refusal class, whose leading sentence names
+//!   that violation, and a second table pins it over the same request forms. A third
+//!   test pins that the rule the message STATES is the one the service applies: both
+//!   published length bounds are served, a name combining every character class it
+//!   names is served, and two names differing only in case are two repositories.
 //! * `InvalidSystemTagUsageException` states that the CALLER may not mutate the
 //!   tags AWS reserves to itself — the key is well formed, and the refusal is about
 //!   who is asking — so it names neither the key nor the resource. The tables vary
@@ -51,6 +52,15 @@ const INVALID_REPOSITORY_NAME: &str =
     "The repository name is not valid. Repository names can be any valid combination of letters, \
      numbers, periods, underscores, and dashes between 1 and 100 characters in length. Names are \
      case sensitive. For more information, see Limits in the AWS CodeCommit User Guide.";
+
+/// The same code's message for a name that breaks the LENGTH rule alone: the leading
+/// sentence names that violation, and the rest of the rule follows as above — which is
+/// the only thing separating this refusal class from the one above.
+const REPOSITORY_NAME_TOO_LONG: &str =
+    "The repository name exceeds the maximum number of allowed characters. Repository names can \
+     be any valid combination of letters, numbers, periods, underscores, and dashes between 1 and \
+     100 characters in length. Names are case sensitive. For more information, see Limits in the \
+     AWS CodeCommit User Guide.";
 
 /// `InvalidSystemTagUsageException`'s message: the caller is not the service, so
 /// it may not mutate the tags the service reserves to itself.
@@ -85,6 +95,14 @@ fn names_the_model_refuses() -> Vec<(&'static str, String)> {
         ("a name holding a slash", "team/repo".to_string()),
         ("a name holding a colon", "team:repo".to_string()),
         ("a name holding an asterisk", "repo*".to_string()),
+    ]
+}
+
+/// Repository names that break the LENGTH rule and nothing else: every character is one
+/// the pattern admits, so the only rule left is `RepositoryName`'s maximum, and the
+/// service says so in its own leading sentence.
+fn names_past_the_published_maximum() -> Vec<(&'static str, String)> {
+    vec![
         (
             "a name one character past the published maximum",
             filler(NAME_MAX_LENGTH + 1),
@@ -212,6 +230,40 @@ async fn invalid_repository_name_message_states_the_whole_naming_rule() {
             assert_eq!(
                 message, INVALID_REPOSITORY_NAME,
                 "case ({operation}, {label}): expected message {INVALID_REPOSITORY_NAME:?}, \
+                 got {message:?}"
+            );
+            // The rejected value is the caller's; the message is the service's, so
+            // nothing of the request appears in it.
+            assert!(
+                !message.contains(&name) && !message.contains("resourceArn"),
+                "case ({operation}, {label}): the message must carry no value from the \
+                 request, got {message:?}"
+            );
+        }
+    }
+}
+
+/// A name that breaks the LENGTH rule alone earns the other sentence — the one that
+/// names the length violation — on every request form that carries a name: as a member
+/// the boundary measures, inside a pull request target, and inside a resource ARN.
+#[tokio::test]
+async fn a_repository_name_past_the_published_maximum_states_the_length_rule() {
+    let router = emulator();
+
+    for (label, name) in names_past_the_published_maximum() {
+        let mut requests = member_requests_naming(&name);
+        requests.extend(rule_requests_naming(&name));
+        for (operation, body) in requests {
+            let (code, message) =
+                error_with_message(&router, operation, &body, CLIENT_ERROR_STATUS).await;
+            assert_eq!(
+                code, "InvalidRepositoryNameException",
+                "case ({operation}, {label}): expected code InvalidRepositoryNameException, \
+                 got {code:?}"
+            );
+            assert_eq!(
+                message, REPOSITORY_NAME_TOO_LONG,
+                "case ({operation}, {label}): expected message {REPOSITORY_NAME_TOO_LONG:?}, \
                  got {message:?}"
             );
             // The rejected value is the caller's; the message is the service's, so

@@ -62,17 +62,21 @@ const INVALID_UPDATE_MESSAGE: &str =
     "The pull request status update is not valid. The only valid value change is from Open to \
      Closed.";
 
-/// The message `InvalidPullRequestStatusException` carries, likewise the shape's own
-/// documented sentence pair.
+/// The message `InvalidPullRequestStatusException` carries: the sentence pair the
+/// SERVICE answers that code with, which calls the member the pull request change type
+/// and names the two values in prose casing.
 const INVALID_STATUS_MESSAGE: &str =
-    "The pull request status is not valid. The only valid values are OPEN and CLOSED.";
+    "The pull request change type is not valid. The only valid values are Open and Closed.";
 
-/// The message `PullRequestStatusRequiredException` carries.
-const STATUS_REQUIRED_MESSAGE: &str = "A pull request status is required, but none was provided.";
+/// The message `PullRequestStatusRequiredException` carries: the requirement, and then
+/// the values the status admits, in the same prose casing.
+const STATUS_REQUIRED_MESSAGE: &str = "A pull request status is required. Valid values are Open \
+                                       and Closed.";
 
 /// The message `PullRequestIdRequiredException` carries, for a request that named
 /// no `pullRequestId` member at all.
-const ID_REQUIRED_MESSAGE: &str = "A pull request ID is required, but none was provided.";
+const ID_REQUIRED_MESSAGE: &str = "A pull request ID is required, but no pull request ID was \
+                                   specified.";
 
 /// The message `InvalidPullRequestIdException` carries for each id the rows below
 /// name: the value the request carried, in the sentence CodeCommit words that error

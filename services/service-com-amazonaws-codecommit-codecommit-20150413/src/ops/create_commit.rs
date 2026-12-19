@@ -633,10 +633,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         CreateCommitErrorModeled::FileContentAndSourceFileSpecifiedException(
                             FileContentAndSourceFileSpecifiedException {
-                                message: Some(format!(
-                                    "both file content and a source file were specified for \
-                                     {path}"
-                                )),
+                                message: Some(
+                                    crate::state::file_content_and_source_file_message(path),
+                                ),
                             },
                         )
                         .into(),
@@ -751,26 +750,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CreateCommitErrorModeled::FileNameConflictsWithDirectoryNameException(
                         FileNameConflictsWithDirectoryNameException {
-                            message: Some(format!(
-                                "the file name {path} is the name of a directory in this \
-                                 repository"
-                            )),
+                            message: Some(
+                                crate::state::file_name_conflicts_with_directory_message(path),
+                            ),
                         },
                     )
                     .into(),
                 );
             }
-            if path
-                .match_indices('/')
-                .any(|(index, _)| files.contains_key(&path[..index]))
+            if let Some(folder) =
+                crate::state::conflicting_folder_in_path(path, |prefix| files.contains_key(prefix))
             {
                 return Err(
                     CreateCommitErrorModeled::DirectoryNameConflictsWithFileNameException(
                         DirectoryNameConflictsWithFileNameException {
-                            message: Some(format!(
-                                "a directory in the path {path} is the name of a file in this \
-                                 repository"
-                            )),
+                            message: Some(
+                                crate::state::directory_name_conflicts_with_file_message(folder),
+                            ),
                         },
                     )
                     .into(),

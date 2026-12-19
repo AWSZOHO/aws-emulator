@@ -94,7 +94,8 @@ const SECOND_RULE: &str = "needs-another-review";
 /// The sentences the refused calls carry, written out here rather than read from the
 /// service, so each refusal is checked against the words CodeCommit answers that
 /// error class with.
-const PULL_REQUEST_ID_REQUIRED: &str = "A pull request ID is required, but none was provided.";
+const PULL_REQUEST_ID_REQUIRED: &str =
+    "A pull request ID is required, but no pull request ID was specified.";
 const REVISION_ID_REQUIRED: &str = "A revision ID is required, but was not provided.";
 const REVISION_NOT_CURRENT: &str = "The revision ID provided in the request does not match the \
                                     current revision ID. Use GetPullRequest to retrieve the \

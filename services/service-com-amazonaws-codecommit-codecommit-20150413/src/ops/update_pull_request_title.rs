@@ -165,12 +165,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // "A pull request title is required. It cannot be empty or null." `Title`'s
-        // modelled length is 0..150, so an empty title reaches here rather than being
-        // refused at the boundary, while one longer than the member admits never
-        // does. A title of nothing but whitespace titles the pull request with
-        // nothing, so it is the same failure as naming no title at all — the rule
-        // `CreatePullRequest` already reads a `title` by.
+        // `Title`'s modelled length is 0..150, so a title carrying no character
+        // reaches here rather than being refused at the boundary, while one longer
+        // than the member admits never does. A title of nothing but whitespace titles
+        // the pull request with nothing, so it is the same failure as naming no title
+        // at all — the rule `CreatePullRequest` already reads a `title` by, answered
+        // with the same sentence (`crate::state::TITLE_REQUIRED_MESSAGE`).
         if input.title.trim().is_empty() {
             return Err(UpdatePullRequestTitleErrorModeled::TitleRequiredException(
                 TitleRequiredException {

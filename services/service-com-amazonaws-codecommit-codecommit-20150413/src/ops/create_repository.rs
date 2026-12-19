@@ -210,10 +210,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::is_repository_name(&input.repository_name) {
             return Err(CreateRepositoryErrorModeled::InvalidRepositoryNameException(
                 InvalidRepositoryNameException {
-                    // One code, one message: the sentence group this crate words
-                    // this code with in a single place, which states the naming
+                    // One code, two sentences: a name that is merely too long is told
+                    // apart from one that breaks the character-set rule, and this crate
+                    // chooses between them in a single place. Each states the naming
                     // rule in full and carries nothing from the request.
-                    message: Some(crate::state::INVALID_REPOSITORY_NAME_MESSAGE.to_string()),
+                    message: Some(
+                        crate::state::invalid_repository_name_message(&input.repository_name)
+                            .to_string(),
+                    ),
                 },
             )
             .into());

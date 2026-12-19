@@ -40,8 +40,16 @@ use crate::repository_lifecycle::ok;
 const DESCRIPTION_MAX_CHARACTERS: usize = 10_240;
 
 /// The message `InvalidDescriptionException` carries when the boundary refuses a
-/// description the member does not admit, or a request that carries none.
+/// request that carries no description at all.
 const INVALID_DESCRIPTION_MESSAGE: &str = "The pull request description is not valid.";
+
+/// The message `InvalidDescriptionException` carries for a description LONGER than the
+/// member admits: the refusal, and then the length a description is limited to, which
+/// is [`DESCRIPTION_MAX_CHARACTERS`] written as the service writes a limit of more than
+/// a thousand.
+const DESCRIPTION_TOO_LONG_MESSAGE: &str = "The pull request description is not valid. \
+                                            Descriptions are limited to 10,240 characters in \
+                                            length.";
 
 /// One accepted `UpdatePullRequestDescription` call, answering the pull request the
 /// operation reported.
@@ -300,7 +308,7 @@ async fn a_refused_description_update_names_the_member_at_fault_and_persists_not
             value: Some("d"),
             repeat: DESCRIPTION_MAX_CHARACTERS + 1,
             code: "InvalidDescriptionException",
-            message: INVALID_DESCRIPTION_MESSAGE,
+            message: DESCRIPTION_TOO_LONG_MESSAGE,
         },
     ];
 

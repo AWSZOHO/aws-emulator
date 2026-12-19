@@ -376,8 +376,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are both refused here, so no pull request id is allocated for either.
         let client_request_token = client_request_token(&input)?;
 
-        // "A pull request title is required. It cannot be empty or null."
-        // `Title`'s modelled length is 0..150, so an empty title reaches here.
+        // `Title`'s modelled length is 0..150, so a title carrying no character
+        // reaches here, and the service's own sentence for that class says both that
+        // a title is required and that it cannot be empty
+        // (`crate::state::TITLE_REQUIRED_MESSAGE`).
         if input.title.trim().is_empty() {
             return Err(CreatePullRequestErrorModeled::TitleRequiredException(
                 TitleRequiredException {
@@ -391,14 +393,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // later read rather than reported as an empty string.
         let description = input.description.clone().filter(|text| !text.is_empty());
 
-        // "An array of target objects is required. It cannot be empty or null."
+        // A target list that IS carried and holds no entry is the same requirement the
+        // boundary states for a request that carried none at all, in the same words
+        // (`crate::state::TARGETS_REQUIRED_MESSAGE`).
         if input.targets.is_empty() {
             return Err(CreatePullRequestErrorModeled::TargetsRequiredException(
                 TargetsRequiredException {
-                    message: Some(
-                        "An array of target objects is required. It cannot be empty or null."
-                            .to_string(),
-                    ),
+                    message: Some(crate::state::TARGETS_REQUIRED_MESSAGE.to_string()),
                 },
             )
             .into());
@@ -462,9 +463,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreatePullRequestErrorModeled::InvalidRepositoryNameException(
                     InvalidRepositoryNameException {
-                        // One code, one message: the sentence group this crate
-                        // words this code with in a single place.
-                        message: Some(crate::state::INVALID_REPOSITORY_NAME_MESSAGE.to_string()),
+                        // One code, two sentences: a name that is merely too long is
+                        // told apart from one that breaks the character-set rule, and
+                        // this crate chooses between them in a single place.
+                        message: Some(
+                            crate::state::invalid_repository_name_message(&target.repository_name)
+                                .to_string(),
+                        ),
                     },
                 )
                 .into(),

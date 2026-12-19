@@ -50,6 +50,37 @@ pub const INVALID_APPROVAL_RULE_CONTENT_MESSAGE: &str =
     "The JSON in the approval rule is not valid. Review the JSON and make sure it is valid, and \
      then try again.";
 
+/// `InvalidApprovalRuleTemplateContentException`'s message for content LONGER than the
+/// maximum `ApprovalRuleTemplateContent` declares: the sentence pair that states the
+/// ceiling the content passed — that it exceeds the maximum allowed, and then the
+/// number of characters that maximum is.
+///
+/// A document past the ceiling is a document this service never reads, so it is NOT the
+/// parse refusal ([`INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE`]): telling a caller
+/// to review JSON that is already well formed is the one thing this refusal must not
+/// do, exactly as it must not for a document that merely owes a version. The bound in
+/// the sentence is the MODELLED maximum, handed in by whoever rejected the content (the
+/// request boundary reads it off the violated `@length`), so the text cannot state a
+/// limit the model does not declare.
+#[must_use]
+pub fn approval_rule_template_content_too_long_message(max_characters: i64) -> String {
+    format!(
+        "The content for the approval rule template exceeds the maximum allowed. Maximum allowed \
+         characters: {max_characters}."
+    )
+}
+
+/// The same message worded for an approval RULE, which is what the caller submitted
+/// when `InvalidApprovalRuleContentException` is raised — the pairing every message
+/// about an approval rule document takes here.
+#[must_use]
+pub fn approval_rule_content_too_long_message(max_characters: i64) -> String {
+    format!(
+        "The content for the approval rule exceeds the maximum allowed. Maximum allowed \
+         characters: {max_characters}."
+    )
+}
+
 /// `InvalidApprovalRuleTemplateContentException`'s message for a document that IS
 /// well-formed JSON and provides no version: a FIXED sentence naming the member the
 /// document owes, carrying nothing from the request.

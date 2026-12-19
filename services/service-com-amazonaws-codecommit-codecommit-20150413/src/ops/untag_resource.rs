@@ -279,12 +279,16 @@ fn repository_name_of(resource_arn: &str) -> Result<&str, UntagResourceError> {
                     },
                 )
             }
-            crate::state::ResourceArnProblem::RepositoryName => {
+            crate::state::ResourceArnProblem::RepositoryName(name) => {
                 UntagResourceErrorModeled::InvalidRepositoryNameException(
                     InvalidRepositoryNameException {
-                        // One code, one message: this crate words it in a single
-                        // place, and the ARN the caller sent is not echoed into it.
-                        message: Some(crate::state::INVALID_REPOSITORY_NAME_MESSAGE.to_string()),
+                        // One code, two sentences: a name that is merely too long is
+                        // told apart from one that breaks the character-set rule, and
+                        // this crate chooses between them in a single place. Neither
+                        // sentence echoes the ARN the caller sent.
+                        message: Some(
+                            crate::state::invalid_repository_name_message(name).to_string(),
+                        ),
                     },
                 )
             }
