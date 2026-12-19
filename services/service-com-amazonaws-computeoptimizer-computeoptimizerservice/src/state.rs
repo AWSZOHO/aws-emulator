@@ -1083,6 +1083,23 @@ pub const AUTO_SCALING_GROUP_SCOPE_MESSAGE: &str = "You cannot create a recommen
      name. Specify \"ResourceArn\" as the scope name, the Auto Scaling group ARN ID as the \
      scope value, and try again.";
 
+/// What `PutRecommendationPreferences` answers a resource-level preference asked for at the ARN
+/// of an instance that is part of an Auto Scaling group: "You also cannot create recommendation
+/// preferences at the resource level for instances that are part of an Auto Scaling group. You
+/// can create recommendation preferences at the resource level only for standalone instances"
+/// (`PutRecommendationPreferences$scope`).
+///
+/// A group's own resource-level preference "will configure the preference for all instances that
+/// are part of the specified Auto Scaling group" (same note), so a member instance has no
+/// resource-level preference of its own to create: the refusal points the caller at the group's
+/// ARN, which is the scope value such a preference is written at. The service's own constant
+/// refusal for the condition, worded as its neighbour [`AUTO_SCALING_GROUP_SCOPE_MESSAGE`] is
+/// and taking neither the rejected ARN nor the group that holds the instance from the request.
+pub const INSTANCE_IN_AUTO_SCALING_GROUP_SCOPE_MESSAGE: &str = "You cannot create a \
+     recommendation preference for an instance that is part of an Auto Scaling group. \
+     Recommendation preferences can be created at the resource level only for standalone \
+     instances. Specify the Auto Scaling group ARN ID as the scope value and try again.";
+
 /// What the preference writer answers a `ResourceArn` scope whose value names a resource of
 /// some OTHER `ResourceType` than the one the request asks for.
 ///

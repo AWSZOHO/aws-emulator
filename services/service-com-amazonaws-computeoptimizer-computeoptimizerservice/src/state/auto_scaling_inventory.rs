@@ -156,6 +156,42 @@ pub fn analysed_auto_scaling_groups<Eng: Send + Sync + 'static>(
         .collect()
 }
 
+/// Whether the Amazon EC2 instance `arn` names is PART OF an Auto Scaling group.
+///
+/// Which instances a group holds is Amazon EC2 Auto Scaling's own record, so membership is read
+/// from the store that OWNS a group rather than from anything this service keeps — the same
+/// inventory the group analysis above reads. An instance is part of a group for as long as the
+/// group still holds it: one on its way out — terminating, detaching or detached — has left the
+/// group and stands alone again, while one parked in `Standby` is still the group's, which is
+/// why the group launches a replacement for it (`autoscaling::state::StoredInstance`). A group's
+/// instances run in the group's own Region (`autoscaling::state::StoredGroup::region`), so only
+/// the groups of the Region the ARN names can hold the instance it names, and only this
+/// account's groups hold instances here at all ([`is_foreign_account`]).
+///
+/// `false` for an ARN that names no Amazon EC2 instance — an Auto Scaling group's own ARN, say —
+/// and for an emulator that holds no Auto Scaling inventory: neither names an instance a group
+/// holds. The walk takes the Auto Scaling store's lock alone, and releases it before returning,
+/// so it is a read a caller can take before locking this service's own store; it is bounded by
+/// the groups that store will hold (`autoscaling::state::MAX_GROUPS`).
+pub fn instance_in_auto_scaling_group<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) -> bool {
+    let Some(instance) = parse_instance_arn(arn) else {
+        return false;
+    };
+    if is_foreign_account(instance.account_id) {
+        return false;
+    }
+    let Some(inventory) = autoscaling::state::service_state(engine) else {
+        return false;
+    };
+    let inventory = inventory.lock();
+    inventory.groups.values().any(|group| {
+        group.region == instance.region
+            && group.instances.iter().any(|member| {
+                member.instance_id == instance.instance_id && !member.is_leaving_group()
+            })
+    })
+}
+
 /// One Auto Scaling group this endpoint analyses, as the Auto Scaling inventory describes it:
 /// the parts of the record the analysis reads, taken while that store's lock is held so the
 /// lock is not held while anything else is read.

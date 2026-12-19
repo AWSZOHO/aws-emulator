@@ -235,6 +235,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(reason));
         }
 
+        // The other half of the `scope` note the rules above read: "You also cannot create
+        // recommendation preferences at the resource level for instances that are part of an
+        // Auto Scaling group. You can create recommendation preferences at the resource level
+        // only for standalone instances." A group's resource-level preference "will configure
+        // the preference for all instances that are part of the specified Auto Scaling group",
+        // so an instance one of the account's groups holds has no resource-level preference of
+        // its own: writing one would store, resolve and price that instance under a preference
+        // the model says cannot be created. Whether the instance is part of a group is Amazon
+        // EC2 Auto Scaling's own record, read through the crate's one reading of it
+        // ([`crate::state::instance_in_auto_scaling_group`]) — before this service's store is
+        // locked, exactly as the organization reading below is, so no two stores are ever held
+        // at once. Judged beside the request's own rules above and refused with the service's
+        // own sentence for the condition
+        // ([`crate::state::INSTANCE_IN_AUTO_SCALING_GROUP_SCOPE_MESSAGE`]) rather than stored.
+        if resource_scope_names_group_member(&*self.engine, &input) {
+            return Err(invalid_parameter(
+                crate::state::INSTANCE_IN_AUTO_SCALING_GROUP_SCOPE_MESSAGE.to_string(),
+            ));
+        }
+
         // Where the caller stands in an organization is AWS Organizations' own record, read
         // before this service's store is locked (`crate::state::organization_membership`), and
         // the one reading both role rules below are judged on.
@@ -352,6 +372,30 @@ fn store_full() -> PutRecommendationPreferencesError {
         },
     )
     .into()
+}
+
+/// Whether this request asks for a RESOURCE-LEVEL preference for an Amazon EC2 instance that is
+/// part of an Auto Scaling group — the one preference the `scope` note says cannot be created
+/// beside a group preference at an account-wide scope.
+///
+/// Only a `ResourceArn` scope names a resource, so only such a request can name an instance; an
+/// account-level or organization-level preference covers the account's instances rather than one
+/// of them, and a `ResourceArn` scope naming anything but an instance (a group's own ARN) names
+/// no instance to judge ([`crate::state::instance_in_auto_scaling_group`]).
+fn resource_scope_names_group_member<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    input: &PutRecommendationPreferencesInput,
+) -> bool {
+    let Some(scope) = input.scope.as_ref() else {
+        return false;
+    };
+    if scope.name.as_deref() != Some(crate::state::SCOPE_RESOURCE_ARN) {
+        return false;
+    }
+    scope
+        .value
+        .as_deref()
+        .is_some_and(|value| crate::state::instance_in_auto_scaling_group(engine, value))
 }
 
 /// Why this request is not a valid preference, or `None` when it is.

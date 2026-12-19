@@ -944,7 +944,15 @@ async fn a_recommendation_reports_the_same_external_metrics_as_the_effective_rea
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
-    let resource_scope = json!({"name": SCOPE_RESOURCE_ARN, "value": instance});
+    // The resource-level record below is written at a STANDALONE instance of the account:
+    // "you can create recommendation preferences at the resource level only for standalone
+    // instances" (`PutRecommendationPreferences$scope`), and the instances the analysis
+    // reports are the members of the account's own Auto Scaling groups. What this step is
+    // about is unaffected — a resource-level external metrics record sets nothing wherever it
+    // is written, which `a_resource_scoped_external_metrics_record_is_stored_but_sets_nothing`
+    // pins from the other side.
+    let resource_scope =
+        json!({"name": SCOPE_RESOURCE_ARN, "value": instance_arn("i-0d0d0d0d0d0d0d0d0")});
     let account_scope = json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT});
 
     // Each step writes one more record and states the provider both readers must then
