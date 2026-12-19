@@ -161,10 +161,10 @@ static DELIVERED_FILES: ::std::sync::atomic::AtomicUsize =
 /// distribution carried when the request was planned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
-    /// The bucket the files are delivered into, as `LoggingConfig$Bucket`'s endpoint host
-    /// names it.
+    /// The bucket the files are delivered into, as `LoggingConfig$Bucket`'s address names
+    /// it.
     bucket: String,
-    /// The Region that host addresses the bucket in.
+    /// The Region that address addresses the bucket in.
     region: String,
     /// `LoggingConfig$Prefix`, with no trailing separator: the layout below puts one between
     /// the prefix and the file's own name.
@@ -177,11 +177,11 @@ impl Destination {
     /// The destination `logging` names, or `None` when it enables no logging at all.
     ///
     /// A configuration whose `Enabled` is false, that names no bucket, or whose `Bucket` is a
-    /// host that names no bucket of this emulator's object store delivers nothing — "if you
+    /// value that names no bucket of this emulator's object store delivers nothing — "if you
     /// don't want to enable logging when you create a distribution … specify `false` for
-    /// `Enabled`, and specify empty `Bucket` and `Prefix` elements". The host is read by the
-    /// one reading of an Amazon S3 endpoint host this crate has
-    /// ([`crate::service::origin_access::s3_endpoint_bucket`]), which is also what the create
+    /// `Enabled`, and specify empty `Bucket` and `Prefix` elements". The value is read by the
+    /// one reading of an Amazon S3 bucket address this crate has
+    /// ([`crate::service::origin_access::s3_bucket_address`]), which is also what the create
     /// path resolves the logging target with (`crate::state::standard_logging`).
     pub fn of_logging(logging: Option<&LoggingConfig>) -> Option<Self> {
         let logging = logging?;
@@ -189,7 +189,7 @@ impl Destination {
             return None;
         }
         let host = logging.bucket.as_deref().map(str::trim).unwrap_or_default();
-        let (bucket, region) = crate::service::origin_access::s3_endpoint_bucket(host)?;
+        let (bucket, region) = crate::service::origin_access::s3_bucket_address(host)?;
         Some(Self {
             bucket,
             region,

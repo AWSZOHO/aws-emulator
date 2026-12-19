@@ -713,6 +713,32 @@ pub(crate) fn s3_endpoint_bucket(domain_name: &str) -> Option<(String, String)> 
     Some((bucket, region_of_host(&host, S3_ORIGIN_TYPE)))
 }
 
+/// The bucket a member naming an Amazon S3 bucket by its ADDRESS names, and the Region that
+/// address addresses it in — read at EITHER of the two addresses a bucket is published at, or
+/// `None` for a value that names no bucket.
+///
+/// A bucket of this emulator has two addresses, and a member that carries one carries whichever
+/// of them its caller was handed: the host form Amazon S3's own zone gives a bucket
+/// ([`s3_endpoint_bucket`]), and the address a service of THIS emulator published the bucket at
+/// ([`emulator_served_bucket`]) — which is what the object store announces for a bucket it
+/// created and what a CloudFormation stack publishes as its bucket's `DomainName`, so it is the
+/// value a client reading an address out of this emulator passes back in. Both name one bucket;
+/// they differ only in where the bucket's name sits. The emulator's own address names no Region
+/// of its own, so it addresses the Region a bucket host without one does
+/// ([`region_of_host`]).
+///
+/// The ONE reading an `Origin$DomainName` already has ([`of_origin_access_control`]), given to
+/// every other member of this service that names a bucket that way: `LoggingConfig$Bucket` and
+/// `StreamingLoggingConfig$Bucket`, the bucket a distribution's standard access logs are
+/// delivered into (`crate::state::standard_logging`,
+/// [`crate::service::edge::standard_logs`]).
+pub(crate) fn s3_bucket_address(domain_name: &str) -> Option<(String, String)> {
+    s3_endpoint_bucket(domain_name).or_else(|| {
+        emulator_served_bucket(domain_name)
+            .map(|(authority, bucket)| (bucket, region_of_host(&authority, S3_ORIGIN_TYPE)))
+    })
+}
+
 /// Whether `domain_name` addresses the Amazon S3 WEBSITE ENDPOINT of a bucket — the surface
 /// a bucket configured for static website hosting is served on — rather than the REST
 /// endpoint its objects are read through.
@@ -1434,8 +1460,115 @@ mod tests {
         }
     }
 
-    /// RULE: the KEY a fetch of a path-style address reaches is the path under the bucket's own
-    /// first SEGMENT — and a segment that is not the bucket's is part of the key.
+    /// RULE: a member that names an Amazon S3 bucket by its ADDRESS names that bucket at
+    /// EITHER of the two addresses a bucket of this emulator is published at — the host form
+    /// Amazon S3's own zone gives it, and the path-style address a service of this emulator
+    /// publishes for a bucket it holds — and the Region that address addresses it in, which is
+    /// the default Region for an address that names none.
+    ///
+    /// The rows span what the reading generalises over: WHICH form the address is in (AWS's
+    /// global host, AWS's regional host in both the dotted and the dashed spelling, this
+    /// emulator's authority as a loopback address with a port, as the loopback NAME, as a
+    /// bracketed IPv6 literal, and as the host an emulator served on no port at all reports),
+    /// whether a key follows the bucket, whether the bucket's name carries dots, and the
+    /// values that name no bucket at all (a path-style AWS endpoint host, a path under a host
+    /// of nobody's, and a first segment that is no bucket name).
+    #[test]
+    fn a_bucket_address_names_its_bucket_in_either_published_form() {
+        /// One row: the case, the address read, and the bucket and Region it names — `None`
+        /// for a value that names no bucket.
+        struct Row {
+            case: &'static str,
+            address: &'static str,
+            names: Option<(&'static str, &'static str)>,
+        }
+        /// One row, spelled once.
+        fn row(
+            case: &'static str,
+            address: &'static str,
+            names: Option<(&'static str, &'static str)>,
+        ) -> Row {
+            Row {
+                case,
+                address,
+                names,
+            }
+        }
+        let rows = [
+            row(
+                "the global host AWS publishes",
+                "cf-logs.s3.amazonaws.com",
+                Some(("cf-logs", DEFAULT_REGION)),
+            ),
+            row(
+                "a regional host, dotted spelling",
+                "cf-logs.s3.us-west-2.amazonaws.com",
+                Some(("cf-logs", "us-west-2")),
+            ),
+            row(
+                "a regional host, dashed spelling",
+                "cf-logs.s3-eu-west-1.amazonaws.com",
+                Some(("cf-logs", "eu-west-1")),
+            ),
+            row(
+                "a bucket whose own name carries dots, on AWS's host form",
+                "cf.logs.archive.s3.amazonaws.com",
+                Some(("cf.logs.archive", DEFAULT_REGION)),
+            ),
+            row(
+                "this emulator's address, a loopback address with a port",
+                "127.0.0.1:9297/cf-logs",
+                Some(("cf-logs", DEFAULT_REGION)),
+            ),
+            row(
+                "this emulator's address, the loopback name and a key beneath the bucket",
+                "localhost:9297/cf-logs/cdn/",
+                Some(("cf-logs", DEFAULT_REGION)),
+            ),
+            row(
+                "this emulator's address, a bracketed IPv6 literal",
+                "[::1]:8443/cf-logs",
+                Some(("cf-logs", DEFAULT_REGION)),
+            ),
+            row(
+                "this emulator's address, served on no port at all",
+                "emulator.invalid/cf-logs",
+                Some(("cf-logs", DEFAULT_REGION)),
+            ),
+            row(
+                "this emulator's address, a bucket whose own name carries dots",
+                "127.0.0.1:9297/cf.logs.archive",
+                Some(("cf.logs.archive", DEFAULT_REGION)),
+            ),
+            row(
+                "a path-style Amazon S3 endpoint host, which names no bucket",
+                "s3.us-east-1.amazonaws.com",
+                None,
+            ),
+            row("a path under a host of nobody's", "origin.example.com/cf-logs", None),
+            row(
+                "a first segment of this emulator's address that is no bucket name",
+                "127.0.0.1:9297/UPPERCASE",
+                None,
+            ),
+        ];
+        for Row {
+            case,
+            address,
+            names,
+        } in rows
+        {
+            let read = s3_bucket_address(address);
+            let read = read
+                .as_ref()
+                .map(|(bucket, region)| (bucket.as_str(), region.as_str()));
+            assert_eq!(
+                read, names,
+                "case {case:?}: expected {names:?} for {address:?}, got {read:?}"
+            );
+        }
+    }
+
     ///
     /// The rows span what the reading generalises over: the bucket alone, a key, a nested key, a
     /// key written under a prefix named after the bucket itself, and a first segment that merely

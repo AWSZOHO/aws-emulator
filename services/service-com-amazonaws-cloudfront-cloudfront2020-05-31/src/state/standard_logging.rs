@@ -83,12 +83,12 @@ const OWNERSHIP_CONTROLS_NOT_FOUND: &str = "OwnershipControlsNotFoundError";
 /// What a read of the bucket a `DistributionConfig`'s `Logging` names established about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccessLogsTarget {
-    /// The configuration enables no logging, names no bucket, or names a host that is no
-    /// Amazon S3 bucket endpoint at all — so there is nothing to refuse and nothing to
+    /// The configuration enables no logging, names no bucket, or names a value that is no
+    /// Amazon S3 bucket address at all — so there is nothing to refuse and nothing to
     /// grant.
     NotEnabled,
     /// Logging is enabled against a bucket the object store reports ACLs ENABLED on, held
-    /// in the Region its endpoint host addresses.
+    /// in the Region its address addresses.
     AclsEnabled { bucket: String, region: String },
     /// Logging is enabled against a bucket the object store reports ACLs DISABLED on, which
     /// no access log could be delivered to. The value carried is the one the request's
@@ -254,7 +254,7 @@ pub async fn resolve_streaming_access_logs_target(
 
 /// What the bucket a logging configuration names establishes about standard logging to it,
 /// from the two things any of this service's logging configurations states about it: whether
-/// logging is enabled, and the bucket's endpoint host.
+/// logging is enabled, and the bucket's address.
 async fn resolve_logging_target(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     enabled: bool,
@@ -268,10 +268,13 @@ async fn resolve_logging_target(
     };
     // "The Amazon S3 bucket to store the access logs in, for example,
     // `amzn-s3-demo-bucket.s3.amazonaws.com`" (`LoggingConfig$Bucket`): the member carries
-    // the bucket's ENDPOINT HOST, so the bucket it names and the Region that host addresses
-    // are read by the one reading of an Amazon S3 endpoint host this crate has
-    // (`crate::service::origin_access`, which reads an S3 origin's host the same way).
-    let Some((bucket, region)) = crate::service::origin_access::s3_endpoint_bucket(domain_name)
+    // the bucket's ADDRESS, so the bucket it names and the Region that address addresses
+    // are read by the one reading of an Amazon S3 bucket address this crate has
+    // (`crate::service::origin_access`, which reads an S3 origin's own address the same way)
+    // — at Amazon S3's published host form AND at the address a service of this emulator
+    // publishes for a bucket it holds, which is the one a client that read an address out of
+    // this emulator passes back in.
+    let Some((bucket, region)) = crate::service::origin_access::s3_bucket_address(domain_name)
     else {
         return AccessLogsTarget::NotEnabled;
     };
@@ -389,7 +392,7 @@ mod tests {
                 .and_then(|logging| logging.bucket.clone())
                 .filter(|bucket| !bucket.trim().is_empty())
                 .and_then(|bucket| {
-                    crate::service::origin_access::s3_endpoint_bucket(bucket.trim())
+                    crate::service::origin_access::s3_bucket_address(bucket.trim())
                 });
             assert!(
                 !enabled || bucket.is_none(),
