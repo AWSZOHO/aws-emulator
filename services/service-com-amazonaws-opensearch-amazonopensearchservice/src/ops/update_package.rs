@@ -221,14 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An update replaces the package's content, which the service does by COPYING
-        // the new content out of the Amazon S3 location named: a package whose previous
-        // copy has not landed yet is not in a state to take another one, so the call is
-        // refused and the package keeps the version and the copy it already had. That
-        // is what serialises concurrent updates of one package — the first takes the
-        // next version number and the rest are refused — rather than letting two copies
-        // of different content race for the same version. The refusal is this
-        // operation's `BaseException`, the error it models for a request that is well
-        // formed and names a package that exists.
+        // the new content out of the Amazon S3 location named: a package that is not in
+        // its available state is not one another import can replace the content of, so
+        // the call is refused and the package keeps the version and the copy it already
+        // had. Judged on the record as the settling pass above left it, so an import
+        // whose copy this control plane has already accounted for is a package a further
+        // import of the same package is served on. The refusal is this operation's
+        // `BaseException`, the error it models for a request that is well formed and
+        // names a package that exists.
         if package.status != PACKAGE_STATUS_AVAILABLE {
             return Err(UpdatePackageErrorModeled::BaseException(BaseException {
                 message: Some(NOT_IN_DESIRED_STATE.to_string()),
@@ -278,11 +278,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let configuration = package.configuration.clone();
         package.add_version(input.commit_message, configuration, now, content);
 
-        // The new content is not in place the instant this call returns: it is being
-        // copied out of the Amazon S3 location the request named, and the clock owes
-        // the package the status that copy leaves it in — at which point the version
-        // just recorded becomes the version the package has available. Until then the
-        // version a read reports as available is the one this revision replaces.
+        // The new content has been READ by this call ([`crate::state::imported_content`]),
+        // so the copy is accounted for by the time the answer below is written: the call
+        // reports the import it accepted (`COPYING`), and the record is owed the status that
+        // copy left it in from the instant this call answers — at which point the version
+        // just recorded is the version the package has available
+        // ([`crate::state::PACKAGE_COPY`]).
         package.status = PACKAGE_STATUS_COPYING.to_string();
         package.owed = Some(OwedStatus {
             status: PACKAGE_STATUS_AVAILABLE.to_string(),

@@ -15,10 +15,10 @@
 //!   later read reports, over a table of six creates spanning every `PackageType`
 //!   value, the description bound at both ends and absent, both engine lines, and
 //!   the configuration, vending and encryption containers present and absent;
-//! * a package is minted in a transient status and the clock owes it the status its
-//!   copy leaves it in: every row is `COPYING` with no available version the instant
-//!   the create returns, and `AVAILABLE` at version one once the copy span has
-//!   passed, without any call having asked for the move;
+//! * a create reports the content import it accepted and that import is accounted for
+//!   by the time it answers: every row is `COPYING` with no available version in the
+//!   create's own answer, and `AVAILABLE` at version one to the FIRST read taken after
+//!   it, without any call having asked for the move;
 //! * a second create of a name the account already holds is refused and leaves the
 //!   stored record exactly as it was, over every row of the table;
 //! * an engine version is accepted only for the one package type it may be given
@@ -32,11 +32,12 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::PACKAGE_TYPE_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    published_packages, PACKAGE_ALREADY_IN_DESIRED_STATE, PACKAGE_QUOTA,
-    PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN,
+    package_version_label, published_packages, FIRST_PACKAGE_VERSION,
+    PACKAGE_ALREADY_IN_DESIRED_STATE, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE,
+    PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN,
 };
 
-use super::domain_lifecycle::{error_code, poll_until, Answer, Emulator, PREFIX};
+use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX};
 use super::package_associations::PACKAGE_CONTENT;
 
 /// `CreatePackage`: `POST /2021-01-01/packages`.
@@ -386,13 +387,12 @@ async fn a_create_mints_one_package_the_listing_then_reports() {
         assert_eq!(
             package["PackageStatus"].as_str(),
             Some(PACKAGE_STATUS_COPYING),
-            "case {case}: a package's content is still being copied the instant the create \
-             returns, got {package:?}"
+            "case {case}: a create reports the content import it accepted, got {package:?}"
         );
         assert!(
             package["AvailablePackageVersion"].is_null(),
-            "case {case}: a package whose content is not in place yet has no available \
-             version, got {:?}",
+            "case {case}: the call that imports the content reports no revision in place \
+             yet, got {:?}",
             package["AvailablePackageVersion"]
         );
         let created_at = package["CreatedAt"].as_f64().unwrap_or_else(|| {
@@ -449,9 +449,16 @@ async fn a_create_mints_one_package_the_listing_then_reports() {
             .unwrap_or_else(|| {
                 panic!("case DescribePackages({id}): the listing reports it, got {reported_list:?}")
             });
+        // The create reported the import it accepted; the listing reports the same record
+        // with that import accounted for, so the two agree on every member but the status
+        // the copy left behind and the revision it put in place.
+        let mut landed = package.clone();
+        landed["PackageStatus"] = json!(PACKAGE_STATUS_AVAILABLE);
+        landed["AvailablePackageVersion"] = json!(package_version_label(FIRST_PACKAGE_VERSION));
         assert_eq!(
-            found, package,
-            "case DescribePackages({id}): reported as the create answered it, got {found:?}"
+            *found, landed,
+            "case DescribePackages({id}): reported as the create answered it, with the import \
+             it accepted accounted for, got {found:?}"
         );
     }
     assert!(
@@ -461,11 +468,11 @@ async fn a_create_mints_one_package_the_listing_then_reports() {
     );
 }
 
-/// The clock owes a freshly created package the status its copy leaves it in: no call
-/// asks for the move, and once the span has passed every package is reported
+/// The copy a package import performs is accounted for by the time that import answers:
+/// no call asks for the move, and the FIRST read after the create reports every package
 /// available at its first version.
 #[tokio::test]
-async fn a_package_becomes_available_once_the_copy_span_has_passed() {
+async fn a_package_is_available_to_the_read_that_follows_its_create() {
     let emulator = Emulator::new();
 
     let mut created_at: Vec<(String, f64)> = Vec::new();
@@ -478,30 +485,21 @@ async fn a_package_becomes_available_once_the_copy_span_has_passed() {
         ));
     }
 
-    // The CONDITION the clock owes, polled rather than waited out: every created
-    // package is reported in the status its copy left it in, however fast the host runs.
-    poll_until("the copies the clock owed have landed", || async {
-        account_owned(&reported(
-            &describe(&emulator, json!({})).await,
-            "DescribePackages(settling)",
-        ))
-        .iter()
-        .all(|package| package["PackageStatus"].as_str() == Some(PACKAGE_STATUS_AVAILABLE))
-    })
-    .await;
-
+    // The FIRST read after the creates, with nothing waited for and no call having asked
+    // for the move: the import each create performed is already accounted for.
     let listing = describe(&emulator, json!({})).await;
-    for package in account_owned(&reported(&listing, "DescribePackages(settled)")) {
-        let id = member(&package, "PackageID", "DescribePackages(settled)");
-        let case = format!("DescribePackages(settled {id})");
+    for package in account_owned(&reported(&listing, "DescribePackages(first read)")) {
+        let id = member(&package, "PackageID", "DescribePackages(first read)");
+        let case = format!("DescribePackages(first read {id})");
         assert_eq!(
             package["PackageStatus"].as_str(),
             Some(PACKAGE_STATUS_AVAILABLE),
-            "case {case}: the copy has fallen due, so the package is available, got {package:?}"
+            "case {case}: the import the create performed is accounted for, so the first read \
+             reports the package available, got {package:?}"
         );
         assert_eq!(
             package["AvailablePackageVersion"].as_str(),
-            Some("v1"),
+            Some(package_version_label(FIRST_PACKAGE_VERSION).as_str()),
             "case {case}: an available package carries its first version, got {package:?}"
         );
         let created = created_at
@@ -511,19 +509,19 @@ async fn a_package_becomes_available_once_the_copy_span_has_passed() {
             .unwrap_or_else(|| panic!("case {case}: the listing reports only created packages"));
         let updated = package["LastUpdatedAt"].as_f64().unwrap_or_default();
         assert!(
-            updated > created,
-            "case {case}: the status move the clock owed changed the record, so it was last \
-             updated after it was created, got {updated} and {created}"
+            (updated - created).abs() < f64::EPSILON,
+            "case {case}: the record is stamped with the instant the import landed, which is \
+             the instant the create answered, got {updated} and {created}"
         );
     }
 
-    // A second read reports the same settled record: materialising what the clock owed
-    // is not a change a later caller sees differently.
+    // A second read reports the same record: materialising what the clock owed is not a
+    // change a later caller sees differently.
     let again = describe(&emulator, json!({})).await;
     assert_eq!(
-        reported(&again, "DescribePackages(settled twice)"),
-        reported(&listing, "DescribePackages(settled)"),
-        "case DescribePackages(settled twice): two reads of a settled set agree"
+        reported(&again, "DescribePackages(read twice)"),
+        reported(&listing, "DescribePackages(first read)"),
+        "case DescribePackages(read twice): two reads of a settled set agree"
     );
 }
 
@@ -702,7 +700,7 @@ async fn the_listing_selects_on_every_modelled_filter_field() {
         (
             "PackageStatus",
             PACKAGE_STATUS_COPYING.to_string(),
-            rows.iter().map(|row| row.name.to_string()).collect(),
+            Vec::new(),
         ),
         (
             "EngineVersion",
@@ -722,7 +720,7 @@ async fn the_listing_selects_on_every_modelled_filter_field() {
         (
             "PackageStatus",
             PACKAGE_STATUS_AVAILABLE.to_string(),
-            Vec::new(),
+            rows.iter().map(|row| row.name.to_string()).collect(),
         ),
     ];
 

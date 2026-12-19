@@ -45,8 +45,8 @@ use super::domain_lifecycle::{
     create_baseline, error_code, poll_until, Answer, Emulator, PREFIX, SETTLE_WAIT,
 };
 use super::package_associations::{
-    available_packages, create_package, member, stored_status, KEY_ACCESS_ROLE_ARN, PACKAGE_TYPES,
-    UNKNOWN_PACKAGE_ID,
+    available_packages, content_in_place, content_not_in_place, create_package, member,
+    stored_status, KEY_ACCESS_ROLE_ARN, PACKAGE_TYPES, UNKNOWN_PACKAGE_ID,
 };
 
 /// `AssociatePackage`: `POST /2021-01-01/packages/associate/{PackageID}/{DomainName}`,
@@ -412,9 +412,12 @@ async fn a_request_that_cannot_be_served_associates_nothing() {
     let domain = "single-refusals";
     create_baseline(&emulator, domain).await;
 
-    // A package whose content is still being copied: the create's copy span has not
-    // passed, so there is no version of it to put on a domain.
+    // A package whose content is NOT in place: there is no version of it to put on a
+    // domain, so the call naming it is refused. The status is set on the stored record
+    // ([`super::package_associations::content_not_in_place`]), because the copy an import
+    // starts is accounted for inside the call that performs it.
     let copying = create_package(&emulator, "still-copying", PACKAGE_TYPES[0]).await;
+    content_not_in_place(&emulator, &copying);
 
     // One row per way a request cannot be served, each with the status and error code
     // the model declares for it: `ConflictException` at HTTP 409 and
@@ -440,7 +443,7 @@ async fn a_request_that_cannot_be_served_associates_nothing() {
             "ValidationException",
         ),
         (
-            "a package whose content is still being copied",
+            "a package whose content is not in place",
             domain,
             &copying,
             json!({}),
@@ -487,9 +490,9 @@ async fn a_request_that_cannot_be_served_associates_nothing() {
         }
     }
 
-    // The same call for the copied package is served once its copy span has passed,
-    // so the refusal above is the package's status rather than the call.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The same call for that package is served once its content IS in place, so the
+    // refusal above is the package's status rather than the call.
+    content_in_place(&emulator, &copying);
     let accepted = associate(&emulator, domain, &copying, json!({})).await;
     let reported = details(&accepted, "a package whose copy has finished");
     assert_eq!(

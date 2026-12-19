@@ -290,10 +290,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             package_type: input.package_type,
             description: input.package_description,
             source: input.package_source,
-            // The package's content is not in place the instant the create returns:
-            // it is being COPIED out of the Amazon S3 location the request named, and
-            // the clock owes the package the status that copy leaves it in once the
-            // copy span has passed.
+            // The content this create imports has been READ by this call
+            // ([`crate::state::imported_content`]), so the copy is accounted for by the time
+            // the answer below is written: the call reports the import it accepted
+            // (`COPYING`), and the record is owed the status that copy left it in from the
+            // instant this call answers — so the next read of the package, through whichever
+            // read path, reports the revision in place
+            // ([`crate::state::PACKAGE_COPY`]).
             status: PACKAGE_STATUS_COPYING.to_string(),
             owed: Some(OwedStatus {
                 status: PACKAGE_STATUS_AVAILABLE.to_string(),

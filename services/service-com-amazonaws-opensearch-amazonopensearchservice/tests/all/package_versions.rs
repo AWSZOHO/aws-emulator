@@ -21,13 +21,15 @@
 //!   absent and at both ends of its length constraint, each optional member carried
 //!   and left out, and several Amazon S3 locations — a member the request leaves out
 //!   changes nothing, and a version already recorded is never rewritten;
-//! * the version the copy puts in place becomes the version the package reports as
-//!   available, once the copy span has passed and without any call asking for it;
+//! * the version the copy puts in place is the version the package reports as
+//!   available to every call after the import that landed it, without any call asking
+//!   for it;
 //! * every member that NAMES a version of a package's content names it the way the
 //!   service does — `v` before the number of that version — over the versions an
 //!   account's own package goes through and the ones the published catalog carries;
-//! * a package whose copy is still in flight takes no second update, so concurrent
-//!   updates of one package are serialised: exactly one of them records a version;
+//! * successive imports of one package are each served and each record the next version,
+//!   while an import of a package that is not in its available state is refused and
+//!   records none;
 //! * an id that names no package of the account is refused on both paths, over the
 //!   id forms the model's pattern admits;
 //! * the history is reported newest version first and pages through the whole log
@@ -44,10 +46,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     PACKAGE_STATUS_COPYING, PACKAGE_TYPE_TXT_DICTIONARY, PACKAGE_VERSION_QUOTA,
 };
 
-use super::domain_lifecycle::{
-    create_baseline, error_code, poll_until, Answer, Emulator, PREFIX, SETTLE_WAIT,
-};
-use super::package_associations::PACKAGE_CONTENT;
+use super::domain_lifecycle::{create_baseline, error_code, poll_until, Answer, Emulator, PREFIX};
+use super::package_associations::{content_in_place, content_not_in_place, PACKAGE_CONTENT};
 
 /// The object every create and update of this suite IMPORTS is put at the Amazon S3
 /// location the body names first ([`Emulator::given_object`]): an import whose location
@@ -181,10 +181,11 @@ fn create_body(name: &str) -> Value {
     })
 }
 
-/// A created package whose first copy has landed, so it is available for an update.
+/// A created package whose content is in place, so it is available for an update: the
+/// copy a create performs is accounted for by the time it answers, so nothing is waited
+/// for here.
 async fn available_package(emulator: &Emulator, name: &str) -> String {
     let created = details(&create(emulator, create_body(name)).await, name);
-    tokio::time::sleep(SETTLE_WAIT).await;
     created["PackageID"]
         .as_str()
         .unwrap_or_else(|| panic!("case {name}: expected a PackageID, got {created:?}"))
@@ -455,30 +456,54 @@ async fn an_update_records_the_next_version_and_the_history_reports_it() {
     }
 }
 
-/// A package whose copy is still in flight takes no second update: the refusal
-/// carries the service's own wording, nothing is recorded, and concurrent updates of
-/// one package are therefore serialised — exactly one of them records a version.
+/// Successive imports of one package's content are each served and each record the next
+/// version; an import of a package that is NOT in its available state is refused with the
+/// service's own wording and records nothing.
 #[tokio::test]
-async fn a_copy_in_flight_serialises_updates_of_one_package() {
+async fn an_import_is_refused_only_while_the_package_is_not_in_its_available_state() {
     let emulator = Emulator::new();
     let package_id = available_package(&emulator, "pkg-versions-serial").await;
 
-    let case = "UpdatePackage(first)";
-    details(
-        &update(
-            &emulator,
-            source_only_update(&package_id, "package-bucket", "synonyms/v2.txt"),
-        )
-        .await,
-        case,
+    // One import after another, with nothing waited for in between: the copy each one
+    // performs is accounted for by the time it answers, so the next is served on a
+    // package whose content is in place and takes the next version number.
+    for (case, key) in [
+        ("UpdatePackage(second revision)", "synonyms/v2.txt"),
+        ("UpdatePackage(third revision)", "synonyms/v3.txt"),
+        ("UpdatePackage(fourth revision)", "synonyms/v4.txt"),
+    ] {
+        details(
+            &update(
+                &emulator,
+                source_only_update(&package_id, "package-bucket", key),
+            )
+            .await,
+            case,
+        );
+    }
+    assert_eq!(
+        reported_versions(
+            &history(&emulator, &package_id, &[]).await,
+            "GetPackageVersionHistory(successive imports)"
+        ),
+        vec![
+            "v4".to_string(),
+            "v3".to_string(),
+            "v2".to_string(),
+            "v1".to_string()
+        ],
+        "case GetPackageVersionHistory(successive imports): every import recorded its version"
     );
 
-    // The copy the first update started has not landed yet, so a second update is
-    // refused rather than overtaking it.
-    let case = "UpdatePackage(in flight)";
+    // A package that is NOT in its available state takes no import at all. The state is
+    // set on the stored record the handler reads
+    // ([`super::package_associations::content_not_in_place`]), because the copy an import
+    // performs is accounted for inside the call that performs it.
+    let case = "UpdatePackage(content not in place)";
+    content_not_in_place(&emulator, &package_id);
     let refused = update(
         &emulator,
-        source_only_update(&package_id, "package-bucket", "synonyms/v3.txt"),
+        source_only_update(&package_id, "package-bucket", "synonyms/v5.txt"),
     )
     .await;
     assert_eq!(
@@ -500,74 +525,37 @@ async fn a_copy_in_flight_serialises_updates_of_one_package() {
     );
     assert_eq!(
         reported_versions(&history(&emulator, &package_id, &[]).await, case),
-        vec!["v2".to_string(), "v1".to_string()],
-        "case {case}: the refused update recorded no version"
-    );
-
-    // Once the copy has landed the package takes another update, so the refusal above
-    // is about the status and not about the package. The case waits for the copy's
-    // landing, which is the condition the clock owes.
-    let case = "UpdatePackage(after the copy landed)";
-    available(&emulator, &package_id, case).await;
-    details(
-        &update(
-            &emulator,
-            source_only_update(&package_id, "package-bucket", "synonyms/v3.txt"),
-        )
-        .await,
-        case,
-    );
-    available(&emulator, &package_id, case).await;
-
-    // Four updates of one package made at once: whichever of them is served first
-    // takes the next version number, and the rest find the copy it started in flight.
-    let case = "UpdatePackage(concurrent)";
-    let (first, second, third, fourth) = tokio::join!(
-        update(
-            &emulator,
-            source_only_update(&package_id, "package-bucket", "synonyms/v4a.txt")
-        ),
-        update(
-            &emulator,
-            source_only_update(&package_id, "package-bucket", "synonyms/v4b.txt")
-        ),
-        update(
-            &emulator,
-            source_only_update(&package_id, "package-bucket", "synonyms/v4c.txt")
-        ),
-        update(
-            &emulator,
-            source_only_update(&package_id, "package-bucket", "synonyms/v4d.txt")
-        ),
-    );
-    let answers = [first, second, third, fourth];
-    let served = answers
-        .iter()
-        .filter(|answer| answer.status == 200)
-        .count();
-    assert_eq!(
-        served,
-        1,
-        "case {case}: exactly one of four concurrent updates records a version, got {:?}",
-        answers.iter().map(|answer| answer.status).collect::<Vec<_>>()
-    );
-    for answer in answers.iter().filter(|answer| answer.status != 200) {
-        assert_eq!(
-            error_code(answer),
-            "BaseException",
-            "case {case}: an update that found the copy in flight is refused as such, got {:?}",
-            answer.body
-        );
-    }
-    assert_eq!(
-        reported_versions(&history(&emulator, &package_id, &[]).await, case),
         vec![
             "v4".to_string(),
             "v3".to_string(),
             "v2".to_string(),
             "v1".to_string()
         ],
-        "case {case}: exactly one version was added by the four concurrent updates"
+        "case {case}: the refused import recorded no version"
+    );
+
+    // And the same call is served once the record carries its content in place, so the
+    // refusal above is about the package's status and not about the call.
+    let case = "UpdatePackage(content in place again)";
+    content_in_place(&emulator, &package_id);
+    details(
+        &update(
+            &emulator,
+            source_only_update(&package_id, "package-bucket", "synonyms/v5.txt"),
+        )
+        .await,
+        case,
+    );
+    assert_eq!(
+        reported_versions(&history(&emulator, &package_id, &[]).await, case),
+        vec![
+            "v5".to_string(),
+            "v4".to_string(),
+            "v3".to_string(),
+            "v2".to_string(),
+            "v1".to_string()
+        ],
+        "case {case}: the served import recorded the next version"
     );
 }
 
@@ -759,8 +747,8 @@ async fn a_packages_version_history_is_bounded() {
     let package_id = available_package(&emulator, "pkg-versions-quota").await;
 
     // The log is brought to one version short of the quota the way a handler reaches
-    // the store: filling it through the wire path would take one copy span per
-    // version, and what is under test is the bound rather than the span.
+    // the store: what is under test is the BOUND rather than the import path, which the
+    // table above drives.
     {
         let store = emulator.store();
         let mut guard = store.lock();
@@ -784,7 +772,6 @@ async fn a_packages_version_history_is_bounded() {
         .await,
         case,
     );
-    tokio::time::sleep(SETTLE_WAIT).await;
     assert_eq!(
         reported_history(&history(&emulator, &package_id, &[]).await, case).len(),
         PACKAGE_VERSION_QUOTA,

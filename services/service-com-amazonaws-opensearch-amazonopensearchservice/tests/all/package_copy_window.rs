@@ -5,26 +5,21 @@
 //!
 //! RULE: `PackageDetails$AvailablePackageVersion` ("The package version",
 //! `smithy_query(query="shape",shape="PackageDetails")`) names the revision of the
-//! package's content that is IN PLACE at the moment of the call. An import puts its
-//! revision in the version history at once and leaves the package `COPYING`
-//! (`PackageStatus`'s own value set), so the revision it added is NOT available until that
-//! copy has landed: until then every call reporting the package — the import's own answer,
-//! a listing, and the DELETE that takes the package out of the account — names the
-//! revision the import replaces, and a package whose FIRST copy is still in flight names
-//! none at all.
+//! package's content that is IN PLACE at the moment of the call. A call that IMPORTS
+//! content reports the copy it performed (`PackageStatus`'s own `COPYING` value) and names
+//! the revision that was in place before it — none at all for a package whose first content
+//! this is — while every call reporting the package AFTER it — a listing, and the DELETE
+//! that takes the package out of the account — names the revision that import put in place.
 //!
-//! The copy window a client reads that state in is the service's, not the client's: it
-//! outlasts the calls a client makes straight after an import
-//! (`crate::state::PACKAGE_COPY`), so a client that imports a revision and then reads the
-//! package back, reads its history and releases it sees the copy in flight for all of
-//! them, rather than a revision promoted between two of its own calls with nothing having
-//! landed it.
+//! The copy itself is work the importing call PERFORMS: it reads the bytes of the Amazon S3
+//! object the request names inside that call (`crate::state::PACKAGE_COPY`), so nothing is
+//! left outstanding for a later caller to wait out and no revision is promoted between two
+//! of a client's own calls with nothing having landed it.
 //!
 //! The rows differ along what the rule generalises over: how many revisions the package's
-//! content has had (one, two, three) and whether the newest of them is still being copied
-//! or in place. Each row asserts the SAME value through two paths — the listing read just
-//! before the delete and the delete's own answer — so no call can report a different
-//! revision as available from the one its neighbour reports.
+//! content has had (one, two, three). Each row asserts the SAME value through two paths —
+//! the listing read just before the delete and the delete's own answer — so no call can
+//! report a different revision as available from the one its neighbour reports.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
@@ -32,7 +27,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     PACKAGE_STATUS_DELETED,
 };
 
-use super::domain_lifecycle::{poll_until, Answer, Emulator, PREFIX};
+use super::domain_lifecycle::{Answer, Emulator, PREFIX};
 use super::package_associations::{
     create_package, member, PACKAGE_BUCKET, PACKAGE_CONTENT, PACKAGE_TYPES,
 };
@@ -89,71 +84,33 @@ async fn listed(emulator: &Emulator, package_id: &str, case: &str) -> Option<Val
         .cloned()
 }
 
-/// Look again until the listing reports `package_id` `AVAILABLE` — the condition the copy
-/// span owes the package — rather than waiting a fixed stretch of time for it.
-async fn settled(emulator: &Emulator, package_id: &str, case: &str) {
-    poll_until(case, || async {
-        listed(emulator, package_id, case)
-            .await
-            .and_then(|details| details["PackageStatus"].as_str().map(str::to_owned))
-            .as_deref()
-            == Some(PACKAGE_STATUS_AVAILABLE)
-    })
-    .await;
-}
-
-/// One row: how many revisions of the package's content have been imported, whether the
-/// newest of them has landed, and the revision the package must then report as available.
+/// One row: how many revisions of the package's content have been imported, which is what
+/// decides the revision the package reports as available and the one its last import
+/// answered with.
 struct Row {
     case: &'static str,
     revisions: u32,
-    landed: bool,
-    available: Option<u32>,
 }
 
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "the create's content still being copied",
+            case: "the content a create imported",
             revisions: 1,
-            landed: false,
-            available: None,
         },
         Row {
-            case: "the create's content in place",
-            revisions: 1,
-            landed: true,
-            available: Some(1),
-        },
-        Row {
-            case: "a second revision still being copied",
+            case: "a second revision",
             revisions: 2,
-            landed: false,
-            available: Some(1),
         },
         Row {
-            case: "the second revision in place",
-            revisions: 2,
-            landed: true,
-            available: Some(2),
-        },
-        Row {
-            case: "a third revision still being copied",
+            case: "a third revision",
             revisions: 3,
-            landed: false,
-            available: Some(2),
-        },
-        Row {
-            case: "the third revision in place",
-            revisions: 3,
-            landed: true,
-            available: Some(3),
         },
     ]
 }
 
 #[tokio::test]
-async fn a_revision_is_available_only_once_its_copy_has_landed() {
+async fn a_revision_is_available_to_every_call_after_the_import_that_landed_it() {
     let emulator = Emulator::new();
 
     for (index, row) in rows().into_iter().enumerate() {
@@ -163,43 +120,45 @@ async fn a_revision_is_available_only_once_its_copy_has_landed() {
         let package_id = create_package(&emulator, &name, PACKAGE_TYPES[0]).await;
         let mut reported = Value::Null;
         for _ in 1..row.revisions {
-            // A revision is imported onto content that is in place, so each one waits for
-            // the copy before it to land and is then imported.
-            settled(&emulator, &package_id, row.case).await;
             reported = import_next_revision(&emulator, &package_id, row.case).await;
         }
-        if row.landed {
-            settled(&emulator, &package_id, row.case).await;
-        }
 
-        let expected = row.available.map(package_version_label);
-
-        // The import's OWN answer reports the copy it started as in flight, naming the
-        // revision that is still in place behind it.
-        if row.revisions > 1 && !row.landed {
+        // The import's OWN answer reports the copy it performed, naming the revision that
+        // was in place before it.
+        if row.revisions > 1 {
+            let replaced = package_version_label(row.revisions - 1);
             assert_eq!(
                 reported["PackageStatus"].as_str(),
                 Some(PACKAGE_STATUS_COPYING),
-                "case {:?}: the import answers in the copying status, got {reported}",
+                "case {:?}: the import answers the content import it accepted, got {reported}",
                 row.case
             );
             assert_eq!(
                 reported["AvailablePackageVersion"].as_str(),
-                expected.as_deref(),
-                "case {:?}: expected the import to name {expected:?} as available, got \
+                Some(replaced.as_str()),
+                "case {:?}: expected the import to name {replaced:?} as available, got \
                  {reported}",
                 row.case
             );
         }
 
-        // A listing made just before the delete reports the same revision, so the delete's
-        // answer below cannot disagree with the read before it.
+        // Every call after it names the revision that import put in place. A listing made
+        // just before the delete reports it, so the delete's answer below cannot disagree
+        // with the read before it.
+        let expected = package_version_label(row.revisions);
         let before = listed(&emulator, &package_id, row.case)
             .await
             .unwrap_or_else(|| panic!("case {:?}: expected the listing to report it", row.case));
         assert_eq!(
+            before["PackageStatus"].as_str(),
+            Some(PACKAGE_STATUS_AVAILABLE),
+            "case {:?}: the import is accounted for, so the read after it reports the package \
+             available, got {before}",
+            row.case
+        );
+        assert_eq!(
             before["AvailablePackageVersion"].as_str(),
-            expected.as_deref(),
+            Some(expected.as_str()),
             "case {:?}: expected the listing to name {expected:?} as available, got {before}",
             row.case
         );
@@ -219,7 +178,7 @@ async fn a_revision_is_available_only_once_its_copy_has_landed() {
         );
         assert_eq!(
             details["AvailablePackageVersion"].as_str(),
-            expected.as_deref(),
+            Some(expected.as_str()),
             "case {:?}: expected the delete to name {expected:?} as available, got {details}",
             row.case
         );

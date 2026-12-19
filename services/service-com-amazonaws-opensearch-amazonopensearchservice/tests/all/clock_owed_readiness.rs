@@ -21,13 +21,18 @@
 //! [`super::domain_activity_gates`]' and [`super::domain_endpoint_publication`]' is the state
 //! itself, held in place (`super::domain_lifecycle::provisioning_in_flight`).
 //!
+//! A PACKAGE's content copy is the one span of the set that is EMPTY, and for a reason that
+//! belongs to the work rather than to the pacing: the call that imports the content performs
+//! the copy inside itself (`crate::state::PACKAGE_COPY`), so that call's answer is the one
+//! report of the import in flight and the read after it reports the content in place.
+//!
 //! The rows span the kinds, not one recorded call: the DOMAIN itself
 //! (`DomainStatus$Created`/`Processing`/`DomainProcessingStatus`), a PACKAGE
 //! (`PackageDetails$PackageStatus`), a domain-package ASSOCIATION
 //! (`DomainPackageDetails$DomainPackageStatus`) and a VPC ENDPOINT (`VpcEndpoint$Status`) —
-//! each read back through the operation a client polls, and each asserted in the same three
-//! positions: the create's own answer, a read taken inside the span, and the read taken
-//! after it.
+//! each read back through the operation a client polls, and each asserted in the same
+//! positions: the create's own answer, a read taken inside the span where the work is still
+//! outstanding, and the read taken after it.
 //!
 //! The chain a client builds out of them is asserted too, in the order a client has to take
 //! it (a domain, then a package on it, then the association, then an endpoint for it, then
@@ -90,6 +95,9 @@ fn kinds() -> Vec<Kind> {
         },
         Kind {
             case: "a package",
+            // A package's content copy is accounted for inside the call that imports it,
+            // so the status the import answers with is the last word that call has and
+            // the read after it reports the content in place.
             span: PACKAGE_COPY,
             transient: PACKAGE_STATUS_COPYING,
             terminal: PACKAGE_STATUS_AVAILABLE,
@@ -310,29 +318,26 @@ async fn every_minted_resource_reaches_the_status_the_clock_owes_it() {
     }
 
     // === a package ===
+    // A package's content copy is work the import PERFORMS rather than work the clock
+    // owes: the create answers the import it accepted, and the FIRST read after it
+    // reports the content in place.
     let kind = &table[1];
     let package_id = create_package(&emulator, "readiness-dictionary", PACKAGE_TYPE_TXT_DICTIONARY)
         .await;
-    let inside = package_status(&emulator, &package_id).await;
+    let first_read = package_status(&emulator, &package_id).await;
     assert_eq!(
-        inside.as_deref(),
-        Some(kind.transient),
-        "case {}: a read inside the span reports the transient status, got {inside:?}",
+        first_read.as_deref(),
+        Some(kind.terminal),
+        "case {}: the read after the import reports the content in place, got {first_read:?}",
         kind.case
     );
-
-    // The CONDITION the clock owes, looked for again until it holds rather than waited out.
-    poll_until(kind.case, || async {
-        package_status(&emulator, &package_id).await.as_deref() == Some(kind.terminal)
-    })
-    .await;
 
     for probe in 1..=2 {
         let settled = package_status(&emulator, &package_id).await;
         assert_eq!(
             settled.as_deref(),
             Some(kind.terminal),
-            "case {} (read {probe}): expected {:?} once the span has passed, got {settled:?}",
+            "case {} (read {probe}): expected {:?} on every later read, got {settled:?}",
             kind.case,
             kind.terminal
         );

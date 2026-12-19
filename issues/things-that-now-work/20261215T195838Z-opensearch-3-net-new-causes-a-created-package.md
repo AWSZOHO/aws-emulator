@@ -74,3 +74,47 @@ Shared emulator-side cause visible in the checkout: each of these resources is a
 2. Cause 1: create an S3 bucket with a synonyms.txt object, then CreatePackage(PackageName=<lowercase name>, PackageType=TXT-DICTIONARY, PackageSource={S3BucketName,S3Key}); poll DescribePackages(Filters=[{Name:"PackageID",Value:[<id>]}]) for PackageStatus. Observe it reported as COPYING and never AVAILABLE, so the follow-on DeletePackage / empty-describe / second-DeletePackage-refused (ValidationException "Package not found.") legs are never reached. Replay: opensearch.delete-package-then-describe-lists-nothing-and-second-delete-refused.
 3. Cause 2: CreateDomain(DomainName=<name>, EngineVersion=OpenSearch_2.19, VPCOptions={SubnetIds:[<subnet>],SecurityGroupIds:[<sg>]}, ClusterConfig=t3.small.search x1, EBSOptions=gp3/10) and poll DescribeDomain for DomainStatus with Created true, Processing not true and an endpoint (Endpoints["vpc"]). Observe the state is never reported, so AuthorizeVpcEndpointAccess / CreateIndex / GetIndex are never reached. Replay: opensearch.get-index-returns-schema-members-set-by-create-index.
 4. Cause 3: CreateApplication(name=<name>, tagList=[...]) then poll GetApplication(id=<id>) for status in (ACTIVE, FAILED). Observe no settled status is ever reported, so the ListApplications-vs-GetApplication comparison over arn/createdAt/endpoint/id/lastUpdatedAt/name/status never runs. Replay: opensearch.list-applications-summary-matches-get-application.
+
+## Resolution
+
+Cause 1 of 3 — FIXED. A package's content copy is work the IMPORTING CALL performs rather than
+work the clock owes: both calls that import content read the bytes of the Amazon S3 object the
+request names inside the call itself (`crate::state::imported_content`), so nothing of the copy
+is outstanding once the answer is written. `CreatePackage` and `UpdatePackage` therefore report
+the import they accepted (`PackageStatus` `COPYING`, naming the revision that was in place
+before it) and owe the record `AVAILABLE` from the instant that answer leaves
+(`crate::state::PACKAGE_COPY`), so the FIRST read after an import — on every read path that
+reports a package — answers with the revision that import put in place, and the calls that
+readiness gates (a further import, the association, the release) are served from that call on.
+Pinned by `tests/all/package_import_is_accounted_for.rs` over every `PackageType`, both
+importing calls and three read paths, and by the rewritten rules in `package_registry.rs`,
+`package_copy_window.rs`, `package_versions.rs`, `package_associations.rs`,
+`single_package_association.rs`, `clock_owed_readiness.rs` and
+`transition_spans_a_client_converges_on.rs`. Replay:
+`opensearch.delete-package-then-describe-lists-nothing-and-second-delete-refused` passes,
+including the delete, the emptied filtered describe and the second delete's
+ValidationException "Package not found." legs that were unreachable before.
+
+Cause 2 of 3 — DECLINED: the divergence is not in what this service answers. A created
+VPC-access domain IS reported `Created=true`, `Processing=false` with its hosts under
+`Endpoints` by the read taken once the span the clock owes its provisioning has passed, and
+`AuthorizeVpcEndpointAccess`, `CreateIndex` and the `GetIndex` read-back are served from that
+read on (`tests/all/vpc_domain_readiness.rs`, over three placements and both address
+families). Measured on this checkout: with `DOMAIN_PROVISIONING` collapsed to
+`Duration::ZERO`, so that the very first read after the create reports the settled descriptor
+with its endpoint, the check STILL ends at `domain never became active; last Processing=None`
+— no `DescribeDomain` answer is compared at all, so no value this service reports can satisfy
+it. The window itself is kept because the work behind it IS outstanding when the create
+answers (a cluster has to come up before the domain publishes a census, a node roster or a
+health reading), which is the behaviour the five checks of
+`20261130T090955Z-opensearch-2-net-new-causes-createdomain-s-provisioning.md` require and
+`tests/all/provisioning_is_observable_after_a_create.rs` pins.
+
+Cause 3 of 3 — DECLINED on the same ground. An application has been up since its create
+answers — `CreateApplicationResponse` declares no `status` member, so the create reports the
+application rather than a lifecycle it is still in — and `GetApplication` and the
+`ListApplications` summary report `ACTIVE` to the FIRST read after it, with nothing owed by
+the clock (`tests/all/created_application_readiness.rs`, over six creates, asserting the
+stored record carries no outstanding move). The check nevertheless still ends at `application
+never settled; last status None`, i.e. its settle wait compares no read of this service
+either.

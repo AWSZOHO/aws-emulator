@@ -20,8 +20,8 @@
 //!   call having asked for the move;
 //! * a prerequisite is satisfied only by an association the domain already has or
 //!   one the same call makes, over the five ways a prerequisite can be named;
-//! * a package whose content is not in place yet cannot be associated, and the same
-//!   call is served once the copy has left it available;
+//! * a package whose content is not in place cannot be associated, and the same call is
+//!   served for the package the copy has left available;
 //! * an association with a change in flight is not overtaken, and re-associating a
 //!   settled one moves the domain onto the version the package has available then;
 //! * a refused request associates NOTHING: the domain's associations are exactly
@@ -39,6 +39,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::PACKAGE_TYPE_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING, PACKAGE_QUOTA,
+    PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING,
 };
 
 use super::domain_lifecycle::{
@@ -168,6 +169,40 @@ pub(crate) fn stored_status(emulator: &Emulator, domain: &str, package_id: &str)
         .map(|association| association.status.clone())
 }
 
+/// Leave `package_id` carrying the status of a package whose content is NOT in place, on
+/// the stored record a handler reads — reached exactly as a handler reaches it.
+///
+/// What this control plane gates an association on is the status the RECORD carries, and
+/// the copy an import starts is accounted for inside the call that performs it, so the
+/// state a gate is keyed on is set on the record rather than waited out.
+pub(crate) fn content_not_in_place(emulator: &Emulator, package_id: &str) {
+    let store = emulator.store();
+    let mut guard = store.lock();
+    let package = guard
+        .packages
+        .get_mut(package_id)
+        .unwrap_or_else(|| panic!("expected the store to hold the package {package_id}"));
+    package.status = PACKAGE_STATUS_COPYING.to_string();
+    package.available_version = None;
+    // Nothing is owed by the clock either, so the status stands for every reader until
+    // this suite puts the content back in place ([`content_in_place`]).
+    package.owed = None;
+}
+
+/// Leave `package_id` the way the import that created it left it: its content in place at
+/// the revision that import recorded. The counterpart of [`content_not_in_place`].
+pub(crate) fn content_in_place(emulator: &Emulator, package_id: &str) {
+    let store = emulator.store();
+    let mut guard = store.lock();
+    let package = guard
+        .packages
+        .get_mut(package_id)
+        .unwrap_or_else(|| panic!("expected the store to hold the package {package_id}"));
+    package.status = PACKAGE_STATUS_AVAILABLE.to_string();
+    package.available_version = package.versions.last().map(|version| version.version);
+    package.owed = None;
+}
+
 /// One package to associate within a call: which created package, what it names as
 /// its prerequisites, and the `AssociationConfiguration` to send.
 struct Entry {
@@ -208,15 +243,15 @@ pub(crate) const PACKAGE_TYPES: [&str; 4] = [
 /// Create one AVAILABLE package per [`PACKAGE_TYPES`] entry and answer with their
 /// ids in that order.
 ///
-/// The wait is the copy span `CreatePackage` leaves a package in `COPYING` for: a
-/// package can be put on a domain only once its content is in place, which
-/// [`a_package_whose_content_is_not_in_place_yet_cannot_be_associated`] asserts.
+/// Nothing is waited for: the import a create performs is accounted for by the time that
+/// create answers, so the package every caller after it reads is one whose content is in
+/// place — which a package can be put on a domain only once
+/// ([`a_package_whose_content_is_not_in_place_yet_cannot_be_associated`]).
 pub(crate) async fn available_packages(emulator: &Emulator) -> Vec<String> {
     let mut ids = Vec::with_capacity(PACKAGE_TYPES.len());
     for (index, package_type) in PACKAGE_TYPES.iter().enumerate() {
         ids.push(create_package(emulator, &format!("package-{index}"), package_type).await);
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
     ids
 }
 
@@ -565,11 +600,14 @@ async fn a_prerequisite_is_satisfied_only_by_an_association_the_domain_has_or_th
 #[tokio::test]
 async fn a_package_whose_content_is_not_in_place_yet_cannot_be_associated() {
     let emulator = Emulator::new();
-    let domain = "assoc-copying";
-    create_baseline(&emulator, domain).await;
 
-    for package_type in PACKAGE_TYPES {
+    for (index, package_type) in PACKAGE_TYPES.iter().enumerate() {
         let case = format!("AssociatePackages(COPYING {package_type})");
+        // One domain per row: the service runs one association change per domain at a
+        // time, so a row that shares a domain with the row before it would be refused for
+        // that change rather than for the package's own status.
+        let domain = format!("assoc-copying-{index}");
+        create_baseline(&emulator, &domain).await;
         let name = format!("copying-{}", package_type.to_lowercase());
         let package_id = create_package(&emulator, &name, package_type).await;
         let body = json!({
@@ -577,8 +615,9 @@ async fn a_package_whose_content_is_not_in_place_yet_cannot_be_associated() {
             "PackageList": [{ "PackageID": package_id }],
         });
 
-        // The content is still being copied the instant the create returns, so there
-        // is no version of it to put on the domain.
+        // A package whose content is not in place has no version of it to put on the
+        // domain, so the call naming it is refused.
+        content_not_in_place(&emulator, &package_id);
         let refused = associate(&emulator, body.clone()).await;
         assert_eq!(
             refused.status, 409,
@@ -592,13 +631,14 @@ async fn a_package_whose_content_is_not_in_place_yet_cannot_be_associated() {
             refused.body
         );
         assert_eq!(
-            stored_status(&emulator, domain, &package_id),
+            stored_status(&emulator, &domain, &package_id),
             None,
             "case {case}: a refused request associates nothing"
         );
 
-        // The same call, once the copy span has passed, is served.
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // The same call, for the package whose content the import left in place, is
+        // served.
+        content_in_place(&emulator, &package_id);
         let accepted = associate(&emulator, body).await;
         let reported = associated(&accepted, &case);
         assert_eq!(
