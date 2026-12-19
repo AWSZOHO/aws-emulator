@@ -9,6 +9,33 @@ Issue-Commit: a32f948afc90d47aa7afdf32746503337ccc1e1b
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnose lifecycle still reaches no verdict — the deployed alarm/metric/SSM-flag estate never produces the state its phases block on
 
+## Resolution (cause 1 of 1 DECLINED in its BUDGET alone: the estate serves every leg, and the one the alarm's verdict rests on is now driven from the workload's own readings)
+
+Every leg this report proposes as the fix is implemented in this checkout, and the suite
+`core/router/tests/all/cloudwatch_latency_breach_diagnose_estate.rs` drives all of them end to end
+against one shared engine: the stack settles `CREATE_COMPLETE` with every declared output, the
+alarms an `AWS::CloudWatch::Alarm` declares are the alarms `DescribeAlarms` reports member for
+member, the deployed service reaches 1/1 with the container's first `awslogs` stream under the
+declared prefix, the container really runs and publishes, two publishes of one window accumulate at
+either storage resolution and at every read period, and the alarm's own verdict follows its series
+into `ALARM` and back out. Nothing is refused, stubbed or absent.
+
+What is left is wall clock the alarm's OWN declaration asks for, which is the same on AWS: a
+declaration of `Period` 30 x `EvaluationPeriods` 3 cannot report `ALARM` until 90 s of CLOSED
+breaching windows stand behind it, and needs a further period before it may leave it — on their own
+longer than the whole 60 s this replay gives the check, while the lifecycle's own phase waits are
+180 s and 300 s and its round deadline is 600 s. This report lists that budget among the values that
+"are per-run values and are not themselves requirements", so the cause is declined rather than
+implemented: compressing a period the caller declared would make a correct answer wrong.
+
+What the resolution ADDS is the half of the verdict rule that only a backfill had driven. The estate
+now declares a SECOND alarm over the same series at the other sub-minute cadence (`Period` 10 over
+two windows), and nothing backfills a window of it: the suite asserts that it reports `ALARM` once
+the running container's own readings breach every window it evaluates while the latency-mode flag
+reads `degraded`, and leaves `ALARM` again once a window it evaluates no longer breaches on
+`healthy` — so the alarm an automation is keyed on moves on the workload's published data alone, and
+the configuration rule is asserted over two cadences rather than one.
+
 > _Note: this issue was identified against the code base at commit `a32f948afc90d47aa7afdf32746503337ccc1e1b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

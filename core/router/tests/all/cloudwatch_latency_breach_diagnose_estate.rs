@@ -34,9 +34,11 @@
 //!   its series holds**: "the number of periods over which data is compared to the specified
 //!   threshold" is `EvaluationPeriods`, so the alarm reports `ALARM` once every one of those
 //!   periods stands on the breaching side of its `Threshold`, and does not while one of them does
-//!   not — whichever of the windows the datapoints were published into, and in EITHER direction,
-//!   so an alarm that reported `ALARM` leaves it again once a period it evaluates no longer
-//!   breaches.
+//!   not — whichever of the windows the datapoints were published into, at either sub-minute
+//!   cadence a declaration may name, and in EITHER direction, so an alarm that reported `ALARM`
+//!   leaves it again once a period it evaluates no longer breaches. The estate declares two such
+//!   alarms over the SAME series, and nothing backfills a window of the second: its verdict is the
+//!   verdict of the running workload's own readings and of nothing else.
 //! * **A stack that has been deleted is answered for by name no longer**: `DescribeStackResources`
 //!   refuses with the sentence that names the stack the request asked about.
 //! * **Every read the diagnosis is made of answers from the deployed estate, and making it
@@ -139,6 +141,14 @@ const UNIT: &str = "Milliseconds";
 /// which is what a high-resolution series is watched at.
 const ALARM_PERIOD: i64 = 30;
 const ALARM_EVALUATION_PERIODS: i64 = 3;
+
+/// The cadence and span of the SECOND alarm the estate declares over the SAME series: the other
+/// sub-minute period a high-resolution alarm may be watched at, over the fewest periods a
+/// declaration can ask several of. Nothing backfills a window of it, so its verdict is the verdict
+/// of the workload's OWN publishing — which is the leg a client watching a deployed alarm move
+/// waits on.
+const LIVE_ALARM_PERIOD: i64 = 10;
+const LIVE_ALARM_EVALUATION_PERIODS: i64 = 2;
 
 /// The states `StateValue` enumerates (`smithy_query(query="shape", shape="StateValue")`).
 const STATE_VALUES: [&str; 3] = ["OK", "ALARM", "INSUFFICIENT_DATA"];
@@ -636,6 +646,28 @@ fn template() -> String {
                     "ActionsEnabled": false,
                 },
             },
+            "LiveLatencyAlarm": {
+                "Type": "AWS::CloudWatch::Alarm",
+                "Properties": {
+                    "AlarmName": { "Fn::Sub": "${AWS::StackName}-live-latency" },
+                    "AlarmDescription": "p90 frame latency over the declared budget, watched at \
+                                         the other sub-minute cadence",
+                    "Namespace": NAMESPACE,
+                    "MetricName": METRIC,
+                    "Dimensions": [
+                        { "Name": CAMERA_DIMENSION, "Value": CAMERA_ALL },
+                        { "Name": OPERATION_DIMENSION, "Value": ALARMED_COMPONENT },
+                    ],
+                    "ExtendedStatistic": "p90",
+                    "Period": LIVE_ALARM_PERIOD,
+                    "EvaluationPeriods": LIVE_ALARM_EVALUATION_PERIODS,
+                    "Threshold": THRESHOLD,
+                    "ComparisonOperator": "GreaterThanThreshold",
+                    "TreatMissingData": "notBreaching",
+                    "Unit": UNIT,
+                    "ActionsEnabled": false,
+                },
+            },
         },
         "Outputs": {
             "ClusterName": { "Value": { "Ref": "Cluster" } },
@@ -646,13 +678,14 @@ fn template() -> String {
             "PublishDepMetricsParamName": { "Value": { "Ref": "PublishDepMetrics" } },
             "QuartzBackfillFunctionName": { "Value": { "Ref": "QuartzBackfill" } },
             "ServiceLatencyAlarmName": { "Value": { "Ref": "ServiceLatencyAlarm" } },
+            "LiveLatencyAlarmName": { "Value": { "Ref": "LiveLatencyAlarm" } },
         },
     })
     .to_string()
 }
 
 /// The names the deployed estate publishes, which is the handle set every leg below addresses.
-const DECLARED_OUTPUTS: [&str; 8] = [
+const DECLARED_OUTPUTS: [&str; 9] = [
     "ClusterName",
     "ServiceName",
     "TaskLogGroupName",
@@ -661,7 +694,26 @@ const DECLARED_OUTPUTS: [&str; 8] = [
     "PublishDepMetricsParamName",
     "QuartzBackfillFunctionName",
     "ServiceLatencyAlarmName",
+    "LiveLatencyAlarmName",
 ];
+
+/// Every member one `AWS::CloudWatch::Alarm` of the estate declares beside its dimensions, as
+/// `DescribeAlarms` reports them back: the series the alarm watches, the fold a window is read by,
+/// the window and how many of them have to agree, and the comparison its verdict is
+/// (`smithy_query(query="operation", operation="DescribeAlarms")`).
+fn declared_members(period: i64, evaluation_periods: i64) -> Vec<(&'static str, Value)> {
+    vec![
+        ("Namespace", json!(NAMESPACE)),
+        ("MetricName", json!(METRIC)),
+        ("ExtendedStatistic", json!("p90")),
+        ("Period", json!(period)),
+        ("EvaluationPeriods", json!(evaluation_periods)),
+        ("Threshold", json!(THRESHOLD)),
+        ("ComparisonOperator", json!("GreaterThanThreshold")),
+        ("TreatMissingData", json!("notBreaching")),
+        ("Unit", json!(UNIT)),
+    ]
+}
 
 /// The one `MetricAlarm` CloudWatch reports under `name`, asked for exactly as a client reading a
 /// deployed alarm asks: by name, for metric alarms.
@@ -1096,54 +1148,64 @@ async fn a_deployed_latency_estate_reaches_a_verdict_on_its_breach() {
         .cloned()
         .unwrap_or_default();
 
-    // ---- the alarm the stack declared is the alarm CloudWatch holds, member for member.
-    let alarm = described_alarm(&router, case, &alarm_name).await;
-    let declared: Vec<(&str, Value)> = [
-        ("Namespace", json!(NAMESPACE)),
-        ("MetricName", json!(METRIC)),
-        ("ExtendedStatistic", json!("p90")),
-        ("Period", json!(ALARM_PERIOD)),
-        ("EvaluationPeriods", json!(ALARM_EVALUATION_PERIODS)),
-        ("Threshold", json!(THRESHOLD)),
-        ("ComparisonOperator", json!("GreaterThanThreshold")),
-        ("TreatMissingData", json!("notBreaching")),
-        ("Unit", json!(UNIT)),
-    ]
-    .into_iter()
-    .collect();
-    for (member, wanted) in &declared {
+    let live_alarm_name = outputs
+        .get("LiveLatencyAlarmName")
+        .cloned()
+        .unwrap_or_default();
+
+    // ---- each alarm the stack declared is an alarm CloudWatch holds, member for member: at
+    // either sub-minute cadence a high-resolution declaration names and over either span of
+    // periods, which is what the configuration rule generalises over.
+    let declared = declared_members(ALARM_PERIOD, ALARM_EVALUATION_PERIODS);
+    let live_declared = declared_members(LIVE_ALARM_PERIOD, LIVE_ALARM_EVALUATION_PERIODS);
+    for (declared_case, name, members) in [
+        (
+            "the alarm declared over three windows of its cadence",
+            alarm_name.as_str(),
+            &declared,
+        ),
+        (
+            "the alarm declared over two windows of the other sub-minute cadence",
+            live_alarm_name.as_str(),
+            &live_declared,
+        ),
+    ] {
+        let alarm = described_alarm(&router, declared_case, name).await;
+        for (member, wanted) in members {
+            assert_eq!(
+                alarm.get(*member),
+                Some(wanted),
+                "case {declared_case:?}: expected the alarm to report {member} as declared \
+                 ({wanted}), got {:?} in {alarm}",
+                alarm.get(*member)
+            );
+        }
+        let dimensions: Vec<(String, String)> = alarm["Dimensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|dimension| {
+                Some((
+                    dimension["Name"].as_str()?.to_string(),
+                    dimension["Value"].as_str()?.to_string(),
+                ))
+            })
+            .collect();
         assert_eq!(
-            alarm.get(*member),
-            Some(wanted),
-            "case {case:?}: expected the alarm to report {member} as declared ({wanted}), got \
-             {:?} in {alarm}",
-            alarm.get(*member)
+            dimensions,
+            vec![
+                (CAMERA_DIMENSION.to_string(), CAMERA_ALL.to_string()),
+                (OPERATION_DIMENSION.to_string(), ALARMED_COMPONENT.to_string()),
+            ],
+            "case {declared_case:?}: expected the declared dimensions, got {dimensions:?} in \
+             {alarm}"
+        );
+        let state = alarm["StateValue"].as_str().unwrap_or_default().to_string();
+        assert!(
+            STATE_VALUES.contains(&state.as_str()),
+            "case {declared_case:?}: expected a modelled StateValue, got {state:?} in {alarm}"
         );
     }
-    let dimensions: Vec<(String, String)> = alarm["Dimensions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|dimension| {
-            Some((
-                dimension["Name"].as_str()?.to_string(),
-                dimension["Value"].as_str()?.to_string(),
-            ))
-        })
-        .collect();
-    assert_eq!(
-        dimensions,
-        vec![
-            (CAMERA_DIMENSION.to_string(), CAMERA_ALL.to_string()),
-            (OPERATION_DIMENSION.to_string(), ALARMED_COMPONENT.to_string()),
-        ],
-        "case {case:?}: expected the declared dimensions, got {dimensions:?} in {alarm}"
-    );
-    let state = alarm["StateValue"].as_str().unwrap_or_default().to_string();
-    assert!(
-        STATE_VALUES.contains(&state.as_str()),
-        "case {case:?}: expected a modelled StateValue, got {state:?} in {alarm}"
-    );
 
     // ---- setup: the service converges on the task set it was asked for.
     let deadline = Instant::now() + DEADLINE;
@@ -1306,6 +1368,36 @@ async fn a_deployed_latency_estate_reaches_a_verdict_on_its_breach() {
                 "case {case:?}: expected the newest p90 window of {ALARMED_COMPONENT:?} to stand \
                  {} the threshold {THRESHOLD} under the {mode:?} flag, last read {newest:?}",
                 if breaching { "above" } else { "under" }
+            );
+            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        }
+
+        // ...and the alarm declared over that SAME series at the other sub-minute cadence reports
+        // the verdict of its own declaration over the readings the WORKLOAD published and over
+        // nothing else: no backfill fills a window of this alarm, so the only datapoints its
+        // evaluation has are the ones the running container wrote while the flag held this value.
+        // It reports ALARM once every window it evaluates stands on the breaching side of the
+        // threshold, and leaves ALARM again once one of them no longer does.
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let reported = described_alarm(&router, case, &live_alarm_name).await;
+            let state = reported["StateValue"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                STATE_VALUES.contains(&state.as_str()),
+                "case {case:?}: expected a modelled StateValue, got {state:?} in {reported}"
+            );
+            if (state == "ALARM") == breaching {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the alarm watching {LIVE_ALARM_EVALUATION_PERIODS} \
+                 windows of {LIVE_ALARM_PERIOD} s of the workload's OWN readings {} ALARM under \
+                 the {mode:?} flag, last read {reported}",
+                if breaching { "to report" } else { "to leave" }
             );
             tokio::time::sleep(LOOK_AGAIN_AFTER).await;
         }
