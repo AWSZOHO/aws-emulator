@@ -94,6 +94,38 @@ pub const TEST_SETS_PER_ACCOUNT_QUOTA: usize = 100;
 /// [`name_already_exists`].
 pub const TEST_SET_RESOURCE_LABEL: &str = "Test Set";
 
+/// What `StartImport` states when the name a test-set import asks for is one an existing
+/// test set already holds and the import's merge strategy does not replace it
+/// ([`MERGE_STRATEGY_FAIL_ON_CONFLICT`]: "existing resources are not overwritten and the
+/// import fails").
+///
+/// The refusal is the modelled `ConflictException` (HTTP 409) and the sentence states what
+/// could not be done and why: the fixed text is `Could not perform Import operation, since
+/// the Test Set (id: `, `) with the same name ` and ` already exists`. The variable parts
+/// are the identifier of the test set that holds the name, read off this service's own
+/// state, and the name the REQUEST asked for, copied verbatim — so a caller reads back both
+/// the set in its way and the name it has to change.
+#[must_use]
+pub fn test_set_name_taken(test_set_id: &str, test_set_name: &str) -> String {
+    format!(
+        "Could not perform Import operation, since the Test Set (id: {test_set_id}) with the \
+         same name {test_set_name} already exists"
+    )
+}
+
+/// What `StartImport` states when a test-set import that REPLACES what an existing set holds
+/// ([`MERGE_STRATEGY_OVERWRITE`]) carries tags.
+///
+/// "You can only add tags when you import/generate a new test set"
+/// (`smithy_query(query="doc",shape="TestSetImportResourceSpecification",member="testSetTags")`),
+/// and an import under that strategy adds no new test set to tag, so the tags are a request
+/// field that isn't valid: the modelled `ValidationException` (HTTP 400) stated with this
+/// sentence, which is fixed text in its entirety — no part of it is taken from the request or
+/// from state — and which tells the caller what to remove.
+pub const TEST_SET_TAGS_NOT_SUPPORTED_ON_OVERWRITE_MESSAGE: &str =
+    "Tags are not supported when overwriting test set. Remove the tags and try your request \
+     again.";
+
 /// A test set, as an import created it and the test-set reads serve it.
 #[derive(Debug, Clone)]
 pub struct TestSet {
@@ -287,7 +319,17 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             Some(existing) => existing.clone(),
             None => self.mint_test_set_id(),
         };
-        let test_set = TestSet::imported(test_set_id.clone(), specification, records, now);
+        let mut test_set = TestSet::imported(test_set_id.clone(), specification, records, now);
+        // "You can only add tags when you import/generate a NEW test set": an import that
+        // replaces what an existing set holds creates no new set, so the tags that set
+        // already carries are the ones it keeps — this import writes its turns, not its tags.
+        if let Some(carried) = self
+            .test_sets
+            .get(&test_set_id)
+            .map(|existing| existing.tags.clone())
+        {
+            test_set.tags = carried;
+        }
         let imported = ImportedResource {
             resource_id: test_set.test_set_id.clone(),
             resource_name: test_set.test_set_name.clone(),

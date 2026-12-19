@@ -156,9 +156,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The ARN of "the bot, bot alias, or bot channel to tag", read the way every tagging
-        // call of this service reads one: a value naming neither a bot nor a bot alias names
-        // no resource this control plane can tag.
-        let tagged = crate::state::policy_resource(&input.resource_arn)
+        // call of this service reads one: a value naming none of the resources this control
+        // plane names by ARN names no resource it can tag.
+        let tagged = crate::state::tagged_resource(&input.resource_arn)
             .and_then(|resource| state.lock().tag_resource(&resource, &input.tags));
         if tagged.is_none() {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(

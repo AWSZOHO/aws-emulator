@@ -216,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Resolved before the uniqueness scan below, which needs the whole map, so the
         // two share one not-found refusal.
         if !store.bots.contains_key(&input.bot_id) {
-            return Err(no_such_bot(&input.bot_id));
+            return Err(no_such_bot());
         }
 
         // A rename must keep bot names unique across the account, the same rule
@@ -236,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let Some(bot) = store.settled_bot_mut(&input.bot_id) else {
-            return Err(no_such_bot(&input.bot_id));
+            return Err(no_such_bot());
         };
 
         // `UpdateBot` replaces the bot's definition, so an omitted optional member
@@ -272,12 +272,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// `PreconditionFailedException` (HTTP 412) and not `ResourceNotFoundException`: this
 /// operation does not declare the latter
-/// (`smithy_query(query="operation",operation="UpdateBot")`).
-fn no_such_bot(bot_id: &str) -> UpdateBotError {
+/// (`smithy_query(query="operation",operation="UpdateBot")`). The sentence is the one this
+/// service states for a resource it does not hold, whatever the resource and whatever
+/// identified it ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]) — the same sentence
+/// `DescribeBot` states for the same bot, under the error that read declares, because it is
+/// the service's statement that the resource is absent rather than one call's own wording.
+fn no_such_bot() -> UpdateBotError {
     UpdateBotErrorModeled::PreconditionFailedException(PreconditionFailedException {
-        message: Some(format!(
-            "Bot {bot_id} does not exist; check the botId and try again"
-        )),
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
     })
     .into()
 }

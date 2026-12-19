@@ -1131,6 +1131,41 @@ pub fn resource_in_use_in_locale(resource: &str, resource_id: &str, used_by: &st
     )
 }
 
+/// How Amazon Lex V2 names one numbered version of a bot in a message about a resource
+/// another one still uses. See [`resource_in_use`].
+pub const IN_USE_BOT_VERSION_LABEL: &str = "Bot version";
+
+/// How it names the aliases that serve such a version there: an alias carries the version
+/// it routes to, so the aliases of a bot are what still use a version of it. See
+/// [`resource_in_use`].
+pub const IN_USE_BOT_ALIAS_LABEL: &str = "bot alias";
+
+/// How Amazon Lex V2 names a bot in a message about a resource another one still uses. See
+/// [`resource_in_use`].
+pub const IN_USE_BOT_LABEL: &str = "Bot";
+
+/// How it names the bot networks that list such a bot as a member there. See
+/// [`resource_in_use`].
+pub const IN_USE_BOT_NETWORK_LABEL: &str = "bot network";
+
+/// What this control plane says when a delete is refused because another resource of the
+/// ACCOUNT still references the one the request names.
+///
+/// The delete operations document the condition — "Amazon Lex checks if any other resource,
+/// such as an alias or bot network, is using the bot version before it is deleted" — and on
+/// the wire this service reports it through the modelled `ConflictException` (HTTP 409) with
+/// this sentence. The fixed text is `Resource in use: ` and ` is being used by existing `;
+/// `resource` is how the service names the kind of resource the delete ADDRESSES
+/// ([`IN_USE_BOT_VERSION_LABEL`], [`IN_USE_BOT_LABEL`]), `resource_id` is the identifier the
+/// request carried for it, and `used_by` names the kind of resource still referencing it
+/// ([`IN_USE_BOT_ALIAS_LABEL`], [`IN_USE_BOT_NETWORK_LABEL`]), stated as the KIND rather than
+/// enumerated: no identifier of a referencing resource is part of the message, and neither is
+/// any remediation. It is [`resource_in_use_in_locale`] without the locale clause that
+/// refusal ends with, because the resources referencing this one are not scoped to a locale.
+pub fn resource_in_use(resource: &str, resource_id: &str, used_by: &str) -> String {
+    format!("Resource in use: {resource} {resource_id} is being used by existing {used_by}")
+}
+
 /// What this control plane says when the resource a request names does not exist: the
 /// kind of resource, the identifiers the request carried for it, and the fixed tail the
 /// sentence ends with.

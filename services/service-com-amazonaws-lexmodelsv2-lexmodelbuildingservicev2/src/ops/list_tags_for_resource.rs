@@ -148,10 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // `resourceARN` is the ARN of "the resource to get a list of tags for", and only the
-        // resources this control plane names by ARN carry tags, so a value naming neither a
-        // bot nor a bot alias names nothing this read can report on.
-        let tags = crate::state::policy_resource(&input.resource_arn)
+        // `resourceARN` is the ARN of "the resource to get a list of tags for", read the way
+        // every tagging call of this service reads one: a value naming none of the resources
+        // this control plane names by ARN names nothing this read can report on.
+        let tags = crate::state::tagged_resource(&input.resource_arn)
             .and_then(|resource| state.lock().resource_tags(&resource));
         let Some(tags) = tags else {
             return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(

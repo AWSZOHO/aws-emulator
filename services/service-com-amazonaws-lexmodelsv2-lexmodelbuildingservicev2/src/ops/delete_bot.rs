@@ -176,10 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !store.bots.contains_key(&input.bot_id) {
             return Err(DeleteBotErrorModeled::PreconditionFailedException(
                 PreconditionFailedException {
-                    message: Some(format!(
-                        "Bot {} does not exist; check the botId and try again",
-                        input.bot_id
-                    )),
+                    // The sentence this service states for a resource it does not hold,
+                    // whatever the resource and whatever identified it — the same one
+                    // `DescribeBot` and `UpdateBot` state for the same bot.
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
                 },
             )
             .into());
@@ -198,10 +198,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             if !used_by.is_empty() {
                 return Err(DeleteBotErrorModeled::ConflictException(ConflictException {
-                    message: Some(format!(
-                        "Bot {} is in use by bot network(s) {}; delete them first or set skipResourceInUseCheck",
-                        input.bot_id,
-                        used_by.join(", ")
+                    // The sentence this service states when a delete is refused because
+                    // another resource still uses the one it addresses: the bot the REQUEST
+                    // named and the KIND of resource using it, with no identifier of a
+                    // referencing network and no remediation.
+                    message: Some(crate::state::resource_in_use(
+                        crate::state::IN_USE_BOT_LABEL,
+                        &input.bot_id,
+                        crate::state::IN_USE_BOT_NETWORK_LABEL,
                     )),
                 })
                 .into());

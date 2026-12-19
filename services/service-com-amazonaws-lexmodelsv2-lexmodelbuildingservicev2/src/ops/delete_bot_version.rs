@@ -195,14 +195,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !input.skip_resource_in_use_check {
             let used_by = store.bot_aliases_using_version(&input.bot_id, &input.bot_version);
             if !used_by.is_empty() {
-                return Err(DeleteBotVersionErrorModeled::ConflictException(ConflictException {
-                    message: Some(format!(
-                        "Version {} of bot {} is in use by bot alias(es) {}; delete them first or set skipResourceInUseCheck",
-                        input.bot_version,
-                        input.bot_id,
-                        used_by.join(", ")
-                    )),
-                })
+                return Err(DeleteBotVersionErrorModeled::ConflictException(
+                    ConflictException {
+                        // The sentence this service states when a delete is refused because
+                        // another resource still uses the one it addresses: the version the
+                        // REQUEST named and the KIND of resource using it, and nothing else —
+                        // neither the bot the version belongs to, nor the ids of the aliases
+                        // serving it, nor any remediation.
+                        message: Some(crate::state::resource_in_use(
+                            crate::state::IN_USE_BOT_VERSION_LABEL,
+                            &input.bot_version,
+                            crate::state::IN_USE_BOT_ALIAS_LABEL,
+                        )),
+                    },
+                )
                 .into());
             }
         }

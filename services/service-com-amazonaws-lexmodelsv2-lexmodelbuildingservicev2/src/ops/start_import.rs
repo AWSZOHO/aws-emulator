@@ -228,6 +228,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MERGE_STRATEGY_APPEND,
             )));
         }
+        // "You can only add tags when you import/generate a new test set"
+        // (`TestSetImportResourceSpecification$testSetTags`), and the strategy that REPLACES
+        // what a test set holds imports into the set that already carries the name rather
+        // than creating one, so there is no new set for the tags to go on: the tags are a
+        // request field that isn't valid, refused before anything is read or written — so the
+        // set the import addressed keeps the turns and the tags it already had.
+        if input.merge_strategy == crate::state::MERGE_STRATEGY_OVERWRITE {
+            if let Imported::TestSet(specification) = imported {
+                if specification.test_set_tags.is_some() {
+                    return Err(invalid(
+                        crate::state::TEST_SET_TAGS_NOT_SUPPORTED_ON_OVERWRITE_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
 
         // The id the import is started under has to be one this service issued, and the
         // parents the specification names have to be there to be imported into — both
@@ -257,7 +272,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         return Err(not_found());
                     }
                 }
-                Imported::Bot(_) | Imported::TestSet(_) => {}
+                // "The name of the test set" has to identify one set, so a set already
+                // carrying the name the import asks for is a conflict the strategy that does
+                // not overwrite it cannot resolve: the import is refused here rather than
+                // recorded, so the id it was started under still names no job and the set
+                // that holds the name is the only one that does.
+                Imported::TestSet(specification) => {
+                    if input.merge_strategy == crate::state::MERGE_STRATEGY_FAIL_ON_CONFLICT {
+                        if let Some(test_set_id) =
+                            store.test_set_named(&specification.test_set_name, None)
+                        {
+                            return Err(conflict(crate::state::test_set_name_taken(
+                                &test_set_id,
+                                &specification.test_set_name,
+                            )));
+                        }
+                    }
+                }
+                Imported::Bot(_) => {}
             }
         }
 
@@ -566,6 +598,16 @@ fn not_found() -> StartImportError {
         // The sentence this service states for a resource it does not hold, whatever the
         // resource and whatever identified it.
         message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the request with the modelled `ConflictException` (HTTP 409): what the import
+/// would create is in conflict with a resource this control plane already holds, and the
+/// strategy the request named does not replace it.
+fn conflict(message: String) -> StartImportError {
+    StartImportErrorModeled::ConflictException(ConflictException {
+        message: Some(message),
     })
     .into()
 }

@@ -79,15 +79,20 @@ pub fn merge_strategy_not_valid(merge_strategy: &str) -> String {
     format!("mergeStrategy is not a valid value for {merge_strategy}.")
 }
 
-/// How long after a start the `InProgress` -> terminal transition of an import falls due.///
+/// How long after a start the `InProgress` -> terminal transition of an import falls due.
+///
 /// AWS documents the transition but not its duration (`StartImport` answers while the
 /// archive is being imported, and the job later reaches a terminal status
 /// `DescribeImport` reports), so the span is CHOSEN, the same way and for the same reason
 /// as [`EXPORT_SETTLES_AFTER`]: non-zero, so a caller that reads the import straight back
-/// still observes `InProgress`, and short enough that a client polling for the terminal
-/// status moves on quickly. Nothing sleeps for it — the due instant is stored and the
-/// status is materialised by the next read, which is what the clock already owed.
-pub const IMPORT_SETTLES_AFTER: Duration = Duration::from_secs(3);
+/// still observes `InProgress`, and at the SHORT end of what a chosen span is given here,
+/// because the work the job reports is already done by the call that recorded it (the
+/// resource the import defines is created by that call) — the span stands for the moment the
+/// service publishes the outcome, not for time anything needs, and a client polling for the
+/// terminal status moves on at its first or second read. Nothing sleeps for it — the due
+/// instant is stored and the status is materialised by the next read, which is what the clock
+/// already owed.
+pub const IMPORT_SETTLES_AFTER: Duration = Duration::from_secs(2);
 
 /// How long an import is kept: `ListImports` documents it
 /// (`smithy_query(query="doc",shape="ListImports")`) — "Imports are kept in the list for 7

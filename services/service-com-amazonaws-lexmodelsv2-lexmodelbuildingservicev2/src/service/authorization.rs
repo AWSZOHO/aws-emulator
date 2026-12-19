@@ -110,7 +110,15 @@ const BOT_ALIASES_SEGMENT: &str = "botaliases";
 /// The URI segments whose label IS an ARN: the resource-policy space and the tagging space,
 /// whose `{resourceArn}` / `{resourceARN}` label carries the ARN of the resource the call is
 /// about (`smithy_query(query="digest")`).
-const ARN_LABEL_SEGMENTS: &[&str] = &["policy", "tags"];
+const ARN_LABEL_SEGMENTS: &[&str] = &[POLICY_SEGMENT, TAGS_SEGMENT];
+
+/// The resource-policy space of [`ARN_LABEL_SEGMENTS`], whose ARN names a bot or an alias of
+/// one — the resources a resource policy is attached to.
+const POLICY_SEGMENT: &str = "policy";
+
+/// The tagging space of [`ARN_LABEL_SEGMENTS`], whose ARN names any resource of this control
+/// plane that carries tags.
+const TAGS_SEGMENT: &str = "tags";
 
 /// The URI segment the bots of this control plane live under, and so the space whose label is
 /// a `botId` this service minted.
@@ -179,10 +187,16 @@ fn addressed(path: &str) -> Addressed {
         return Addressed::Any;
     };
     // The spaces whose label is the ARN of the resource the call is about: it is already the
-    // whole resource, and a label that is not an ARN of this service addresses none.
+    // whole resource, and a label that is not an ARN of this service addresses none. Which
+    // ARNs a space admits is the space's own: a POLICY is attached to a bot or an alias of
+    // one, while a TAGGING call reaches every resource this service names by ARN.
     if ARN_LABEL_SEGMENTS.contains(&space.as_str()) {
+        let names_a_resource = |arn: &str| match space.as_str() {
+            TAGS_SEGMENT => crate::state::tagged_resource(arn).is_some(),
+            _ => crate::state::policy_resource(arn).is_some(),
+        };
         return match segment(1) {
-            Some(arn) if crate::state::policy_resource(&arn).is_some() => Addressed::Arn(arn),
+            Some(arn) if names_a_resource(&arn) => Addressed::Arn(arn),
             _ => Addressed::Any,
         };
     }

@@ -155,9 +155,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The ARN of "the resource to remove the tags from", read the way every tagging call
-        // of this service reads one: a value naming neither a bot nor a bot alias names no
-        // resource this control plane holds tags for.
-        let removed = crate::state::policy_resource(&input.resource_arn).and_then(|resource| {
+        // of this service reads one: a value naming none of the resources this control plane
+        // names by ARN names no resource it holds tags for.
+        let removed = crate::state::tagged_resource(&input.resource_arn).and_then(|resource| {
             state
                 .lock()
                 .untag_resource(&resource, &input.tag_keys)
