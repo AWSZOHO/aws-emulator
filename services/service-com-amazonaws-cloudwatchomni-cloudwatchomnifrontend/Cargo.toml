@@ -82,6 +82,13 @@ aws-smithy-cbor = "0.62.2"
 # `regex`: compiles the expression a constraint-violation message advertises, so a suite can
 # check it decides the same values the front door does — see `tests/all/view_name_rule.rs`.
 regex = "1.13"
+# The AWS SDK the experiment suite CREATES the execution role with — the role whose policies
+# decide whether the results log group lookup may be performed — over the same in-process
+# callback a handler reaches IAM through.
+aws-sdk-iam = { version = "1", default-features = false }
+# The OWNER of that role, mounted beside this service in the experiment suite: a role exists
+# only because IAM answered for it. DEV-ONLY for this crate's tests.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [lints]
 workspace = true

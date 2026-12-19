@@ -21,6 +21,7 @@ pub mod create_alert_types;
 pub mod create_domain_access_grant_for_organization_types;
 pub mod create_domain_for_organization_types;
 pub mod create_domain_types;
+pub mod create_experiment_types;
 pub mod create_integration_types;
 pub mod create_lookup_types;
 pub mod create_omni_dashboard_types;
@@ -50,6 +51,7 @@ pub mod get_context_graph_types;
 pub mod get_domain_access_grant_for_organization_types;
 pub mod get_domain_for_organization_types;
 pub mod get_domain_types;
+pub mod get_experiment_types;
 pub mod get_integration_types;
 pub mod get_intelligence_configuration_types;
 pub mod get_lookup_data_types;
@@ -68,6 +70,7 @@ pub mod list_anomalies_types;
 pub mod list_domain_access_grants_for_organization_types;
 pub mod list_domains_types;
 pub mod list_experiment_runs_types;
+pub mod list_experiments_types;
 pub mod list_integrations_types;
 pub mod list_lookups_types;
 pub mod list_observations_types;
@@ -111,6 +114,8 @@ pub use create_domain_access_grant_for_organization_types::*;
 pub use create_domain_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_domain_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_experiment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -170,6 +175,8 @@ pub use get_domain_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_experiment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_intelligence_configuration_types::*;
@@ -205,6 +212,8 @@ pub use list_domain_access_grants_for_organization_types::*;
 pub use list_domains_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_experiment_runs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_experiments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_integrations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -48,6 +48,10 @@ pub const LOOKUP_NOT_FOUND_RESOURCE: &str = "Telemetry lookup";
 /// ("Deletes an SLO by its identifier"), rather than by its modelled shape name.
 pub const SLO_NOT_FOUND_RESOURCE: &str = "SLO";
 
+/// How a miss names an experiment: the resource as every operation's own doc names it
+/// ("Creates an experiment"), rather than by its modelled shape name.
+pub const EXPERIMENT_NOT_FOUND_RESOURCE: &str = "Experiment";
+
 /// The message a request for a domain the store holds nothing under earns, whichever
 /// operation addressed it — a read, an update, or a call that names the domain as the
 /// parent of what it addresses.
@@ -111,6 +115,13 @@ pub fn lookup_not_found_message(identifier: &str) -> String {
 /// identity inside its space.
 pub fn slo_not_found_message(slo_id: &str) -> String {
     not_found_message(SLO_NOT_FOUND_RESOURCE, slo_id)
+}
+
+/// The message a request for an experiment the store holds nothing under earns, whichever
+/// operation addressed it: the `experimentId` the request addressed it by, which is an
+/// experiment's identity within the account and Region.
+pub fn experiment_not_found_message(experiment_id: &str) -> String {
+    not_found_message(EXPERIMENT_NOT_FOUND_RESOURCE, experiment_id)
 }
 
 /// The message a request for an alert the store holds nothing under earns.

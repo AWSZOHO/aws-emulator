@@ -457,6 +457,15 @@ pub struct ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// code expires, and a mint drops every record whose expiry has passed, so this map
     /// holds only the codes of one lifetime's worth of calls (see [`deep_link`]).
     pub deep_link_codes: DeepLinkCodes,
+    /// Every persisted experiment, keyed by its `experimentId` — which is what
+    /// `GetExperiment` and `DeleteExperiment` address one by. Bounded by
+    /// [`EXPERIMENT_QUOTA`], past which `CreateExperiment` refuses with the modelled
+    /// `ServiceQuotaExceededException`.
+    pub experiments: HashMap<String, StoredExperiment>,
+    /// `CreateExperiment` `clientToken` -> the `experimentId` that token created. The
+    /// operation is `@idempotent`, so one entry is held per live experiment and released
+    /// with it.
+    pub create_experiment_tokens: HashMap<String, String>,
     /// Hands out [`StoredDomain::seq`] / [`StoredSpace::seq`] / [`StoredAccessProfile::seq`]
     /// / [`StoredAccessGrant::seq`] / [`StoredOmniDashboard::seq`] / [`StoredAlert::seq`].
     next_seq: u64,
@@ -1732,9 +1741,10 @@ pub use domain_admission::{
 pub use space_admission::space_already_exists_message;
 
 pub use resource_not_found::{
-    alert_not_found_message, dashboard_not_found_message, lookup_not_found_message,
-    slo_not_found_message, view_not_found_message, ACCESS_GRANT_NOT_FOUND_MESSAGE,
-    ACCESS_PROFILE_NOT_FOUND_MESSAGE, DASHBOARD_NOT_FOUND_RESOURCE, DOMAIN_NOT_FOUND_MESSAGE,
+    alert_not_found_message, dashboard_not_found_message, experiment_not_found_message,
+    lookup_not_found_message, slo_not_found_message, view_not_found_message,
+    ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE,
+    DASHBOARD_NOT_FOUND_RESOURCE, DOMAIN_NOT_FOUND_MESSAGE, EXPERIMENT_NOT_FOUND_RESOURCE,
     LOOKUP_NOT_FOUND_RESOURCE, QUERY_SESSION_NOT_FOUND_MESSAGE, SLO_NOT_FOUND_RESOURCE,
     SPACE_NOT_FOUND_MESSAGE, VIEW_NOT_FOUND_RESOURCE,
 };
@@ -1758,6 +1768,20 @@ pub use resource_conflict::{
     domain_holds_spaces_message, lookup_already_exists_message, view_already_exists_message,
     ACCESS_GRANT_NAME_TAKEN, ACCESS_PROFILE_NAME_TAKEN, CONFLICT_TYPE_ALREADY_EXISTS,
     SESSION_NAME_ALREADY_EXISTS_MESSAGE,
+};
+
+/// The experiment record, the identity it is minted under and the question this service
+/// puts to IAM about the execution role an experiment names. It lives beside the store
+/// because an experiment is the store's own resource: the create that writes one and the
+/// read that reports it reach the same record.
+mod experiment;
+
+pub use experiment::{
+    decode_experiment_page_token, encode_experiment_page_token, experiment_arn, experiment_details,
+    log_group_lookup_denied_message, mint_experiment_id, results_log_group_lookup_is_withheld,
+    StoredExperiment, DEFAULT_EXPERIMENT_PAGE_SIZE, EXPERIMENT_ARN_RESOURCE_TYPE,
+    EXPERIMENT_ID_PREFIX, EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE,
+    EXPERIMENT_RUNS_AT_CREATION, RESULTS_LOG_GROUP_LOOKUP_ACTION,
 };
 
 /// The lookup table record, the reading that turns CSV content into the table it describes,

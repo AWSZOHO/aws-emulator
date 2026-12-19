@@ -637,6 +637,231 @@ pub struct SpaceSummary {
     pub updated_at: ::aws_smithy_types::DateTime,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ExperimentDetails")]
+#[derive(Debug, Clone)]
+pub struct ExperimentDetails {
+    pub experiment_id: String,
+    pub experiment_arn: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub target: ExperimentTarget,
+    pub experiment_type: String,
+    pub experiment_config: ExperimentConfig,
+    pub run_count: i32,
+    pub target_run_count: i32,
+    pub latest_run: Option<ExperimentRunSummary>,
+    pub baseline_run_id: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub updated_at: ::aws_smithy_types::DateTime,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ExperimentTarget")]
+#[derive(Debug, Clone)]
+pub struct ExperimentTarget {
+    pub name: Option<String>,
+    pub service_name: String,
+    pub environment: String,
+    pub definition: TargetDefinition,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AgentCoreRuntimeDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct AgentCoreRuntimeDefinition {
+    pub runtime_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#HttpsEndpointDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct HttpsEndpointDefinition {
+    pub base_url: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.cloudwatchomni#ExperimentConfig")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ExperimentConfig {
+    Dataset(DatasetExperimentConfig),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#DatasetExperimentConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct DatasetExperimentConfig {
+    pub execution_role_arn: String,
+    pub results_log_group: String,
+    pub trace_log_groups: Option<Vec<String>>,
+    pub collect_trace_stats: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// `TargetDefinition`, the union the derive cannot type
+// ---------------------------------------------------------------------------
+
+/// `smithy.api#Unit` — the target of a union member that carries no value, written on the
+/// wire as the empty structure.
+///
+/// Schema and codec are hand-written for the same reason [`TargetDefinition`]'s are: the
+/// model JSON carries no `smithy.api#Unit` shape, so `#[smithy_macros::smithy(shape = ..)]`
+/// refuses the id before it ever reaches its empty-struct path. This is what that path emits
+/// for a shape with no members.
+#[derive(Debug, Clone, Default)]
+pub struct TargetUnitValue {}
+
+impl TargetUnitValue {
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static("smithy.api#Unit", "smithy.api", "Unit"),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[],
+    );
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for TargetUnitValue {
+    fn serialize_members(
+        &self,
+        _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for TargetUnitValue {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        d.read_struct(&Self::SCHEMA, &mut |_, _| Ok(()))?;
+        Ok(Self {})
+    }
+}
+
+/// `TargetDefinition` — "The kind of target and its identity" an experiment tests.
+///
+/// HAND-WRITTEN schema and codec: `custom` targets `smithy.api#Unit`, a prelude shape the
+/// model's `shapes` map does not carry, which the vendored codegen cannot classify — so
+/// `#[smithy_macros::smithy(union_for = ..)]` fails on this union alone. What follows is
+/// exactly what that derive emits for a three-member union — one `M_<MEMBER>` member schema
+/// per member in the model's member order, a `SCHEMA` of type `Union` naming them in that
+/// order, the `<SHAPE>_SCHEMA` static and the `SerializableStruct` /
+/// `DeserializableStruct` pair — with the valueless member written as an empty structure.
+#[allow(clippy::large_enum_variant)]
+#[allow(non_camel_case_types)]
+#[derive(Debug, Clone)]
+pub enum TargetDefinition {
+    /// An Amazon Bedrock AgentCore runtime, named by its ARN.
+    agentCoreRuntime(AgentCoreRuntimeDefinition),
+    /// An HTTPS endpoint, named by its base URL.
+    httpsEndpoint(HttpsEndpointDefinition),
+    /// A target the caller drives itself, which carries no identity of its own.
+    Custom(TargetUnitValue),
+}
+
+#[allow(non_upper_case_globals)]
+impl TargetDefinition {
+    pub const M_AGENT_CORE_RUNTIME: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.cloudwatchomni#TargetDefinition$agentCoreRuntime",
+                "com.amazonaws.cloudwatchomni",
+                "agentCoreRuntime",
+            ),
+            ::aws_smithy_schema::ShapeType::Structure,
+            "agentCoreRuntime",
+            0,
+        );
+
+    pub const M_HTTPS_ENDPOINT: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.cloudwatchomni#TargetDefinition$httpsEndpoint",
+                "com.amazonaws.cloudwatchomni",
+                "httpsEndpoint",
+            ),
+            ::aws_smithy_schema::ShapeType::Structure,
+            "httpsEndpoint",
+            1,
+        );
+
+    pub const M_CUSTOM: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.cloudwatchomni#TargetDefinition$custom",
+            "com.amazonaws.cloudwatchomni",
+            "custom",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        "custom",
+        2,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.cloudwatchomni#TargetDefinition",
+            "com.amazonaws.cloudwatchomni",
+            "TargetDefinition",
+        ),
+        ::aws_smithy_schema::ShapeType::Union,
+        &[
+            &Self::M_AGENT_CORE_RUNTIME,
+            &Self::M_HTTPS_ENDPOINT,
+            &Self::M_CUSTOM,
+        ],
+    );
+}
+
+pub static TARGET_DEFINITION_SCHEMA: &::aws_smithy_schema::Schema = &TargetDefinition::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for TargetDefinition {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self {
+            Self::agentCoreRuntime(value) => s.write_struct(&Self::M_AGENT_CORE_RUNTIME, value)?,
+            Self::httpsEndpoint(value) => s.write_struct(&Self::M_HTTPS_ENDPOINT, value)?,
+            Self::Custom(value) => s.write_struct(&Self::M_CUSTOM, value)?,
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for TargetDefinition {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out: Option<Self> = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            // A union carries EXACTLY one member, so a second member on the wire is
+            // ambiguous and is refused here rather than silently overwritten — the same
+            // arity rule the derive enforces for every other union.
+            let read = match member.member_index() {
+                Some(0) => Some(Self::agentCoreRuntime(
+                    <AgentCoreRuntimeDefinition as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                )),
+                Some(1) => Some(Self::httpsEndpoint(
+                    <HttpsEndpointDefinition as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                )),
+                Some(2) => Some(Self::Custom(
+                    <TargetUnitValue as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                )),
+                _ => None,
+            };
+            if let Some(read) = read {
+                if out.is_some() {
+                    return ::std::result::Result::Err(
+                        ::aws_smithy_schema::serde::SerdeError::custom(
+                            "union 'TargetDefinition' had more than one member set".to_string(),
+                        ),
+                    );
+                }
+                out = Some(read);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| {
+            ::aws_smithy_schema::serde::SerdeError::custom(
+                "union 'TargetDefinition' had no member set".to_string(),
+            )
+        })
+    }
+}
+
 /// The values `AccessGrantPermission` accepts on the wire.
 pub const ACCESS_GRANT_PERMISSION_VALUES: &[&str] = &["CUSTOM", "READ", "READ_WRITE_DELETE", "SPACE_ADMIN"];
 
