@@ -7,7 +7,8 @@
 //!
 //! 1. the `ResourceEvaluationId` a started execution is reported under is a uuid in the
 //!    canonical hyphenated `8-4-4-4-12` lowercase-hexadecimal form AWS publishes a uuid
-//!    in, inside the modelled 1..128 length, whatever the start request carried;
+//!    in, carrying ONE further group of lowercase hexadecimal digits after it, inside the
+//!    modelled 1..128 length, whatever the start request carried;
 //! 2. that exact text is what keys the execution: every read of the evaluation echoes
 //!    it character for character, and a retry under the same `ClientToken` answers with
 //!    the same id rather than a second one;
@@ -22,7 +23,9 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_configservice_starlingdoveservice::state::UUID_GROUPS;
+use service_com_amazonaws_configservice_starlingdoveservice::state::{
+    RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS, UUID_GROUPS,
+};
 
 use crate::config_setup_and_rule_loop::Emulator;
 
@@ -41,17 +44,27 @@ fn client_token(seed: &str) -> String {
     format!("{seed:0<64}")
 }
 
-/// Refuse `id` unless it is written in the canonical hyphenated uuid form: the
-/// [`UUID_GROUPS`] widths of lowercase hexadecimal digits, no whitespace, and inside the
-/// length the model bounds the member by — naming `case` and the `member` it was read
+/// The widths of the hyphen-separated groups a `ResourceEvaluationId` is written in: a
+/// canonical uuid's [`UUID_GROUPS`] and the further group Config carries after it.
+fn evaluation_id_groups() -> Vec<usize> {
+    UUID_GROUPS
+        .iter()
+        .copied()
+        .chain([RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS])
+        .collect()
+}
+
+/// Refuse `id` unless it is written in the form Config assigns an execution's handle: a
+/// canonical hyphenated uuid and the further group after it
+/// ([`evaluation_id_groups`]), all lowercase hexadecimal digits, no whitespace, and inside
+/// the length the model bounds the member by — naming `case` and the `member` it was read
 /// from.
-fn assert_uuid_form(case: &str, member: &str, id: &str) {
+fn assert_evaluation_id_form(case: &str, member: &str, id: &str) {
     let widths: Vec<usize> = id.split('-').map(|group| group.chars().count()).collect();
+    let groups = evaluation_id_groups();
     assert_eq!(
-        widths.as_slice(),
-        UUID_GROUPS.as_slice(),
-        "case {case:?}: expected {member} written in the uuid groups {UUID_GROUPS:?}, \
-         got {id:?}"
+        widths, groups,
+        "case {case:?}: expected {member} written in the groups {groups:?}, got {id:?}"
     );
     assert!(
         id.chars().all(|character| character == '-'
@@ -83,7 +96,7 @@ async fn start(emulator: &Emulator, case: &str, request: &Value) -> String {
 }
 
 #[tokio::test]
-async fn a_started_resource_evaluation_is_reported_under_a_canonical_uuid() {
+async fn a_started_resource_evaluation_is_reported_under_a_uuid_and_a_further_group() {
     // Rows differ along the shape of the START request — the resource type and the size
     // and nesting of its configuration document, whether a deployment context is named,
     // the timeout (unset, the default-selecting zero, and an explicit span), whether a
@@ -166,7 +179,7 @@ async fn a_started_resource_evaluation_is_reported_under_a_canonical_uuid() {
     for (case, request) in cases {
         let emulator = Emulator::new();
         let id = start(&emulator, case, &request).await;
-        assert_uuid_form(case, "ResourceEvaluationId", &id);
+        assert_evaluation_id_form(case, "ResourceEvaluationId", &id);
 
         // The evaluation is KEYED by that exact text: every read of it echoes the same
         // characters back.
@@ -250,7 +263,7 @@ async fn a_resource_evaluation_id_is_drawn_for_every_execution_and_keys_only_it(
             }),
         )
         .await;
-        assert_uuid_form(&case, "ResourceEvaluationId", &id);
+        assert_evaluation_id_form(&case, "ResourceEvaluationId", &id);
         ids.push(id);
     }
 
@@ -276,14 +289,14 @@ async fn a_resource_evaluation_id_is_drawn_for_every_execution_and_keys_only_it(
     for (case, unknown) in [
         (
             "an all-zero id of the same form",
-            "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-000000000000-00000000000",
         ),
         (
             "an all-f id of the same form",
-            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff-fffffffffff",
         ),
     ] {
-        assert_uuid_form(case, "the probe id", unknown);
+        assert_evaluation_id_form(case, "the probe id", unknown);
         assert!(
             !ids.iter().any(|id| id == unknown),
             "case {case:?}: the probe must name no started execution, got {unknown:?}"
@@ -301,4 +314,24 @@ async fn a_resource_evaluation_id_is_drawn_for_every_execution_and_keys_only_it(
              {status} and {code:?}"
         );
     }
+
+    // Both GROUPS of the handle are drawn per execution: the uuid and the group past it
+    // vary independently across executions, so neither is a constant the ids share nor a
+    // value derived from the other.
+    let uuids: BTreeSet<&str> = ids
+        .iter()
+        .map(|id| &id[..id.len() - RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS - 1])
+        .collect();
+    assert_eq!(
+        uuids.len(),
+        EXECUTIONS,
+        "expected the uuid of every handle to be drawn per execution, got {ids:?}"
+    );
+    let suffixes: BTreeSet<&str> = ids.iter().filter_map(|id| id.split('-').next_back()).collect();
+    assert_eq!(
+        suffixes.len(),
+        EXECUTIONS,
+        "expected the group past the uuid to be drawn per execution, got {suffixes:?} from \
+         {ids:?}"
+    );
 }

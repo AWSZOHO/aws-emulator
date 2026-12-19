@@ -620,11 +620,15 @@ fn a_resource_evaluation_id_is_distinct_for_every_evaluation() {
     );
     for id in &ids {
         let widths: Vec<usize> = id.split('-').map(|group| group.chars().count()).collect();
+        let expected: Vec<usize> = UUID_GROUPS
+            .iter()
+            .copied()
+            .chain([RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS])
+            .collect();
         assert_eq!(
-            widths.as_slice(),
-            UUID_GROUPS.as_slice(),
-            "a ResourceEvaluationId is a uuid written in the groups {UUID_GROUPS:?}, \
-             got {id:?}"
+            widths, expected,
+            "a ResourceEvaluationId is a uuid carrying a further group, written in the \
+             groups {expected:?}, got {id:?}"
         );
         assert!(
             (1..=128).contains(&id.chars().count())
@@ -635,6 +639,20 @@ fn a_resource_evaluation_id_is_distinct_for_every_evaluation() {
              modelled 1..128 length, got {id:?}"
         );
     }
+
+    // The group past the uuid is DRAWN per execution, not a constant the ids share and
+    // not a function of the uuid before it: every id has to be distinguishable by it
+    // alone, which a fixed or derived suffix would not be.
+    let suffixes: ::std::collections::BTreeSet<&str> =
+        ids.iter().filter_map(|id| id.split('-').next_back()).collect();
+    assert_eq!(
+        suffixes.len(),
+        ids.len(),
+        "the group past the uuid is drawn per execution, so {} ids carry {} distinct \
+         suffixes",
+        ids.len(),
+        suffixes.len()
+    );
 }
 
 #[test]

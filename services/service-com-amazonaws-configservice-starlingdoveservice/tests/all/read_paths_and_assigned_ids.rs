@@ -19,9 +19,9 @@
 //!    id.
 //! 5. Every server-assigned identifier is written in the published form of its kind —
 //!    an opaque run of base-36 characters behind the fixed prefix its form gives it, or
-//!    a canonical hyphenated uuid where AWS reports the id as a uuid — and that exact
-//!    text is what every read of the resource echoes and what the ARN built around it
-//!    carries.
+//!    a canonical hyphenated uuid, with the further group AWS writes after it where its
+//!    kind carries one — and that exact text is what every read of the resource echoes
+//!    and what the ARN built around it carries.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds — reusing the
@@ -32,8 +32,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
-    service_state, AGGREGATION_COMPLETES_AFTER, SERVICE_LINKED_PRINCIPALS, STORED_QUERY_ID_CHARS,
-    STORED_QUERY_ID_PREFIX, UUID_GROUPS,
+    service_state, AGGREGATION_COMPLETES_AFTER, RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS,
+    SERVICE_LINKED_PRINCIPALS, STORED_QUERY_ID_CHARS, STORED_QUERY_ID_PREFIX, UUID_GROUPS,
 };
 
 use crate::config_setup_and_rule_loop::{managed_rule, recorder_request, Emulator, ROLE_ARN};
@@ -102,13 +102,26 @@ impl Alphabet {
     }
 }
 
+/// The hyphen-separated groups a `ResourceEvaluationId` is written in: a canonical uuid's
+/// [`UUID_GROUPS`] and the further group AWS writes after it
+/// ([`RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS`]).
+const RESOURCE_EVALUATION_ID_GROUPS: [usize; 6] = [
+    UUID_GROUPS[0],
+    UUID_GROUPS[1],
+    UUID_GROUPS[2],
+    UUID_GROUPS[3],
+    UUID_GROUPS[4],
+    RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS,
+];
+
 /// The form of a `ResourceEvaluationId`: the canonical hyphenated uuid AWS reports for a
-/// resource evaluation's execution, inside the modelled 1..128 length
+/// resource evaluation's execution with the further group it carries after it
+/// ([`RESOURCE_EVALUATION_ID_GROUPS`]), inside the modelled 1..128 length
 /// (`smithy_query(query="shape", shape="ResourceEvaluationId")`: length 1..128, no
 /// pattern, so the form is the one AWS publishes rather than a modelled one).
 const RESOURCE_EVALUATION_ID_FORM: TokenForm = TokenForm {
     prefix: "",
-    groups: &UUID_GROUPS,
+    groups: &RESOURCE_EVALUATION_ID_GROUPS,
     alphabet: Alphabet::LowercaseHex,
     maximum: 128,
 };

@@ -4134,20 +4134,31 @@ pub async fn publish_service_event_via(
 /// emulator.
 ///
 /// The model gives `ResourceEvaluationId` NO pattern — only a 1..128 length
-/// (`smithy_query(query="operation", operation="StartResourceEvaluation")`) — so the text
-/// of the id is the service's to choose and no caller may read anything out of its
-/// spelling. It is drawn here in the canonical hyphenated form this crate reports every
-/// uuid-shaped id in ([`uuid_id`], [`UUID_GROUPS`]), well inside the length the member
-/// allows.
+/// (`smithy_query(query="operation", operation="StartResourceEvaluation")`) — so the FORM
+/// is recorded behaviour: Config hands back a canonical hyphenated uuid
+/// ([`uuid_id`], [`UUID_GROUPS`]) carrying ONE further group of
+/// [`RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS`] lowercase hexadecimal digits after it, so
+/// the handle on an execution is longer than, and tells itself apart from, the plain uuids
+/// AWS assigns other resources. Both groups are drawn, and the whole id sits well inside
+/// the length the member allows.
 ///
-/// What a caller MAY rely on is what the id is for, which is what the suites pin: it is
-/// DRAWN per execution rather than derived from how many evaluations have been started or
-/// from the request, so one evaluation's id tells a caller nothing about another's; it is
-/// unique; and it is the one handle on the execution, echoed character for character by
-/// every read of it.
+/// What a caller MAY rely on besides the form is what the id is for, which is what the
+/// suites pin: it is DRAWN per execution rather than derived from how many evaluations have
+/// been started or from the request, so one evaluation's id tells a caller nothing about
+/// another's; it is unique; and it is the one handle on the execution, echoed character for
+/// character by every read of it.
 pub fn mint_resource_evaluation_id() -> String {
-    uuid_id()
+    format!(
+        "{}-{}",
+        uuid_id(),
+        hex_id(RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS)
+    )
 }
+
+/// How many lowercase hexadecimal digits the group a `ResourceEvaluationId` carries AFTER
+/// its uuid is written with ([`mint_resource_evaluation_id`]) — recorded behaviour, and the
+/// width that makes the whole id 48 characters, inside the member's 1..128 length.
+pub const RESOURCE_EVALUATION_ID_SUFFIX_HEX_DIGITS: usize = 11;
 
 /// `at` as nanoseconds since the Unix epoch: one totally ordered integer for an
 /// instant, so a time-window filter and a page ordering compare instants the same way,

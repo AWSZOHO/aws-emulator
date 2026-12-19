@@ -7,9 +7,10 @@
 //! most of the ids it assigns as ONE UNBROKEN RUN of base-36 characters
 //! ([`opaque_id`]), sometimes behind a fixed prefix naming the kind of resource; the
 //! ids it reports as a uuid are written the one way AWS publishes a uuid — canonical
-//! and hyphenated ([`uuid_id`]) — which here covers an execution of a resource
-//! evaluation (`crate::state::mint_resource_evaluation_id`) and the stack
-//! CloudFormation assigns a conformance pack ([`stack_id`]). All are drawn from
+//! and hyphenated ([`uuid_id`]) — which here covers the stack CloudFormation assigns a
+//! conformance pack ([`stack_id`]); and the handle on an execution of a resource
+//! evaluation is a uuid carrying a further group of hexadecimal digits
+//! (`crate::state::mint_resource_evaluation_id`, [`hex_id`]). All are drawn from
 //! randomness, so an id carries neither the order its resource was created in nor a
 //! hint of the next one.
 
@@ -31,14 +32,28 @@ pub fn opaque_id(digits: usize) -> String {
         .collect()
 }
 
+/// The characters a hexadecimal id is written with: the digits and the lowercase letters
+/// `a` to `f`, which is the case AWS publishes every hexadecimal identifier in.
+const HEX_ALPHABET: &[u8; 16] = b"0123456789abcdef";
+
+/// `digits` lowercase hexadecimal characters, each drawn independently and uniformly —
+/// the same per-character draw [`opaque_id`] makes, and for the same reason.
+pub fn hex_id(digits: usize) -> String {
+    let mut generator = rand::rng();
+    (0..digits)
+        .map(|_| char::from(HEX_ALPHABET[generator.random_range(0..HEX_ALPHABET.len())]))
+        .collect()
+}
+
 /// The widths of the five hyphen-separated groups a uuid's canonical form is written
 /// in: `8-4-4-4-12` lowercase hexadecimal digits, 36 characters in all.
 pub const UUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
 /// One random (version 4) uuid in the canonical, hyphenated 36-character form
 /// ([`UUID_GROUPS`]) — the one spelling AWS publishes a uuid in, and so the form of
-/// every identifier this crate reports as a uuid ([`stack_id`],
-/// `crate::state::mint_resource_evaluation_id`).
+/// every identifier this crate reports as a uuid ([`stack_id`]) and the opening of the
+/// one it reports as a uuid with a further group
+/// (`crate::state::mint_resource_evaluation_id`).
 pub fn uuid_id() -> String {
     ::uuid::Uuid::new_v4().as_hyphenated().to_string()
 }
@@ -82,6 +97,7 @@ mod tests {
         const DRAWS: usize = 1_000;
         for (case, mint) in [
             ("base-36", (|| opaque_id(16)) as fn() -> String),
+            ("hexadecimal", (|| hex_id(16)) as fn() -> String),
             ("uuid", uuid_id as fn() -> String),
             ("hyphenated uuid", stack_id as fn() -> String),
         ] {
@@ -102,6 +118,27 @@ mod tests {
                 leading.len() > 1,
                 "case {case:?}: every id starts with the same character, got {leading:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_hex_id_is_the_requested_width_of_lowercase_hexadecimal_characters() {
+        // Rows differ along the width asked for: none at all, one character, the width
+        // the resource-evaluation handle's own group is drawn at, and a wider one.
+        for digits in [0usize, 1, 11, 32] {
+            for _ in 0..64 {
+                let id = hex_id(digits);
+                assert_eq!(
+                    id.chars().count(),
+                    digits,
+                    "case {digits}: expected {digits} characters, got {id:?}"
+                );
+                assert!(
+                    id.chars()
+                        .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase()),
+                    "case {digits}: expected lowercase hexadecimal characters, got {id:?}"
+                );
+            }
         }
     }
 
