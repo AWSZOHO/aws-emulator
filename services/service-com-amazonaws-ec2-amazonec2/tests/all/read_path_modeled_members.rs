@@ -174,9 +174,12 @@ struct TypeCase {
     instance_type: &'static str,
     /// `NetworkInfo$MaximumNetworkCards`.
     cards: i64,
-    /// `InstanceTypeInfo$PhcSupport` and `NetworkInfo$FlexibleEnaQueuesSupport`, which the
+    /// `InstanceTypeInfo$PhcSupport` and `NetworkInfo$SecondaryNetworkSupported`, which the
     /// same Nitro hardware generation introduces.
     nitro_clock: &'static str,
+    /// `NetworkInfo$FlexibleEnaQueuesSupport`: the same generation's answer, except on a type
+    /// whose own published row says whether its adapter's queue count can be changed.
+    flexible_queues: &'static str,
     /// `InstanceTypeInfo$RebootMigrationSupport` and `InstanceTypeInfo$NitroTpmSupport`,
     /// which the Nitro hypervisor provides.
     hypervisor_feature: &'static str,
@@ -212,6 +215,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "r6gd.4xlarge",
             cards: 1,
             nitro_clock: "unsupported",
+            flexible_queues: "unsupported",
             hypervisor_feature: "supported",
             ena_srd: true,
             clock_ghz: "2.5",
@@ -225,6 +229,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "r6gd.metal",
             cards: 1,
             nitro_clock: "unsupported",
+            flexible_queues: "unsupported",
             hypervisor_feature: "unsupported",
             ena_srd: false,
             clock_ghz: "2.5",
@@ -236,6 +241,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "m7g.xlarge",
             cards: 1,
             nitro_clock: "supported",
+            flexible_queues: "supported",
             hypervisor_feature: "supported",
             ena_srd: true,
             clock_ghz: "2.6",
@@ -247,6 +253,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "m5.large",
             cards: 1,
             nitro_clock: "unsupported",
+            flexible_queues: "unsupported",
             hypervisor_feature: "supported",
             ena_srd: false,
             clock_ghz: "3.1",
@@ -261,6 +268,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "m6a.12xlarge",
             cards: 1,
             nitro_clock: "unsupported",
+            flexible_queues: "unsupported",
             hypervisor_feature: "supported",
             ena_srd: true,
             clock_ghz: "3.6",
@@ -275,6 +283,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "c3.large",
             cards: 1,
             nitro_clock: "unsupported",
+            flexible_queues: "unsupported",
             hypervisor_feature: "unsupported",
             ena_srd: false,
             clock_ghz: "2.8",
@@ -287,24 +296,28 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             instance_type: "p4d.24xlarge",
             cards: 4,
             nitro_clock: "unsupported",
-            hypervisor_feature: "supported",
-            // A family that reached the Nitro System before its sixth generation still
-            // carries the adapter of its own generation, so ENA Express is not offered.
+            flexible_queues: "unsupported",
+            // Its row publishes the host features of its own hardware: the local data of its
+            // instance store is what a reboot migration could not carry over, and the published
+            // list of the types offered NitroTPM leaves its generation out.
+            hypervisor_feature: "unsupported",
             ena_srd: false,
             clock_ghz: "2.4",
-            // Its instance store is seven devices, each of which takes an attachment out of
-            // the pool its EBS volumes share.
-            ebs_attachments: 20,
+            // Its EBS volumes are attached to EBS hardware of the type's own rather than out of
+            // the pool its interfaces and its eight local devices share, so the limit it
+            // publishes is the volumes' own.
+            ebs_attachments: 28,
             gigabit_network: true,
         },
         TypeCase {
-            case: "a two-card type with no published row",
-            // A type of the published multi-card list that the catalog holds no per-type row
-            // for, so every member below is the derivation's: `m6in.32xlarge` carries two
-            // cards too, and its row publishes an adapter answer of its own.
+            case: "a two-card type whose row publishes an adapter answer of its own",
+            // The memory optimized family built for the network on the Ice Lake host: its
+            // published row says its adapter takes a configurable number of ENA queues, where the
+            // hardware generation its name carries would answer that it does not.
             instance_type: "r6in.32xlarge",
             cards: 2,
             nitro_clock: "unsupported",
+            flexible_queues: "supported",
             hypervisor_feature: "supported",
             ena_srd: true,
             clock_ghz: "3.5",
@@ -323,7 +336,7 @@ async fn an_instance_type_reports_the_members_its_name_yields() {
             ("maximumNetworkCards", row.cards.to_string()),
             ("defaultNetworkCardIndex", "0".to_string()),
             ("enaSrdSupported", row.ena_srd.to_string()),
-            ("flexibleEnaQueuesSupport", row.nitro_clock.to_string()),
+            ("flexibleEnaQueuesSupport", row.flexible_queues.to_string()),
             (
                 "secondaryNetworkSupported",
                 (row.nitro_clock == "supported").to_string(),

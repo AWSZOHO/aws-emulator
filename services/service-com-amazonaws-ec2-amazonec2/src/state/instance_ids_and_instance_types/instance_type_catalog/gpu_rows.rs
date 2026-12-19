@@ -983,6 +983,56 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", V100_SUSTAINED_GHZ)
         .nitro_tpm(false)
         .host_features(false, false),
+    // P4d and P4de — the accelerated family whose devices are NVIDIA A100 Tensor Core GPUs, EIGHT
+    // of them on the size that holds the whole host: 40 GiB apiece on the family's own size and 80
+    // on its `e` variant, which is what makes each type an accelerated one at all. None of the rest
+    // follows from the 24-times size multiplier either: the host carries eight local 1,000 GB NVMe
+    // devices, EBS hardware of its own holding the 19,000 Mbps and 80,000 IOPS of its row of
+    // "Amazon EBS optimized instance types" dedicated, with a volume limit of the type's own, and
+    // FOUR Elastic Fabric Adapters, one on each of the four network cards
+    // ([`super::super::MULTI_NETWORK_CARD_TYPES`] names both sizes).
+    //
+    // The traffic between two instances of the family is encrypted automatically by the card that
+    // carries it; the virtual trusted platform module arrives on a later hardware generation, so
+    // neither type publishes one; each boots in legacy BIOS mode alone; and a reboot migration
+    // cannot carry the data of the local devices over to another host, so neither type is offered
+    // it, nor the local PTP hardware clock of a later generation. The family's own size is offered
+    // on a Dedicated Host and its `e` variant is not, the published list of the types a host is
+    // offered for naming the one and not the other.
+    PublishedInstanceTypeFacts::of("p4d.24xlarge")
+        .ebs(19_000, 80_000, 19_000, 80_000)
+        .dedicated_ebs_attachments(28)
+        .instance_store(8, A100_LOCAL_DEVICE_GB)
+        .efa(4)
+        .gpus(
+            8,
+            A100_ACCELERATOR.0,
+            NVIDIA,
+            A100_ACCELERATOR.1,
+            ML_AI_WORKLOAD,
+        )
+        .encryption_in_transit(true)
+        .nitro_tpm(false)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("p4de.24xlarge")
+        .ebs(19_000, 80_000, 19_000, 80_000)
+        .dedicated_ebs_attachments(28)
+        .instance_store(8, A100_LOCAL_DEVICE_GB)
+        .efa(4)
+        // The same eight accelerators with twice the memory apiece, which is what its `e` names.
+        .gpus(
+            8,
+            A100_ACCELERATOR.0,
+            NVIDIA,
+            A100_EXTENDED_MEMORY_MIB,
+            ML_AI_WORKLOAD,
+        )
+        .dedicated_hosts(false)
+        .encryption_in_transit(true)
+        .nitro_tpm(false)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE)
+        .host_features(false, false),
 ];
 
 /// The accelerator the Volta accelerated family carries, and its published memory in MiB: a
@@ -1040,3 +1090,14 @@ const P5EN_SUSTAINED_GHZ: f64 = 3.2;
 /// Hopper accelerated family runs on — the same figure the general purpose families built on
 /// that processor publish.
 const EPYC_MILAN_SUSTAINED_GHZ: f64 = 3.6;
+
+/// The accelerator the Ampere accelerated family carries, and the published memory in MiB of the
+/// device the family's own size holds: a 40 GiB one.
+const A100_ACCELERATOR: (&str, i32) = ("A100", 40_960);
+
+/// The published memory in MiB of the device the `e` variant of that family holds instead: the
+/// same accelerator with twice the memory, an 80 GiB one.
+const A100_EXTENDED_MEMORY_MIB: i32 = 81_920;
+
+/// The size, in GB, of ONE of that family's local NVMe devices: the host carries eight of them.
+const A100_LOCAL_DEVICE_GB: i64 = 1_000;

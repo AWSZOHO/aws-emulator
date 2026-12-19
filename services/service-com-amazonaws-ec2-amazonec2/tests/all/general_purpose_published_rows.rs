@@ -259,7 +259,7 @@ struct FeatureRow {
 /// first offered at and the one below it), and along what each feature generalises over: the
 /// adapter the size carries, the interfaces and addresses of its row of the published "IP
 /// addresses per network interface per instance type" table, and the core counts it can be
-/// configured with — every count, the even ones from a quarter of them, or its default alone.
+/// configured with — every count, or the even ones from two or from a quarter of them.
 #[tokio::test]
 async fn a_size_reports_the_features_its_own_row_publishes() {
     let (router, _engine) = ec2_query::emulator();
@@ -280,7 +280,9 @@ async fn a_size_reports_the_features_its_own_row_publishes() {
             ena_srd: "false",
             interfaces: "15",
             addresses: "50",
-            valid_cores: &["24"],
+            valid_cores: &[
+                "2", "4", "6", "8", "10", "12", "14", "16", "18", "20", "22", "24",
+            ],
         },
         FeatureRow {
             case: "a size whose row publishes its own interface limits",

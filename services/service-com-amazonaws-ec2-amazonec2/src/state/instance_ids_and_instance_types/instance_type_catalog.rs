@@ -63,6 +63,7 @@ mod intel_nvme_compute_rows;
 mod intel_storage_optimized_rows;
 mod mac_host_rows;
 mod media_accelerated_rows;
+mod memory_optimized_network_rows;
 mod memory_optimized_nvme_rows;
 mod network_optimized_rows;
 mod neuron_accelerated_rows;
@@ -4797,108 +4798,72 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// optimized one — and the eighth generation Intel memory optimized families with local NVMe
 /// devices, the block storage optimized one and the network optimized one, and the AWS Graviton
 /// storage optimized family whose local store is the EXTENDED one its `e` names, and the
-/// media accelerated family whose accelerators transcode video.
+/// media accelerated family whose accelerators transcode video, and the memory optimized family
+/// built for the network on the same Ice Lake host as its general purpose sibling.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
 fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts> {
-    PUBLISHED_INSTANCE_TYPE_FACTS
-        .iter()
-        .chain(amd_epyc_rows::AMD_EPYC_INSTANCE_TYPE_FACTS)
-        .chain(burstable_rows::BURSTABLE_INSTANCE_TYPE_FACTS)
-        .chain(gpu_rows::GPU_INSTANCE_TYPE_FACTS)
-        .chain(intel_nvme_compute_rows::INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS)
-        .chain(network_optimized_rows::NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS)
-        .chain(neuron_accelerated_rows::NEURON_ACCELERATED_INSTANCE_TYPE_FACTS)
-        .chain(
-            newest_generation_graviton_rows::NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            newest_generation_graviton_storage_compute_rows::NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(previous_generation_rows::PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS)
-        .chain(burstable_xen_rows::BURSTABLE_XEN_INSTANCE_TYPE_FACTS)
-        .chain(dense_hdd_storage_rows::DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS)
-        .chain(eighth_generation_intel_rows::EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS)
-        .chain(fifth_generation_intel_rows::FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS)
-        .chain(
-            fifth_generation_intel_memory_rows::FIFTH_GENERATION_INTEL_MEMORY_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            fifth_generation_intel_compute_rows::FIFTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            fifth_generation_intel_nvme_compute_rows::FIFTH_GENERATION_INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            first_generation_graviton_rows::FIRST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            fifth_generation_network_optimized_rows::FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS,
-        )
-        .chain(fourth_generation_xen_rows::FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS)
-        .chain(fpga_accelerated_rows::FPGA_ACCELERATED_INSTANCE_TYPE_FACTS)
-        .chain(general_purpose_nvme_rows::GENERAL_PURPOSE_NVME_INSTANCE_TYPE_FACTS)
-        .chain(memory_optimized_nvme_rows::MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS)
-        .chain(
-            storage_optimized_graviton_rows::STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS,
-        )
-        .chain(seventh_generation_graphics_rows::SEVENTH_GENERATION_GRAPHICS_INSTANCE_TYPE_FACTS)
-        .chain(
-            block_storage_optimized_graviton_memory_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
-        )
-        .chain(xen_storage_optimized_rows::XEN_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS)
-        .chain(intel_storage_optimized_rows::INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS)
-        .chain(xen_high_memory_rows::XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS)
-        .chain(sixth_generation_graviton_rows::SIXTH_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS)
-        .chain(mac_host_rows::MAC_HOST_INSTANCE_TYPE_FACTS)
-        .chain(
-            sixth_generation_graviton_compute_rows::SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(intel_extended_storage_rows::INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS)
-        .chain(
-            eighth_generation_graviton_storage_rows::EIGHTH_GENERATION_GRAVITON_STORAGE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            eighth_generation_graviton_network_rows::EIGHTH_GENERATION_GRAVITON_NETWORK_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            eighth_generation_intel_compute_rows::EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(dense_nvme_storage_rows::DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS)
-        .chain(
-            seventh_generation_graviton_memory_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            seventh_generation_graviton_memory_storage_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            newest_generation_graviton_storage_memory_rows::NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            block_storage_optimized_graviton_compute_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(high_frequency_memory_rows::HIGH_FREQUENCY_MEMORY_INSTANCE_TYPE_FACTS)
-        .chain(
-            eighth_generation_graviton_general_purpose_rows::EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            eighth_generation_intel_memory_storage_rows::EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            eighth_generation_graviton_extended_storage_rows::EIGHTH_GENERATION_GRAVITON_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            sixth_generation_graviton_memory_rows::SIXTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
-        )
-        .chain(
-            sixth_generation_graviton_nvme_rows::SIXTH_GENERATION_GRAVITON_NVME_INSTANCE_TYPE_FACTS,
-        )
-        .chain(media_accelerated_rows::MEDIA_ACCELERATED_INSTANCE_TYPE_FACTS)
+    PUBLISHED_ROW_TABLES.iter().copied().flatten()
 }
+
+/// The tables themselves, one entry per group of families.
+///
+/// Held as a table OF tables rather than as a chain of iterators: the rows of every group are read
+/// the same way, so one slice per group says that once — and the whole catalog is then walked by
+/// one flattening iterator rather than by a type nested as deeply as the groups are many.
+static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
+    PUBLISHED_INSTANCE_TYPE_FACTS,
+    amd_epyc_rows::AMD_EPYC_INSTANCE_TYPE_FACTS,
+    burstable_rows::BURSTABLE_INSTANCE_TYPE_FACTS,
+    gpu_rows::GPU_INSTANCE_TYPE_FACTS,
+    intel_nvme_compute_rows::INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS,
+    network_optimized_rows::NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS,
+    neuron_accelerated_rows::NEURON_ACCELERATED_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_rows::NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_storage_compute_rows::NEWEST_GENERATION_GRAVITON_STORAGE_COMPUTE_INSTANCE_TYPE_FACTS,
+    sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
+    previous_generation_rows::PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS,
+    burstable_xen_rows::BURSTABLE_XEN_INSTANCE_TYPE_FACTS,
+    dense_hdd_storage_rows::DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS,
+    eighth_generation_intel_rows::EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS,
+    fifth_generation_intel_rows::FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS,
+    fifth_generation_intel_memory_rows::FIFTH_GENERATION_INTEL_MEMORY_INSTANCE_TYPE_FACTS,
+    fifth_generation_intel_compute_rows::FIFTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
+    fifth_generation_intel_nvme_compute_rows::FIFTH_GENERATION_INTEL_NVME_COMPUTE_INSTANCE_TYPE_FACTS,
+    first_generation_graviton_rows::FIRST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS,
+    fifth_generation_network_optimized_rows::FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS,
+    fourth_generation_xen_rows::FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS,
+    fpga_accelerated_rows::FPGA_ACCELERATED_INSTANCE_TYPE_FACTS,
+    general_purpose_nvme_rows::GENERAL_PURPOSE_NVME_INSTANCE_TYPE_FACTS,
+    memory_optimized_nvme_rows::MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS,
+    storage_optimized_graviton_rows::STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS,
+    seventh_generation_graphics_rows::SEVENTH_GENERATION_GRAPHICS_INSTANCE_TYPE_FACTS,
+    block_storage_optimized_graviton_memory_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
+    xen_storage_optimized_rows::XEN_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS,
+    intel_storage_optimized_rows::INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS,
+    xen_high_memory_rows::XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS,
+    sixth_generation_graviton_rows::SIXTH_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS,
+    mac_host_rows::MAC_HOST_INSTANCE_TYPE_FACTS,
+    sixth_generation_graviton_compute_rows::SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
+    intel_extended_storage_rows::INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS,
+    eighth_generation_graviton_storage_rows::EIGHTH_GENERATION_GRAVITON_STORAGE_INSTANCE_TYPE_FACTS,
+    eighth_generation_graviton_network_rows::EIGHTH_GENERATION_GRAVITON_NETWORK_INSTANCE_TYPE_FACTS,
+    eighth_generation_intel_compute_rows::EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
+    dense_nvme_storage_rows::DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS,
+    seventh_generation_graviton_memory_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
+    seventh_generation_graviton_memory_storage_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_storage_memory_rows::NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS,
+    block_storage_optimized_graviton_compute_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
+    high_frequency_memory_rows::HIGH_FREQUENCY_MEMORY_INSTANCE_TYPE_FACTS,
+    eighth_generation_graviton_general_purpose_rows::EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
+    eighth_generation_intel_memory_storage_rows::EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
+    eighth_generation_graviton_extended_storage_rows::EIGHTH_GENERATION_GRAVITON_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS,
+    sixth_generation_graviton_memory_rows::SIXTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
+    sixth_generation_graviton_nvme_rows::SIXTH_GENERATION_GRAVITON_NVME_INSTANCE_TYPE_FACTS,
+    media_accelerated_rows::MEDIA_ACCELERATED_INSTANCE_TYPE_FACTS,
+    memory_optimized_network_rows::MEMORY_OPTIMIZED_NETWORK_INSTANCE_TYPE_FACTS,
+];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it
 /// and every member is the derivation's.

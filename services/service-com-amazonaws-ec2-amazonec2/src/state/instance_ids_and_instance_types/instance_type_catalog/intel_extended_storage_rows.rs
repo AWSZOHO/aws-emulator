@@ -27,8 +27,8 @@
 //!   `Up to` and the share under it is the size's own, truncated to the three decimals the
 //!   published Gbps columns carry — and from that width the share is the size's own figure: 25,
 //!   50 and 75 Gigabit, then the 100 of one network card on the size that holds half the host,
-//!   and twice that on the size that holds the WHOLE host, which carries two cards of that 100
-//!   apiece and reports its own whole 200 Gigabit on each of them, a card being the instance's
+//!   and twice that on the sizes that hold the WHOLE host, which carry two network cards and
+//!   report their own whole 200 Gigabit on each of them, a card being the instance's
 //!   network adapter rather than a share of it. The published column of ONE card names the
 //!   ceiling that card's hardware reaches
 //!   rather than the share its instance is given, which from the `12xlarge` up is an `Up to`
@@ -112,9 +112,23 @@ const TWO_SHARES_CARD_PERFORMANCE: &str = "Up to 50 Gigabit";
 /// The same column for one card of the `18xlarge`.
 const THREE_SHARES_CARD_PERFORMANCE: &str = "Up to 75 Gigabit";
 
-/// And for one card of [`HALF_HOST_GBPS`] — the two sizes that hold half the host, and each of
-/// the two cards the sizes that hold the whole host carry.
+/// And for one card of [`HALF_HOST_GBPS`] — the two sizes that hold half the host, which carry
+/// one such card.
 const HALF_HOST_CARD_PERFORMANCE: &str = "Up to 100 Gigabit";
+
+/// The network bandwidth, in Gbps, of the WHOLE host: the figure the sizes that hold it publish,
+/// and the figure EACH of their two cards carries — a card of a multi-card type is the instance's
+/// network adapter rather than a share of it.
+const WHOLE_HOST_GBPS: f64 = 200.0;
+
+/// The published column of ONE card of a size that holds the whole host: the ceiling that card
+/// reaches, which is the whole instance's figure rather than one card of the host's share of it.
+const WHOLE_HOST_CARD_PERFORMANCE: &str = "Up to 200 Gigabit";
+
+/// The ENA queues each interface of a size that holds the WHOLE host is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): twice the count a size that holds half of
+/// it publishes, this guest driving both of the host's network cards.
+const WHOLE_HOST_ENA_QUEUES: i32 = 2 * SEVENTH_GENERATION_INTEL_ENA_QUEUES;
 
 /// The published hardware facts of the extended-storage Intel family's instance types, one row
 /// per type.
@@ -233,13 +247,13 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(16, EXTENDED_LOCAL_DEVICE_GB)
-        // The instance's own column names the 200 Gigabit its two cards carry together; what ONE
-        // card carries, and what its own column names, is the 100 Gigabit of one card of this
-        // host.
+        // The instance's own column names the whole host's 200 Gigabit, and so does EACH of its
+        // two cards: a card of a multi-card type carries the instance's network rather than a
+        // share of it, and its own column names the ceiling that card reaches.
         .network(WHOLE_HOST_NETWORK_PERFORMANCE)
-        .network_bandwidth(HALF_HOST_GBPS, HALF_HOST_GBPS)
-        .network_card(HALF_HOST_CARD_PERFORMANCE)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
+        .network_bandwidth(WHOLE_HOST_GBPS, WHOLE_HOST_GBPS)
+        .network_card(WHOLE_HOST_CARD_PERFORMANCE)
+        .ena_queues(WHOLE_HOST_ENA_QUEUES)
         .efa(1)
         .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .host_features(false, true)
@@ -266,9 +280,9 @@ pub(super) static INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .shared_ebs_attachments(79)
         .instance_store(16, EXTENDED_LOCAL_DEVICE_GB)
         .network(WHOLE_HOST_NETWORK_PERFORMANCE)
-        .network_bandwidth(HALF_HOST_GBPS, HALF_HOST_GBPS)
-        .network_card(HALF_HOST_CARD_PERFORMANCE)
-        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
+        .network_bandwidth(WHOLE_HOST_GBPS, WHOLE_HOST_GBPS)
+        .network_card(WHOLE_HOST_CARD_PERFORMANCE)
+        .ena_queues(WHOLE_HOST_ENA_QUEUES)
         .efa(1)
         .ena_srd(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)

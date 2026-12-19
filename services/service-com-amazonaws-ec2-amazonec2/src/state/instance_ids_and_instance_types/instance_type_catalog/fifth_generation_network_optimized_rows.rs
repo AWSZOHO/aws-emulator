@@ -292,8 +292,9 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
     // family's whole network share, and on no size below them. The published hibernation
     // prerequisites name the general purpose families WITHOUT this capability letter, so no size
     // of this one is offered On-Demand hibernation whatever its memory. The published core
-    // counts go up in twos from the `2xlarge`, the largest virtualized size takes its cores all
-    // at once and the size that holds the whole host takes any count; that bare metal size
+    // counts go up in twos from the `2xlarge` — the cores of those sizes sitting on two processor
+    // sockets, which take them a pair at a time — and the size that holds the whole host takes any
+    // count; that bare metal size
     // carries the 31 EBS volumes "Instance volume limits" publishes for a bare metal instance,
     // is offered the legacy BIOS boot mode alone, supports CloudWatch action based recovery and
     // is migrated to another host on a user-initiated reboot — the move being the HOST's to make
@@ -340,10 +341,11 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .processor("Intel", M5ZN_SUSTAINED_GHZ)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("m5zn.12xlarge")
-        // The largest virtualized size takes its cores ALL at once, so the one count it can be
-        // configured with is its default, where the sizes between the `xlarge` and it take them
-        // two at a time and the size that holds the whole host takes any count.
-        .cores_all_at_once()
+        // The cores of this size sit on TWO processor sockets and are enabled a pair at a time, so
+        // the counts it publishes are the even ones up to its own — as the sizes between the
+        // `xlarge` and it publish theirs — while the size that holds the whole host takes any
+        // count.
+        .cores_in_steps_of(2)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .network("100 Gigabit")
         .ena_queues(M5ZN_FULL_ENA_QUEUES)

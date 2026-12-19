@@ -156,25 +156,41 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
     // interface is given by default are this host's adapter's published count per size: one for
     // each of the size's vCPUs up to the [`GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE`] of the
     // whole adapter, which every size from the `8xlarge` up publishes.
+    //
+    // Its processor is the AWS Graviton2 part at the sustained frequency every family of that
+    // generation publishes. The host features the family is offered are its own rather than the
+    // ones its hypervisor and generation give: a Nitro Enclave is offered at no size, and neither
+    // is a reboot migration — the local data of an instance store being what such a migration
+    // could not carry over — while ENA Express is offered from the size whose dedicated share of
+    // the host carries its transport, the two widest, and the PTP hardware clock arrives on a
+    // later hardware generation.
     PublishedInstanceTypeFacts::of("im4gn.large")
         .ebs(1_250, 5_000, 10_000, 40_000)
         .instance_store(1, 937)
         .network("Up to 25 Gigabit")
-        // The share of the host this size sustains under that ceiling, truncated to the three
-        // decimals the published Gbps columns carry.
-        .network_bandwidth(1.562, STORAGE_GRAVITON2_BURST_GBPS)
+        // The share of the host this size holds under that ceiling: its two vCPUs' worth of it.
+        .network_bandwidth(2.0 * GRAVITON2_NETWORK_GBPS_PER_VCPU, STORAGE_GRAVITON2_BURST_GBPS)
+        .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
+        .nitro_enclaves(false)
+        .host_features(false, false)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("im4gn.xlarge")
         .ebs(2_500, 10_000, 10_000, 40_000)
         .instance_store(1, 1_875)
         .network("Up to 25 Gigabit")
-        .network_bandwidth(3.125, STORAGE_GRAVITON2_BURST_GBPS)
+        .network_bandwidth(4.0 * GRAVITON2_NETWORK_GBPS_PER_VCPU, STORAGE_GRAVITON2_BURST_GBPS)
+        .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
+        .nitro_enclaves(false)
+        .host_features(false, false)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("im4gn.2xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 3_750)
         .network("Up to 25 Gigabit")
-        .network_bandwidth(6.25, STORAGE_GRAVITON2_BURST_GBPS)
+        .network_bandwidth(8.0 * GRAVITON2_NETWORK_GBPS_PER_VCPU, STORAGE_GRAVITON2_BURST_GBPS)
+        .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
+        .nitro_enclaves(false)
+        .host_features(false, false)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("im4gn.4xlarge")
         .ebs(10_000, 40_000, 10_000, 40_000)
@@ -182,6 +198,9 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .network("25 Gigabit")
         .network_bandwidth(25.0, 25.0)
         .ena_queues(16)
+        .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
+        .nitro_enclaves(false)
+        .host_features(false, false)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("im4gn.8xlarge")
         .ebs(20_000, 80_000, 20_000, 80_000)
@@ -189,6 +208,10 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .network("50 Gigabit")
         .network_bandwidth(50.0, 50.0)
         .ena_queues(GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE)
+        .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
+        .nitro_enclaves(false)
+        .ena_srd(true)
+        .host_features(false, false)
         .hibernation(true),
     PublishedInstanceTypeFacts::of("im4gn.16xlarge")
         .ebs(40_000, 160_000, 40_000, 160_000)
@@ -196,8 +219,17 @@ pub(super) static STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .network("100 Gigabit")
         .network_bandwidth(100.0, 100.0)
         .ena_queues(GRAVITON2_NETWORK_ENA_QUEUES_PER_INTERFACE)
+        .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
+        .nitro_enclaves(false)
+        .ena_srd(true)
+        .host_features(false, false)
         .hibernation(false),
 ];
+
+/// The share of the AWS Graviton2 network optimized host's 100 Gigabit, in Gbps, ONE vCPU of it is
+/// given: that whole figure over the host's 64 vCPUs, which is the figure every size of the family
+/// publishes its own width's worth of.
+const GRAVITON2_NETWORK_GBPS_PER_VCPU: f64 = 1.5625;
 
 /// The ENA queues each interface of a size on the 100 Gigabit AWS Graviton2 network optimized
 /// host is given by default once its vCPUs pass that count: the queues that host's adapter holds,
