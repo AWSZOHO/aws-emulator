@@ -397,6 +397,12 @@ pub const VALIDATION_MULTIVIEW_INPUT_TYPE_WITH_NON_EPOCH_LOCKED: &str =
 pub const VALIDATION_MULTIVIEW_SOURCE_NON_EPOCH_LOCKED: &str =
     "MULTIVIEW_SOURCE_NON_EPOCH_LOCKED";
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
+pub const VALIDATION_MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED: &str =
+    "MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED";
+/// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
+pub const VALIDATION_MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED: &str =
+    "MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED";
+/// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
 pub const VALIDATION_NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION: &str =
     "NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION";
 
@@ -3480,6 +3486,12 @@ struct ChannelInputTypeRule {
     allowed: &'static [&'static str],
     /// The `ValidationExceptionType` the model declares for this combination.
     exception_type: &'static str,
+    /// The `ValidationExceptionType` the model declares for the SAME member carried by a
+    /// channel of the input type that composites its video from other channels
+    /// ([`INPUT_TYPE_MULTIVIEW`]), where it declares one of its own for that case.
+    /// `None` on a member the enum names no such value for, whose every disallowed input
+    /// type is therefore refused with [`Self::exception_type`].
+    multiview_as: Option<&'static str>,
     /// The `ValidationExceptionType` for the OPPOSITE direction, on a member whose doc
     /// also calls it REQUIRED on the input types that may carry it: the one the model
     /// names for the member being absent on such an input type. `None` on a member the
@@ -3489,6 +3501,23 @@ struct ChannelInputTypeRule {
     label: &'static str,
     /// Whether the request carries the member at all.
     present: fn(&SubmittedChannelMembers) -> bool,
+}
+
+impl ChannelInputTypeRule {
+    /// The discriminator this restriction is refused with on `input_type`: the value the
+    /// model declares for a channel of the input type that composites its video from other
+    /// channels where it declares one, and the general one for every other input type that
+    /// may not carry the member.
+    ///
+    /// The sentence does not change with it: what the refusal STATES is which input types
+    /// may configure the member ([`input_type_requirement`]), which is the same fact
+    /// whichever disallowed input type asked.
+    fn exception_type_for(&self, input_type: &str) -> &'static str {
+        match self.multiview_as {
+            Some(multiview_as) if is_multiview_input_type(input_type) => multiview_as,
+            _ => self.exception_type,
+        }
+    }
 }
 
 /// Every `InputType` restriction the model states on the PRESENCE of a channel member,
@@ -3505,13 +3534,26 @@ struct ChannelInputTypeRule {
 /// or MULTIVIEW" — which is also the only reading that leaves the model's
 /// `MULTIVIEW_INPUT_TYPE_WITH_NON_EPOCH_LOCKED` discriminator something to refuse: a
 /// multiview channel carries the member, at one of its two values only
-/// ([`channel_output_locking_mode_value_violation`]). `ValidationExceptionType` carries
-/// exactly one discriminator per row.
+/// ([`channel_output_locking_mode_value_violation`]).
+///
+/// A row carries one discriminator per disallowed input type the enum names a value for,
+/// not one per row: `ValidationExceptionType` declares `MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED`
+/// for the input-switch block and `MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED` for the
+/// output-header block beside the `ONLY_CMAF_*` value each of their members has, so a
+/// channel that composites its tiles from other channels is refused with the value that
+/// names THAT channel ([`ChannelInputTypeRule::multiview_as`]) and every other input type
+/// with the `ONLY_CMAF_*` one — the policy the sibling table one level down
+/// ([`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`]) already applies to the settings the enum splits
+/// the same way. The input-switch block has one multiview value for both of its members,
+/// which is why two rows share it.
 const CHANNEL_INPUT_TYPE_RULES: &[ChannelInputTypeRule] = &[
     ChannelInputTypeRule {
         member: OUTPUT_LOCKING_MODE_MEMBER,
         allowed: &["CMAF", INPUT_TYPE_MULTIVIEW],
         exception_type: "ONLY_CMAF_INPUT_TYPE_ALLOW_OUTPUT_LOCKING_MODE",
+        // A multiview channel is one of the two that CARRY the member, so no refusal of
+        // its presence can name that input type and the enum declares no value for one.
+        multiview_as: None,
         // The member has a documented DEFAULT, so an absent one is materialised rather
         // than refused: see `materialized_output_locking_mode`.
         required_as: None,
@@ -3522,6 +3564,7 @@ const CHANNEL_INPUT_TYPE_RULES: &[ChannelInputTypeRule] = &[
         member: "inputSwitchConfiguration.mqcsInputSwitching",
         allowed: &["CMAF"],
         exception_type: "ONLY_CMAF_INPUT_TYPE_ALLOW_MQCS_INPUT_SWITCHING",
+        multiview_as: Some(VALIDATION_MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED),
         required_as: None,
         label: "MQCS input switching",
         present: |submitted| submitted.mqcs_input_switching,
@@ -3530,6 +3573,7 @@ const CHANNEL_INPUT_TYPE_RULES: &[ChannelInputTypeRule] = &[
         member: "inputSwitchConfiguration.preferredInput",
         allowed: &["CMAF"],
         exception_type: "ONLY_CMAF_INPUT_TYPE_ALLOW_PREFERRED_INPUT_CONFIGURATION",
+        multiview_as: Some(VALIDATION_MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED),
         required_as: None,
         label: "PreferredInput",
         present: |submitted| submitted.preferred_input,
@@ -3538,6 +3582,7 @@ const CHANNEL_INPUT_TYPE_RULES: &[ChannelInputTypeRule] = &[
         member: "outputHeaderConfiguration.publishMqcs",
         allowed: &["CMAF"],
         exception_type: "ONLY_CMAF_INPUT_TYPE_ALLOW_MQCS_OUTPUT_CONFIGURATION",
+        multiview_as: Some(VALIDATION_MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED),
         required_as: None,
         label: "PublishMQCS",
         present: |submitted| submitted.publish_mqcs,
@@ -3546,6 +3591,9 @@ const CHANNEL_INPUT_TYPE_RULES: &[ChannelInputTypeRule] = &[
         member: "multiviewConfiguration",
         allowed: &[INPUT_TYPE_MULTIVIEW],
         exception_type: "MULTIVIEW_CONFIGURATION_NOT_ALLOWED",
+        // The multiview input type is the one that CARRIES this member, so again no
+        // refusal of its presence names that input type.
+        multiview_as: None,
         // The only member the docs state in BOTH directions: "required when InputType is
         // MULTIVIEW, and can't be set for any other input type".
         required_as: Some("MULTIVIEW_CONFIGURATION_REQUIRED"),
@@ -3584,7 +3632,7 @@ pub fn channel_input_type_violation(
             validation_failed(
                 rule.member,
                 &input_type_requirement(rule.label, rule.allowed),
-                rule.exception_type,
+                rule.exception_type_for(input_type),
             )
         })
 }

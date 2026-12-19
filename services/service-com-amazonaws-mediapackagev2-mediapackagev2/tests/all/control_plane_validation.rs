@@ -12,8 +12,9 @@
 //!    one with `ConflictException` / `IDEMPOTENT_PARAMETER_MISMATCH`, leaving the stored
 //!    resource alone. A name taken WITHOUT that token stays `RESOURCE_ALREADY_EXISTS`.
 //! 2. A channel member the model restricts to particular `InputType`s is refused with 400
-//!    `ValidationException` and that member's own `ValidationExceptionType` on any other
-//!    input type, and nothing is created.
+//!    `ValidationException` on any other input type, carrying the
+//!    `ValidationExceptionType` the model names for that member on THAT input type, and
+//!    nothing is created.
 //! 3. An origin endpoint's `ContainerType` decides which manifest families it may carry;
 //!    a family it cannot serve is a 400 `ValidationException` carrying the
 //!    `<container>_CONTAINER_TYPE_WITH_<family>_MANIFEST` discriminator, on create and on
@@ -342,7 +343,22 @@ fn input_type_cases() -> Vec<InputTypeCase> {
             label: "PreferredInput on MULTIVIEW input",
             input_type: Some("MULTIVIEW"),
             members: || json!({"InputSwitchConfiguration": {"PreferredInput": 2}}),
-            refused_as: Some("ONLY_CMAF_INPUT_TYPE_ALLOW_PREFERRED_INPUT_CONFIGURATION"),
+            // The input types that may not carry the block do not share one
+            // discriminator: the model names its own for the channel that composites its
+            // video from other channels, which is the one that answers here.
+            refused_as: Some("MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED"),
+        },
+        InputTypeCase {
+            label: "MQCS input switching on MULTIVIEW input",
+            input_type: Some("MULTIVIEW"),
+            members: || json!({"InputSwitchConfiguration": {"MQCSInputSwitching": true}}),
+            refused_as: Some("MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED"),
+        },
+        InputTypeCase {
+            label: "PublishMQCS on MULTIVIEW input",
+            input_type: Some("MULTIVIEW"),
+            members: || json!({"OutputHeaderConfiguration": {"PublishMQCS": true}}),
+            refused_as: Some("MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED"),
         },
         InputTypeCase {
             label: "PublishMQCS on HLS input",

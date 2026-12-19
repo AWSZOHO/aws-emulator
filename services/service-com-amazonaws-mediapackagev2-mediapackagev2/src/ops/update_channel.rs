@@ -328,8 +328,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::channel_input_type_violation`), so the two cannot drift: an
         // update naming MQCS switching, a preferred input or CMSD publication on a
         // non-CMAF channel, or a multiview configuration on a channel that is not
-        // MULTIVIEW, is refused with that member's own `ValidationExceptionType` and
-        // nothing is written. The same rule is what the model means by "you can change a
+        // MULTIVIEW, is refused with the `ValidationExceptionType` the model names for
+        // that member on THAT input type, and nothing is written. The same rule is what
+        // the model means by "you can change a
         // multiview channel's sources and layouts. You can't add or remove the multiview
         // configuration itself": only a MULTIVIEW channel may carry one, and an update
         // that omits the member keeps the one the channel has (below) rather than

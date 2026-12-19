@@ -597,116 +597,178 @@ fn the_ingest_host_shares_the_groups_dns() {
     );
 }
 
-/// One row of the input-type restriction table: which member a request carries, the
-/// channel's input type, and the `ValidationExceptionType` the combination is refused
-/// with (`None` when the input type may carry it).
-type RestrictionCase = (
-    &'static str,
-    &'static str,
-    fn(&mut SubmittedChannelMembers),
-    Option<&'static str>,
-);
+/// One restricted channel member: how a request carries it, and the
+/// `ValidationExceptionType` each value of the model's `InputType` enum refuses it with
+/// (`None` where that input type may carry the member), in [`INPUT_TYPE_CATALOG`] order.
+struct RestrictedMember {
+    label: &'static str,
+    carry: fn(&mut SubmittedChannelMembers),
+    refused_as: [Option<&'static str>; INPUT_TYPE_CATALOG.len()],
+}
+
+/// The model's whole `InputType` enum, as the generated catalogue of its values states it
+/// (`INPUT_TYPE_VALUES` in `ops::types`, from
+/// `smithy_query(query="shape", shape="InputType")`): HLS | CMAF | MULTIVIEW.
+const INPUT_TYPE_CATALOG: [&str; 3] = ["HLS", "CMAF", INPUT_TYPE_MULTIVIEW];
+
+/// Every restricted channel member against every input type: the model names one
+/// discriminator per (member, offending input type) combination, and the one it names for
+/// the input type that composites its video from other channels is the multiview-specific
+/// value wherever the enum declares one.
+fn restricted_members() -> Vec<RestrictedMember> {
+    vec![
+        RestrictedMember {
+            label: "output locking mode",
+            carry: |present| present.output_locking_mode = true,
+            refused_as: [
+                Some("ONLY_CMAF_INPUT_TYPE_ALLOW_OUTPUT_LOCKING_MODE"),
+                None,
+                None,
+            ],
+        },
+        RestrictedMember {
+            label: "MQCS input switching",
+            carry: |present| present.mqcs_input_switching = true,
+            refused_as: [
+                Some("ONLY_CMAF_INPUT_TYPE_ALLOW_MQCS_INPUT_SWITCHING"),
+                None,
+                Some(VALIDATION_MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED),
+            ],
+        },
+        RestrictedMember {
+            label: "a preferred input",
+            carry: |present| present.preferred_input = true,
+            refused_as: [
+                Some("ONLY_CMAF_INPUT_TYPE_ALLOW_PREFERRED_INPUT_CONFIGURATION"),
+                None,
+                // The same block as MQCS input switching, for which the enum names ONE
+                // multiview value covering both of its members.
+                Some(VALIDATION_MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED),
+            ],
+        },
+        RestrictedMember {
+            label: "CMSD publication",
+            carry: |present| present.publish_mqcs = true,
+            refused_as: [
+                Some("ONLY_CMAF_INPUT_TYPE_ALLOW_MQCS_OUTPUT_CONFIGURATION"),
+                None,
+                Some(VALIDATION_MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED),
+            ],
+        },
+        RestrictedMember {
+            label: "a multiview configuration",
+            carry: |present| present.multiview_configuration = true,
+            refused_as: [
+                Some("MULTIVIEW_CONFIGURATION_NOT_ALLOWED"),
+                Some("MULTIVIEW_CONFIGURATION_NOT_ALLOWED"),
+                None,
+            ],
+        },
+        RestrictedMember {
+            label: "no restricted member at all",
+            carry: |_| {},
+            refused_as: [None, None, None],
+        },
+    ]
+}
 
 /// A member the model restricts to particular `InputType`s is refused on every other
-/// input type, with that member's own discriminator — and `CreateChannel` and
-/// `UpdateChannel` read the SAME table, so the two cannot disagree about it.
+/// input type, with the discriminator the model names for THAT input type — and
+/// `CreateChannel` and `UpdateChannel` read the SAME table, so the two cannot disagree
+/// about it.
 ///
-/// One row per restriction the model states, on an input type that forbids it and on
-/// one that allows it.
+/// The whole matrix: every restricted member against every value of the model's
+/// `InputType` enum.
 #[test]
 fn a_member_is_refused_on_an_input_type_that_may_not_carry_it() {
-    let cases: &[RestrictionCase] = &[
-        (
-            "output locking mode on HLS",
-            "HLS",
-            |present| present.output_locking_mode = true,
-            Some("ONLY_CMAF_INPUT_TYPE_ALLOW_OUTPUT_LOCKING_MODE"),
-        ),
-        (
-            "output locking mode on CMAF",
-            "CMAF",
-            |present| present.output_locking_mode = true,
-            None,
-        ),
-        (
-            "output locking mode on MULTIVIEW",
-            "MULTIVIEW",
-            |present| present.output_locking_mode = true,
-            None,
-        ),
-        (
-            "MQCS switching on HLS",
-            "HLS",
-            |present| present.mqcs_input_switching = true,
-            Some("ONLY_CMAF_INPUT_TYPE_ALLOW_MQCS_INPUT_SWITCHING"),
-        ),
-        (
-            "MQCS switching on CMAF",
-            "CMAF",
-            |present| present.mqcs_input_switching = true,
-            None,
-        ),
-        (
-            "preferred input on MULTIVIEW",
-            "MULTIVIEW",
-            |present| present.preferred_input = true,
-            Some("ONLY_CMAF_INPUT_TYPE_ALLOW_PREFERRED_INPUT_CONFIGURATION"),
-        ),
-        (
-            "CMSD publication on HLS",
-            "HLS",
-            |present| present.publish_mqcs = true,
-            Some("ONLY_CMAF_INPUT_TYPE_ALLOW_MQCS_OUTPUT_CONFIGURATION"),
-        ),
-        (
-            "multiview configuration on CMAF",
-            "CMAF",
-            |present| present.multiview_configuration = true,
-            Some("MULTIVIEW_CONFIGURATION_NOT_ALLOWED"),
-        ),
-        (
-            "multiview configuration on MULTIVIEW",
-            "MULTIVIEW",
-            |present| present.multiview_configuration = true,
-            None,
-        ),
-        (
-            "no restricted member at all on HLS",
-            "HLS",
-            |_| {},
-            None,
-        ),
-    ];
+    let mut catalog = INPUT_TYPE_CATALOG;
+    catalog.sort_unstable();
+    let mut modelled = crate::ops::types::INPUT_TYPE_VALUES.to_vec();
+    modelled.sort_unstable();
+    assert_eq!(
+        catalog.as_slice(),
+        modelled.as_slice(),
+        "the rows must span the model's whole InputType enum, got {catalog:?}"
+    );
 
-    for (label, input_type, carry, expected) in cases {
-        let mut submitted = SubmittedChannelMembers::default();
-        carry(&mut submitted);
-        let violation = channel_input_type_violation(submitted, input_type);
-        match expected {
-            Some(expected) => {
-                let violation = violation.unwrap_or_else(|| {
-                    panic!("case {label:?}: expected a refusal, got none")
-                });
-                assert_eq!(
-                    violation.validation_exception_type.as_deref(),
-                    Some(*expected),
-                    "case {label:?}: expected {expected}, got {violation:?}"
-                );
-                assert!(
-                    violation
-                        .message
-                        .as_deref()
-                        .unwrap_or_default()
-                        .starts_with("Validation error encountered at request"),
-                    "case {label:?}: expected this service's message form, got {:?}",
-                    violation.message
-                );
+    for member in restricted_members() {
+        for (input_type, expected) in INPUT_TYPE_CATALOG.iter().zip(member.refused_as) {
+            let label = format!("{} on {input_type}", member.label);
+            let mut submitted = SubmittedChannelMembers::default();
+            (member.carry)(&mut submitted);
+            let violation = channel_input_type_violation(submitted, input_type);
+            match expected {
+                Some(expected) => {
+                    let violation = violation.unwrap_or_else(|| {
+                        panic!("case {label:?}: expected a refusal, got none")
+                    });
+                    assert_eq!(
+                        violation.validation_exception_type.as_deref(),
+                        Some(expected),
+                        "case {label:?}: expected {expected}, got {violation:?}"
+                    );
+                    assert!(
+                        crate::ops::types::VALIDATION_EXCEPTION_TYPE_VALUES.contains(&expected),
+                        "case {label:?}: {expected} must be a value of the model's own \
+                         ValidationExceptionType enum"
+                    );
+                    assert!(
+                        violation
+                            .message
+                            .as_deref()
+                            .unwrap_or_default()
+                            .starts_with("Validation error encountered at request"),
+                        "case {label:?}: expected this service's message form, got {:?}",
+                        violation.message
+                    );
+                }
+                None => assert!(
+                    violation.is_none(),
+                    "case {label:?}: expected no refusal, got {violation:?}"
+                ),
             }
-            None => assert!(
-                violation.is_none(),
-                "case {label:?}: expected no refusal, got {violation:?}"
-            ),
         }
+    }
+}
+
+/// The two discriminators the model names for the input type that composites its video
+/// from other channels are reachable, and each belongs to the block it names: a request
+/// that carries BOTH restricted blocks on such a channel is refused with the input-switch
+/// value, and one that carries the output-header block alone with the output-header value.
+///
+/// Neither value may be answered for any other input type: those name the `ONLY_CMAF_*`
+/// value instead, which the matrix above pins row by row.
+#[test]
+fn the_multiview_discriminators_belong_to_the_blocks_they_name() {
+    let both = SubmittedChannelMembers {
+        mqcs_input_switching: true,
+        preferred_input: true,
+        publish_mqcs: true,
+        ..SubmittedChannelMembers::default()
+    };
+    let header_only = SubmittedChannelMembers {
+        publish_mqcs: true,
+        ..SubmittedChannelMembers::default()
+    };
+    for (label, submitted, expected) in [
+        (
+            "both blocks",
+            both,
+            VALIDATION_MULTIVIEW_INPUT_SWITCH_NOT_ALLOWED,
+        ),
+        (
+            "the output header block alone",
+            header_only,
+            VALIDATION_MULTIVIEW_OUTPUT_HEADER_NOT_ALLOWED,
+        ),
+    ] {
+        let violation = channel_input_type_violation(submitted, INPUT_TYPE_MULTIVIEW)
+            .unwrap_or_else(|| panic!("case {label:?}: expected a refusal, got none"));
+        assert_eq!(
+            violation.validation_exception_type.as_deref(),
+            Some(expected),
+            "case {label:?}: expected {expected}, got {violation:?}"
+        );
     }
 }
 
