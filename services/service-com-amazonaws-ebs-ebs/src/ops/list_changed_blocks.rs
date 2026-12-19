@@ -3,8 +3,9 @@
 //! @op ListChangedBlocks
 //!
 //! Implemented: compares the blocks of two snapshots of one lineage out of
-//! [`crate::state`] and reports the blocks of the second snapshot whose content differs
-//! from the first's, with each side's own block token. This is the ONLY file to touch for this operation.
+//! [`crate::state`] and reports every block index the two hold different content at — the
+//! symmetric difference of what each side holds — with each side's own block token where
+//! that side holds the index. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -100,6 +101,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use crate::state::{
@@ -254,11 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The comparison itself ([`changed_blocks`]): every reported block is a block OF
-        // the snapshot the URI names, so each one carries that side's own token and the
-        // first side's token only where that side holds the same index — "this value is
-        // absent if the first snapshot does not have the changed block that is on the
-        // second snapshot" (`ChangedBlock`).
+        // The comparison itself ([`changed_blocks`]): every index the two snapshots hold
+        // different content at, each carrying whichever side's token exists for it — "this
+        // value is absent if the first snapshot does not have the changed block that is on
+        // the second snapshot" (`FirstBlockToken`), so either token may be absent and the
+        // comparison is symmetric in its two sides.
         let changed: Vec<ChangedBlock> = changed_blocks(first, second);
 
         // Where the page starts, by the rule both listings of this service share
@@ -296,8 +298,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
 
         // Whether this answer reports any changed block at all. Every changed block is one
-        // the second snapshot holds, so a page carrying changed blocks always carries
-        // tokens, and a page carrying none carries none.
+        // at least one side holds, so a page carrying changed blocks always carries at least
+        // one token, and a page carrying none carries none.
         let reports_changed_blocks = !page.is_empty();
 
         Ok(ListChangedBlocksOutput {
@@ -311,50 +313,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::aws_smithy_types::DateTime::from(first.expiry_time.min(second.expiry_time))
             }),
             // "The size of the volume in GB" and "the size of the blocks IN THE SNAPSHOT,
-            // in bytes", read off the snapshot the request named: a snapshot taken from a
-            // parent is of that parent's volume, so the two sides agree on both. A
-            // comparison that reports NO changed block reports the empty list alone — it
-            // states that the two snapshots hold the same content and nothing about the
-            // geometry of either, which is what a caller reading an empty comparison is
-            // told (recorded behavior).
-            volume_size: reports_changed_blocks.then_some(second.volume_size),
-            block_size: reports_changed_blocks.then_some(second.block_size),
+            // in bytes", read off the FIRST side of the comparison — the base the diff is
+            // taken against, whose extent a caller sizing a restore target or bounding a
+            // block-index walk from this answer is told (recorded behavior). The two sides
+            // need not agree: a child may be started on a volume larger than its parent's,
+            // and it is the base's geometry this answer reports. A comparison that reports
+            // NO changed block reports the empty list alone — it states that the two
+            // snapshots hold the same content and nothing about the geometry of either.
+            volume_size: reports_changed_blocks.then_some(first.volume_size),
+            block_size: reports_changed_blocks.then_some(first.block_size),
             next_token,
         })
     }
 }
 
-/// Every changed block of `second` relative to `first`, ascending by block index.
+/// Every index the two snapshots hold different content at, ascending by block index.
 ///
 /// A `ChangedBlock` is "a block of data in an Amazon Elastic Block Store snapshot that is
-/// different from another snapshot of the same volume/snapshot lineage" and its
-/// `SecondBlockToken` is "the block token for the block index of the `SecondSnapshotId`"
-/// with no absence clause, while `FirstBlockToken` "is absent if the first snapshot does not
-/// have the changed block THAT IS ON THE SECOND SNAPSHOT" (`ChangedBlock`): the reported set
-/// is therefore walked over the blocks the SECOND snapshot holds, each kept when the first
-/// snapshot holds no block at that index or holds other bytes there — compared through the
-/// checksum each entry stores for its own bytes, which is a digest of exactly those bytes.
-/// An index the second snapshot holds no block at is not a changed block of it and is never
-/// reported.
+/// different from another snapshot of the same volume/snapshot lineage" and `FirstBlockToken`
+/// "is absent if the first snapshot does not have the changed block that is on the second
+/// snapshot" (`ChangedBlock`): a reported index is one of the two sides' content, and a side
+/// that holds no block there contributes no token, so the reported set is the SYMMETRIC
+/// DIFFERENCE of the two sides — the union of the indexes either side holds, kept where the
+/// two do not hold the same bytes there, compared through the checksum each entry stores for
+/// its own bytes, which is a digest of exactly those bytes. An index only ONE side holds is
+/// therefore reported with that side's token alone, whichever side it is, so reversing the
+/// two sides reports the same indexes with the tokens swapped.
 fn changed_blocks(first: &Snapshot, second: &Snapshot) -> Vec<ChangedBlock> {
-    second
+    let indexes: BTreeSet<i32> = first
         .blocks
-        .iter()
-        .filter(|(block_index, second_block)| {
-            first
-                .blocks
-                .get(block_index)
-                .is_none_or(|first_block| first_block.checksum != second_block.checksum)
-        })
-        .map(|(block_index, second_block)| ChangedBlock {
-            block_index: Some(*block_index),
-            // Each side's token is the one that side hands out for that index, so a caller
-            // can read either version back through `GetSnapshotBlock`.
-            first_block_token: first
-                .blocks
-                .get(block_index)
-                .map(|entry| entry.block_token.clone()),
-            second_block_token: Some(second_block.block_token.clone()),
+        .keys()
+        .chain(second.blocks.keys())
+        .copied()
+        .collect();
+    indexes
+        .into_iter()
+        .filter_map(|block_index| {
+            let first_block = first.blocks.get(&block_index);
+            let second_block = second.blocks.get(&block_index);
+            let differs = match (first_block, second_block) {
+                // Both sides hold the index: the same bytes there are no change at all.
+                (Some(held_first), Some(held_second)) => {
+                    held_first.checksum != held_second.checksum
+                }
+                // One side holds the index and the other holds nothing there, which is a
+                // difference between them whichever side it is.
+                _ => true,
+            };
+            differs.then(|| ChangedBlock {
+                block_index: Some(block_index),
+                // Each side's token is the one that side hands out for that index, so a
+                // caller can read either version back through `GetSnapshotBlock`, and the
+                // member is OMITTED for a side holding no block there — there is no block of
+                // it to name.
+                first_block_token: first_block.map(|entry| entry.block_token.clone()),
+                second_block_token: second_block.map(|entry| entry.block_token.clone()),
+            })
         })
         .collect()
 }

@@ -52,10 +52,21 @@ pub(crate) fn extent_limit(volume_size: i64) -> i32 {
     i32::try_from(limit).expect("the extent of an accepted volume size fits an i32")
 }
 
-/// The template `StartSnapshot` refuses a `VolumeSize` it will not accept with: it names
-/// only the rejected value, whichever bound rejected it.
+/// The template `StartSnapshot` refuses a `VolumeSize` no snapshot of this service may have
+/// with: it names only the rejected value, and states no bound.
 pub(crate) fn invalid_volume_size_message(volume_size: i64) -> String {
     format!("Invalid volume size: {volume_size}")
+}
+
+/// The template `StartSnapshot` refuses a `VolumeSize` that is admissible on its own but
+/// undercuts the volume of the `ParentSnapshotId` the snapshot starts from with: it names the
+/// rejected value and the volume it undercuts, without echoing the parent's id or size.
+///
+/// A DIFFERENT sentence from [`invalid_volume_size_message`], so a caller can tell a size
+/// that is inadmissible outright from one that merely undercuts its parent and could be
+/// re-requested at the parent's size.
+pub(crate) fn volume_size_below_parent_message(volume_size: i64) -> String {
+    format!("Volume size {volume_size} is smaller than parent snapshot volume")
 }
 
 /// The template `PutSnapshotBlock` refuses an unsupported `DataLength` with.

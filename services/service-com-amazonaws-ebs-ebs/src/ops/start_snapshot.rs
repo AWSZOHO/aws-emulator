@@ -153,7 +153,8 @@ use std::time::SystemTime;
 use crate::state::kms_reference::{self, request_region, KeyReference};
 use crate::state::{
     blocks_in_volume, expiry_from_timeout, fingerprint_hex_sha256, invalid_volume_size_message,
-    snapshot_encryption, too_many_tags_message, BlockEntry, Snapshot, SnapshotIdRefusal,
+    snapshot_encryption, too_many_tags_message, volume_size_below_parent_message, BlockEntry,
+    Snapshot, SnapshotIdRefusal,
     SnapshotStatus, StartSnapshotAnswer, StartSnapshotIdempotencyRecord, StoredTag,
     CLIENT_TOKEN_CONFLICT_MESSAGE, DEFAULT_SNAPSHOT_TIMEOUT_MINUTES,
     MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL, MAX_STORED_SNAPSHOTS,
@@ -373,12 +374,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // ([`blocks_in_volume`], the same bound `PutSnapshotBlock` enforces). A
                 // request whose extent does not cover the parent's therefore asks for a
                 // snapshot that cannot address the content it starts from, so the size the
-                // request asked for is rejected, with the service's one template for a
-                // `VolumeSize` it will not accept.
+                // request asked for is rejected — in its OWN words
+                // ([`volume_size_below_parent_message`]), which state that the size
+                // undercuts the parent's volume. A size the service refuses whatever else
+                // the request names (the documented maximum, above) is a different
+                // condition and keeps the generic sentence, so a caller can tell a size that
+                // is inadmissible outright from one that merely undercuts its parent and
+                // could be re-requested at the parent's size.
                 if blocks_in_volume(input.volume_size) < blocks_in_volume(parent.volume_size) {
                     return Err(validation(
                         "INVALID_VOLUME_SIZE",
-                        invalid_volume_size_message(input.volume_size),
+                        volume_size_below_parent_message(input.volume_size),
                     ));
                 }
                 // The parent decides the child's encryption STATUS, not just the type it

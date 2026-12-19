@@ -5,14 +5,13 @@
 //!
 //! The rules under test are:
 //!
-//! 1. THE COMPARISON IS OF THE CONTENT THE SECOND SNAPSHOT HOLDS: the blocks reported for
-//!    two snapshots of one lineage are exactly the indexes the SECOND snapshot holds a block
-//!    at whose bytes the first does not hold there — one the first holds no block at, or one
-//!    it holds other bytes at — ascending by index, each carrying that second snapshot's own
-//!    `BlockToken` and the first snapshot's only where that side holds the block too. An
-//!    index only the FIRST snapshot holds is not a block of the second and is never
-//!    reported. A snapshot compared against one it inherited every block from reports no
-//!    changed block.
+//! 1. THE COMPARISON IS OF WHAT THE TWO SNAPSHOTS HOLD DIFFERENTLY: the blocks reported for
+//!    two snapshots of one lineage are exactly the indexes at which the two do not hold the
+//!    same bytes — one only the first holds, one only the second holds, or one both hold
+//!    other bytes at — ascending by index, each carrying a side's own `BlockToken` exactly
+//!    where that side holds the index. Reversing the two sides reports the same indexes with
+//!    the two tokens swapped. A snapshot compared against one it inherited every block from
+//!    reports no changed block.
 //!    (See [`super::a_changed_block_is_a_block_of_the_second_snapshot`] for that rule
 //!    asserted on its own.)
 //! 2. "Returns information about the blocks that are different between two Amazon Elastic
@@ -32,16 +31,18 @@
 //!    that member's role. A first snapshot that holds no block is a BASELINE holding
 //!    nothing, which is a comparison: every block the second snapshot holds is reported,
 //!    each with no `FirstBlockToken` — "this value is absent if the first snapshot does not
-//!    have the changed block that is on the second snapshot" (`ChangedBlock`).
+//!    have the changed block that is on the second snapshot" (`ChangedBlock`), and a side
+//!    that holds an index the other does not reports its own token alone, whichever side it
+//!    is.
 //! 5. THE SNAPSHOT THE URI NAMES MUST HOLD CONTENT: one that holds no block at all has
 //!    nothing for the comparison to report, so it is refused with the same
 //!    `INVALID_SNAPSHOT_ID` validation, worded with the snapshot's own id.
 //! 6. EACH OUTPUT MEMBER IS REPORTED FROM WHAT IT DESCRIBES: an answer that reports a
-//!    changed block reports the `VolumeSize` and `BlockSize` of the snapshots under
-//!    comparison and the `ExpiryTime` of the tokens it handed out ("the time when the
-//!    `BlockToken` expires"), while a comparison that reports NO changed block reports the
-//!    empty list alone — it states that the two snapshots hold the same content and nothing
-//!    about the geometry of either.
+//!    changed block reports the `VolumeSize` and `BlockSize` of the FIRST side — the base
+//!    the diff is taken against — and the `ExpiryTime` of the tokens it handed out ("the time
+//!    when the `BlockToken` expires"), while a comparison that reports NO changed block
+//!    reports the empty list alone — it states that the two snapshots hold the same content
+//!    and nothing about the geometry of either.
 //! 7. A REPORTED TOKEN IS THE ONE ITS OWN SIDE HANDS OUT: the token reported for a side at a
 //!    changed index is a token of THAT snapshot, so `GetSnapshotBlock` on that snapshot at
 //!    that index answers with exactly the bytes that side holds there, and the token of the
@@ -174,8 +175,8 @@ pub(crate) fn reported(reply: &Reply) -> Vec<Changed> {
 /// snapshot geometry (`VolumeSize`, `BlockSize`) and the expiry of the tokens it handed out,
 /// while one that reports none reports `ChangedBlocks` alone.
 ///
-/// `volume_size` is the size the snapshots under comparison were declared with, which is
-/// what an answer that reports a changed block of them must report.
+/// `volume_size` is the size the FIRST side of the comparison was declared with, which is
+/// what an answer that reports a changed block must report.
 fn assert_token_members(case: &str, reply: &Reply, hands_out_tokens: bool, volume_size: i64) {
     let answer = reply.json();
     assert!(
@@ -187,13 +188,13 @@ fn assert_token_members(case: &str, reply: &Reply, hands_out_tokens: bool, volum
             answer.get("BlockSize").and_then(serde_json::Value::as_i64),
             Some(i64::from(BLOCK_SIZE)),
             "case {case:?}: an answer reporting a changed block must report the block size \
-             of the snapshots compared, got {answer}"
+             of the first side of the comparison, got {answer}"
         );
         assert_eq!(
             answer.get("VolumeSize").and_then(serde_json::Value::as_i64),
             Some(volume_size),
             "case {case:?}: an answer reporting a changed block must report the volume size \
-             of the snapshots compared, got {answer}"
+             of the first side of the comparison, got {answer}"
         );
         assert!(
             answer.get("ExpiryTime").is_some(),
@@ -301,11 +302,10 @@ enum Side {
     Sibling,
 }
 
-/// RULE 1 and RULE 4: the reported blocks are exactly the blocks the second snapshot holds
-/// whose bytes the first snapshot does not hold at that index, ascending, each carrying the
-/// second side's token and the first side's only where that side holds the block — and a
-/// comparison against a first snapshot that holds NOTHING reports every block the named
-/// snapshot holds.
+/// RULE 1 and RULE 4: the reported blocks are exactly the indexes at which the two snapshots
+/// do not hold the same bytes, ascending, each carrying a side's own token exactly where that
+/// side holds the index — and a comparison against a first snapshot that holds NOTHING
+/// reports every block the named snapshot holds.
 ///
 /// One lineage is built once — an empty base, a parent taken from it, a child of the parent,
 /// a grandchild of the child and a second child (sibling) of the parent — and the rows
@@ -345,13 +345,13 @@ async fn the_reported_blocks_are_the_indexes_whose_content_differs() {
             vec![(1, true, true), (2, false, true)],
         ),
         (
-            // Reversed, the child's added block 2 is an index the SECOND side holds no
-            // block at, so it is no changed block OF the second snapshot: only index 1,
-            // which both hold different bytes at, is reported.
+            // Reversed, the child's added block 2 is an index only the FIRST side holds, so
+            // it is still an index the two differ at and is reported with that side's token
+            // alone, beside index 1, which both hold different bytes at.
             "the same pair with the two sides swapped",
             Side::Child,
             Side::Parent,
-            vec![(1, true, true)],
+            vec![(1, true, true), (2, true, false)],
         ),
         (
             "two generations apart",
@@ -366,13 +366,13 @@ async fn the_reported_blocks_are_the_indexes_whose_content_differs() {
             vec![(3, false, true)],
         ),
         (
-            // The sibling's own block 4 is held by the FIRST side alone, so the comparison
-            // of it against the child reports only what the child holds: 1 (other bytes)
-            // and 2 (a block the sibling holds nothing at).
+            // The sibling's own block 4 is held by the FIRST side alone and the child's own
+            // block 2 by the second alone, so both are reported beside index 1, which the
+            // two hold other bytes at — each with the token of the side that holds it.
             "two siblings of one parent",
             Side::Sibling,
             Side::Child,
-            vec![(1, true, true), (2, false, true)],
+            vec![(1, true, true), (2, false, true), (4, true, false)],
         ),
         ("a snapshot against itself", Side::Child, Side::Child, Vec::new()),
         (
@@ -410,10 +410,11 @@ async fn the_reported_blocks_are_the_indexes_whose_content_differs() {
                 "case {case:?}: block {index} must report a FirstBlockToken only when the \
                  first snapshot holds it, got {block:?}"
             );
-            assert!(
-                *second_holds && block.second_block_token.is_some(),
-                "case {case:?}: block {index} is a block of the second snapshot, so it must \
-                 report a SecondBlockToken, got {block:?}"
+            assert_eq!(
+                block.second_block_token.is_some(),
+                *second_holds,
+                "case {case:?}: block {index} must report a SecondBlockToken only when the \
+                 second snapshot holds it, got {block:?}"
             );
             // The two sides are distinct snapshots, so one index never reports one token
             // twice: each side hands out its own.
@@ -1022,13 +1023,14 @@ fn seed_at(blocks: &[(i32, u8)], block_index: i32) -> Option<u8> {
         .map(|(_, seed)| *seed)
 }
 
-/// Every changed block of `second`, ascending: the indexes `second` holds a block at whose
-/// seed `first` does not hold at that index.
-fn changed_indexes_of_second(first: &[(i32, u8)], second: &[(i32, u8)]) -> Vec<i32> {
-    let mut indexes: Vec<i32> = second
+/// Every changed index of the two sides, ascending: the indexes at which the two do not hold
+/// the same bytes, whichever side holds the block there.
+fn changed_indexes(first: &[(i32, u8)], second: &[(i32, u8)]) -> Vec<i32> {
+    let mut indexes: Vec<i32> = first
         .iter()
-        .filter(|(index, seed)| seed_at(first, *index) != Some(*seed))
+        .chain(second.iter())
         .map(|(index, _)| *index)
+        .filter(|index| seed_at(first, *index) != seed_at(second, *index))
         .collect();
     indexes.sort_unstable();
     indexes.dedup();
@@ -1200,7 +1202,7 @@ async fn each_reported_token_reads_its_own_sides_bytes_back() {
     for (case, first, first_blocks, second, second_blocks) in rows {
         let reply = compared(&router, case, first, second, "").await;
         let blocks = reported(&reply);
-        let expected = changed_indexes_of_second(&first_blocks, &second_blocks);
+        let expected = changed_indexes(&first_blocks, &second_blocks);
         let indexes: Vec<i32> = blocks.iter().map(|block| block.block_index).collect();
         assert_eq!(
             indexes, expected,
@@ -1218,10 +1220,11 @@ async fn each_reported_token_reads_its_own_sides_bytes_back() {
                 "case {case:?}: block {index} must carry a FirstBlockToken exactly when the \
                  first snapshot holds that block, got {block:?}"
             );
-            assert!(
-                second_seed.is_some() && block.second_block_token.is_some(),
-                "case {case:?}: block {index} is a block of the second snapshot, so it must \
-                 carry a SecondBlockToken, got {block:?}"
+            assert_eq!(
+                block.second_block_token.is_some(),
+                second_seed.is_some(),
+                "case {case:?}: block {index} must carry a SecondBlockToken exactly when the \
+                 second snapshot holds that block, got {block:?}"
             );
 
             if let (Some(token), Some(seed)) = (block.first_block_token.as_deref(), first_seed) {

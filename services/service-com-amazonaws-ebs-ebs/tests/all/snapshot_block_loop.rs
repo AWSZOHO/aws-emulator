@@ -46,11 +46,11 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_ebs_ebs::{state::service_state, EmulatedService};
 
 // The refusal of an out-of-extent `BlockIndex`, the extent arithmetic it is computed from
-// and the wording of a rejected `VolumeSize` are stated once, by the suite that owns the
-// declared-value refusals; the extent rule below reads them from there rather than
-// restating either the wording or the assertion.
+// and the wording of a `VolumeSize` rejected for undercutting its parent are stated once, by
+// the suite that owns the declared-value refusals; the extent rule below reads them from
+// there rather than restating either the wording or the assertion.
 use crate::declared_block_inputs::{
-    assert_validation, beyond_extent_message, extent_limit, invalid_volume_size_message,
+    assert_validation, beyond_extent_message, extent_limit, volume_size_below_parent_message,
 };
 // The refusal a snapshot the read path cannot resolve answers with, owned by the suite
 // whose rule that is: a snapshot its `Timeout` cancelled is one of them.
@@ -1524,8 +1524,9 @@ const LINEAGES: &[Lineage] = &[
 /// covers, so a child whose requested volume is smaller than the volume of the
 /// `ParentSnapshotId` it starts from — and would therefore begin life holding offsets it
 /// cannot address — is refused with the modelled `ValidationException`
-/// (`INVALID_VOLUME_SIZE`). A child at or above the parent's volume is accepted and
-/// inherits the parent's indexes, every one of them inside the volume the child reports.
+/// (`INVALID_VOLUME_SIZE`), in the sentence that names the volume it undercuts. A child at or
+/// above the parent's volume is accepted and inherits the parent's indexes, every one of them
+/// inside the volume the child reports.
 #[tokio::test]
 async fn a_child_snapshot_is_refused_a_volume_smaller_than_its_parents() {
     let router = router();
@@ -1562,7 +1563,7 @@ async fn a_child_snapshot_is_refused_a_volume_smaller_than_its_parents() {
                     &case,
                     &reply,
                     "INVALID_VOLUME_SIZE",
-                    &invalid_volume_size_message(*child_volume_size),
+                    &volume_size_below_parent_message(*child_volume_size),
                 );
                 assert!(
                     reply.json().get("SnapshotId").is_none(),
@@ -1574,7 +1575,7 @@ async fn a_child_snapshot_is_refused_a_volume_smaller_than_its_parents() {
                     &format!("{case}, repeated under the same ClientToken"),
                     &retried,
                     "INVALID_VOLUME_SIZE",
-                    &invalid_volume_size_message(*child_volume_size),
+                    &volume_size_below_parent_message(*child_volume_size),
                 );
                 continue;
             }

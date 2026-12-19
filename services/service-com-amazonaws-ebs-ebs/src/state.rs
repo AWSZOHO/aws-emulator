@@ -1219,17 +1219,29 @@ pub fn unsupported_checksum_algorithm_message(algorithm: &str) -> String {
 }
 
 /// The message `StartSnapshot` answers with when `VolumeSize` is outside the sizes the
-/// service accepts: a request-derived template naming only the rejected value.
+/// service accepts OUTRIGHT: a request-derived template naming only the rejected value.
 ///
 /// It states no bound: the refusal reports which input was rejected, and the bound that
-/// rejected it is documentation, not part of this sentence. Two bounds reject a
-/// `VolumeSize`, and both are reported with THIS one sentence, since both are the same
-/// member carrying a size the service will not accept: [`MAX_VOLUME_SIZE_GIB`], from
-/// `StartSnapshotRequest$VolumeSize`'s "The maximum size is 65536 GiB (64 TiB)", and the
-/// volume of the `ParentSnapshotId` the snapshot starts from, below which the requested
-/// volume could not address the content it inherits (see [`blocks_in_volume`]).
+/// rejected it is documentation, not part of this sentence. The bound this sentence reports
+/// is [`MAX_VOLUME_SIZE_GIB`], from `StartSnapshotRequest$VolumeSize`'s "The maximum size is
+/// 65536 GiB (64 TiB)" — a size no snapshot of this service may have, whatever else the
+/// request names. A size that is admissible on its own and only undercuts the volume of the
+/// `ParentSnapshotId` the snapshot starts from is a DIFFERENT refusal with its own sentence
+/// ([`volume_size_below_parent_message`]), so a caller can tell the two apart.
 pub fn invalid_volume_size_message(volume_size: i64) -> String {
     format!("Invalid volume size: {volume_size}")
+}
+
+/// The message `StartSnapshot` answers with when `VolumeSize` is admissible on its own but
+/// addresses less than the volume of the parent snapshot the new snapshot starts from.
+///
+/// A request-derived template naming ONE value, the `VolumeSize` the request carried, and
+/// stating which volume it undercuts — the parent snapshot's — without echoing the parent's
+/// id or its size: the condition is that the requested volume cannot address the content it
+/// inherits (see [`blocks_in_volume`]), and the sentence states that condition rather than
+/// the numbers the comparison was made over.
+pub fn volume_size_below_parent_message(volume_size: i64) -> String {
+    format!("Volume size {volume_size} is smaller than parent snapshot volume")
 }
 
 /// The message `StartSnapshot` answers with when a request carries more `Tags` than one
