@@ -111,6 +111,11 @@ struct Refusal {
 /// Every call this suite asks for the deregistered id: the read the recording shows
 /// refused, the mutating calls on the other error family, and the application-scoped
 /// listings.
+///
+/// A SELECTION, not a census: what every operation taking an `ApplicationId` answers for
+/// an id naming no registered application is [`crate::application_reference_refusals`],
+/// which checks its own rows against the shipped model. The rows here are the calls this
+/// suite asks about a deregistration, each on the family its own model declares.
 const REFUSALS: &[Refusal] = &[
     Refusal {
         path: "/get-application",

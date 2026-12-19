@@ -42,16 +42,20 @@ use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 /// The Smithy model this crate ships, the one its handlers are generated from and the
 /// one `smithy_query` answers from. Resolved at compile time from the crate root, read
 /// at run time, so no test depends on the working directory.
-const MODEL_PATH: &str = concat!(
+pub(crate) const MODEL_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/com-amazonaws-ssmsap-ssmsap.json"
 );
 
 /// The namespace every shape of this service is declared in.
-const NAMESPACE: &str = "com.amazonaws.ssmsap";
+pub(crate) const NAMESPACE: &str = "com.amazonaws.ssmsap";
 
 /// The shipped model, parsed.
-fn model() -> Value {
+///
+/// `pub(crate)` so every suite of this target that derives an expectation from the model
+/// reads the SAME file through the same loader
+/// ([`crate::application_reference_refusals`] checks its census of refusals against it).
+pub(crate) fn model() -> Value {
     let text = std::fs::read_to_string(MODEL_PATH)
         .unwrap_or_else(|error| panic!("the crate ships its model at {MODEL_PATH}: {error}"));
     serde_json::from_str(&text).expect("the shipped Smithy model is JSON")
