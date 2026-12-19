@@ -22,10 +22,12 @@
 //! The refusals, each the modelled one for what it refuses:
 //!
 //! * a `TemplateArn` whose FORM is not a role template's ARN —
-//!   `arn:<partition>:iam::aws:role-template/<service principal>/<name>:<major version>`,
-//!   whichever way it misses that form — which is a value the member cannot take rather than
-//!   a template that happens to be missing: `400` `<Code>ValidationError</Code>` stating
-//!   IAM's unparseable-ARN sentence ([`crate::state::unreadable_role_template_arn`]).
+//!   `arn:<partition>:iam::aws:role-template/<identity>:<major version>`, whichever way it
+//!   misses that form — which is a value the member cannot take rather than a template that
+//!   happens to be missing: `400` `<Code>ValidationError</Code>` stating IAM's
+//!   unparseable-ARN sentence ([`crate::state::unreadable_role_template_arn`]). How many
+//!   segments the identity spells before the template's own name is NOT part of that form, so
+//!   an ARN naming the template alone is resolved rather than refused.
 //! * an ARN neither the account recorded a template under nor a service publishes one at,
 //!   or a minor version no such template carries, references "a resource entity that does
 //!   not exist": `404` `<Code>NoSuchEntity</Code>` naming the template the request

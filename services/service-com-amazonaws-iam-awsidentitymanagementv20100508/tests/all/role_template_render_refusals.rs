@@ -11,10 +11,12 @@
 //! 1. `arnType` bounds only the length (20..2048), so the FORM of the value supplied for "the
 //!    Amazon Resource Name (ARN) of the role template" (`AcquireRole$TemplateArn`) is read
 //!    before anything is resolved: a value that is not
-//!    `arn:<partition>:iam::aws:role-template/<service principal>/<name>:<major version>` is a
-//!    value the member cannot take rather than a template that happens to be missing, so it is
-//!    refused with the query protocol's validation fault (HTTP 400, code `ValidationError`)
-//!    stating IAM's unparseable-ARN sentence, which quotes nothing of the value.
+//!    `arn:<partition>:iam::aws:role-template/<identity>:<major version>` is a value the member
+//!    cannot take rather than a template that happens to be missing, so it is refused with the
+//!    query protocol's validation fault (HTTP 400, code `ValidationError`) stating IAM's
+//!    unparseable-ARN sentence, which quotes nothing of the value. How many segments the
+//!    identity spells is no part of that form, which is the rule
+//!    `tests/all/role_template_arn_identity_segments.rs` holds.
 //! 2. A template is rendered from the values the call resolves for its parameters — the ones
 //!    the request supplies, and otherwise the parameter's published default
 //!    (`ParameterDefinition$DefaultValue`, "the value that the service uses for the parameter
@@ -97,8 +99,10 @@ async fn a_template_arn_outside_the_role_template_form_is_refused_as_unreadable(
     // Rows differ along HOW the value misses the form: not an ARN at all, another service's
     // namespace, another resource type, a Region where a role template carries none, an
     // account field that is not the publisher, a missing major version, a major version that
-    // is no positive integer, and a missing name or publisher — on the published minimum
-    // length of `arnType` as well, which the form itself cannot reach.
+    // is no positive integer, and a missing name — on the published minimum length of
+    // `arnType` as well, which the form itself cannot reach. (A value whose identity merely
+    // spells fewer or more SEGMENTS than the catalog does takes the form and is resolved —
+    // `tests/all/role_template_arn_identity_segments.rs` is the rule for it.)
     let rows: Vec<(&str, String)> = vec![
         ("no ARN at all", "not-an-arn-but-long-enough".to_string()),
         (
@@ -144,10 +148,6 @@ async fn a_template_arn_outside_the_role_template_form_is_refused_as_unreadable(
             "a major version that is no number",
             "arn:aws:iam::aws:role-template/partner.amazonaws.com/PartnerDeployment:latest"
                 .to_string(),
-        ),
-        (
-            "no publishing service",
-            "arn:aws:iam::aws:role-template/PartnerDeployment:1".to_string(),
         ),
         (
             "an empty template name",

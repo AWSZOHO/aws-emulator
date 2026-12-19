@@ -130,9 +130,14 @@ pub const ROLE_TEMPLATE_ARN_NOT_PUBLISHED_BY_AWS: &str =
 ///    ever exist, so it is one the ARN parser cannot read rather than a shape defect, and it
 ///    answers the unparseable sentence too;
 /// 4. anything else about the form — another service's namespace, a Region, another resource
-///    type, or an identity that is not `<service principal>/<template name>:<major version>`
-///    — answers the sentence stating the whole form ([`ROLE_TEMPLATE_ARN_NOT_VALID`]), as
+///    type, or an identity that does not end in `<template name>:<major version>` — answers
+///    the sentence stating the whole form ([`ROLE_TEMPLATE_ARN_NOT_VALID`]), as
 ///    [`PublishedRoleTemplate::arn`] builds it.
+///
+/// How many segments the identity carries BEFORE the template's own name is not part of the
+/// form ([`role_template_arn_identity`]): the identity is the publisher's handle on the
+/// template, so an ARN spelling one segment fewer or one more than the catalog does addresses a
+/// template nothing published rather than a value the member cannot take.
 ///
 /// The six fields come from the crate's ONE caller-supplied-ARN parse (`service_common::arn`).
 pub fn role_template_arn_refusal(value: &str) -> Option<&'static str> {
@@ -181,27 +186,70 @@ const MAX_MANAGED_BY_VALUE_CHARACTERS: usize = 128;
 /// A value that is not a role template's ARN at all answers `false`: that it is no such ARN is
 /// the reading beside this one ([`role_template_arn_refusal`]), not this one's.
 pub fn role_template_arn_identity_past_published_length(value: &str) -> bool {
-    let Some(arn) = ::service_common::arn::parse(value) else {
+    let Some(identity) = role_template_arn_identity(value) else {
         return false;
     };
-    if arn.vendor != IAM_ARN_VENDOR || arn.resource_type() != ROLE_TEMPLATE_ARN_RESOURCE {
-        return false;
+    identity.template_name.chars().count() > MAX_ROLE_TEMPLATE_NAME_CHARACTERS
+        || identity
+            .publisher_segments()
+            .any(|segment| segment.chars().count() > MAX_MANAGED_BY_VALUE_CHARACTERS)
+}
+
+/// The parts the identity of a role template's ARN spells: the template's own NAME, the major
+/// version written after it, and the path of the publishing service written before it.
+///
+/// How many segments that path carries is NOT read here, and is no part of the form
+/// ([`is_role_template_arn`]): the catalog spells one ([`PublishedRoleTemplate::arn`]), but the
+/// identity is the publisher's handle on the template rather than a field of this API, so an
+/// identity of one segment or of three names a template that is simply not published rather
+/// than a value the member cannot take.
+struct RoleTemplateArnIdentity<'a> {
+    /// Everything before the template's own name, without its trailing separator, and `None`
+    /// where the identity spells the name alone.
+    publisher_path: Option<&'a str>,
+    /// The template's own name — `RoleTemplateVersion$TemplateName`.
+    template_name: &'a str,
+    /// What is written after the name's colon, as written, and `None` where no colon follows
+    /// the name. Whether it spells a major version is the form's reading
+    /// ([`is_major_version`]), not this one's.
+    major_version: Option<&'a str>,
+}
+
+impl<'a> RoleTemplateArnIdentity<'a> {
+    /// The segments of the publishing service's path, in order; none where the identity spells
+    /// the template's name alone.
+    fn publisher_segments(&self) -> impl Iterator<Item = &'a str> {
+        self.publisher_path.into_iter().flat_map(|path| path.split('/'))
     }
-    let Some(identity) = arn
+}
+
+/// The identity `value` spells after `role-template/`, or `None` where `value` is no ARN of a
+/// role template's resource type at all — which is the reading beside this one
+/// ([`role_template_arn_refusal`]) rather than this one's.
+fn role_template_arn_identity(value: &str) -> Option<RoleTemplateArnIdentity<'_>> {
+    let arn = ::service_common::arn::parse(value)?;
+    if arn.vendor != IAM_ARN_VENDOR || arn.resource_type() != ROLE_TEMPLATE_ARN_RESOURCE {
+        return None;
+    }
+    let identity = arn
         .resource
         .strip_prefix(ROLE_TEMPLATE_ARN_RESOURCE)
-        .and_then(|rest| rest.strip_prefix('/'))
-    else {
-        return false;
+        .and_then(|rest| rest.strip_prefix('/'))?;
+    // The template's own name is the LAST segment: everything before it names the service that
+    // publishes the template, however many segments that takes.
+    let (publisher_path, named) = match identity.rsplit_once('/') {
+        Some((publisher_path, named)) => (Some(publisher_path), named),
+        None => (None, identity),
     };
-    // The identity is read exactly as the form states it; a value that does not spell its
-    // parts has no part to measure, and is the form's business rather than this reading's.
-    let Some((service_principal, named)) = identity.split_once('/') else {
-        return false;
+    let (template_name, major_version) = match named.split_once(':') {
+        Some((template_name, major_version)) => (template_name, Some(major_version)),
+        None => (named, None),
     };
-    let template_name = named.split_once(':').map_or(named, |(name, _)| name);
-    service_principal.chars().count() > MAX_MANAGED_BY_VALUE_CHARACTERS
-        || template_name.chars().count() > MAX_ROLE_TEMPLATE_NAME_CHARACTERS
+    Some(RoleTemplateArnIdentity {
+        publisher_path,
+        template_name,
+        major_version,
+    })
 }
 
 /// How an ACQUISITION refuses a value supplied for a role template's ARN whose FORM is not
@@ -218,9 +266,11 @@ pub fn role_template_arn_identity_past_published_length(value: &str) -> bool {
 ///
 /// Two readings, one sentence: an identity past the length IAM publishes for its parts
 /// ([`role_template_arn_identity_past_published_length`]) and a shape that is not
-/// `arn:<partition>:iam::aws:role-template/<service principal>/<name>:<major version>` are
-/// both values the parser cannot read, so neither is carried into the lookup and reported as a
-/// template the account does not hold.
+/// `arn:<partition>:iam::aws:role-template/<identity>:<major version>` are both values the
+/// parser cannot read, so neither is carried into the lookup and reported as a template the
+/// account does not hold. An ARN that DOES take that form and resolves nothing is the template
+/// the account does not hold, however many segments its identity spells
+/// ([`is_role_template_arn`]).
 ///
 /// A READ of a template version words the same family of defects by CLASS
 /// ([`role_template_arn_refusal`]), which is what its own recorded refusals state. The two
@@ -233,6 +283,12 @@ pub fn unreadable_role_template_arn<E>(value: &str) -> Option<crate::scaffolded:
 
 /// Whether `value` is of the form a role template's ARN takes
 /// ([`ROLE_TEMPLATE_ARN_NOT_VALID`] states it).
+///
+/// The form is the ARN's FIELDS — IAM's namespace, no Region, the publisher in the account
+/// field — and an identity ending in `<template name>:<major version>` whose segments each
+/// carry something. How many segments precede the name is the publisher's business rather than
+/// the form's ([`role_template_arn_identity`]), so an identity of one segment reads as a
+/// template's identity and is resolved like any other.
 fn is_role_template_arn(value: &str) -> bool {
     let Some(arn) = ::service_common::arn::parse(value) else {
         return false;
@@ -243,26 +299,15 @@ fn is_role_template_arn(value: &str) -> bool {
     {
         return false;
     }
-    let Some(identity) = arn
-        .resource
-        .strip_prefix(ROLE_TEMPLATE_ARN_RESOURCE)
-        .and_then(|rest| rest.strip_prefix('/'))
-    else {
+    let Some(identity) = role_template_arn_identity(value) else {
         return false;
     };
-    // `<service principal>/<template name>:<major version>`: three parts, none of them
-    // empty, and the major version a positive integer — "the major version number of the
-    // role template" (`RoleTemplateVersion$MajorVersion`) — written as a number is.
-    let Some((service_principal, named)) = identity.split_once('/') else {
-        return false;
-    };
-    let Some((template_name, major_version)) = named.split_once(':') else {
-        return false;
-    };
-    !service_principal.is_empty()
-        && !template_name.is_empty()
-        && !template_name.contains('/')
-        && is_major_version(major_version)
+    // The template's name carries something, every segment naming its publisher carries
+    // something, and the major version is a positive integer — "the major version number of
+    // the role template" (`RoleTemplateVersion$MajorVersion`) — written as a number is.
+    !identity.template_name.is_empty()
+        && identity.publisher_segments().all(|segment| !segment.is_empty())
+        && identity.major_version.is_some_and(is_major_version)
 }
 
 /// Whether `value` spells a role template's major version: a positive integer in decimal,

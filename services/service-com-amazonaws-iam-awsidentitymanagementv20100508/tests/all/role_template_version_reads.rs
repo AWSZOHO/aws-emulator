@@ -634,9 +634,9 @@ async fn a_disabled_template_is_reported_rather_than_refused() {
 /// Rows span the ARN's shape inside the lengths IAM publishes for the parts a role template's
 /// identity spells — including a template name on the published MAXIMUM of
 /// `roleTemplateNameType` (1..128) — the recorded template's own publisher and the published
-/// catalog, each addressed at a name, a case and a major version nothing resolves. (An identity
-/// PAST those lengths names no template that could exist, which is the ARN reading beside this
-/// one rather than a missing resource.)
+/// catalog, each addressed at a name, a case, a major version and a number of identity segments
+/// nothing resolves. (An identity PAST those lengths names no template that could exist, which
+/// is the ARN reading beside this one rather than a missing resource.)
 #[tokio::test]
 async fn an_arn_no_template_resolves_under_is_refused_as_a_missing_entity() {
     // "`TemplateName` (roleTemplateNameType, len 1..128)" (`smithy_query(query="shape",
@@ -677,6 +677,14 @@ async fn an_arn_no_template_resolves_under_is_refused_as_a_missing_entity() {
         (
             "a published template addressed at another major version",
             "arn:aws:iam::aws:role-template/iam.amazonaws.com/PowerUserRoleTemplate:2".to_string(),
+        ),
+        (
+            "the recorded template's name under a publisher path of a further segment",
+            format!("arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/team/ReadFixture:1"),
+        ),
+        (
+            "the recorded template's name with no publishing service before it",
+            "arn:aws:iam::aws:role-template/ReadFixture:1".to_string(),
         ),
     ];
 
@@ -780,10 +788,11 @@ async fn a_minor_version_a_resolved_template_does_not_carry_is_refused_as_missin
 /// published MINIMUM length of `arnType`, 20), a role-template ARN whose account field is not
 /// the publisher `aws` (an account number, another account's number, no account at all, and
 /// another publisher's name), one that names a Region, and a role-template ARN whose identity
-/// is not `<service principal>/<template name>:<major version>` — a single segment, no major
-/// version, an empty part, and a major version that is not a positive integer without
-/// leading zeros — with one row carrying two defects at once, which pins which class is
-/// reported when a value is both in an account's namespace and of the wrong shape.
+/// does not end in `<template name>:<major version>` — no major version, an empty part, and a
+/// major version that is not a positive integer without leading zeros — with one row carrying
+/// two defects at once, which pins which class is reported when a value is both in an account's
+/// namespace and of the wrong shape. (How many segments the identity spells is no part of the
+/// form: `tests/all/role_template_arn_identity_segments.rs` is the rule for that.)
 #[tokio::test]
 async fn a_template_arn_whose_form_is_not_a_role_templates_is_refused_as_a_bad_value() {
     let shortest = "arn:aws:iam:::rt/aaa".to_string();
@@ -874,7 +883,7 @@ async fn a_template_arn_whose_form_is_not_a_role_templates_is_refused_as_a_bad_v
             TEMPLATE_ARN_NOT_VALID,
         ),
         (
-            "a role-template ARN of a single trailing segment",
+            "a role-template ARN of a single trailing segment naming no major version",
             "arn:aws:iam::aws:role-template/nonexistent-role-template".to_string(),
             TEMPLATE_ARN_NOT_VALID,
         ),
@@ -891,11 +900,6 @@ async fn a_template_arn_whose_form_is_not_a_role_templates_is_refused_as_a_bad_v
         (
             "a role-template ARN naming no publishing service",
             "arn:aws:iam::aws:role-template//ReadFixture:1".to_string(),
-            TEMPLATE_ARN_NOT_VALID,
-        ),
-        (
-            "a role-template ARN carrying a further segment",
-            format!("arn:aws:iam::aws:role-template/{RECORDED_PUBLISHER}/team/ReadFixture:1"),
             TEMPLATE_ARN_NOT_VALID,
         ),
         // An identity past the length IAM publishes for the parts it spells — "`TemplateName`
