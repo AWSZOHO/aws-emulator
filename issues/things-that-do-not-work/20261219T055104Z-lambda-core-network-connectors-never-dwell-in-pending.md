@@ -1,0 +1,49 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: lambda-core.network-connector-update-pending-conflict-then-active-success lambda-core.pending-connector-rejects-update-and-delete
+Issue-Shape-Id: com.amazonaws.lambdacore#LambdaCoreApiService
+Issue-Key: lambda-core.network-connector-update-pending-conflict-then-active-success|_error#8|AssertionError|raise AssertionError("the call unexpectedly SUCCEEDED; real AWS rejects it")
+Issue-Key: lambda-core.pending-connector-rejects-update-and-delete|run#11|AssertionError|assert proven, (
+Issue-Finder-Service: com.amazonaws.lambdacore#LambdaCoreApiService
+Issue-Trace-Services: com.amazonaws.lambdacore#LambdaCoreApiService
+Issue-Commit: 98d601443582f07d25af1286c107cd15488bc61d
+
+# lambda-core network connectors never dwell in PENDING, so the state-gated Update and Delete refusals are unreachable
+
+> _Note: this issue was identified against the code base at commit `98d601443582f07d25af1286c107cd15488bc61d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+UpdateNetworkConnector
+
+## Description
+Two net-new root causes in lambda-core's network-connector lifecycle. Both are grounded in the same underlying defect — the PENDING provisioning window the service documents has zero length in the emulator, so no request a client can send ever meets a connector in PENDING — but each leaves a DIFFERENT modeled refusal unreachable, and both must be closed (and re-replayed) before this issue is done.
+
+Cause 1 of 2: UpdateNetworkConnector on a connector that is still PENDING is ACCEPTED instead of refused with ResourceConflictException.
+AWS: Smithy (com.amazonaws.lambdacore) UpdateNetworkConnector documents "The connector must be in ACTIVE state to accept updates"; NetworkConnectorState declares PENDING ("Being created, resources provisioning") and ACTIVE ("Active and ready for use"); ResourceConflictException is modeled on the operation with httpError 409 and is documented for "attempting to modify a resource that is not in a state that permits the operation". A connector is created in PENDING and provisioning takes an observable amount of time (the client is told to poll GetNetworkConnector until State reaches ACTIVE), so an Update issued immediately after CreateNetworkConnector is refused HTTP 409 / ResourceConflictException with the message "Network connector <Id> is in state Pending and cannot be updated. Only ACTIVE connectors can be updated." — fixed text "Network connector ", " is in state ", " and cannot be updated. Only ACTIVE connectors can be updated."; the only variable parts are the connector's service-assigned Id and the state name spelled as a word (Pending), both taken from the emulator's own state, never from one recording.
+Emulator: CreateNetworkConnector's 202 reports State PENDING, but the very next call sees the connector already ACTIVE, so the ACTIVE gate in the Update handler never fires and the Update is accepted with HTTP 202. The replayed check asserted a refusal and got a success ("the call unexpectedly SUCCEEDED; real AWS rejects it").
+Why: a client that reconfigures a connector it has just created is told the update was accepted when AWS would have refused it with a retryable 409, so it never learns it must wait for ACTIVE; conversely code that handles the conflict-and-retry path is never exercised, and the emulator reports a configuration as applied while AWS would still hold the original.
+Fix: the connector's PENDING -> ACTIVE transition must stay owed for long enough that a client's next request still sees PENDING (the provisioning clock in the service's state, which currently makes the transition due at the instant the create answers). The refusal itself and its wording are already correct in the handler's ACTIVE gate — it is only unreachable.
+Traces: lambda-core.network-connector-update-pending-conflict-then-active-success; lambda-core.pending-connector-rejects-update-and-delete.
+
+Cause 2 of 2: DeleteNetworkConnector on a connector that is still PENDING is ACCEPTED instead of refused with ResourceConflictException.
+AWS: DeleteNetworkConnector models ResourceConflictException (httpError 409) and NetworkConnectorState documents PENDING as provisioning-in-flight; a connector may be deleted from ACTIVE or FAILED, so a delete issued while the connector is PENDING is refused HTTP 409 / ResourceConflictException with the message "Network connector is in PENDING state and cannot be deleted" — fixed text apart from the state name, which is the wire value of NetworkConnectorState for the state the resource is actually in. The positive control is the same Delete once the connector is ACTIVE: it is accepted with 202, echoes the connector's Id and reports State DELETING, and a later Get answers ResourceNotFoundException with "Network connector not found: <Arn>".
+Emulator: because the connector is ACTIVE by the time any second request arrives, the delete-state gate never fires and the Delete is accepted; the check could not observe either PENDING refusal across five fresh connectors and failed with "no connector stayed PENDING through both the Update and the Delete, so neither refusal could be observed against a PENDING connector".
+Why: a client that deletes a connector whose ENIs are still provisioning is told the deletion was accepted where AWS refuses it, so teardown ordering bugs (deleting before the resource exists) pass against the emulator and fail against AWS.
+Fix: same provisioning clock as cause 1, plus confirmation that DeleteNetworkConnector's not-deletable-from-this-state gate is reached for PENDING; the refusal payload itself already exists in the service's state module.
+Traces: lambda-core.pending-connector-rejects-update-and-delete.
+
+Neither cause is covered by an open issue: 20261023T022015Z-lambda-core-admits-requests-aws-refuses-and-misclassifies.md carries CreateNetworkConnector/UpdateNetworkConnector/GetNetworkConnector replay keys for request-validation and identifier-classification refusals (missing ClientToken, malformed EC2 references, bad ARNs, cross-account), not for lifecycle-state gating, and 20261109T163455Z-cloudformation-ec2-lambda-core-aws-lambda-networkconnector-is.md is about the CloudFormation resource type.
+
+## Evidence
+Cause 1 — check lambda-core.network-connector-update-pending-conflict-then-active-success: CreateNetworkConnector answered State='PENDING'; the immediately following UpdateNetworkConnector (same connector, one extra SecurityGroupId) was expected to raise ResourceConflictException with message "Network connector <connector Id> is in state Pending and cannot be updated. Only ACTIVE connectors can be updated." and instead returned success — AssertionError: "the call unexpectedly SUCCEEDED; real AWS rejects it" (check_lambda_core_network_connector_update_pending_conflict_then_active_success.py line 140, raised from line 47).
+
+Cause 2 — check lambda-core.pending-connector-rejects-update-and-delete: across five freshly created connectors, every connector reported State='PENDING' in the CreateNetworkConnector response but was no longer PENDING on the next GetNetworkConnector, so neither the PENDING Update refusal (expected 409 ResourceConflictException, "Network connector <Id> is in state Pending and cannot be updated. Only ACTIVE connectors can be updated.") nor the PENDING Delete refusal (expected 409 ResourceConflictException, "Network connector is in PENDING state and cannot be deleted") could be observed — AssertionError: "no connector stayed PENDING through both the Update and the Delete, so neither refusal could be observed against a PENDING connector" (check_lambda_core_pending_connector_rejects_update_and_delete.py line 259).
+
+Supporting source citations: services/service-com-amazonaws-lambdacore-lambdacoreapiservice/src/state.rs lines 195-197 (`settles_at(started) -> started`, i.e. the provisioning transition is due at the instant the starting call answers) and lines 329-347 (`NetworkConnector::settle` materialises it on the first subsequent read); the gates that are therefore never reached are services/service-com-amazonaws-lambdacore-lambdacoreapiservice/src/ops/update_network_connector.rs lines 308-313 and 423-428 together with state.rs lines 868-874 (`update_requires_active`) and lines 883-887 (`delete_refused_in_state`).
+
+## Steps to Reproduce
+1. Build and boot the emulator and replay the behavioral suite (run_behavioral_suite).
+2. Cause 1: CreateNetworkConnector with a VpcEgressConfiguration (one subnet, one security group, NetworkProtocol IPv4, AssociatedComputeResourceTypes [MicroVm]) and a valid OperatorRole; confirm the response reports State='PENDING'. Immediately call UpdateNetworkConnector on the returned Id with a Configuration adding a second SecurityGroupId — observe HTTP 202 success instead of HTTP 409 ResourceConflictException 'Network connector <Id> is in state Pending and cannot be updated. Only ACTIVE connectors can be updated.'
+3. Cause 2: create another connector the same way, confirm State='PENDING' in the create response, then call GetNetworkConnector on it — observe State already 'ACTIVE' on the first read. Call DeleteNetworkConnector while the connector should still be PENDING — observe HTTP 202 acceptance instead of HTTP 409 ResourceConflictException 'Network connector is in PENDING state and cannot be deleted'.
+4. Re-replay checks lambda-core.network-connector-update-pending-conflict-then-active-success and lambda-core.pending-connector-rejects-update-and-delete to confirm both causes are closed; the second check also verifies the positive controls (Delete once ACTIVE returns State DELETING and the connector later answers ResourceNotFoundException 'Network connector not found: <Arn>').
