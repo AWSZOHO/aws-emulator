@@ -12,6 +12,8 @@
 //! handler's rather than calling into it, because one operation's request is one file's to
 //! read, and the two requests differ: this operation models no `GroupName`, and it documents
 //! the flat EC2-Classic members as not supported rather than as the older spelling of a rule.
+//! The two directions also answer a rule the group does NOT hold differently, and for the same
+//! reason — the model documents a refusal for the inbound half only (see the matching below).
 //!
 //! ## Shape of an operation
 //!
@@ -169,14 +171,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries the Region this request was signed for, which is what says which
-        // VPC of the account is the DEFAULT one and therefore whether a rule the group does
-        // not hold is forgiven. The store is reached through the engine held on `self`.
+        // Nothing here is decided by the Region this request was signed for: an outbound rule
+        // the group does not hold is REPORTED rather than refused, whichever VPC holds the
+        // group (see the matching below), and this operation models no group NAME to resolve
+        // in a Region's default VPC. The store is reached through the engine held on `self`.
         use crate::state;
-
-        let region = state::request_region(ctx.parts());
 
         // "The ID of the security group" (`$GroupId`) is the one member this operation
         // requires, and it is the only handle it takes: unlike the inbound half, this
@@ -279,20 +280,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Every group this crate stores is created INTO a VPC, so a record carrying no
         // `VpcId` is one no writer here can produce; it is read as "no VPC of this
-        // account", which is the conservative answer on both counts below — such a group
-        // is not in the DEFAULT VPC, so a rule it does not hold is refused rather than
-        // forgiven, and a referenced group named by name is looked for in no VPC.
+        // account", which is the conservative answer here — a referenced group named by name
+        // is then looked for in no VPC and so matches no stored rule.
         let vpc_id = group.vpc_id.clone().unwrap_or_default();
-        // "For a default VPC, if the values you specify do not match the existing rule's
-        // values, no error is returned, and the output describes the security group rules
-        // that were not revoked" (`RevokeSecurityGroupEgress`), so which VPC holds the group
-        // decides what a rule the group does not hold means — the same reading the inbound
-        // half carries. The Region's ambient default network is materialised before the
-        // comparison, so which VPC is the default one does not depend on whether an earlier
-        // request in this Region happened to ask for it.
-        store.ensure_default_network(&region);
-        let in_default_vpc =
-            !vpc_id.is_empty() && store.default_vpc_id(&region).as_deref() == Some(vpc_id.as_str());
 
         // The rules the request names, as the ids the group holds them under, beside the
         // rules it named that the group holds none of.
@@ -381,15 +371,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     rule.source = state::SecurityGroupRuleSource::ReferencedGroup(resolved);
                 }
             }
-            // Decided before anything is written, because a non-default VPC revokes NOTHING
-            // when any rule the request names is one the group does not hold.
+            // Decided before anything is written: the rules the group holds are told from
+            // the rules it does not in one pass, so a batch naming both is served as one
+            // revoke rather than part-way through. A rule the group does not hold is
+            // REPORTED rather than refused — this operation documents only that "for a
+            // default VPC, if the values you specify do not match the existing rule's values,
+            // no error is returned, and the output describes the security group rules that
+            // were not revoked" (`RevokeSecurityGroupEgress`) and states NO refusal for any
+            // other VPC, where the inbound half states one in the very next sentence ("for a
+            // non-default VPC … an `InvalidPermission.NotFound` client error is returned, and
+            // no rules are revoked", `RevokeSecurityGroupIngress`). An outbound revoke is
+            // therefore the idempotent teardown primitive it is written to be: it never
+            // fails over a rule that is already gone.
             let plan = store.plan_security_group_revoke(&group_id, IS_EGRESS, &named);
             (plan.revoked, plan.unknown)
         };
-
-        if !unknown.is_empty() && !in_default_vpc {
-            return Err(state::invalid_permission_not_found());
-        }
 
         // The request is one that would have succeeded, so a dry run stops HERE: "if you
         // have the required permissions, the error response is DryRunOperation" (`$DryRun`).
@@ -407,8 +403,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Returns true if the request succeeds; otherwise, returns an error" (`$Return`),
         // beside "details about the revoked security group rules"
         // (`$RevokedSecurityGroupRules`) and "the outbound rules that were unknown to the
-        // service" (`$UnknownIpPermissions`) — each reported only when there is one, so a
-        // revoke that found every rule reports no unknown set at all.
+        // service" (`$UnknownIpPermissions`) — the rules the group held none of, which is
+        // where this operation reports them rather than failing over them. Each is reported
+        // only when there is one, so a revoke that found every rule reports no unknown set at
+        // all.
         let revoked: Vec<RevokedSecurityGroupRule> = removed
             .iter()
             .map(state::revoked_security_group_rule)

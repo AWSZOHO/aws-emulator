@@ -8,9 +8,9 @@
 //! The rule under test: a revoke removes from the named group exactly those OUTBOUND rules
 //! the request names — a rule being a protocol, a port range and ONE destination, matched on
 //! those values and not on its description — and nothing else, leaving the group's inbound
-//! rules where they were; a rule the group does not hold is refused with
-//! `InvalidPermission.NotFound` and revokes nothing when the group is in a nondefault VPC,
-//! and is reported under `unknownIpPermissionSet` when it is in the default VPC.
+//! rules where they were; a rule the group does not hold is REPORTED under
+//! `unknownIpPermissionSet` on a successful response, whichever VPC holds the group, rather
+//! than failing the call.
 //!
 //! Each row of the first table is a different input along what that generalises over: the
 //! protocol and how it is spelled (name, IANA number, all-protocols), whether the rule
@@ -18,10 +18,10 @@
 //! prefix list, another group), whether it carries a description, and whether the request
 //! names it by its rule properties or by the `SecurityGroupRuleId` the service minted for it.
 //!
-//! The later suites pin the two halves a revoke is refused on: a rule the group does not
-//! hold, and a request whose shape names no revoke this operation serves (the EC2-Classic
-//! members it does not support, both ways of naming rules at once, a group id that is
-//! malformed or holds no group).
+//! The later suites pin what a rule the group does not hold answers — along each atom a rule
+//! is matched on, and with the group in either kind of VPC — and the request shapes that name
+//! no revoke this operation serves at all (the EC2-Classic members it does not support, both
+//! ways of naming rules at once, a group id that is malformed or holds no group).
 
 use ec2::ops::types::{IpPermission, IpRange, Ipv6Range, PrefixListId, UserIdGroupPair};
 use ec2::state::{
@@ -226,12 +226,14 @@ fn held(engine: &engine::InMemoryEngine, group_id: &str, is_egress: bool) -> Vec
     held
 }
 
-/// The id of the account's default VPC — the VPC whose groups a revoke is FORGIVING about.
+/// The id of the account's default VPC — one of the two kinds of VPC a group under test sits
+/// in, which an OUTBOUND revoke answers exactly alike (see
+/// [`a_rule_the_group_does_not_hold_is_reported_as_unknown`]).
 ///
 /// A Region's ambient default network is materialised the first time the account asks in
 /// that Region, so it is read through the store's own one writer for it
-/// (`ensure_default_network`): what the handler falls back on and what the test expects
-/// cannot then be two different VPCs.
+/// (`ensure_default_network`): the VPC a row seeds its group into and the one the store
+/// calls the Region's default cannot then be two different VPCs.
 fn default_vpc_id(engine: &engine::InMemoryEngine) -> String {
     engine
         .state::<Ec2State>()
@@ -527,69 +529,186 @@ async fn a_revoke_removes_exactly_the_outbound_rules_the_request_names() {
     }
 }
 
-/// A rule the group does not hold: refused with `InvalidPermission.NotFound` in a nondefault
-/// VPC, with nothing revoked, and reported under `unknownIpPermissionSet` in the default VPC
-/// — where the revoke still succeeds and still takes nothing.
+/// The outbound rules every row of the unknown-rule table starts the group with: the
+/// all-traffic rule a new group carries, one port-scoped IPv4 rule and one naming another
+/// group — so a row's unmatched rule differs from a rule the group really holds in exactly
+/// the one atom its case names.
+const UNKNOWN_RULE_SEED: &[Rule] = &[
+    rule("-1", Destination::Ipv4("0.0.0.0/0")),
+    ranged("tcp", (443, 443), Destination::Ipv4("10.8.0.0/16")),
+    ranged("tcp", (5432, 5432), Destination::Group(DESTINATION_GROUP)),
+];
+
+/// `rule` as the `IpPermissions.<index>.…` form fields of a request, so one request can name
+/// more than one rule.
+fn permission_params_at(rule: Rule, index: usize) -> Vec<(String, String)> {
+    rule.permission_params()
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                name.replace("IpPermissions.1.", &format!("IpPermissions.{index}.")),
+                value,
+            )
+        })
+        .collect()
+}
+
+/// A rule the group does not hold is REPORTED, never refused: the revoke answers HTTP 200
+/// with `return` true, lists the rule under `unknownIpPermissionSet` and takes nothing off
+/// the group — whichever VPC holds it.
+///
+/// The rows differ along every atom a stored outbound rule is matched on — its protocol, its
+/// port range, which destination it names and of which KIND — and each is run with the group
+/// in the account's default VPC and in a nondefault one. Which VPC holds the group changes
+/// nothing: this operation documents only that "for a default VPC, if the values you specify
+/// do not match the existing rule's values, no error is returned, and the output describes
+/// the security group rules that were not revoked" and states no refusal for any other VPC,
+/// where the inbound half states one in its very next sentence
+/// (`smithy_query(query="doc",shape="RevokeSecurityGroupEgress")` beside
+/// `shape="RevokeSecurityGroupIngress"`).
 #[tokio::test]
-async fn a_rule_the_group_does_not_hold_follows_its_vpc() {
-    // (case, whether the group sits in the account's default VPC, the code expected)
-    let rows: [(&str, bool, Option<&str>); 2] = [
+async fn a_rule_the_group_does_not_hold_is_reported_as_unknown() {
+    // (case, the rule the request names — one no seeded rule of the group matches)
+    let unmatched: [(&str, Rule); 6] = [
         (
-            "a nondefault VPC refuses the whole revoke",
-            false,
-            Some("InvalidPermission.NotFound"),
+            "a destination CIDR no outbound rule names",
+            ranged("tcp", (443, 443), Destination::Ipv4("10.7.0.0/16")),
         ),
-        ("the default VPC reports the rule as unknown", true, None),
+        (
+            "a port range no outbound rule carries",
+            ranged("tcp", (80, 80), Destination::Ipv4("10.8.0.0/16")),
+        ),
+        (
+            "a protocol no outbound rule carries",
+            ranged("udp", (443, 443), Destination::Ipv4("10.8.0.0/16")),
+        ),
+        (
+            "an IPv6 destination where the group's rules are IPv4",
+            rule("-1", Destination::Ipv6("::/0")),
+        ),
+        (
+            "a prefix list no outbound rule names",
+            rule("-1", Destination::PrefixList(DESTINATION_PREFIX_LIST)),
+        ),
+        (
+            "a referenced group no outbound rule names",
+            ranged("tcp", (5432, 5432), Destination::Group("sg-0fedcba987654321f")),
+        ),
     ];
 
-    for (case, in_default_vpc, expected_code) in rows {
-        let (router, engine) = super::ec2_query::emulator();
-        let vpc_id = if in_default_vpc {
-            default_vpc_id(&engine)
-        } else {
-            insert_vpc(&engine, "10.0.0.0/16")
-        };
-        let seeded: &[Rule] = &[rule("-1", Destination::Ipv4("0.0.0.0/0"))];
-        let group_id = seed_group(&engine, &vpc_id, seeded);
-        let before = held(&engine, &group_id, true);
+    for (mismatch, asked) in unmatched {
+        for in_default_vpc in [false, true] {
+            let vpc = if in_default_vpc {
+                "the account's default VPC"
+            } else {
+                "a nondefault VPC"
+            };
+            let case = format!("{mismatch}, group in {vpc}");
+            let (router, engine) = super::ec2_query::emulator();
+            let vpc_id = if in_default_vpc {
+                default_vpc_id(&engine)
+            } else {
+                insert_vpc(&engine, "10.0.0.0/16")
+            };
+            let group_id = seed_group(&engine, &vpc_id, UNKNOWN_RULE_SEED);
+            let before = held(&engine, &group_id, true);
 
-        let mut params = vec![param("GroupId", &group_id)];
-        params.extend(ranged("tcp", (443, 443), Destination::Ipv4("10.8.0.0/16")).permission_params());
-        let (status, body) = revoke(&router, &params).await;
-        match expected_code {
-            Some(code) => {
-                assert_eq!(
-                    status, 400,
-                    "case {case:?}: expected HTTP 400, got {status} with body {body}"
-                );
-                let reported = error_code(&body);
-                assert_eq!(
-                    reported, code,
-                    "case {case:?}: expected the code {code}, got {reported:?} from {body}"
-                );
-            }
-            None => {
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: expected HTTP 200, got {status} with body {body}"
-                );
-                assert!(
-                    body.contains("<unknownIpPermissionSet>"),
-                    "case {case:?}: expected the rule to be reported as unknown, got {body}"
-                );
-                assert!(
-                    elements(&body, "securityGroupRuleId").is_empty(),
-                    "case {case:?}: expected no rule to be revoked, got {body}"
-                );
-            }
+            let mut params = vec![param("GroupId", &group_id)];
+            params.extend(asked.permission_params());
+            let (status, body) = revoke(&router, &params).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} with body {body}"
+            );
+            let returned = element(&body, "return");
+            assert_eq!(
+                returned.as_deref(),
+                Some("true"),
+                "case {case:?}: expected return true, got {returned:?} from {body}"
+            );
+            let marker = asked.destination_marker();
+            let unknown = element(&body, "unknownIpPermissionSet").unwrap_or_default();
+            assert!(
+                unknown.contains(&marker),
+                "case {case:?}: expected {marker} to be reported as unknown, got {body}"
+            );
+            assert!(
+                elements(&body, "securityGroupRuleId").is_empty(),
+                "case {case:?}: expected no rule to be revoked, got {body}"
+            );
+            let after = held(&engine, &group_id, true);
+            assert_eq!(
+                after, before,
+                "case {case:?}: expected the group's outbound rules to be untouched \
+                 ({before:?}), got {after:?}"
+            );
         }
-        let after = held(&engine, &group_id, true);
-        assert_eq!(
-            after, before,
-            "case {case:?}: expected the group's outbound rules to be untouched \
-             ({before:?}), got {after:?}"
+    }
+}
+
+/// One revoke naming a rule the group holds beside one it does not removes the rule it holds
+/// and reports the other, rather than failing the whole call — and revoking the same rule a
+/// second time answers the same way, so an unconditional teardown that revokes what it
+/// authorized can be run twice.
+#[tokio::test]
+async fn a_revoke_is_idempotent_over_a_rule_that_is_already_gone() {
+    let case = "an outbound rule revoked twice, from a group in a nondefault VPC";
+    let (router, engine) = super::ec2_query::emulator();
+    let vpc_id = insert_vpc(&engine, "10.0.0.0/16");
+    let group_id = seed_group(&engine, &vpc_id, UNKNOWN_RULE_SEED);
+    let held_rule = ranged("tcp", (443, 443), Destination::Ipv4("10.8.0.0/16"));
+    let absent = ranged("tcp", (80, 80), Destination::Ipv4("10.8.0.0/16"));
+
+    // One call naming both: the held rule is revoked, the absent one reported.
+    let mut params = vec![param("GroupId", &group_id)];
+    params.extend(permission_params_at(held_rule, 1));
+    params.extend(permission_params_at(absent, 2));
+    let (status, body) = revoke(&router, &params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from the first revoke, got {status} with body {body}"
+    );
+    let revoked = elements(&body, "securityGroupRuleId");
+    assert!(
+        revoked.len() == 1 && revoked.iter().all(|id| is_rule_id(id)),
+        "case {case:?}: expected exactly the held rule to be revoked, got {revoked:?} from \
+         {body}"
+    );
+    let unknown = element(&body, "unknownIpPermissionSet").unwrap_or_default();
+    assert!(
+        unknown.contains("<toPort>80</toPort>"),
+        "case {case:?}: expected the absent rule to be reported as unknown, got {body}"
+    );
+    let after_first = held(&engine, &group_id, true);
+    assert!(
+        !after_first.contains(&"tcp 443-443 ipv4 10.8.0.0/16".to_string()),
+        "case {case:?}: expected the held rule to be gone, got {after_first:?}"
+    );
+
+    // The same call again: nothing is left to revoke, and the answer is still a success.
+    let (status, body) = revoke(&router, &params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from the second revoke, got {status} with body \
+         {body}"
+    );
+    assert!(
+        elements(&body, "securityGroupRuleId").is_empty(),
+        "case {case:?}: expected nothing left to revoke, got {body}"
+    );
+    let unknown = element(&body, "unknownIpPermissionSet").unwrap_or_default();
+    for port in ["<toPort>443</toPort>", "<toPort>80</toPort>"] {
+        assert!(
+            unknown.contains(port),
+            "case {case:?}: expected {port} among the unknown rules, got {body}"
         );
     }
+    let after_second = held(&engine, &group_id, true);
+    assert_eq!(
+        after_second, after_first,
+        "case {case:?}: expected the second revoke to change nothing ({after_first:?}), got \
+         {after_second:?}"
+    );
 }
 
 /// One row of the refusal table: the parameters the request carries beside its group, and
