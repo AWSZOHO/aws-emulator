@@ -32,6 +32,10 @@
 //!   what lets a definition report a standing (a frequent buyer, a lapsed customer) rather
 //!   than a quantity.
 //!
+//! Beside the value, a reading reports whether it rests on complete data: it does only when
+//! the definition's historical data is indexed AND at least one object of the profile is
+//! covered, because an aggregate over no object rests on no data.
+//!
 //! The reading is bounded by the state it reads: one profile's objects under one object type,
 //! each already capped by [`super::MAX_PROFILE_OBJECTS_PER_DOMAIN`], so no stored definition
 //! can make one read cost unbounded work.
@@ -96,8 +100,10 @@ pub struct CalculatedValue {
     /// `LastObjectTimestamp`: "[t]he timestamp of the newest object included in the
     /// calculated attribute calculation", absent when no object was included.
     pub last_object_timestamp: Option<SystemTime>,
-    /// Whether the value is "based on partial data": the definition's historical data is
-    /// still being indexed, so a later read of the same state can cover more objects.
+    /// Whether the value is "based on partial data": the data behind it is not the complete
+    /// data the definition configures — either the definition's historical data is still
+    /// being indexed, so a later read of the same state can cover more objects, or no object
+    /// of this profile is covered at all, so the aggregate rests on no data.
     pub is_data_partial: bool,
 }
 
@@ -131,7 +137,13 @@ pub fn profile_calculated_attribute(
     CalculatedValue {
         value,
         last_object_timestamp: covered.last().map(|object| object.at),
-        is_data_partial: !definition.is_indexed(now),
+        // "Indicates whether the calculated attribute's value is based on partial data. If
+        // data is partial, it is set to true": a reading is complete only when the data
+        // behind it is. Indexing still under way leaves objects out of every reading of the
+        // definition, and a profile none of whose objects is covered leaves the aggregate
+        // resting on no data at all — so an empty aggregate is reported as the partial
+        // reading it is rather than as an authoritative answer.
+        is_data_partial: !definition.is_indexed(now) || covered.is_empty(),
     }
 }
 

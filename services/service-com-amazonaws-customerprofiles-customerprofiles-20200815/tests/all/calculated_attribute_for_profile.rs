@@ -403,7 +403,7 @@ async fn absent_domains_definitions_and_profiles_are_refused_as_not_found() {
             domain,
             absent.as_str(),
             "Order_Count",
-            format!("Profile with profileId {absent} is not found in the domain"),
+            format!("Profile {absent} is not found"),
         ),
     ];
     for (case, addressed, profile_id, name, expected) in rows {

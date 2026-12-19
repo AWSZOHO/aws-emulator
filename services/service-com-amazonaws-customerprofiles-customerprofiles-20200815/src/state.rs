@@ -3408,6 +3408,21 @@ pub fn profile_not_found(profile_id: &str) -> String {
     format!("Profile with profileId {profile_id} is not found in the domain")
 }
 
+/// The `ResourceNotFoundException` message for a profile the PER-PROFILE CALCULATED
+/// ATTRIBUTE read does not find, as the service words that refusal: the same fixed template
+/// the very same read already refuses an absent domain with ([`domain_not_found`]) — the
+/// resource kind, then the identifier the request's path label carried, then "is not found" —
+/// so every resource that read addresses by a path label reads the same way when it is
+/// absent.
+///
+/// Distinct from [`profile_not_found`], the longer sentence the operations that address a
+/// profile to WRITE it (`UpdateProfile`, `DeleteProfile`, the profile-key writes) are refused
+/// with: this service words the same absence differently per read path, as
+/// [`profile_not_found_in_domain`] does for a profile's history.
+pub fn calculated_attribute_profile_not_found(profile_id: &str) -> String {
+    format!("Profile {profile_id} is not found")
+}
+
 /// The `BadRequestException` message for profile ids a call names that resolve to no
 /// profile of the domain, as the service words that refusal: the fixed text
 /// `Unknown profile IDs: ` followed by the unresolved ids themselves, comma-separated in

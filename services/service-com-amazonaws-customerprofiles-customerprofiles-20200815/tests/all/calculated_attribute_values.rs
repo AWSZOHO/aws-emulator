@@ -631,11 +631,14 @@ async fn historical_data_is_covered_only_when_the_definition_asked_for_it() {
             "case {case:?}: expected an instant to be reported: {}, got {entry:?}",
             row.reports_instant
         );
-        // Every indexed definition reports a complete reading, whichever data it covers.
+        // A reading rests on complete data only when some object is covered: the two
+        // definitions that cover none of the profile's orders report the partial reading an
+        // aggregate over no data is.
+        let expected_partial = if row.reports_instant { "false" } else { "true" };
         assert_eq!(
             entry.get("IsDataPartial").and_then(Value::as_str),
-            Some("false"),
-            "case {case:?}: expected a complete reading, got {entry:?}"
+            Some(expected_partial),
+            "case {case:?}: expected IsDataPartial {expected_partial:?}, got {entry:?}"
         );
     }
 }
