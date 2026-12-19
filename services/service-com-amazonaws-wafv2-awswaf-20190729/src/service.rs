@@ -57,6 +57,41 @@
 //! JavaScript integration at the path `ApplicationIntegrationURL` publishes, which is
 //! what makes that published address one a client can load the integration from.
 
+//! ## Two things hold for every call this service serves
+//!
+//! Neither is written per handler, and neither can be forgotten when an operation is
+//! edited, because both are properties of SERVING a call rather than of any one operation:
+//!
+//! - the call is recorded as a management event of the account ([`management_events`]),
+//!   where CloudTrail's `LookupEvents` reports it — a call this service served and one it
+//!   refused alike, with the members the request carried as `requestParameters` and, for a
+//!   mutating call that succeeded, the members it answered as `responseElements`;
+//! - the response names the REQUEST it answered, in the response header this protocol
+//!   reports that id in. It is a property of the response and of no modelled shape — no
+//!   output or error shape of this model declares it, so no handler can set it — and a
+//!   client reads it as the id of the call it made, which is what lets that call be quoted
+//!   in a support case or joined to the audit record of it: the record carries that same
+//!   value as its `requestID`.
+//!
+//! Both are wired where the operations are built, so no request can be served by a path
+//! that skips either:
+//!
+//! - every operation is served through the AUDITED table
+//!   ([`service_common::audited_operation::AuditedTable`], filled below and handed back as
+//!   this service's routing table through
+//!   [`service_common::audited_operation::AuditedDefinition`]), which records the call and
+//!   names the request on whatever any layer of the row answered;
+//! - the three framework-level renderers — a routing failure, a transport failure detected
+//!   up front and a pre-dispatch refusal, none of which reaches an operation at all — name
+//!   the request through
+//!   [`service_common::query_error_envelope::RequestIdEnvelopeDefinition::header_only`],
+//!   the header-alone report, because `awsJson1_1` has no envelope element for the id and
+//!   this service's error bodies carry no member for it.
+//!
+//! Neither rule is restated here: `service_common` owns both for every emulated service,
+//! and this file chooses only the report this protocol takes and what this service
+//! contributes to a record.
+
 /// What WAF's API SECURITY analysis makes of the traffic a web ACL inspected: the
 /// events and the event actors its own reports answer with.
 pub mod api_security;
@@ -72,6 +107,8 @@ pub mod edge;
 /// The log record a web ACL's `LoggingConfiguration` delivers about each request it
 /// decided, and the write of that record into the destination it names.
 pub mod logs;
+/// The record CloudTrail reports for every call this service serves.
+pub mod management_events;
 /// The `AWS/WAFV2` series the data plane publishes: the per-dimension counters a
 /// `VisibilityConfig$CloudWatchMetricsEnabled` asks WAF to send to CloudWatch.
 pub mod metrics;
@@ -91,8 +128,10 @@ pub mod sqli;
 
 use reference_gate::ReferenceGate;
 use scope_gate::ScopeGate;
+use service_common::audited_operation::AuditedDefinition;
+use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use smithy_server_runtime::{
-    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Operation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -107,15 +146,47 @@ const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// Every operation WAF takes a precondition about ahead of the request boundary —
-    /// the namespace its `Scope` RESOLVES in, and the resource its request ADDRESSES —
-    /// each the same operation the generated table holds and built from the same shared
-    /// engine, wrapped in [`ScopeGate`] and [`ReferenceGate`] so those preconditions are
-    /// judged before the request boundary refuses anything else about the request. Keyed
-    /// by the routing key the protocol resolves — the key the generated table uses — so a
-    /// wrapped operation cannot be filed under a key no request resolves.
-    gated: OperationRoutingTable,
+    /// The generated entry, routing through this service's AUDITED operations and with its
+    /// framework-level error renderers wrapped so a response NO operation produced still
+    /// names the request it answers (see the module docs).
+    ///
+    /// The audited table's rows are the operations the generated table holds, built from
+    /// the same shared engine and filed under the same keys the protocol resolves, each
+    /// one wrapped in [`ScopeGate`] and [`ReferenceGate`] where WAF takes a precondition
+    /// about the request ahead of the boundary — the namespace its `Scope` RESOLVES in,
+    /// and the resource its request ADDRESSES — so those preconditions are judged before
+    /// the request boundary refuses anything else about the request.
+    entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
+}
+
+/// The kind of call one row below states: `reports` for an operation that only REPORTS
+/// state, `mutates` for one that CHANGES what the account holds — which is the event's
+/// `readOnly`, and what a lookup can filter on.
+///
+/// The row's token names the shared table's own value for it
+/// ([`service_common::audited_operation::CallKind`]), so nothing about what a kind means is
+/// restated here.
+macro_rules! call_kind {
+    (reports) => {
+        ::service_common::audited_operation::CallKind::Reporting
+    };
+    (mutates) => {
+        ::service_common::audited_operation::CallKind::Mutating
+    };
+}
+
+/// Serve one operation of this service AUDITED, as a call of the stated kind, with nothing
+/// wrapped around it: for the operations WAF takes no precondition about ahead of the
+/// request boundary.
+macro_rules! audited {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $kind:ident),+ $(,)?) => {
+        $(
+            $table.serve(
+                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+                call_kind!($kind),
+            );
+        )+
+    };
 }
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
@@ -126,14 +197,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 /// For the operations whose model marks `Scope` `@required`, so the input carries it
 /// outright.
 macro_rules! gate_required_scope {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $kind:ident),+ $(,)?) => {
         $(
-            $table.add_operation(
-                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                ::std::boxed::Box::new(ScopeGate::over(
-                    crate::ops::$module::$operation::new(Arc::clone(&$engine)),
-                    |input| Some(input.scope.as_str()),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+                call_kind!($kind),
+                |audited, _envelope| ScopeGate::over(audited, |input| Some(input.scope.as_str())),
             );
         )+
     };
@@ -151,14 +220,15 @@ macro_rules! gate_required_scope {
 /// the scope precondition onto the same judgement — for the rest, so no operation is
 /// wrapped twice.
 macro_rules! gate_reference {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+    (
+        $table:expr, $engine:expr,
+        $($module:ident :: $operation:ident => $kind:ident => $reference:expr),+ $(,)?
+    ) => {
         $(
-            $table.add_operation(
-                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                ::std::boxed::Box::new(ReferenceGate::over(
-                    crate::ops::$module::$operation::new(Arc::clone(&$engine)),
-                    $reference,
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+                call_kind!($kind),
+                |audited, _envelope| ReferenceGate::over(audited, $reference),
             );
         )+
     };
@@ -173,9 +243,12 @@ macro_rules! gate_reference {
 /// For the operations whose model marks `Scope` `@required`, so the input carries it
 /// outright.
 macro_rules! gate_required_scope_and_reference {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+    (
+        $table:expr, $engine:expr,
+        $($module:ident :: $operation:ident => $kind:ident => $reference:expr),+ $(,)?
+    ) => {
         $(
-            gate_reference!($table, $engine, $module::$operation => |input, ctx| {
+            gate_reference!($table, $engine, $module::$operation => $kind => |input, ctx| {
                 crate::service::requests::scope_served_here(&input.scope, ctx.parts())?;
                 let reference: reference_gate::ReferenceOf<
                     <crate::ops::$module::$operation<Eng> as Operation>::Input,
@@ -190,9 +263,12 @@ macro_rules! gate_required_scope_and_reference {
 /// because the request may address its target by ARN instead
 /// ([`gate_optional_scope`]): a request that names no scope names no namespace to judge.
 macro_rules! gate_optional_scope_and_reference {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+    (
+        $table:expr, $engine:expr,
+        $($module:ident :: $operation:ident => $kind:ident => $reference:expr),+ $(,)?
+    ) => {
         $(
-            gate_reference!($table, $engine, $module::$operation => |input, ctx| {
+            gate_reference!($table, $engine, $module::$operation => $kind => |input, ctx| {
                 if let Some(scope) = input.scope.as_deref() {
                     crate::service::requests::scope_served_here(scope, ctx.parts())?;
                 }
@@ -216,9 +292,12 @@ macro_rules! gate_optional_scope_and_reference {
 /// because the input declaration is rendered from the model and is rewritten by every
 /// model update, while this wiring is this file's own.
 macro_rules! gate_judged_scope_and_reference {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+    (
+        $table:expr, $engine:expr,
+        $($module:ident :: $operation:ident => $kind:ident => $reference:expr),+ $(,)?
+    ) => {
         $(
-            gate_reference!($table, $engine, $module::$operation => |input, ctx| {
+            gate_reference!($table, $engine, $module::$operation => $kind => |input, ctx| {
                 match crate::service::requests::judge_scope(&input.scope, ctx.parts()) {
                     Err(crate::service::requests::ScopeRefusal::Parameter(refusal)) => {
                         return Err(refusal);
@@ -238,14 +317,12 @@ macro_rules! gate_judged_scope_and_reference {
 /// request may address its target by ARN instead, which carries the namespace itself:
 /// a request that names no scope names no namespace for the gate to judge.
 macro_rules! gate_optional_scope {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $kind:ident),+ $(,)?) => {
         $(
-            $table.add_operation(
-                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                ::std::boxed::Box::new(ScopeGate::over(
-                    crate::ops::$module::$operation::new(Arc::clone(&$engine)),
-                    |input| input.scope.as_deref(),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+                call_kind!($kind),
+                |audited, _envelope| ScopeGate::over(audited, |input| input.scope.as_deref()),
             );
         )+
     };
@@ -256,7 +333,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut gated = OperationRoutingTable::new();
+        // The table every request this service serves is routed through: each row records
+        // its call as a management event of the account and names the request its answer
+        // answered ([`management_events`]), and the kind beside each row — `reports` for an
+        // operation that only REPORTS state, `mutates` for one that CHANGES what the
+        // account holds — is the one fact a record cannot read off a request.
+        let mut audited = management_events::audited_table(&engine);
         // Every operation that RESOLVES something in the namespace its `Scope` names —
         // the whole set, not a family of it, because the precondition is the same
         // judgement about the same member whichever operation was called. The two
@@ -268,74 +350,77 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The ones that also address their target by a reference WAF resolves ahead of
         // the request boundary are wired with that judgement beside the scope, below.
         gate_required_scope!(
-            gated,
+            audited,
             engine,
-            check_capacity::CheckCapacity,
-            create_api_key::CreateAPIKey,
-            create_ip_set::CreateIPSet,
-            create_regex_pattern_set::CreateRegexPatternSet,
-            create_rule_group::CreateRuleGroup,
-            delete_api_key::DeleteAPIKey,
-            describe_all_managed_products::DescribeAllManagedProducts,
-            describe_managed_products_by_vendor::DescribeManagedProductsByVendor,
-            describe_managed_rule_group::DescribeManagedRuleGroup,
-            get_decrypted_api_key::GetDecryptedAPIKey,
-            get_event_actor::GetEventActor,
-            get_revenue_statistics_summary::GetRevenueStatisticsSummary,
-            get_revenue_statistics_time_series::GetRevenueStatisticsTimeSeries,
-            list_api_keys::ListAPIKeys,
-            list_available_managed_rule_group_versions::ListAvailableManagedRuleGroupVersions,
-            list_available_managed_rule_groups::ListAvailableManagedRuleGroups,
-            list_event_actors::ListEventActors,
-            list_events::ListEvents,
-            list_ip_sets::ListIPSets,
-            list_logging_configurations::ListLoggingConfigurations,
-            list_managed_rule_sets::ListManagedRuleSets,
-            list_regex_pattern_sets::ListRegexPatternSets,
-            list_rule_groups::ListRuleGroups,
-            list_settlement_records::ListSettlementRecords,
+            check_capacity::CheckCapacity => reports,
+            create_api_key::CreateAPIKey => mutates,
+            create_ip_set::CreateIPSet => mutates,
+            create_regex_pattern_set::CreateRegexPatternSet => mutates,
+            create_rule_group::CreateRuleGroup => mutates,
+            delete_api_key::DeleteAPIKey => mutates,
+            describe_all_managed_products::DescribeAllManagedProducts => reports,
+            describe_managed_products_by_vendor::DescribeManagedProductsByVendor => reports,
+            describe_managed_rule_group::DescribeManagedRuleGroup => reports,
+            get_decrypted_api_key::GetDecryptedAPIKey => reports,
+            get_event_actor::GetEventActor => reports,
+            get_revenue_statistics_summary::GetRevenueStatisticsSummary => reports,
+            get_revenue_statistics_time_series::GetRevenueStatisticsTimeSeries => reports,
+            list_api_keys::ListAPIKeys => reports,
+            list_available_managed_rule_group_versions::ListAvailableManagedRuleGroupVersions
+                => reports,
+            list_available_managed_rule_groups::ListAvailableManagedRuleGroups => reports,
+            list_event_actors::ListEventActors => reports,
+            list_events::ListEvents => reports,
+            list_ip_sets::ListIPSets => reports,
+            list_logging_configurations::ListLoggingConfigurations => reports,
+            list_managed_rule_sets::ListManagedRuleSets => reports,
+            list_regex_pattern_sets::ListRegexPatternSets => reports,
+            list_rule_groups::ListRuleGroups => reports,
+            list_settlement_records::ListSettlementRecords => reports,
         );
         // Every scoped operation that ADDRESSES one stored resource: by the ARN member
         // its request carries, or by the name and id its ARN is composed from. Both are
         // the one judgement WAF makes before the request boundary reports the member
         // carrying the reference ([`reference_gate`]).
         gate_required_scope_and_reference!(
-            gated,
+            audited,
             engine,
-            delete_ip_set::DeleteIPSet =>
+            delete_ip_set::DeleteIPSet => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            delete_regex_pattern_set::DeleteRegexPatternSet =>
+            delete_regex_pattern_set::DeleteRegexPatternSet => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            delete_rule_group::DeleteRuleGroup =>
+            delete_rule_group::DeleteRuleGroup => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            delete_web_acl::DeleteWebACL =>
+            delete_web_acl::DeleteWebACL => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            get_event::GetEvent =>
+            get_event::GetEvent => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            get_ip_set::GetIPSet =>
+            get_ip_set::GetIPSet => reports =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            get_managed_rule_set::GetManagedRuleSet =>
+            get_managed_rule_set::GetManagedRuleSet => reports =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            get_rate_based_statement_managed_keys::GetRateBasedStatementManagedKeys =>
+            get_rate_based_statement_managed_keys::GetRateBasedStatementManagedKeys
+                => reports =>
                 |input, _ctx| crate::state::judge_composed_reference(
                     &input.web_acl_name,
                     &input.web_acl_id,
                 ),
-            get_regex_pattern_set::GetRegexPatternSet =>
+            get_regex_pattern_set::GetRegexPatternSet => reports =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            get_sampled_requests::GetSampledRequests =>
+            get_sampled_requests::GetSampledRequests => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            list_events_by_web_acl::ListEventsByWebACL =>
+            list_events_by_web_acl::ListEventsByWebACL => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            put_managed_rule_set_versions::PutManagedRuleSetVersions =>
+            put_managed_rule_set_versions::PutManagedRuleSetVersions => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            update_ip_set::UpdateIPSet =>
+            update_ip_set::UpdateIPSet => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            update_managed_rule_set_version_expiry_date::UpdateManagedRuleSetVersionExpiryDate =>
+            update_managed_rule_set_version_expiry_date::UpdateManagedRuleSetVersionExpiryDate
+                => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            update_regex_pattern_set::UpdateRegexPatternSet =>
+            update_regex_pattern_set::UpdateRegexPatternSet => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
-            update_rule_group::UpdateRuleGroup =>
+            update_rule_group::UpdateRuleGroup => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
         );
         // `UpdateWebACL` judges the scope VALUE as well: the global namespace's own token
@@ -344,9 +429,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // generic enum clause. The two sibling web ACL operations that answer the same
         // way (`GetWebACL`, `ListWebACLs`) take the scope optionally and are wired below.
         gate_judged_scope_and_reference!(
-            gated,
+            audited,
             engine,
-            update_web_acl::UpdateWebACL =>
+            update_web_acl::UpdateWebACL => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
         );
         // The operations that address a resource with NO namespace to judge beside it:
@@ -356,9 +441,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // against the endpoint — an order this gate leaves untouched by taking only the
         // ARN's form.
         gate_reference!(
-            gated,
+            audited,
             engine,
-            associate_web_acl::AssociateWebACL => |input, _ctx| {
+            associate_web_acl::AssociateWebACL => mutates => |input, _ctx| {
                 // The web ACL first, as the handler judges the pair: the ARN of the web
                 // ACL being put in front of the resource, then the PROTECTED resource's
                 // own ARN, which names a resource of another service and so is judged
@@ -366,35 +451,35 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 crate::state::judge_resource_arn(&input.web_acl_arn)?;
                 crate::state::judge_protected_resource_arn(&input.resource_arn)
             },
-            delete_firewall_manager_rule_groups::DeleteFirewallManagerRuleGroups =>
+            delete_firewall_manager_rule_groups::DeleteFirewallManagerRuleGroups => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            delete_logging_configuration::DeleteLoggingConfiguration =>
+            delete_logging_configuration::DeleteLoggingConfiguration => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            delete_permission_policy::DeletePermissionPolicy =>
+            delete_permission_policy::DeletePermissionPolicy => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            disassociate_web_acl::DisassociateWebACL =>
+            disassociate_web_acl::DisassociateWebACL => mutates =>
                 |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
-            get_logging_configuration::GetLoggingConfiguration =>
+            get_logging_configuration::GetLoggingConfiguration => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            get_permission_policy::GetPermissionPolicy =>
+            get_permission_policy::GetPermissionPolicy => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            get_top_path_statistics_by_traffic::GetTopPathStatisticsByTraffic =>
+            get_top_path_statistics_by_traffic::GetTopPathStatisticsByTraffic => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            get_web_acl_for_resource::GetWebACLForResource =>
+            get_web_acl_for_resource::GetWebACLForResource => reports =>
                 |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
-            list_resources_for_web_acl::ListResourcesForWebACL =>
+            list_resources_for_web_acl::ListResourcesForWebACL => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            list_tags_for_resource::ListTagsForResource =>
+            list_tags_for_resource::ListTagsForResource => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            put_logging_configuration::PutLoggingConfiguration =>
+            put_logging_configuration::PutLoggingConfiguration => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(
                     &input.logging_configuration.resource_arn,
                 ),
-            put_permission_policy::PutPermissionPolicy =>
+            put_permission_policy::PutPermissionPolicy => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            tag_resource::TagResource =>
+            tag_resource::TagResource => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
-            untag_resource::UntagResource =>
+            untag_resource::UntagResource => mutates =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
         );
         // `ListWebACLs` is gated here rather than above although its model marks `Scope`
@@ -403,22 +488,40 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // the request itself (`crate::state::critical_information_missing`) instead of the
         // request validator's member envelope. A request that names no scope names no
         // namespace for this gate to judge, which is exactly what the optional form says.
-        gate_optional_scope!(gated, engine, list_web_ac_ls::ListWebACLs);
+        gate_optional_scope!(audited, engine, list_web_ac_ls::ListWebACLs => reports);
         // The two operations that address their target EITHER by ARN or by the triple,
         // so both the namespace and the reference are optional: a request carrying no ARN
         // carries nothing for this gate to judge, and an incomplete triple is reported
         // against the request itself by the handler.
         gate_optional_scope_and_reference!(
-            gated,
+            audited,
             engine,
-            get_rule_group::GetRuleGroup =>
+            get_rule_group::GetRuleGroup => reports =>
                 |input, _ctx| crate::state::judge_optional_resource_arn(input.arn.as_deref()),
-            get_web_acl::GetWebACL =>
+            get_web_acl::GetWebACL => reports =>
                 |input, _ctx| crate::state::judge_optional_resource_arn(input.arn.as_deref()),
         );
+        // The operations WAF takes no precondition about ahead of the request boundary, so
+        // the audit recorder is the whole of what they are served behind: `CreateWebACL`,
+        // which MINTS into the namespace its `Scope` names rather than resolving in one
+        // (its handler judges that value itself,
+        // [`crate::service::requests::validate_minted_scope`]), the three operations of the
+        // mobile SDK releases, which address a release by its platform and version and name
+        // no scope at all, and the account-wide revenue report.
+        audited!(
+            audited,
+            engine,
+            create_web_acl::CreateWebACL => mutates,
+            generate_mobile_sdk_release_url::GenerateMobileSdkReleaseUrl => reports,
+            get_mobile_sdk_release::GetMobileSdkRelease => reports,
+            get_revenue_statistics::GetRevenueStatistics => reports,
+            list_mobile_sdk_releases::ListMobileSdkReleases => reports,
+        );
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            gated,
+            entry: RequestIdEnvelopeDefinition::header_only(AuditedDefinition::new(
+                crate::ServiceDefinition::new(engine),
+                audited.finish(),
+            )),
         }
     }
 }
@@ -465,15 +568,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — wrapped in
-        // [`ScopeGate`] and [`ReferenceGate`], so the namespace the request asks about
-        // and the resource it addresses are judged before the request boundary refuses
-        // anything else about it. An operation the model names
-        // and that table does not resolves to `None` here and is served by the
-        // generated table unchanged.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.gated.get(key)
+        // Nothing to re-route: the routing table this service's definition answers with is
+        // the AUDITED one, whose keys are the modelled operation names the generated
+        // table's are and whose operations are the generated ones — each recorded as a
+        // management event of the account, each naming the request its answer answered, and
+        // each wrapped in [`ScopeGate`] and [`ReferenceGate`] where WAF takes a
+        // precondition about the request ahead of the boundary, so the namespace the
+        // request asks about and the resource it addresses are judged before the request
+        // boundary refuses anything else about it. So the router resolves every request
+        // through that table, and a key the model does not name stays its routing failure
+        // (the CAPTCHA application integration path is one of those, answered from
+        // `override_routing_error` below).
+        let _ = req;
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -529,5 +636,55 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! That the SURFACE this service serves audited is the model's own.
+
+    use super::*;
+
+    /// The model that generated this crate, beside it.
+    const MODEL_PATH: &str = "smithy-model/com-amazonaws-wafv2-awswaf-20190729.json";
+
+    /// RULE applied to the whole surface: every operation the model declares is served
+    /// through this service's AUDITED table, under the same key the protocol resolves — so
+    /// every call of this service is recorded in the account's event history and every
+    /// response names the request it answered, whichever operation was called.
+    ///
+    /// The names come from the MODEL rather than from a second hand-written list, so an
+    /// operation added to the model and not to the wiring in `new` fails here instead of
+    /// being served unrecorded — or, since that table is the one this service's definition
+    /// routes from, not being served at all.
+    #[test]
+    fn every_modelled_operation_is_served_audited() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        assert!(
+            operations.len() > 60,
+            "case the model's surface: expected this service's operations, got {}",
+            operations.len()
+        );
+
+        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        for operation in operations {
+            assert!(
+                service.entry.routing_table().get(operation).is_some(),
+                "case {operation}: every modelled operation is served through the audited \
+                 table, keyed by the name the protocol resolves; this one resolved to \
+                 nothing, so it is missing from the wiring in `new` (or keyed differently)"
+            );
+        }
     }
 }
