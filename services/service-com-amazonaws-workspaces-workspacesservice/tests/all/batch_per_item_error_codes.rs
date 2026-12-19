@@ -23,6 +23,10 @@
 //!   model's `^ws-[0-9a-z]{8,63}$`.
 //! * A batch reports ONLY the items that failed, whatever the count and the order the
 //!   failing items sit in, and the items that succeeded take effect.
+//! * A create element that cannot be placed is blamed on the CONTAINER first: an element
+//!   whose `DirectoryId` names no registered directory is reported as
+//!   `ResourceNotFound.Directory` whatever else it names, and the bundle is diagnosed
+//!   only for an element whose directory resolved.
 //! * An input the model's own constraints refuse (a `WorkspaceId` past the pattern's
 //!   63-character bound, a list past its 25-item bound) is refused at the TOP level, not
 //!   turned into a per-item failure.
@@ -35,7 +39,8 @@ use service_com_amazonaws_workspaces_workspacesservice::state::{
 };
 
 use crate::workspace_lifecycle::{
-    call, create_one, emulator_with_engine, failed_requests, register_directory, settle,
+    call, create_one, describe_one, emulator_with_engine, failed_requests, register_directory,
+    settle,
 };
 
 /// The per-item values a WorkSpaces response carries for an unknown `WorkspaceId`,
@@ -296,6 +301,270 @@ async fn every_per_item_failure_condition_reports_a_per_item_code() {
             "case {case}: a per-item failure carries a message, got {reported:?}"
         );
     }
+}
+
+/// The per-item values a `CreateWorkspaces` element is refused with when the directory
+/// it would live in is not registered, as LITERALS: both are fixed text for this error
+/// class, carrying no identifier from the request or from state.
+const RECORDED_DIRECTORY_NOT_FOUND: (&str, &str) = (
+    "ResourceNotFound.Directory",
+    "The specified directory could not be found in the specified region.",
+);
+/// The same pair for an element whose directory resolved but whose bundle did not.
+const RECORDED_BUNDLE_NOT_FOUND: (&str, &str) = (
+    "ResourceNotFound.Bundle",
+    "The specified bundle could not be found in the specified region.",
+);
+
+/// The Amazon-provided bundles the store holds, read back over the wire, so a case can
+/// name a bundle that really resolves without restating the seeded catalog.
+///
+/// `Owner` "AMAZON" is the filter the model gives for "the bundles provided by Amazon
+/// Web Services".
+async fn amazon_catalog_bundle_ids(router: &smithy_server_runtime::MultiServiceRouter) -> Vec<String> {
+    let (status, body) = call(
+        router,
+        "DescribeWorkspaceBundles",
+        &json!({ "Owner": "AMAZON" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "DescribeWorkspaceBundles(Owner=AMAZON) must answer 200, body {body:?}"
+    );
+    body["Bundles"]
+        .as_array()
+        .unwrap_or_else(|| panic!("Bundles must be a list, got {body:?}"))
+        .iter()
+        .filter_map(|bundle| bundle["BundleId"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// One row of the precedence table: the two resources an element names, an optional
+/// persona configuration, and the `(ErrorCode, ErrorMessage)` pair it must be refused
+/// with — `None` when the element must be accepted instead.
+struct PrecedenceCase<'a> {
+    case: &'a str,
+    directory_id: &'a str,
+    bundle_id: &'a str,
+    persona: Option<&'a str>,
+    expected: Option<(&'a str, &'a str)>,
+}
+
+/// A `CreateWorkspaces` element that names no registered directory is refused against
+/// the DIRECTORY, whatever else it names.
+///
+/// The rule: the container the WorkSpace would live in is resolved before anything it
+/// would be built from or configured with, so an element whose `DirectoryId` names no
+/// directory registered with WorkSpaces is reported as `ResourceNotFound.Directory`
+/// with its fixed message regardless of whether its `BundleId` (or its persona
+/// configuration) resolves; the bundle is diagnosed only for an element whose directory
+/// did resolve.
+///
+/// The rows span both forms the model's `DirectoryId` pattern
+/// `^((d-[0-9a-f]{8,63}$)|(wsd-[0-9a-z]{8,63}$))$` allows and both of its published
+/// length bounds, unknown and stored `BundleId`s at both bounds of `^wsb-[0-9a-z]{8,63}$`,
+/// and an element that also names an agentic persona configuration.
+#[tokio::test]
+async fn a_create_element_is_judged_against_its_directory_before_its_bundle() {
+    let (router, _engine) = emulator_with_engine();
+    let registered = "d-1234567890";
+    register_directory(&router, registered).await;
+
+    // A bundle the store really holds, picked from the seeded Amazon catalog rather
+    // than written out here — and deliberately not the one the suites above use.
+    let catalog = amazon_catalog_bundle_ids(&router).await;
+    let stored_bundle = catalog
+        .iter()
+        .find(|id| id.as_str() != "wsb-amznvalue")
+        .unwrap_or_else(|| panic!("the seeded Amazon catalog must hold a bundle, got {catalog:?}"))
+        .clone();
+
+    // Unregistered directories, spanning the pattern: the 10-character lower length
+    // bound, the 65-character upper bound, and the `wsd-` alternative.
+    let unregistered_short = "d-00000000".to_string();
+    let unregistered_long = format!("d-{}", "f".repeat(63));
+    let unregistered_wsd = format!("wsd-{}", "a".repeat(8));
+    // Bundles no store holds, at both bounds of the `BundleId` pattern.
+    let unknown_bundle_short = "wsb-00000000".to_string();
+    let unknown_bundle_long = format!("wsb-{}", "z".repeat(63));
+
+    let cases: Vec<PrecedenceCase> = vec![
+        PrecedenceCase {
+            case: "neither the directory nor the bundle resolves, lower-bound ids",
+            directory_id: &unregistered_short,
+            bundle_id: &unknown_bundle_short,
+            persona: None,
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "neither resolves, upper-bound ids",
+            directory_id: &unregistered_long,
+            bundle_id: &unknown_bundle_long,
+            persona: None,
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "a wsd- directory that is not registered, bundle stored",
+            directory_id: &unregistered_wsd,
+            bundle_id: &stored_bundle,
+            persona: None,
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "an unregistered directory on an element that also names a persona",
+            directory_id: &unregistered_short,
+            bundle_id: &stored_bundle,
+            persona: Some("wsapc-aaaaaaaa"),
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "the directory resolves, the bundle does not (lower-bound id)",
+            directory_id: registered,
+            bundle_id: &unknown_bundle_short,
+            persona: None,
+            expected: Some(RECORDED_BUNDLE_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "the directory resolves, the bundle does not (upper-bound id)",
+            directory_id: registered,
+            bundle_id: &unknown_bundle_long,
+            persona: None,
+            expected: Some(RECORDED_BUNDLE_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "both resolve",
+            directory_id: registered,
+            bundle_id: &stored_bundle,
+            persona: None,
+            expected: None,
+        },
+    ];
+
+    for (
+        index,
+        PrecedenceCase {
+            case,
+            directory_id,
+            bundle_id,
+            persona,
+            expected,
+        },
+    ) in cases.into_iter().enumerate()
+    {
+        // A distinct user per row, so no row collides with the slot another took.
+        let mut element = json!({
+            "DirectoryId": directory_id,
+            "UserName": format!("user{index}"),
+            "BundleId": bundle_id,
+        });
+        if let Some(persona_id) = persona {
+            element["AgenticPersonaConfigurationId"] = json!(persona_id);
+        }
+        let (status, body) = call(&router, "CreateWorkspaces", &json!({ "Workspaces": [element] })).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: CreateWorkspaces answers 200 either way, body {body:?}"
+        );
+        let reported = body["FailedRequests"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: FailedRequests must be a list, got {body:?}"))
+            .clone();
+
+        let Some((expected_code, expected_message)) = expected else {
+            assert!(
+                reported.is_empty(),
+                "case {case}: an element both of whose resources resolve must be accepted, got {reported:?}"
+            );
+            let workspace_id = body["PendingRequests"][0]["WorkspaceId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: the accepted element is reported in PendingRequests, got {body:?}"))
+                .to_string();
+            // Read it back: the accepted element really persisted the resources it named.
+            let described = describe_one(&router, &workspace_id).await;
+            assert_eq!(
+                described["DirectoryId"].as_str(),
+                Some(directory_id),
+                "case {case}: the stored WorkSpace lives in the directory the element named, got {described:?}"
+            );
+            assert_eq!(
+                described["BundleId"].as_str(),
+                Some(bundle_id),
+                "case {case}: the stored WorkSpace was built from the bundle the element named, got {described:?}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            reported.len(),
+            1,
+            "case {case}: expected exactly one FailedRequests entry, got {reported:?}"
+        );
+        let code = reported[0]["ErrorCode"].as_str().unwrap_or_default();
+        assert_is_item_code(case, code);
+        assert_eq!(
+            code, expected_code,
+            "case {case}: expected ErrorCode {expected_code}, got {reported:?}"
+        );
+        let message = reported[0]["ErrorMessage"].as_str().unwrap_or_default();
+        assert_eq!(
+            message, expected_message,
+            "case {case}: expected the fixed ErrorMessage {expected_message:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(directory_id) && !message.contains(bundle_id),
+            "case {case}: the fixed message interpolates no identifier, got {message:?}"
+        );
+        assert_eq!(
+            reported[0]["WorkspaceRequest"]["DirectoryId"].as_str(),
+            Some(directory_id),
+            "case {case}: the failure echoes the element it refused, got {reported:?}"
+        );
+        assert!(
+            body["PendingRequests"]
+                .as_array()
+                .is_some_and(|pending| pending.is_empty()),
+            "case {case}: a refused element persists nothing, got {body:?}"
+        );
+    }
+
+    // In one batch, each element is diagnosed against its OWN resources, in the
+    // position it was submitted in: an element missing both resources is blamed on the
+    // directory, the one beside it, whose directory resolves, on the bundle.
+    let (status, body) = call(
+        &router,
+        "CreateWorkspaces",
+        &json!({ "Workspaces": [
+            {
+                "DirectoryId": unregistered_short,
+                "UserName": "mixed-directory",
+                "BundleId": unknown_bundle_short,
+            },
+            {
+                "DirectoryId": registered,
+                "UserName": "mixed-bundle",
+                "BundleId": unknown_bundle_long,
+            },
+        ] }),
+    )
+    .await;
+    assert_eq!(status, 200, "the mixed batch answers 200, body {body:?}");
+    let pairs: Vec<(&str, &str)> = body["FailedRequests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("FailedRequests must be a list, got {body:?}"))
+        .iter()
+        .map(|failure| {
+            (
+                failure["ErrorCode"].as_str().unwrap_or_default(),
+                failure["ErrorMessage"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![RECORDED_DIRECTORY_NOT_FOUND, RECORDED_BUNDLE_NOT_FOUND],
+        "case mixed batch: each element is blamed on its own unresolved resource, got {body:?}"
+    );
 }
 
 #[tokio::test]

@@ -1815,16 +1815,17 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
     /// a request this refuses persists NOTHING. The order of the checks is the
     /// order the refusals are reported in: the request's member combination
     /// first (it can be judged without touching the store), then the resources it
-    /// names — the bundle, then the directory — then the directory slot it would
-    /// occupy, then the store's own bound.
+    /// names — the directory first, then the bundle, then the persona
+    /// configuration — then the directory slot it would occupy, then the store's
+    /// own bound.
     ///
-    /// The resource the element would be BUILT FROM is resolved before the
-    /// container it would live in: the WorkSpace is created FROM a bundle and IN a
-    /// directory, so an element whose `BundleId` names no stored bundle is
-    /// reported as [`ERROR_CODE_BUNDLE_NOT_FOUND`] whatever its `DirectoryId`
-    /// resolves to, and [`ERROR_CODE_DIRECTORY_NOT_FOUND`] is reported only for
-    /// an element whose bundle resolved and whose directory did not. That is what
-    /// AWS answers for an element where neither resolves.
+    /// The CONTAINER the element would live in is resolved before anything the
+    /// element would be built from or configured with: an element whose
+    /// `DirectoryId` names no directory registered with WorkSpaces is reported as
+    /// [`ERROR_CODE_DIRECTORY_NOT_FOUND`] whatever its other members resolve to,
+    /// and [`ERROR_CODE_BUNDLE_NOT_FOUND`] is reported only for an element whose
+    /// directory resolved and whose bundle did not. That is what AWS answers for
+    /// an element where neither resolves.
     ///
     /// The bundles a `BundleId` can resolve to are the ones this store HOLDS: the
     /// Amazon-provided catalog this store seeds, whose ids this emulator mints
@@ -1846,30 +1847,30 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
             ));
         }
 
-        // A WorkSpace is created FROM a bundle: `WorkspaceRequest$BundleId` is
-        // "the identifier of the bundle for the WorkSpace. You can use
-        // DescribeWorkspaceBundles to list the available bundles", which is this
-        // store's bundles — the Amazon-provided catalog plus the ones this
-        // account created. The resource the WorkSpace would be BUILT FROM is
-        // resolved FIRST, so an element naming no stored bundle is reported
-        // against the BUNDLE whatever its directory resolves to.
-        if !self.bundle_ids.contains_key(&request.bundle_id) {
-            return Err((
-                ERROR_CODE_BUNDLE_NOT_FOUND,
-                MESSAGE_BUNDLE_NOT_FOUND.to_string(),
-            ));
-        }
-
-        // ... and it lives IN a directory registered with WorkSpaces: the model
+        // A WorkSpace lives IN a directory registered with WorkSpaces: the model
         // points `WorkspaceRequest$DirectoryId` at "the Directory Service
         // directory for the WorkSpace. You can use DescribeWorkspaceDirectories
         // to list the available directories", so an id naming nothing registered
-        // names no directory this account can create in. Only an element whose
-        // bundle resolved is judged against the directory.
+        // names no directory this account can create in. The CONTAINER is
+        // resolved FIRST, so an element naming an unregistered directory is
+        // reported against the DIRECTORY whatever its other members resolve to.
         if !self.directories.contains_key(&request.directory_id) {
             return Err((
                 ERROR_CODE_DIRECTORY_NOT_FOUND,
                 MESSAGE_DIRECTORY_NOT_FOUND.to_string(),
+            ));
+        }
+
+        // ... and it is created FROM a bundle: `WorkspaceRequest$BundleId` is
+        // "the identifier of the bundle for the WorkSpace. You can use
+        // DescribeWorkspaceBundles to list the available bundles", which is this
+        // store's bundles — the Amazon-provided catalog plus the ones this
+        // account created. Only an element whose directory resolved is judged
+        // against the bundle.
+        if !self.bundle_ids.contains_key(&request.bundle_id) {
+            return Err((
+                ERROR_CODE_BUNDLE_NOT_FOUND,
+                MESSAGE_BUNDLE_NOT_FOUND.to_string(),
             ));
         }
 

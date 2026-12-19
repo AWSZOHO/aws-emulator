@@ -13,11 +13,11 @@
 //! what could not be resolved (`ResourceNotFound.Directory` /
 //! `ResourceNotFound.Bundle`), never a top-level error and never a minted WorkSpace.
 //!
-//! A WorkSpace is created FROM a bundle and IN a directory, so the resource the element
-//! would be BUILT FROM is resolved first: an element whose `BundleId` names no stored
-//! bundle is reported against the BUNDLE whatever its `DirectoryId` resolves to, and the
-//! directory class is reported only for an element whose bundle resolved. That ordering is
-//! asserted over the full cross product of the two lookups below.
+//! A WorkSpace is created IN a directory and FROM a bundle, so the CONTAINER the element
+//! would live in is resolved first: an element whose `DirectoryId` names no registered
+//! directory is reported against the DIRECTORY whatever its `BundleId` resolves to, and
+//! the bundle class is reported only for an element whose directory resolved. That
+//! ordering is asserted over the full cross product of the two lookups below.
 //!
 //! The directory half of that state is written by `RegisterWorkspaceDirectory`, which is
 //! implemented in the same change and asserted here too: registering is what makes a
@@ -247,15 +247,15 @@ async fn every_batch_element_is_judged_on_its_own_against_persisted_state() {
         ),
         (
             // Neither resolves: the entry has two failures to report and one
-            // `ErrorCode`, and the bundle the WorkSpace would be built from is
-            // resolved before the directory it would live in, so it is reported
-            // against the bundle.
+            // `ErrorCode`, and the directory the WorkSpace would live in is
+            // resolved before the bundle it would be built from, so it is reported
+            // against the directory.
             json!({
                 "DirectoryId": "wsd-unregistered1",
                 "UserName": "dan",
                 "BundleId": "wsb-00000000",
             }),
-            Expected::Refused("ResourceNotFound.Bundle"),
+            Expected::Refused("ResourceNotFound.Directory"),
         ),
         (
             // The same directory user as the first row (the model's `UserName` doc says
@@ -625,28 +625,28 @@ async fn registering_a_directory_is_what_makes_it_resolvable() {
     );
 }
 
-/// The per-item `(ErrorCode, ErrorMessage)` pair for an element whose bundle resolved and
-/// whose directory did not, written as LITERALS: this is the recorded wire contract for
-/// that class, and the sentence is fixed text that interpolates nothing from the request
-/// or from state.
+/// The per-item `(ErrorCode, ErrorMessage)` pair for an element whose directory is not
+/// registered, written as LITERALS: this is the recorded wire contract for that class,
+/// and the sentence is fixed text that interpolates nothing from the request or from
+/// state.
 const REFUSAL_DIRECTORY: (&str, &str) = (
     "ResourceNotFound.Directory",
     "The specified directory could not be found in the specified region.",
 );
-/// The same pair for an element whose bundle does not resolve.
+/// The same pair for an element whose directory resolved and whose bundle did not.
 const REFUSAL_BUNDLE: (&str, &str) = (
     "ResourceNotFound.Bundle",
     "The specified bundle could not be found in the specified region.",
 );
 
 #[tokio::test]
-async fn a_refusal_names_the_bundle_before_the_directory() {
-    // The rule: a WorkSpace is created FROM a bundle and IN a directory, so the resource
-    // the element would be BUILT FROM is resolved first — an element whose `BundleId`
-    // names no stored bundle is reported against the bundle whatever its `DirectoryId`
-    // resolves to, and the directory class is reported only for an element whose bundle
-    // resolved. The table is the full cross product of the two lookups, so the rule is
-    // asserted over every combination rather than over the one recorded element.
+async fn a_refusal_names_the_directory_before_the_bundle() {
+    // The rule: a WorkSpace is created IN a directory and FROM a bundle, and the
+    // CONTAINER is resolved first — an element whose `DirectoryId` names no directory
+    // registered with WorkSpaces is reported against the directory whatever its
+    // `BundleId` resolves to, and the bundle class is reported only for an element whose
+    // directory resolved. The table is the full cross product of the two lookups, so the
+    // rule is asserted over every combination rather than over the one recorded element.
     let (router, engine) = emulator_with_engine();
     let catalog = amazon_bundle_ids(&router).await;
     assert!(
@@ -713,9 +713,9 @@ async fn a_refusal_names_the_bundle_before_the_directory() {
                 "UserName": user_name,
                 "BundleId": bundle_id,
             }));
-            let expected = match (bundle_resolves, directory_resolves) {
-                (false, _) => Some(REFUSAL_BUNDLE),
-                (true, false) => Some(REFUSAL_DIRECTORY),
+            let expected = match (directory_resolves, bundle_resolves) {
+                (false, _) => Some(REFUSAL_DIRECTORY),
+                (true, false) => Some(REFUSAL_BUNDLE),
                 (true, true) => None,
             };
             expectations.push((format!("{directory_case} / {bundle_case}"), expected));
@@ -823,8 +823,8 @@ fn unstocked_bundle_ids() -> Vec<(&'static str, String)> {
 async fn the_reported_class_is_the_repair_the_element_still_needs() {
     // Why the precedence matters: a client repairs what the `ErrorCode` names and
     // resubmits. An element that resolves neither resource is reported against the
-    // bundle, so registering its directory alone must NOT change the verdict — the same
-    // bundle class comes back — and naming a bundle the store holds is what finally
+    // directory, so naming a bundle the store holds must NOT change the verdict — the
+    // same directory class comes back — and registering the directory is what finally
     // satisfies it. One case per (directory form, bundle form) pair below.
     let directories = unregistered_directory_ids();
     let bundles = unstocked_bundle_ids();
@@ -853,29 +853,31 @@ async fn the_reported_class_is_the_repair_the_element_still_needs() {
                     .first()
                     .and_then(|entry| entry["ErrorMessage"].as_str()),
             ),
-            (Some(REFUSAL_BUNDLE.0), Some(REFUSAL_BUNDLE.1)),
-            "case {case}: an element resolving neither resource names the bundle, got {failed:?}"
+            (Some(REFUSAL_DIRECTORY.0), Some(REFUSAL_DIRECTORY.1)),
+            "case {case}: an element resolving neither resource names the directory, got {failed:?}"
         );
 
-        // Repairing only the directory leaves the bundle unresolved, so the verdict is
+        // Repairing only the bundle leaves the directory unregistered, so the verdict is
         // unchanged: the client learns the repair it has not made yet.
-        register_directory(&router, &directory_id).await;
-        let (failed, pending) = create_batch(&router, std::slice::from_ref(&element)).await;
+        let mut stocked_bundle = element.clone();
+        stocked_bundle["BundleId"] = json!(stocked);
+        let (failed, pending) =
+            create_batch(&router, std::slice::from_ref(&stocked_bundle)).await;
         assert!(
             pending.is_empty(),
-            "case {case}: the element is still unsatisfiable after the directory exists, got \
-             {pending:?}"
+            "case {case}: the element is still unsatisfiable while its directory is \
+             unregistered, got {pending:?}"
         );
         assert_eq!(
             failed.first().and_then(|entry| entry["ErrorCode"].as_str()),
-            Some(REFUSAL_BUNDLE.0),
-            "case {case}: the bundle is still what fails to resolve, got {failed:?}"
+            Some(REFUSAL_DIRECTORY.0),
+            "case {case}: the directory is still what fails to resolve, got {failed:?}"
         );
 
-        // Naming a bundle the store holds is what satisfies it.
-        let mut repaired = element.clone();
-        repaired["BundleId"] = json!(stocked);
-        let (failed, pending) = create_batch(&router, std::slice::from_ref(&repaired)).await;
+        // Registering the directory the element names is what satisfies it.
+        register_directory(&router, &directory_id).await;
+        let (failed, pending) =
+            create_batch(&router, std::slice::from_ref(&stocked_bundle)).await;
         assert!(
             failed.is_empty(),
             "case {case}: the repaired element must be satisfiable, got {failed:?}"
