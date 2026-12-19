@@ -15,6 +15,38 @@ Issue-Commit: 009bb956f78b297e74d397e5e732e511d12d44bc
 
 > _Note: this issue was identified against the code base at commit `009bb956f78b297e74d397e5e732e511d12d44bc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: causes 1 to 5 are closed as far as this checkout's recordings reach. The
+> published mapping table now records, for each of those five control ARNs, every row this
+> repo's recordings quote for it — including the rows the publication places AFTER a row
+> nothing can be served in the place of, which is what the truncation was: the control over
+> a security-group rule opening a remote administration port (cause 4) has a published set
+> of its own instead of the objective cross-walk, and the two framework designators its and
+> cause 2's rows name (`CIS-AWS-Benchmark-v1.2`, `ACSC-Essential-Eight-Nov-2022`) are
+> published designators. The substituted COMMON_CONTROL rows are gone: a row now names its
+> target by the identifier the CATALOG publishes for it (the Cognito control's row names the
+> authentication-risk common control the recording names), and a control whose published
+> COMMON_CONTROL row names a common control this crate holds no published identifier for
+> carries no COMMON_CONTROL row at all, rather than one minted from a slug or one naming the
+> common control the catalog publishes a different control against._
+>
+> _Rows of those five sets that no recording in this checkout quotes stay ABSENT rather than
+> minted, and a place the publication gives a row this crate cannot name (a related control
+> or a common control the catalog does not publish here) is a place nothing is served in, so
+> the rows after it close up and their index is one or more lower than the publication's._
+>
+> _Causes 6 to 10 are NOT closed, for the reason the earlier bundle
+> `issues/things-that-now-work/20261207T221054Z-...` already recorded: each names a control
+> ARN the catalog's own control table does not publish, and a mapping set is published per
+> control, so serving rows under an ARN `GetControl` reports as nonexistent would report
+> relationships for a control the catalog denies. Publishing those five controls needs their
+> published records (name, description, behaviour, severity, implementation, designator,
+> scope and deployable regions), which no recording quoted anywhere in this checkout carries
+> — that gap is
+> `issues/things-that-do-not-work/20261206T113223Z-controlcatalog-getcontrol-serves-an-incomplete-control-catalog-unknown.md`.
+> Once a control's published record is recorded, its mapping set belongs in
+> `services/service-com-amazonaws-controlcatalog-controlcatalog/src/state/published_control_mappings.rs`
+> beside the five sets already there._
+
 ## Operation
 ListControlMappings
 

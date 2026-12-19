@@ -131,16 +131,21 @@ async fn every_published_control_reports_the_mapping_set_the_catalog_records() {
         }
         covered += expected.len();
 
-        // The recorded set spans the kinds the catalog has to answer for: the control
-        // implements a common control, and satisfies items in more than one published
-        // compliance framework (a control is cross-walked into several frameworks, so
-        // a single framework row cannot represent its coverage).
+        // The recorded set spans the kinds the catalog has to answer for: a control served
+        // from the cross-walk of the objective it implements reports the common control it
+        // implements, and every control satisfies items in more than one published
+        // compliance framework (a control is cross-walked into several frameworks, so a
+        // single framework row cannot represent its coverage). A control whose own
+        // published set the catalog records carries the COMMON_CONTROL row that
+        // publication carries, which is none where the row names a common control this
+        // catalog publishes no identifier for.
         let kinds: BTreeSet<&str> = expected
             .iter()
             .filter_map(|mapping| mapping["MappingType"].as_str())
             .collect();
         assert!(
-            kinds.contains("COMMON_CONTROL"),
+            kinds.contains("COMMON_CONTROL")
+                || published_mapping_control_arns().contains(&control.arn),
             "case control {}: expected a COMMON_CONTROL mapping, got kinds {kinds:?}",
             control.arn
         );
@@ -429,6 +434,13 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "AC-3"),
             PublishedRow::Framework("PCI-DSS-v4.0", "8.3.3"),
             PublishedRow::Framework("FedRAMP-r5", "AC-12"),
+            // The publication's next place is a RELATED_CONTROL row naming a control the
+            // catalog does not publish here, so the rows below it close up.
+            PublishedRow::Framework("NIST-SP-800-53-r5", "AC-3"),
+            PublishedRow::Framework("NIST-SP-800-53-r5", "AC-12"),
+            PublishedRow::Framework("ISO-IEC-27001:2013-Annex-A", "A.9.2.3"),
+            PublishedRow::Framework("PCI-DSS-v3.2.1", "8.2"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "8.2.5"),
             PublishedRow::CommonControl,
         ],
     ),
@@ -440,13 +452,19 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.22"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7"),
             PublishedRow::Framework("CIS-v8.0", "3.3"),
-            PublishedRow::CommonControl,
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.02"),
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.01"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7(3)"),
             PublishedRow::Framework("AWS-WAF-v10", "SEC05-BP02"),
             PublishedRow::Framework("CMMC-Level2", "AC.L2-3.1.3"),
             PublishedRow::Framework("ACSC-ISM-02-Mar-2023", "ISM-1182"),
+            // The publication's next place is a RELATED_CONTROL row naming a control the
+            // catalog does not publish here, so the rows below it close up.
+            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "SC-7(3)"),
+            PublishedRow::Framework("ACSC-ISM-02-Mar-2023", "ISM-1181"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-01.02"),
+            PublishedRow::Framework("FedRAMP-r5", "SC-7 (3)"),
+            PublishedRow::Framework("ACSC-Essential-Eight-Nov-2022", "ACSC-EE-ML3-5.4"),
         ],
     ),
     (
@@ -457,7 +475,6 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("PCI-DSS-v4.0", "10.4.2"),
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.PS-04.02"),
             PublishedRow::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
-            PublishedRow::CommonControl,
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.16"),
         ],
@@ -478,6 +495,32 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("SSAE-18-SOC-2-Oct-2023", "C1.1"),
             PublishedRow::Framework("PCI-DSS-v3.2.1", "3.1"),
             PublishedRow::CommonControl,
+            // The publication's next place is a RELATED_CONTROL row naming a control the
+            // catalog does not publish here, so the rows below it close up.
+            PublishedRow::Framework("FedRAMP-r4", "SI-12"),
+            PublishedRow::Framework("NIST-SP-800-53-r5", "SI-12"),
+            PublishedRow::Framework("FedRAMP-r5", "SI-12"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "3.2.1"),
+        ],
+    ),
+    // The security-group rule that opens a remote administration port to the internet: a
+    // control enhancement spelled as the baseline that lists it spells its enhancements
+    // (`FedRAMP-r5` and `FedRAMP-r4`, both SC-7 (5)), a benchmark read at the edition the
+    // catalog cross-walks the control at (`CIS-AWS-Benchmark-v1.2`), and a published set
+    // carrying no COMMON_CONTROL row, because the common control the publication names
+    // for it is one this catalog does not publish.
+    (
+        "CT.EC2.PR.4",
+        &[
+            PublishedRow::Framework("FedRAMP-r5", "SC-7 (5)"),
+            PublishedRow::Framework("NIST-CSF-v1.1", "PR.AC-5"),
+            PublishedRow::Framework("CIS-AWS-Benchmark-v1.2", "4.2"),
+            PublishedRow::Framework("FedRAMP-r5", "SC-7"),
+            PublishedRow::Framework("FedRAMP-r4", "SC-7 (5)"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "1.3.1"),
+            PublishedRow::Framework("CIS-v8.0", "12.2"),
+            PublishedRow::Framework("FedRAMP-r5", "AC-4"),
+            PublishedRow::Framework("CIS-v7.1", "12.4"),
         ],
     ),
 ];

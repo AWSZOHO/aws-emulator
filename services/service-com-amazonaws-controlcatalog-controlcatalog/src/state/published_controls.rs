@@ -347,6 +347,10 @@ pub(super) const NIST_CSF_V1_1: &str = "NIST-CSF-v1.1";
 pub(super) const PCI_DSS_V4_0: &str = "PCI-DSS-v4.0";
 pub(super) const PCI_DSS_V3_2_1: &str = "PCI-DSS-v3.2.1";
 pub(super) const CIS_AWS_BENCHMARK_V3_0: &str = "CIS-AWS-Benchmark-v3.0";
+// The same benchmark read at the 1.2 edition, which numbers its recommendations in its
+// own sections: the catalog publishes a control against the edition it cross-walked the
+// control at, so both editions carry a designator here.
+pub(super) const CIS_AWS_BENCHMARK_V1_2: &str = "CIS-AWS-Benchmark-v1.2";
 pub(super) const CIS_CONTROLS_V8_0: &str = "CIS-v8.0";
 pub(super) const CIS_CONTROLS_V7_1: &str = "CIS-v7.1";
 pub(super) const CIS_GCP_BENCHMARK_V2_0: &str = "CIS-GCP-Benchmark-v2.0";
@@ -361,6 +365,10 @@ pub(super) const SSAE_18_SOC_2_OCT_2023: &str = "SSAE-18-SOC-2-Oct-2023";
 pub(super) const AWS_WAF_V10: &str = "AWS-WAF-v10";
 pub(super) const CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019: &str = "CCCS-Medium-Cloud-Control-May-2019";
 pub(super) const ACSC_ISM_02_MAR_2023: &str = "ACSC-ISM-02-Mar-2023";
+// The same centre's Essential Eight maturity model, in the edition of November 2022: it
+// states a requirement at a maturity level, so an item names the level and the
+// requirement within it.
+pub(super) const ACSC_ESSENTIAL_EIGHT_NOV_2022: &str = "ACSC-Essential-Eight-Nov-2022";
 
 /// Every framework designator the catalog publishes, which is also the set a
 /// FRAMEWORK mapping's `Name` is drawn from.
@@ -371,6 +379,7 @@ pub(super) const PUBLISHED_FRAMEWORKS: &[&str] = &[
     PCI_DSS_V4_0,
     PCI_DSS_V3_2_1,
     CIS_AWS_BENCHMARK_V3_0,
+    CIS_AWS_BENCHMARK_V1_2,
     CIS_CONTROLS_V8_0,
     CIS_CONTROLS_V7_1,
     CIS_GCP_BENCHMARK_V2_0,
@@ -385,6 +394,7 @@ pub(super) const PUBLISHED_FRAMEWORKS: &[&str] = &[
     AWS_WAF_V10,
     CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019,
     ACSC_ISM_02_MAR_2023,
+    ACSC_ESSENTIAL_EIGHT_NOV_2022,
 ];
 
 /// One framework requirement: `(the framework's designator, that framework's own

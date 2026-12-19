@@ -528,6 +528,21 @@ fn ism_control(item: &str) -> bool {
     })
 }
 
+/// A requirement of the Essential Eight maturity model (`ACSC-EE-ML3-5.4`): the model, the
+/// maturity level the requirement is stated at, and the requirement's number within the
+/// mitigation strategy it belongs to.
+fn essential_eight_requirement(item: &str) -> bool {
+    let Some(rest) = item.strip_prefix("ACSC-EE-ML") else {
+        return false;
+    };
+    let Some((level, requirement)) = rest.split_once('-') else {
+        return false;
+    };
+    !level.is_empty()
+        && level.chars().all(|character| character.is_ascii_digit())
+        && dotted_number(requirement)
+}
+
 /// A requirement identified by a dotted number (`8.22`, `11.5.1`, `3.14.6`): the
 /// numbering a clause- or section-numbered publication uses.
 fn dotted_number(item: &str) -> bool {
@@ -683,6 +698,15 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         item_is_well_formed: dotted_number,
         item_form: "a recommendation number such as 3.1",
     },
+    // The same benchmark, version 1.2: that edition numbered its recommendations in its
+    // own sections, in the same dotted form.
+    FrameworkForm {
+        designator: "CIS-AWS-Benchmark-v1.2",
+        abbreviation: "CIS-AWS-Benchmark",
+        edition: "v1.2",
+        item_is_well_formed: dotted_number,
+        item_form: "a recommendation number such as 4.2",
+    },
     // The CIS Critical Security Controls, version 8.0: a safeguard is numbered
     // <control>.<n>.
     FrameworkForm {
@@ -810,6 +834,16 @@ const FRAMEWORK_FORMS: &[FrameworkForm] = &[
         edition: "02-Mar-2023",
         item_is_well_formed: ism_control,
         item_form: "an ISM control such as ISM-1182",
+    },
+    // The same centre's Essential Eight maturity model, in the edition of November 2022:
+    // the model states each of its mitigation strategies at a maturity level, so an item
+    // names the model, the level and the requirement within it.
+    FrameworkForm {
+        designator: "ACSC-Essential-Eight-Nov-2022",
+        abbreviation: "ACSC-Essential-Eight",
+        edition: "Nov-2022",
+        item_is_well_formed: essential_eight_requirement,
+        item_form: "a maturity-level requirement such as ACSC-EE-ML3-5.4",
     },
 ];
 

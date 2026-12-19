@@ -42,8 +42,12 @@ struct Published {
     /// per-control identifier (a service control policy), so no two of its controls can
     /// be shown to carry one check.
     check: Option<(String, String)>,
-    /// The common control this control implements: its COMMON_CONTROL mapping.
-    common_control_arn: String,
+    /// The common control this control implements: its COMMON_CONTROL mapping. `None`
+    /// where the control reports none, which is what a control whose published
+    /// COMMON_CONTROL row names a common control the catalog publishes no identifier for
+    /// reports — a row is served under the identifier the catalog assigns its target, so
+    /// a target this catalog cannot name that way is not served at all.
+    common_control_arn: Option<String>,
     /// Each control it relates to, with the relation reported: `ControlArn` ->
     /// `RelationType`.
     related: BTreeMap<String, String>,
@@ -119,10 +123,7 @@ async fn published(emulator: &Emulator) -> BTreeMap<String, Published> {
             .iter()
             .find(|mapping| at_path(mapping, &["MappingType"]) == Some("COMMON_CONTROL"))
             .and_then(|mapping| at_path(mapping, &["Mapping", "CommonControl", "CommonControlArn"]))
-            .unwrap_or_else(|| {
-                panic!("case control {arn}: expected a COMMON_CONTROL mapping, got {mappings:?}")
-            })
-            .to_string();
+            .map(str::to_string);
 
         catalog.insert(
             arn,
@@ -180,12 +181,14 @@ async fn a_pair_of_controls_backed_by_one_check_relates_as_alternative() {
             }
 
             // An ALTERNATIVE is only an alternative for something: the two controls must
-            // implement the same common control for either to satisfy it.
+            // implement the same common control for either to satisfy it — the same row,
+            // or no row on either side where the catalog publishes no identifier for the
+            // common control they implement.
             if relation == "ALTERNATIVE" {
                 assert_eq!(
                     control.common_control_arn, other.common_control_arn,
                     "case pair {arn} / {related_arn} reported ALTERNATIVE: expected both to \
-                     implement one common control, got {} and {}",
+                     implement one common control, got {:?} and {:?}",
                     control.common_control_arn, other.common_control_arn
                 );
                 if let Some(check) = control.check.as_ref() {

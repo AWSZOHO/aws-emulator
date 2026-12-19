@@ -42,8 +42,16 @@ struct PublishedControl {
     designator: &'static str,
     /// The identifier the surface implementing the control publishes for it
     /// (`Implementation.Identifier`): an AWS Config managed rule identifier, or a Security
-    /// Hub control identifier.
-    implementation_identifier: &'static str,
+    /// Hub control identifier. `None` for a control deployed AS the artefact that enforces
+    /// it, which no implementing service assigns an identifier of its own.
+    implementation_identifier: Option<&'static str>,
+    /// Does the control's published set carry a COMMON_CONTROL row the catalog can serve?
+    ///
+    /// Which common control a control is published against is published content, and a row
+    /// names its target by the identifier the catalog assigns it — so a control whose
+    /// published row names a common control this catalog does not publish carries no
+    /// COMMON_CONTROL row, rather than one naming another common control.
+    serves_common_control: bool,
 }
 
 /// Every control the catalog records a published mapping set for, by the identity the
@@ -52,28 +60,40 @@ struct PublishedControl {
 /// Source: the Control Catalog's own published control list — the ARN identifier, the
 /// designator and the implementing surface's identifier it publishes for each of these
 /// controls. The rows span the surfaces the catalog publishes controls over (three AWS
-/// Config managed rules and one Security Hub control) and the services they govern, so a
-/// resolution that only works for one shape of identifier fails a row.
+/// Config managed rules, one Security Hub control and one control deployed as a
+/// CloudFormation hook, which publishes no implementation identifier of its own) and the
+/// services they govern, so a resolution that only works for one shape of identifier fails
+/// a row.
 const PUBLISHED_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
         identifier: "1038h7d21e6g8i10g6v3xsssi",
         designator: "CONFIG.COGNITO-IDP.DT.1",
-        implementation_identifier: "COGNITO_USER_POOL_ADVANCED_SECURITY_ENABLED",
+        implementation_identifier: Some("COGNITO_USER_POOL_ADVANCED_SECURITY_ENABLED"),
+        serves_common_control: true,
     },
     PublishedControl {
         identifier: "1ks6hwrtiiia8t2djn1iys62x",
         designator: "SH.REDSHIFT-SERVERLESS.DT.3",
-        implementation_identifier: "RedshiftServerless.3",
+        implementation_identifier: Some("RedshiftServerless.3"),
+        serves_common_control: false,
     },
     PublishedControl {
         identifier: "27lgd3oknluio5kzcl324kr0d",
         designator: "CONFIG.EC2.DT.1",
-        implementation_identifier: "EC2_INSTANCE_DETAILED_MONITORING_ENABLED",
+        implementation_identifier: Some("EC2_INSTANCE_DETAILED_MONITORING_ENABLED"),
+        serves_common_control: false,
     },
     PublishedControl {
         identifier: "45du52gha9l59sznumimptmcj",
         designator: "CONFIG.KINESIS.DT.1",
-        implementation_identifier: "KINESIS_STREAM_BACKUP_RETENTION_CHECK",
+        implementation_identifier: Some("KINESIS_STREAM_BACKUP_RETENTION_CHECK"),
+        serves_common_control: true,
+    },
+    PublishedControl {
+        identifier: "39o509cq5imkyls30q7qc6ynd",
+        designator: "CT.EC2.PR.4",
+        implementation_identifier: None,
+        serves_common_control: false,
     },
 ];
 
@@ -106,9 +126,10 @@ async fn a_published_control_arn_resolves_to_its_mapping_set_and_to_its_record()
         );
 
         // The mapping set the ARN resolves to: every row names the control asked for, the
-        // set is not empty, and it carries both the compliance-framework requirements the
-        // control satisfies and the common control it implements — the relationships a
-        // caller builds a cross-walk from.
+        // set is not empty, and it carries the compliance-framework requirements the
+        // control satisfies, plus the common control it is published against where that
+        // common control is one this catalog publishes — the relationships a caller builds
+        // a cross-walk from.
         let body = format!(r#"{{"Filter":{{"ControlArns":["{arn}"]}}}}"#);
         let reported = drain(&emulator, MAPPINGS_PATH, MAPPINGS_KEY, None, &body).await;
         let expected = catalog
@@ -144,13 +165,17 @@ async fn a_published_control_arn_resolves_to_its_mapping_set_and_to_its_record()
             .iter()
             .filter_map(|mapping| mapping["MappingType"].as_str())
             .collect();
-        for required in ["FRAMEWORK", "COMMON_CONTROL"] {
-            assert!(
-                kinds.contains(required),
-                "case {case}: expected a {required} row in the published set, got kinds \
-                 {kinds:?}"
-            );
-        }
+        assert!(
+            kinds.contains("FRAMEWORK"),
+            "case {case}: expected a FRAMEWORK row in the published set, got kinds \
+             {kinds:?}"
+        );
+        assert_eq!(
+            kinds.contains("COMMON_CONTROL"),
+            control.serves_common_control,
+            "case {case}: expected serves_common_control={}, got kinds {kinds:?}",
+            control.serves_common_control
+        );
 
         // The same ARN read through GetControl: the control the mapping rows name is the
         // control the catalog publishes under that identifier, so a caller that discovers
@@ -171,9 +196,9 @@ async fn a_published_control_arn_resolves_to_its_mapping_set_and_to_its_record()
         );
         assert_eq!(
             record["Implementation"]["Identifier"].as_str(),
-            Some(control.implementation_identifier),
+            control.implementation_identifier,
             "case {case}: expected the implementing surface's identifier \
-             {}, got {record:?}",
+             {:?}, got {record:?}",
             control.implementation_identifier
         );
     }

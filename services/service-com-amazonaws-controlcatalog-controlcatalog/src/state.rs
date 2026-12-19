@@ -1228,6 +1228,14 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         published_control_mappings::every_recorded_set_names_a_published_control(),
         "a recorded published mapping set must name a published control"
     );
+    // A recorded row names its target by the identifier the catalog publishes for it, so
+    // a COMMON_CONTROL row resolves in the taxonomy `ListCommonControls` serves rather
+    // than under an identifier derived here.
+    debug_assert!(
+        published_control_mappings::every_recorded_common_control_row_names_a_published_entry(),
+        "a recorded COMMON_CONTROL mapping row must name a common control the catalog \
+         publishes its own identifier for"
+    );
     let mut mapping_seed: Vec<(String, MappingDetails)> = Vec::new();
     for seed in published_controls::published_controls() {
         let arn = control_arn(seed.slug);
