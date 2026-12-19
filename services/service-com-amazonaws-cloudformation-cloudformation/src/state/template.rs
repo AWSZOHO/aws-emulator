@@ -3985,7 +3985,7 @@ fn intrinsic(
             } else {
                 requested.as_str()
             };
-            Some(Resolved::List(availability_zones(region)))
+            Some(Resolved::List(listed_availability_zones(region, scope)))
         }
         // "The intrinsic function Fn::Base64 returns the Base64 representation of the
         // input string." The codec is `aws_smithy_types::base64`, the standard-alphabet
@@ -4038,6 +4038,27 @@ fn intrinsic(
 /// the zones `DescribeAvailabilityZones` lists for that Region.
 pub(crate) fn availability_zones(region: &str) -> Vec<String> {
     ::service_common::aws_availability_zones::availability_zones(region)
+}
+
+/// The zones one `Fn::GetAZs` of `region` lists for the deployment `scope` belongs to.
+///
+/// "The intrinsic function Fn::GetAZs returns an array that lists Availability Zones for a
+/// specified Region": the ones it lists are the zones the ACCOUNT can place a resource in,
+/// which are the zones it holds a DEFAULT SUBNET in — the reading the deployment made of
+/// Amazon EC2's own subnets ([`crate::state::availability_zones`]), kept by the stack. A
+/// zone whose default subnet the account removed is therefore no longer listed, and a
+/// template redeployed afterwards resolves the set as it now stands.
+///
+/// That reading is of the Region the template DEPLOYS in, so it answers for that Region
+/// alone: an argument naming ANOTHER Region, and an evaluation that holds no reading at all
+/// (one made where no such read could be served), are answered with the zones the named
+/// Region PUBLISHES ([`availability_zones`]) — the zone set with nothing of the account's
+/// own subnets in it.
+fn listed_availability_zones(region: &str, scope: &Scope<'_>) -> Vec<String> {
+    match scope.availability_zones {
+        Some(zones) if region == scope.stack.region => zones.to_vec(),
+        _ => availability_zones(region),
+    }
 }
 
 /// `{"Fn::Cidr": [ipBlock, count, cidrBits]}`: "the specified number of CIDRs"
@@ -4623,6 +4644,8 @@ pub const FN_IMPORT_VALUE: &str = "Fn::ImportValue";
 /// `Fn::GetAZs`, which answers the Availability Zones of a Region rather than anything the
 /// template itself states.
 pub const FN_GET_AZS: &str = "Fn::GetAZs";
+/// `Fn::Select`, which reads ONE element of a list by index.
+pub const FN_SELECT: &str = "Fn::Select";
 /// `Ref`, the other way a loop's output map reads the loop identifier.
 const REF_FUNCTION: &str = "Ref";
 

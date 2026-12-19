@@ -533,6 +533,7 @@ pub fn computed_changes(
         conditions: &current.template.conditions,
         imports: current.imports,
         stack_outputs: &no_stack_outputs,
+        availability_zones: None,
     };
     let after_parameters = parameter_values(submitted, submitted_parameters);
     let after_types = super::ssm_parameters::parameter_types_in_force(submitted);
@@ -545,6 +546,7 @@ pub fn computed_changes(
         conditions: &submitted.conditions,
         imports: current.imports,
         stack_outputs: &no_stack_outputs,
+        availability_zones: None,
     };
     // Which resources each revision really DECLARES: "the optional `Conditions` section …
     // controls whether certain resources are created", so a logical id whose condition does

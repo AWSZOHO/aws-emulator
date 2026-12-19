@@ -644,6 +644,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The Availability Zones the account holds a default subnet in in each target Region,
+        // read with no store lock held: what an `Fn::GetAZs` in the instance's template lists
+        // is a fact of that Region's own default subnets
+        // ([`crate::state::availability_zones`]).
+        let zones_by_region =
+            crate::state::availability_zones::zones_by_region(ctx, regions.clone()).await;
+
         // Each instance's stack: created in the TARGET Region, from the stack set's
         // template, and answered while its create is still in progress — exactly as
         // `CreateStack` answers one. Built and EVALUATED off the store lock, for the same
@@ -663,6 +670,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 );
                 stack.region = target_region.clone();
+                // ...and the zone set this deployment resolves its `Fn::GetAZs` against, read
+                // for the instance's own Region above.
+                stack.availability_zones = zones_by_region.get(target_region).cloned();
                 stack.parameters = overrides.clone();
                 stack.capabilities = capabilities.clone();
                 stack.tags = tags.clone();
@@ -690,7 +700,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // stack": an export name nothing publishes in the instance's own Region has
                 // no value to import, so CloudFormation refuses this deployment before
                 // anything is asked of the services that own the resources.
-                let mut refused = stack.unresolved_cross_stack_failure();
+                let mut refused = stack
+                    .unresolved_cross_stack_failure()
+                    .or_else(|| stack.template_evaluation_failure());
                 // The PRE-DEPLOYMENT existence check, over the resources THIS instance would
                 // create in ITS OWN Region: deploying a stack instance is deploying that
                 // instance's stack, so the stage every operation that deploys a template runs

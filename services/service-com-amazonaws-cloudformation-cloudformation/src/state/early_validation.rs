@@ -289,6 +289,7 @@ pub fn named_resources(
         conditions: &template.conditions,
         imports: &no_imports,
         stack_outputs: &no_stack_outputs,
+        availability_zones: None,
     };
     // ONE budget for the whole template, as a deployment evaluates a whole template out of
     // one: the work this check can be asked for is bounded.

@@ -93,6 +93,7 @@ fn published(resource_type: &str, properties: Value) -> (String, BTreeMap<String
         conditions: &conditions,
         imports: &imports,
         stack_outputs: &stack_outputs,
+        availability_zones: None,
     };
     let mut budget = Budget::new();
     let declared = DeclaredResource {
@@ -154,6 +155,7 @@ fn named(resource_type: &str, properties: Value) -> String {
         conditions: &conditions,
         imports: &imports,
         stack_outputs: &stack_outputs,
+        availability_zones: None,
     };
     let mut budget = Budget::new();
     let declared = DeclaredResource {

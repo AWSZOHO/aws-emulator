@@ -680,6 +680,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cancellation has an await point to land on in every iteration.
         let no_exports = ::std::collections::BTreeMap::new();
         let no_stack_outputs = crate::state::stack_outputs::Values::new();
+        // The Availability Zones the account holds a default subnet in in each target Region,
+        // read with no store lock held: what an `Fn::GetAZs` in the instance's template lists
+        // is a fact of that Region's own default subnets
+        // ([`crate::state::availability_zones`]).
+        let zones_by_region = crate::state::availability_zones::zones_by_region(
+            ctx,
+            planned
+                .iter()
+                .map(|plan| plan.region.clone())
+                .collect::<Vec<String>>(),
+        )
+        .await;
         // The values in force and the processed stage the template takes under them, computed
         // off the lock and reused while the next instance resolves the same values — which
         // every instance of one override list does, so the ordinary request reads the template
@@ -768,6 +780,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     stack.set_template_body(template_body.clone(), resolved.processed.clone());
                     stack.parameters = resolved.in_force.clone();
                     stack.last_updated_time = Some(now);
+                    // ...and the zone set this deployment resolves its `Fn::GetAZs` against,
+                    // read for the instance's own Region above.
+                    stack.availability_zones = zones_by_region.get(&plan.region).cloned();
                     let cannot_deploy = stack.deploy_template(exports, stack_outputs).err();
                     stack.begin_transition(
                         now,
@@ -798,7 +813,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // stack": an export name nothing publishes in the instance's own
                         // Region has no value to import, so CloudFormation refuses this
                         // deployment before anything is asked of the owning services.
-                        refused: stack.unresolved_cross_stack_failure(),
+                        refused: stack
+                            .unresolved_cross_stack_failure()
+                            .or_else(|| stack.template_evaluation_failure()),
                         provenance: crate::state::provisioning::StackProvenance {
                             managed_names: managed,
                             ..stack.provenance()

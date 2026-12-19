@@ -63,6 +63,7 @@ fn deployed(body: &str, parameters: &[(&str, &str)]) -> Vec<StoredResource> {
         conditions: &declared.conditions,
         imports: &no_imports,
         stack_outputs: &no_stack_outputs,
+        availability_zones: None,
     };
     let mut resources = template::provision(&declared, &declaring, &mut budget);
     let by_logical_id: BTreeMap<String, StoredResource> = resources

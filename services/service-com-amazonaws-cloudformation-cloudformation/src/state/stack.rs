@@ -353,6 +353,18 @@ pub struct StoredStack {
     /// its own deployment rather than whatever the publishing stack carries now
     /// ([`super::stack_outputs`]).
     pub stack_outputs: super::stack_outputs::Values,
+    /// The Availability Zones this stack's deployment resolved its template's `Fn::GetAZs`
+    /// against: the zones of its Region the ACCOUNT holds a default subnet in, read from
+    /// Amazon EC2 where the template was deployed ([`super::availability_zones`]).
+    ///
+    /// Kept here for the reason [`Self::stack_outputs`] is kept: the set is a fact of another
+    /// service's resources at the instant the template deployed, so the stack goes on
+    /// reporting what that deployment resolved until its own next one.
+    ///
+    /// `None` for a stack whose deployment made no such reading — the operation deploying it
+    /// could not be served that read — and then the zones the Region PUBLISHES answer
+    /// ([`template::availability_zones`]).
+    pub availability_zones: Option<Vec<String>>,
     /// The identifier each resource this stack ADOPTED already existed under, keyed by
     /// logical id ([`resource_import`]): what executing an IMPORT change set took over
     /// ([`resource_import::adopt_identifier`]).
@@ -469,6 +481,7 @@ impl StoredStack {
             withheld_group_launches: BTreeSet::new(),
             imports: BTreeMap::new(),
             stack_outputs: super::stack_outputs::Values::new(),
+            availability_zones: None,
             adopted: BTreeMap::new(),
             drift_status: DRIFT_STATUS_NOT_CHECKED.to_string(),
             drift_last_check: None,
@@ -644,6 +657,7 @@ impl StoredStack {
             conditions: &declared.conditions,
             imports: exports,
             stack_outputs: stack_output_values,
+            availability_zones: self.availability_zones.as_deref(),
         };
         let mut resources = template::provision(&declared, &scope, &mut budget);
         // The PROCESSED stage is the document CloudFormation deploys, so a resource ATTRIBUTE
@@ -828,6 +842,13 @@ impl StoredStack {
                 None => unresolved_stack_outputs.push(reference),
             }
         }
+        // ...and the template error this deployment's own evaluation finds: an `Fn::Select`
+        // reading past the end of the zones listed for it selects nothing, so the declaration
+        // carrying it has no value and the deployment cannot be carried out
+        // ([`Self::template_evaluation_failure`]). Judged against the same scope every other
+        // expression of this deployment was, out of the same budget.
+        let template_error = template::zone_selection_failure(&declared, &scope, &mut budget)
+            .map(super::template_validation::cannot_select_nonexistent_value);
         // An adoption is the stack's record of a resource's identity only while the stack
         // still MANAGES that resource: a deployment whose template no longer declares the
         // logical id stops managing it, so the entry goes with it and a later declaration of
@@ -846,6 +867,7 @@ impl StoredStack {
             unresolved_imports,
             stack_outputs: read_stack_outputs,
             unresolved_stack_outputs,
+            template_error,
             wait_conditions,
             rolling_updates,
             // Nothing has been acted on yet: this deployment has not started.
@@ -935,6 +957,24 @@ impl StoredStack {
         Some(super::stack_outputs::no_output_named(reference))
     }
 
+    /// The reason the deployment in flight CANNOT BE CARRIED OUT because an expression of its
+    /// own template selects nothing, or `None` when its evaluation found no such error.
+    ///
+    /// "Fn::Select returns a single object from a list of objects by index": an index no
+    /// element of the list stands at selects nothing at all, so the declaration carrying it has
+    /// no value and CloudFormation refuses the deployment before anything is asked of the
+    /// service that owns the resource — the reason is CloudFormation's OWN diagnostic, worded
+    /// in the one place that sentence lives
+    /// ([`super::template_validation::cannot_select_nonexistent_value`]), exactly as an
+    /// unresolved cross-stack reference's is.
+    ///
+    /// Established where the template was EVALUATED ([`PendingDeployment::template_error`]),
+    /// since the list such a selection reads is as long as the account's own Availability Zones
+    /// then make it.
+    pub fn template_evaluation_failure(&self) -> Option<String> {
+        self.pending_deployment.as_ref()?.template_error.clone()
+    }
+
     /// The reason the deployment in flight CANNOT BE CARRIED THROUGH because one of its
     /// OUTPUTS reads an attribute that can never resolve, or `None` when every output read is
     /// one the resource it names answers.
@@ -999,6 +1039,7 @@ impl StoredStack {
             conditions: &declared.conditions,
             imports: &deployment.imports,
             stack_outputs: &deployment.stack_outputs,
+            availability_zones: self.availability_zones.as_deref(),
         };
         let (named, attribute) =
             template::unknown_output_attribute(&declared, &scope, &mut budget)?;
@@ -1143,6 +1184,7 @@ impl StoredStack {
                 conditions: &declared.conditions,
                 imports: &imports,
                 stack_outputs: &stack_outputs,
+                availability_zones: self.availability_zones.as_deref(),
             },
             resources,
             &mut budget,
@@ -1280,6 +1322,7 @@ impl StoredStack {
                 conditions: &declared.conditions,
                 imports: &imports,
                 stack_outputs: &stack_outputs,
+                availability_zones: self.availability_zones.as_deref(),
             };
             template::resolve_properties(&declared, &mut resources, &scope, &mut budget);
             template::unresolved_attributes(&declared, &scope, &mut budget)
@@ -1449,6 +1492,7 @@ impl StoredStack {
                 conditions: &declared.conditions,
                 imports: &imports,
                 stack_outputs: &stack_outputs,
+                availability_zones: self.availability_zones.as_deref(),
             },
             &mut budget,
         )

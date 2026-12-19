@@ -1204,6 +1204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .await
         };
 
+        // The Availability Zones an `Fn::GetAZs` of this template lists: the zones of this
+        // Region the ACCOUNT holds a default subnet in, read from the service that owns those
+        // subnets HERE, with no store lock held, beside the reads above — so a redeployment
+        // resolves the set as it now stands ([`crate::state::availability_zones`]).
+        let availability_zones =
+            crate::state::availability_zones::zones_with_a_default_subnet(ctx, &request_region)
+                .await;
+
         // The store lock is taken for the write and RELEASED at the end of this block: the
         // calls that create or delete the stack's resources run after it, and each of
         // those reaches another service's own handler, which takes that service's lock.
@@ -1350,6 +1358,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stack.resource_types = resource_types.clone();
             }
             stack.last_updated_time = Some(now);
+            // ...and the zone set this deployment resolves its `Fn::GetAZs` against, read
+            // before the lock above: the deployment in flight is the one that read it.
+            stack.availability_zones = availability_zones.clone();
             // The update deploys the PROCESSED stage of the template the stack now
             // carries: its resources and its outputs are re-evaluated from the new body
             // and the merged parameters, each resource the deployment acts on reports its
@@ -1393,7 +1404,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reading an attribute its type does not publish is decided at that same stage,
             // for the same reason
             // ([`crate::state::StoredStack::unknown_output_attribute_failure`]).
-            let unresolved_cross_stack = stack.unresolved_cross_stack_failure();
+            let unresolved_cross_stack = stack
+                .unresolved_cross_stack_failure()
+                // ...and so is a template error this deployment's own evaluation found: an
+                // expression that selects nothing leaves the declaration carrying it with no
+                // value ([`crate::state::StoredStack::template_evaluation_failure`]).
+                .or_else(|| stack.template_evaluation_failure());
             // "Set to true to disable pre-deployment validations in [...] stack
             // operations", default false: with them ON, a declaration whose properties its
             // type's contract does not admit — a required property it does not carry, a

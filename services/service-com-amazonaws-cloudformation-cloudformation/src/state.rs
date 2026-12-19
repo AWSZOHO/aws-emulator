@@ -397,6 +397,10 @@ pub mod exports;
 /// `Fn::GetStackOutput` function this service resolves answers.
 pub mod stack_outputs;
 
+/// The Availability Zones a deployment's `Fn::GetAZs` lists: the zones of its Region the
+/// account holds a default subnet in, read from Amazon EC2 where the template is deployed.
+pub mod availability_zones;
+
 /// The Hook invocations planned for one change set, which `DescribeChangeSetHooks`
 /// reports.
 pub mod change_set_hooks;
@@ -2251,6 +2255,16 @@ pub struct PendingDeployment {
     /// all — which is what [`StoredStack::unresolved_cross_stack_failure`] words for the
     /// operation driving it, as it does for an unresolved import.
     pub unresolved_stack_outputs: Vec<stack_outputs::Reference>,
+    /// The template error this deployment's OWN evaluation found, which is why it cannot be
+    /// carried out: an `Fn::Select` reading past the end of the Availability Zones listed for
+    /// it ([`template::zone_selection_failure`]).
+    ///
+    /// Such an expression selects nothing, so the declaration carrying it has no value at all
+    /// — the deployment is refused for the same reason an unresolved cross-stack reference
+    /// refuses one, and [`StoredStack::template_evaluation_failure`] is what words it for the
+    /// operation driving the deployment. Established where the template is EVALUATED, because
+    /// the list it reads is as long as the account's own zones then make it.
+    pub template_error: Option<String>,
     /// The resource-signal waits the template being deployed declares
     /// ([`wait_conditions::declared`]), each with the resources whose creation waits on
     /// it. Computed where the template is READ, outside the store lock;

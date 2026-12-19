@@ -1234,7 +1234,11 @@ const FN_SPLIT: &str = "Fn::Split";
 ///
 /// Fixed text — the function's name, the two spaces after it, and the rest of the sentence —
 /// around one variable part: the index the template asked for, taken from the template.
-fn cannot_select_nonexistent_value(index: usize) -> String {
+///
+/// ONE wording site for the class: the pass below refuses a selection the SUBMITTED document
+/// and the request already decide, and the deployment reports this same sentence for one only
+/// the account's own state decides ([`super::template::zone_selection_failure`]).
+pub(crate) fn cannot_select_nonexistent_value(index: usize) -> String {
     format!("Template error: Fn::Select  cannot select nonexistent value at index {index}")
 }
 

@@ -333,6 +333,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
+        // The Availability Zones an `Fn::GetAZs` of the change set's template lists: the zones
+        // of this Region the ACCOUNT holds a default subnet in, read from the service that
+        // owns those subnets HERE, before the store lock below, so an execution resolves the
+        // set as it stands when it deploys ([`crate::state::availability_zones`]).
+        let availability_zones =
+            crate::state::availability_zones::zones_with_a_default_subnet(ctx, &request_region)
+                .await;
         // The store is written under the lock and the lock is RELEASED with this block:
         // the calls that create or delete the stack's resources run after it, and each of
         // those reaches another service's own handler, which takes that service's lock.
@@ -719,6 +726,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // time the stack was last updated ... only returned if the stack has been
             // updated at least once").
             stack.last_updated_time = Some(now);
+            // ...and the zone set this deployment resolves its `Fn::GetAZs` against, read
+            // before the lock above: the deployment in flight is the one that read it.
+            stack.availability_zones = availability_zones.clone();
             // Executing the change set DEPLOYS the template it carries: the stack's
             // resources and outputs are computed from that body and the parameters in
             // force, and are reported once this operation completes — exactly as they are
@@ -801,6 +811,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // would publish them, after the resources have been changed (below).
             let refused_deployment = stack
                 .unresolved_cross_stack_failure()
+                // ...and so is a template error this deployment's own evaluation found: an
+                // expression that selects nothing leaves the declaration carrying it with no
+                // value ([`crate::state::StoredStack::template_evaluation_failure`]).
+                .or_else(|| stack.template_evaluation_failure())
                 .or(firing_triggers);
             let region = stack.region.clone();
             let declared = stack.current_resources().to_vec();

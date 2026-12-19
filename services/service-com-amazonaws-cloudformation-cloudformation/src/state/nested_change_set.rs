@@ -203,6 +203,7 @@ fn declared_children(
         conditions: &declared.conditions,
         imports: &no_imports,
         stack_outputs: &no_stack_outputs,
+        availability_zones: None,
     };
     // ONE budget for the whole template, as a deployment evaluates a whole template out of
     // one: the work one template's declarations can ask for is bounded, not each child's.

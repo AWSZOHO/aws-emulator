@@ -108,6 +108,7 @@ fn provisioned(template_body: &str, parameters: &[(&str, &str)]) -> BTreeMap<Str
         conditions: &conditions,
         imports: &imports,
         stack_outputs: &stack_outputs,
+        availability_zones: None,
     };
     let mut budget = Budget::new();
     template::provision(&parsed.0, &scope, &mut budget)

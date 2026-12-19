@@ -782,6 +782,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         );
         stack.region = region.clone();
+        // "Fn::GetAZs returns an array that lists Availability Zones for a specified Region":
+        // the zones it lists are the ones the ACCOUNT can place a resource in, which are the
+        // zones it holds a default subnet in — read from the service that owns those subnets
+        // HERE, before anything is created and with no store lock held, exactly as the
+        // AWS-specifically typed parameter values above are, and then kept by the stack
+        // (`crate::state::availability_zones`).
+        stack.availability_zones =
+            crate::state::availability_zones::zones_with_a_default_subnet(ctx, &region).await;
         // What the stack reports as `Parameters`, resolved above: the values the request
         // supplied, plus the template's own `Default` for a declared parameter it passed
         // none for.
@@ -910,7 +918,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusals it makes before asking anybody are — nothing is created, and the create
         // fails and rolls back naming the export rather than completing a stack whose
         // resource carries no imported value.
-        let unresolved_cross_stack = stack.unresolved_cross_stack_failure();
+        let unresolved_cross_stack = stack
+            .unresolved_cross_stack_failure()
+            // ...and so is a template error this deployment's own evaluation found: an
+            // expression that selects nothing leaves the declaration carrying it with no value,
+            // which is the same refusal for the same reason
+            // ([`crate::state::StoredStack::template_evaluation_failure`]).
+            .or_else(|| stack.template_evaluation_failure());
         // "Set to true to disable pre-deployment validations in [...] stack operations",
         // default false: with them ON, a declaration whose properties its type's contract
         // does not admit — a required property it does not carry, a value outside the set the

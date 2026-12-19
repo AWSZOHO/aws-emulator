@@ -702,6 +702,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // The Availability Zones the account holds a default subnet in in each target Region,
+        // read before the write lock below: what an `Fn::GetAZs` in the redeployed template
+        // lists is a fact of that Region's own default subnets
+        // ([`crate::state::availability_zones`]).
+        let zones_by_region = crate::state::availability_zones::zones_by_region(
+            ctx,
+            rollout
+                .iter()
+                .map(|(instance, _)| instance.region.clone())
+                .collect::<Vec<String>>(),
+        )
+        .await;
+
         // The StackSet's new configuration, the instances' redeployments and the operation
         // this call started: one write block, re-asserting under the WRITING lock what the
         // read block decided, since the guard above ran in a different critical section.
@@ -895,6 +908,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     managed: managed_by_region
                         .get(&instance.region)
                         .unwrap_or(&no_managed_names),
+                    availability_zones: zones_by_region
+                        .get(&instance.region)
+                        .map(Vec::as_slice),
                 };
                 rollouts.extend(crate::state::stack_set_rollout::redeploy(
                     &mut store,

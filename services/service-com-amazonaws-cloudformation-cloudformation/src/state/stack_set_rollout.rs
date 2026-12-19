@@ -45,6 +45,11 @@ pub struct Revision<'a> {
     /// redeployment CREATES under a name another stack owns fails in CloudFormation's own
     /// words ([`super::physical_name`]).
     pub managed: &'a super::physical_name::ManagedNames,
+    /// The Availability Zones the account holds a default subnet in in the instance's own
+    /// Region, read once per Region by the caller: what an `Fn::GetAZs` in its template lists
+    /// ([`super::availability_zones`]). `None` for a Region that reading could not be made
+    /// for, where the Region's published zones answer instead.
+    pub availability_zones: Option<&'a [String]>,
 }
 
 /// WHICH instance one call of [`redeploy`] acts on, and as part of which operation: the
@@ -135,6 +140,9 @@ pub fn redeploy(
         stack.capabilities = revision.capabilities.to_vec();
         stack.tags = revision.tags.to_vec();
         stack.last_updated_time = Some(now);
+        // ...and the zone set this redeployment resolves its `Fn::GetAZs` against, read for
+        // the instance's own Region before this lock was taken.
+        stack.availability_zones = revision.availability_zones.map(<[String]>::to_vec);
         let cannot_deploy = stack
             .deploy_template(revision.exports, revision.stack_outputs)
             .err();
@@ -157,7 +165,9 @@ pub fn redeploy(
         // import, and neither has an output no stack of that Region carries, so
         // CloudFormation refuses this redeployment before anything is asked of the services
         // that own the resources.
-        let refused = stack.unresolved_cross_stack_failure();
+        let refused = stack
+            .unresolved_cross_stack_failure()
+            .or_else(|| stack.template_evaluation_failure());
         Some(Rollout {
             account: account.to_string(),
             region: region.to_string(),

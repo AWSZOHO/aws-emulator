@@ -37,6 +37,15 @@ pub struct Scope<'a> {
     /// carry reads an output no stack of the account and Region holds, so it resolves to
     /// nothing — see [`crate::state::stack_outputs`].
     pub stack_outputs: &'a crate::state::stack_outputs::Values,
+    /// The Availability Zones an `Fn::GetAZs` of the stack's own Region lists: the zones that
+    /// Region has that the ACCOUNT holds a default subnet in, read where the template is
+    /// deployed and kept by the stack
+    /// ([`crate::state::availability_zones`]).
+    ///
+    /// `None` for an evaluation that holds no such reading, and then the zones the Region
+    /// PUBLISHES answer instead ([`availability_zones`]) — never an empty list standing for a
+    /// reading nobody made.
+    pub availability_zones: Option<&'a [String]>,
 }
 
 /// Evaluate every output a template declares, in `OutputKey` order (the protocol fixes no
@@ -312,6 +321,113 @@ pub(crate) fn stack_output_reference(
     let stack = text(stack, scope, depth + 1, budget)?;
     let output = text(output, scope, depth + 1, budget)?;
     Some(crate::state::stack_outputs::Reference::new(stack, output))
+}
+
+/// The INDEX of the first `Fn::Select` this deployment cannot carry out: one reading past the
+/// end of the Availability Zones `Fn::GetAZs` lists for it.
+///
+/// "Fn::Select returns a single object from a list of objects by index", so an index no element
+/// stands at selects NOTHING and the declaration carrying it has no value — which is why
+/// CloudFormation refuses such a deployment rather than deploying a resource configured with a
+/// blank, exactly as it refuses one whose cross-stack reference resolved to nothing
+/// ([`imported_export_names`]).
+///
+/// Asked HERE, where the template deploys, for the one list whose length the submitted document
+/// does not fix: the zones `Fn::GetAZs` lists are the ones the ACCOUNT holds a default subnet
+/// in ([`crate::state::availability_zones`]), so how many there are is a fact of another
+/// service's own resources at deployment time. Every other list a selection reads — a literal
+/// array, a split of static text, a list-typed parameter's value, a `Mappings` entry — is
+/// fixed by the document and the request together, and a selection past the end of one of
+/// those is refused when the call is made
+/// ([`crate::state::template_validation`]) instead.
+///
+/// Only what the deployment really EVALUATES is walked, for the reason
+/// [`imported_export_names`] states: a declaration a false `Condition` excludes and the branch
+/// an `Fn::If` does not select are no part of the document it deploys.
+pub fn zone_selection_failure(
+    template: &Template,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> Option<usize> {
+    let mut found = None;
+    for resource in &template.resources {
+        if !is_created(resource, scope, budget) {
+            continue;
+        }
+        collect_zone_selections(&resource.declaration, scope, 0, budget, &mut found);
+    }
+    for output in &template.outputs {
+        if !is_declared_output_reported(output, scope, budget) {
+            continue;
+        }
+        collect_zone_selections(&output.value, scope, 0, budget, &mut found);
+    }
+    found
+}
+
+/// Find the first `Fn::Select` over an `Fn::GetAZs` inside one declaration that reads past the
+/// end of the zones listed for this deployment, bounded by the deployment's depth limit and its
+/// shared budget exactly as [`collect_imports`] is.
+///
+/// A selection whose index or whose zone list this evaluator cannot resolve is NO finding: the
+/// refusal is reported only where the deployment really established that the index stands past
+/// the end of the list it reads.
+fn collect_zone_selections(
+    value: &Value,
+    scope: &Scope<'_>,
+    depth: usize,
+    budget: &mut Budget,
+    found: &mut Option<usize>,
+) {
+    if found.is_some() || depth > MAX_INTRINSIC_DEPTH || budget.spend(1).is_none() {
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                collect_zone_selections(item, scope, depth + 1, budget, found);
+            }
+        }
+        Value::Object(members) => {
+            if let Some(chosen) = selected_branch(members, scope, depth, budget) {
+                collect_zone_selections(chosen, scope, depth + 1, budget, found);
+                return;
+            }
+            for (name, argument) in members {
+                if name == FN_SELECT {
+                    if let Some(index) = zone_selection_past_its_end(argument, scope, depth, budget)
+                    {
+                        *found = Some(index);
+                        return;
+                    }
+                }
+                collect_zone_selections(argument, scope, depth + 1, budget, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The index one `Fn::Select` argument names when it reads past the end of the zone list it
+/// selects from, and `None` for every other argument: one selecting from a list that is no
+/// `Fn::GetAZs`, one whose index or list this evaluator cannot resolve, and one whose index
+/// really stands at an element.
+fn zone_selection_past_its_end(
+    argument: &Value,
+    scope: &Scope<'_>,
+    depth: usize,
+    budget: &mut Budget,
+) -> Option<usize> {
+    let [index, values] = pair(argument)?;
+    // The one list this is asked about: the zones listed for the deployment, whose length no
+    // reading of the submitted document fixes.
+    values.as_object()?.get(FN_GET_AZS)?;
+    let index: usize = text(index, scope, depth + 1, budget)?.trim().parse().ok()?;
+    let zones = match evaluate(values, scope, depth + 1, budget)? {
+        Resolved::List(zones) => zones,
+        Resolved::Text(_) => return None,
+    };
+    (index >= zones.len()).then_some(index)
 }
 
 /// An evaluated expression: CloudFormation's intrinsic functions produce either a string
