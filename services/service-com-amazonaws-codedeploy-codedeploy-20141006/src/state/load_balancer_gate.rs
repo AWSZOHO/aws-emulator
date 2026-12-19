@@ -76,7 +76,10 @@
 //! with the same `InvalidLoadBalancerInfoException` ("an invalid load balancer name,
 //! or no load balancer name, was specified") rather than stored
 //! ([`elb_info_name_refusal`]), so every Classic Load Balancer a group this service
-//! holds names, it names by name.
+//! holds names, it names by name. A `targetGroupInfoList` entry, and a target group
+//! of a `targetGroupPairInfoList` pair, carry their one name the same way, so an
+//! entry carrying none is read as carrying no name rather than skipped
+//! ([`target_group_name_refusal`]).
 
 use ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as elbv2;
 
@@ -384,6 +387,14 @@ fn target_group_name_clause(member: &str, name: &str) -> Option<String> {
 /// answered, in the order the request names them, and the sentence names the member
 /// it was carried in.
 ///
+/// An entry carries exactly one thing — "the name of the target group"
+/// (`smithy_query(query="shape",shape="TargetGroupInfo")`) — so an entry WITHOUT it
+/// names as little as one carrying a blank, and the two are read as the same value:
+/// no name at all, refused with the clause Elastic Load Balancing states for a name
+/// that is empty. This is the reading [`elb_info_name_refusal`] gives the entries of
+/// the other member a load balancer is named by name in, so a deployment group this
+/// service holds names every target group it names by name.
+///
 /// Call it from every operation that writes a deployment group, BEFORE anything is
 /// stored: the refusal is judged from the configuration the group would HAVE,
 /// whichever members one request happened to carry.
@@ -403,9 +414,7 @@ pub fn target_group_name_refusal(load_balancer_info: Option<&LoadBalancerInfo>) 
         .map(|target_group| (TARGET_GROUP_PAIR_INFO_LIST_MEMBER, target_group));
     named_directly
         .chain(named_in_a_pair)
-        .filter_map(|(member, target_group)| {
-            target_group.name.as_deref().map(|name| (member, name))
-        })
+        .map(|(member, target_group)| (member, target_group.name.as_deref().unwrap_or_default()))
         .find_map(|(member, name)| target_group_name_clause(member, name))
 }
 

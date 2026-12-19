@@ -22,7 +22,9 @@
 //! begin or end with a hyphen" (`CreateTargetGroupInput$Name`, Elastic Load
 //! Balancing v2's model). Such a value is refused with the modelled
 //! `InvalidLoadBalancerInfoException` (HTTP 400), on every compute platform and in
-//! both members that carry such a name, and nothing is stored.
+//! both members that carry such a name, and nothing is stored. An entry carrying no
+//! `name` member names as little as one carrying a blank — an entry holds exactly
+//! one thing, "the name of the target group" — so it earns the same refusal.
 
 use serde_json::{json, Value};
 
@@ -310,6 +312,23 @@ fn named_directly(name: &str) -> Value {
     json!({"targetGroupInfoList": [{"name": name}]})
 }
 
+/// The `loadBalancerInfo` whose `targetGroupInfoList` carries one entry that names
+/// NOTHING: the `name` member absent rather than blank.
+fn named_by_nothing() -> Value {
+    json!({"targetGroupInfoList": [{}]})
+}
+
+/// The pair an Amazon ECS deployment moves traffic between whose second target group
+/// names nothing: the `name` member absent rather than blank.
+fn a_pair_naming_nothing() -> Value {
+    json!({"targetGroupPairInfoList": [{
+        "targetGroups": [{"name": "tg-blue"}, {}],
+        "prodTrafficRoute": {"listenerArns": [
+            "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/lb/0/1"
+        ]},
+    }]})
+}
+
 /// The `loadBalancerInfo` naming `name` as the second target group of the pair an
 /// Amazon ECS deployment moves production traffic between, the form
 /// `targetGroupPairInfoList` carries.
@@ -329,10 +348,11 @@ fn named_in_a_pair(name: &str) -> Value {
 /// Rows differ along WHICH clause of the grammar the value breaks and along which
 /// member carries it: the published maximum length and one character past it (and
 /// far past it), each way the character set can be broken (an underscore, a dot, a
-/// space), a leading and a trailing hyphen, an empty name, a name no target group
-/// holds (accepted — the existence is not resolved), and the same length rule on the
-/// pair an Amazon ECS deployment moves traffic between. Each refused row names the
-/// clause the refusal has to state.
+/// space), a leading and a trailing hyphen, an empty name, an entry carrying no
+/// `name` member at all, a whitespace name, a name no target group holds (accepted —
+/// the existence is not resolved), and the same rules on the pair an Amazon ECS
+/// deployment moves traffic between. Each refused row names the clause the refusal
+/// has to state.
 #[tokio::test]
 async fn a_target_group_name_is_read_before_the_group_is_stored() {
     let emulator = Emulator::new();
@@ -385,6 +405,18 @@ async fn a_target_group_name_is_read_before_the_group_is_stored() {
         ),
         ("an empty name", named_directly(""), Some("cannot be empty")),
         (
+            // An entry carries exactly one thing, the name of the target group, so an
+            // entry carrying no `name` member names as little as one carrying a blank.
+            "an entry carrying no name member at all",
+            named_by_nothing(),
+            Some("cannot be empty"),
+        ),
+        (
+            "a whitespace name",
+            named_directly("   "),
+            Some("can only contain characters that are alphanumeric characters or hyphens"),
+        ),
+        (
             // The existence of the target group is NOT resolved: a well-formed
             // name no target group holds is stored as it stands.
             "a well-formed name no target group holds",
@@ -395,6 +427,11 @@ async fn a_target_group_name_is_read_before_the_group_is_stored() {
             "an over-long name in the target group pair",
             named_in_a_pair(&name_of_length(33)),
             Some(TOO_LONG_IN_PAIR_LIST),
+        ),
+        (
+            "a pair whose second target group carries no name member",
+            a_pair_naming_nothing(),
+            Some("cannot be empty"),
         ),
         (
             "a well-formed pair of names",
@@ -541,6 +578,11 @@ async fn an_update_reads_the_target_group_names_it_would_store() {
         (
             "a replacement outside the character set",
             named_directly("tg_green"),
+            true,
+        ),
+        (
+            "a replacement entry carrying no name member",
+            named_by_nothing(),
             true,
         ),
         (
