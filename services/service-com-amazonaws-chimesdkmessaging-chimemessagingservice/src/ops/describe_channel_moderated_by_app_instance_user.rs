@@ -203,7 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DescribeChannelModeratedByAppInstanceUserOutput {
             channel: Some(ChannelModeratedByAppInstanceUserSummary {
-                channel_summary: Some(channel.to_summary()),
+                // Summarised FOR THE CALLER: the summary's last-message instant is the
+                // modelled time of the last persistent message visible to it
+                // ([`crate::state::ChannelRecord::to_summary`]).
+                channel_summary: Some(channel.to_summary(&input.chime_bearer)),
             }),
         })
     }

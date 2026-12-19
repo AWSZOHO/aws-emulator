@@ -5,7 +5,9 @@
 //! APPENDS a PERSISTENT message to the stored channel named by `ChannelArn` and answers
 //! with the `MessageId` it minted, so `GetChannelMessage` and `ListChannelMessages` can
 //! read the same record back, and advances the channel's `LastMessageTimestamp`, which
-//! `DescribeChannel` and `ListChannels` report. A NON_PERSISTENT message is NOT kept:
+//! `DescribeChannel` reports — while the summary every channel listing projects reports the
+//! last message visible to ITS OWN caller, which a targeted message is not
+//! ([`crate::state::ChannelRecord::to_summary`]). A NON_PERSISTENT message is NOT kept:
 //! `Persistence` is what the model says controls whether a message is persisted, so
 //! nothing reports it afterwards.
 //!

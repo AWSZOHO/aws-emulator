@@ -1614,16 +1614,37 @@ impl ChannelRecord {
         }
     }
 
-    /// The modelled `ChannelSummary` this record describes, as `ListChannels` returns it.
-    pub fn to_summary(&self) -> ChannelSummary {
+    /// The modelled `ChannelSummary` this record describes, as `ListChannels` returns it,
+    /// for the `caller` the response is answered to.
+    ///
+    /// The summary's `LastMessageTimestamp` is modelled as the time of "the last persistent
+    /// message VISIBLE TO THE CALLER", so it is narrowed per caller
+    /// ([`Self::last_visible_message_millis`]) rather than taken from the channel-wide
+    /// instant the `Channel` shape reports ("the time at which a member sent the last
+    /// message in the channel", which carries no such narrowing).
+    pub fn to_summary(&self, caller: &str) -> ChannelSummary {
         ChannelSummary {
             name: Some(self.name.clone()),
             channel_arn: Some(self.arn.clone()),
             mode: Some(self.mode.clone()),
             privacy: Some(self.privacy.clone()),
             metadata: self.metadata.clone(),
-            last_message_timestamp: self.last_message_millis.map(date_time),
+            last_message_timestamp: self.last_visible_message_millis(caller).map(date_time),
         }
+    }
+
+    /// When the last message of this channel that `caller` may SEE was sent, and `None`
+    /// while the caller may see none of them.
+    ///
+    /// Measured over the one audience view every reporting path over a channel's messages
+    /// is built from ([`Self::visible_messages`]), so a channel summary can never report an
+    /// instant at which its own message readers show this caller no message. Only a
+    /// PERSISTENT message is ever kept in the channel (a NON_PERSISTENT one is delivered
+    /// and not appended), so every message in that view is one the modelled member counts.
+    pub fn last_visible_message_millis(&self, caller: &str) -> Option<i64> {
+        self.visible_messages(caller)
+            .map(|message| message.created_millis)
+            .max()
     }
 
     /// The modelled `ChannelAssociatedWithFlowSummary` this record describes, as
@@ -2333,13 +2354,16 @@ impl ChannelMembershipRecord {
     /// than an invented instant. `SubChannelId` is the
     /// sub-channel the membership was placed in, which only an ELASTIC channel's
     /// memberships have ([`ChannelRecord::assign_sub_channel`]) — the same value
-    /// `DescribeChannelMembership` reports for it.
+    /// `DescribeChannelMembership` reports for it. `caller` is the identity the response is
+    /// answered to, which the channel summary's last-message instant is narrowed to
+    /// ([`ChannelRecord::to_summary`]).
     pub fn to_app_instance_user_summary(
         &self,
         channel: &ChannelRecord,
+        caller: &str,
     ) -> ChannelMembershipForAppInstanceUserSummary {
         ChannelMembershipForAppInstanceUserSummary {
-            channel_summary: Some(channel.to_summary()),
+            channel_summary: Some(channel.to_summary(caller)),
             app_instance_user_membership_summary: Some(AppInstanceUserMembershipSummary {
                 r#type: Some(self.r#type.clone()),
                 read_marker_timestamp: self.read_marker_millis.map(date_time),

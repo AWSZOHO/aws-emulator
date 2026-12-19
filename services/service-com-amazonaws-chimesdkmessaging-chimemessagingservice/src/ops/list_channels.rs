@@ -281,7 +281,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(|refusal| crate::state::page_refusal_error(Self::NAME, refusal, bad_request))?;
 
         Ok(ListChannelsOutput {
-            channels: Some(page.items.iter().map(|c| c.to_summary()).collect()),
+            // Each row is summarised FOR THE CALLER: the summary's last-message instant
+            // is the modelled time of the last persistent message visible to it
+            // ([`crate::state::ChannelRecord::to_summary`]).
+            channels: Some(
+                page.items
+                    .iter()
+                    .map(|c| c.to_summary(&input.chime_bearer))
+                    .collect(),
+            ),
             next_token: page.next_token,
         })
     }

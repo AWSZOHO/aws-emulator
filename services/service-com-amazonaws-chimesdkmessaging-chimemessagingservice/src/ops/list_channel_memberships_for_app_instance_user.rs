@@ -263,7 +263,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             channel_memberships: Some(
                 page.items
                     .iter()
-                    .map(|(channel, held)| held.to_app_instance_user_summary(channel))
+                    // Each row is summarised FOR THE CALLER: the channel summary's
+                    // last-message instant is the modelled time of the last persistent
+                    // message visible to it
+                    // ([`crate::state::ChannelRecord::to_summary`]).
+                    .map(|(channel, held)| {
+                        held.to_app_instance_user_summary(channel, &input.chime_bearer)
+                    })
                     .collect(),
             ),
             next_token: page.next_token,

@@ -204,7 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE))?;
 
         Ok(DescribeChannelMembershipForAppInstanceUserOutput {
-            channel_membership: Some(membership.to_app_instance_user_summary(channel)),
+            // Summarised FOR THE CALLER: the channel summary's last-message instant is the
+            // modelled time of the last persistent message visible to it
+            // ([`crate::state::ChannelRecord::to_summary`]).
+            channel_membership: Some(
+                membership.to_app_instance_user_summary(channel, &input.chime_bearer),
+            ),
         })
     }
 }
