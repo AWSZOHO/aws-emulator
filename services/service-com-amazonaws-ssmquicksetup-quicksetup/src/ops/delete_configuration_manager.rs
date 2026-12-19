@@ -196,39 +196,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The instant this delete RECORDS on the manager it is tearing down, at the
         // precision every reader of one sees it at (`crate::state::recorded_now`).
         let now = crate::state::recorded_now();
-        let mut store = state.lock();
-        // So a manager whose teardown has already come due is gone before this
-        // request looks for it, rather than being deleted a second time.
-        store.settle(now);
+        // The store lock is taken for the write and RELEASED at the end of this block: the
+        // removals below reach ANOTHER service's own control plane, so no lock of this
+        // store is held across those calls.
+        let definitions = {
+            let mut store = state.lock();
+            // So a manager whose teardown has already come due is gone before this
+            // request looks for it, rather than being deleted a second time.
+            store.settle(now);
 
-        // An ARN this Region's endpoint does not serve — never created, created in
-        // another Region, or a teardown that has already completed — is reported as
-        // absent.
-        let Some(manager) = store.manager_in(&region, &input.manager_arn) else {
-            return Err(
-                DeleteConfigurationManagerErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::manager_not_found_message(
-                            &input.manager_arn,
-                        )),
-                    },
-                )
-                .into(),
-            );
+            // An ARN this Region's endpoint does not serve — never created, created in
+            // another Region, or a teardown that has already completed — is reported as
+            // absent.
+            let Some(manager) = store.manager_in(&region, &input.manager_arn) else {
+                return Err(
+                    DeleteConfigurationManagerErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(crate::state::manager_not_found_message(
+                                &input.manager_arn,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            };
+
+            // Tearing the deployed resources down is work the service does after it has
+            // answered, and the operation is `@idempotent`: a repeat while that teardown
+            // is in flight answers the way the first did and leaves the teardown exactly
+            // as it was, so the removal still comes due when the first delete made it due.
+            if manager.is_deleting() {
+                return Ok(DeleteConfigurationManagerOutput);
+            }
+
+            // What this teardown has to remove in the service that owns it: the stack set
+            // each of this manager's definitions was deployed as
+            // (`crate::state::deployment_stack_set`). Read here, under the lock that found
+            // the manager, so the removals below are made with the store released.
+            let definitions = manager.definitions.clone();
+
+            // The manager and the configurations it owns report the teardown status from
+            // now on, and go together once it comes due: a configuration is the deployment
+            // of one of its manager's definitions and outlives nothing.
+            store.begin_teardown(&input.manager_arn, now);
+            definitions
         };
 
-        // Tearing the deployed resources down is work the service does after it has
-        // answered, and the operation is `@idempotent`: a repeat while that teardown
-        // is in flight answers the way the first did and leaves the teardown exactly
-        // as it was, so the removal still comes due when the first delete made it due.
-        if manager.is_deleting() {
-            return Ok(DeleteConfigurationManagerOutput);
+        // A configuration definition is deployed as a CloudFormation stack set, so the
+        // teardown is the removal of those stack sets. One CloudFormation REFUSES is a
+        // teardown that did not happen: the manager then reports a teardown that did not
+        // complete and is NOT removed, rather than going away while what it deployed stays
+        // behind. One this emulator cannot ask about at all leaves the teardown as the
+        // clock has it.
+        if let Some(why) =
+            crate::state::deployment_stack_set::withdraw_definitions(ctx, &region, &definitions)
+                .await
+        {
+            state
+                .lock()
+                .fail_teardown(&input.manager_arn, &why, crate::state::recorded_now());
         }
-
-        // The manager and the configurations it owns report the teardown status from
-        // now on, and go together once it comes due: a configuration is the deployment
-        // of one of its manager's definitions and outlives nothing.
-        store.begin_teardown(&input.manager_arn, now);
 
         Ok(DeleteConfigurationManagerOutput)
     }

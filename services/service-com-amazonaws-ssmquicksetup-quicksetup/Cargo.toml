@@ -46,6 +46,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # an AWS SDK percent-encodes: the front door reads that label before the framework decodes
 # it (`service::target_entitlement`).
 percent-encoding = "2"
+# The CloudFormation control plane a configuration definition is DEPLOYED through: Quick
+# Setup deploys a definition as a CloudFormation stack set, so the stack set is created,
+# updated and removed by calling that service's own API over the in-process callback
+# (`state::deployment_stack_set`).
+aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

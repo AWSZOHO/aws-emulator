@@ -262,7 +262,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The caller's own identity-based policies are evaluated before the request's own
@@ -303,6 +303,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The instant this update RECORDS on the manager, at the precision every reader of
         // one sees it at (`crate::state::recorded_now`).
         let now = crate::state::recorded_now();
+
+        // Every rule of this operation, and the whole of its write, happen under ONE store
+        // lock taken and released inside [`Self::apply`] — so the deployment below, which
+        // reaches ANOTHER service's own control plane, is submitted with no lock of this
+        // store held. An update that stored no new value asked for no change at all, and
+        // there is nothing to submit for it.
+        let Some(definition) = self.apply(&mut input, &state, &region, now)? else {
+            return Ok(UpdateConfigurationDefinitionOutput);
+        };
+
+        // A definition is deployed as a CloudFormation STACK SET, so an update that
+        // changed it is applied to that stack set — its template, and the roles a local
+        // deployment is administered and executed with, are what the definition now says
+        // (`crate::state::deployment_stack_set`). One CloudFormation refused is a
+        // deployment that did not happen, which the manager reports instead of walking the
+        // clock to a success nothing stands behind.
+        if let Some(why) = crate::state::deployment_stack_set::deploy_definitions(
+            ctx,
+            &region,
+            ::std::slice::from_ref(&definition),
+        )
+        .await
+        {
+            state
+                .lock()
+                .fail_deployment(&input.manager_arn, &why, crate::state::recorded_now());
+        }
+
+        Ok(UpdateConfigurationDefinitionOutput)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateConfigurationDefinition<Eng> {
+    /// Apply the update to the definition the request addresses, answering the definition
+    /// it LEAVES BEHIND — and `None` for an update that stored no new value at all, which
+    /// leaves nothing to deploy.
+    ///
+    /// Every rule this operation applies and the whole of its write live here, under one
+    /// store lock this call takes and releases, so the caller can submit the deployment
+    /// with no lock of this store held.
+    fn apply(
+        &self,
+        input: &mut UpdateConfigurationDefinitionInput,
+        state: &::engine::ServiceState<crate::state::ComAmazonawsSsmquicksetupQuicksetupState>,
+        region: &str,
+        now: ::std::time::SystemTime,
+    ) -> Result<Option<crate::state::ConfigurationDefinitionRecord>, UpdateConfigurationDefinitionError>
+    {
         let mut store = state.lock();
         // So a manager whose teardown has come due is gone before this request looks
         // for it, rather than being updated on its way out of the store.
@@ -323,7 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.configurations.len().saturating_sub(deployed_here)
         };
 
-        let Some(manager) = store.manager_in_mut(&region, &input.manager_arn) else {
+        let Some(manager) = store.manager_in_mut(region, &input.manager_arn) else {
             return Err(
                 UpdateConfigurationDefinitionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -508,13 +556,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::sync::Arc::new(parameters),
             );
         }
-        if let Some(role_name) = input.local_deployment_execution_role_name {
+        if let Some(role_name) = input.local_deployment_execution_role_name.take() {
             changed |= crate::state::store_if_changed(
                 &mut definition.local_deployment_execution_role_name,
                 Some(role_name),
             );
         }
-        if let Some(role_arn) = input.local_deployment_administration_role_arn {
+        if let Some(role_arn) = input.local_deployment_administration_role_arn.take() {
             changed |= crate::state::store_if_changed(
                 &mut definition.local_deployment_administration_role_arn,
                 Some(role_arn),
@@ -529,7 +577,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and nothing a later read may report differently: the stamps and the status
             // summaries of the manager and of every configuration deployed from this
             // definition stay exactly as the call that last changed it left them.
-            return Ok(UpdateConfigurationDefinitionOutput);
+            return Ok(None);
         };
 
         // Monotonic: the stamp never moves backwards, whatever the host clock does.
@@ -552,6 +600,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         store.deploy_definition(&input.manager_arn, &definition, &targets, now);
 
-        Ok(UpdateConfigurationDefinitionOutput)
+        Ok(Some(definition))
     }
 }

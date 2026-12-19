@@ -20,6 +20,10 @@ pub mod local_administration_role;
 /// it asks for: its own concern, so its own module.
 pub mod identity_authorization;
 
+/// The CloudFormation stack set a configuration definition's deployment IS: its own
+/// concern, so its own module.
+pub mod deployment_stack_set;
+
 use crate::ops::types::{
     ConfigurationDefinition, ConfigurationDefinitionSummary, ConfigurationManagerSummary,
     ConfigurationSummary, Filter, ServiceSettings, StatusSummary,
@@ -75,15 +79,26 @@ pub const DEPLOYMENT_PHASES: [&str; 3] = [STATUS_INITIALIZING, STATUS_DEPLOYING,
 /// enum.
 pub const ASYNC_EXECUTION_PHASES: [&str; 1] = [STATUS_NONE];
 
+/// The status a DEPLOYMENT reports when it did not complete, from the modelled `Status`
+/// enum: what a deployment whose stack set CloudFormation refused reports
+/// ([`ComAmazonawsSsmquicksetupQuicksetupState::fail_deployment`]), rather than walking on
+/// to the outcome of work that was never carried out.
+pub const STATUS_FAILED: &str = "FAILED";
+
+/// The status a TEARDOWN reports when it did not complete, from the same enum: what a
+/// manager whose stack sets CloudFormation would not remove reports
+/// ([`ComAmazonawsSsmquicksetupQuicksetupState::fail_teardown`]), so a manager is never
+/// reported gone while what it deployed is still there.
+pub const STATUS_DELETE_FAILED: &str = "DELETE_FAILED";
+
 /// The status a kind of work reports when it did not complete, and the two outcomes of
 /// the same kind the modelled `Status` enum publishes for work that failed to stop or to
 /// delete (`smithy_query(query="shape", shape="Status")`).
 ///
-/// This service deploys nothing that fails, so none of them is a status it reports; they
-/// are named because a status summary's per-target counters count a target under
-/// `failed` whichever of them that target's work reports
+/// They are named together because a status summary's per-target counters count a target
+/// under `failed` whichever of them that target's work reports
 /// ([`TargetCounts::counter_of`]).
-pub const FAILURE_STATUSES: [&str; 3] = ["FAILED", "DELETE_FAILED", "STOP_FAILED"];
+pub const FAILURE_STATUSES: [&str; 3] = [STATUS_FAILED, STATUS_DELETE_FAILED, "STOP_FAILED"];
 
 /// How long a deployment or a teardown is in flight before the clock owes it its
 /// outcome.
@@ -1316,6 +1331,12 @@ pub struct StatusSummaryRecord {
     pub status_type: String,
     /// A `Status` value.
     pub status: String,
+    /// The informational message this summary carries "when applicable"
+    /// (`smithy_query(query="doc", shape="StatusSummary", member="StatusMessage")`), and
+    /// the EMPTY string where nothing applies: the only thing this service has to say
+    /// about a status is why work it could not carry out did not happen, which is what a
+    /// failed deployment or teardown carries here.
+    pub message: String,
     pub last_updated_at: SystemTime,
     /// The phases the clock still owes this summary, in the order they come due, and
     /// empty once the work it reports has reached its terminal status.
@@ -1342,6 +1363,8 @@ impl StatusSummaryRecord {
         Self {
             status_type: status_type.to_string(),
             status: first.to_string(),
+            // Work that is under way has nothing to say beyond the phase it is in.
+            message: String::new(),
             last_updated_at: now,
             settles: later
                 .iter()
@@ -1413,16 +1436,16 @@ impl StatusSummaryRecord {
     ///
     /// Both optional members are carried on EVERY summary this service reports.
     /// `StatusMessage` is the informational message a summary carries "when applicable"
-    /// (`smithy_query(query="doc", shape="StatusSummary", member="StatusMessage")`), and
-    /// this service has none to add to any status its deployments and teardowns report —
-    /// so the member carries the empty string rather than going missing, because
-    /// present-and-empty and absent are different answers to a client that reads it.
-    /// `StatusDetails` carries all three per-target counters the same way.
+    /// (`smithy_query(query="doc", shape="StatusSummary", member="StatusMessage")`), which
+    /// for this service is why work it could not carry out did not happen and the EMPTY
+    /// string for work nothing is the matter with — so the member is carried either way,
+    /// because present-and-empty and absent are different answers to a client that reads
+    /// it. `StatusDetails` carries all three per-target counters the same way.
     pub fn to_status_summary(&self, targets: TargetCounts) -> StatusSummary {
         StatusSummary {
             status_type: self.status_type.clone(),
             status: Some(self.status.clone()),
-            status_message: Some(String::new()),
+            status_message: Some(self.message.clone()),
             last_updated_at: ::aws_smithy_types::DateTime::from(self.last_updated_at),
             status_details: Some(targets.to_status_details()),
         }
@@ -1433,6 +1456,17 @@ impl StatusSummaryRecord {
     /// deployed configuration's own summary reports.
     pub fn to_own_status_summary(&self) -> StatusSummary {
         self.to_status_summary(TargetCounts::over([self.status.as_str()]))
+    }
+
+    /// Report the work this summary describes as having ended in `status` for `reason`:
+    /// a terminal outcome, so nothing the clock still owed this summary comes due after
+    /// it — the work it would have reported on was not carried out.
+    fn failed(&mut self, status: &str, reason: &str, now: SystemTime) {
+        self.settles.clear();
+        self.status = status.to_string();
+        self.message = reason.to_string();
+        // Monotonic: the stamp never moves backwards, whatever the host clock does.
+        self.last_updated_at = now.max(self.last_updated_at);
     }
 }
 
@@ -1487,6 +1521,27 @@ pub fn store_if_changed<T: PartialEq>(stored: &mut T, requested: T) -> bool {
     }
     *stored = requested;
     true
+}
+
+/// Report the `Deployment` summary of `summaries` as having ended in `status` for
+/// `reason`, leaving every other kind of summary as it stands.
+///
+/// A manager and each configuration it owns report the outcome of one deployment, so the
+/// same record serves both; this is the one place that outcome is written, so a deployment
+/// that could not be carried out reports the same status and the same reason wherever it
+/// is read.
+pub fn fail_summaries(
+    summaries: &mut [StatusSummaryRecord],
+    status: &str,
+    reason: &str,
+    now: SystemTime,
+) {
+    for summary in summaries
+        .iter_mut()
+        .filter(|summary| summary.status_type == STATUS_TYPE_DEPLOYMENT)
+    {
+        summary.failed(status, reason, now);
+    }
 }
 
 /// Report `summaries` as being torn down: the `Deployment` summary becomes the
@@ -2188,6 +2243,77 @@ impl ComAmazonawsSsmquicksetupQuicksetupState {
         self.configurations
             .retain(|_, configuration| configuration.manager_arn != manager_arn);
         Some(manager)
+    }
+
+    /// Report the deployment of the manager `manager_arn` names as having FAILED for
+    /// `reason`: the manager's own `Deployment` summary and that of every configuration it
+    /// deploys, which are the two places one deployment is reported.
+    ///
+    /// A deployment is carried out as a CloudFormation stack set
+    /// ([`deployment_stack_set`]), so a deployment that service refused is work this
+    /// service did not carry out: it reports the outcome it had rather than walking its
+    /// remaining phases on the clock to a success nothing stands behind. Nothing to do
+    /// when no manager has that ARN, which is a manager a teardown has already reclaimed.
+    pub fn fail_deployment(&mut self, manager_arn: &str, reason: &str, now: SystemTime) {
+        let Some(manager) = self.managers.get_mut(manager_arn) else {
+            return;
+        };
+        fail_summaries(
+            &mut manager.status_summaries,
+            STATUS_FAILED,
+            reason,
+            now,
+        );
+        // Monotonic: the stamp never moves backwards, whatever the host clock does.
+        manager.last_modified_at = now.max(manager.last_modified_at);
+        for configuration in self.configurations.values_mut() {
+            if configuration.manager_arn != manager_arn {
+                continue;
+            }
+            fail_summaries(
+                &mut configuration.status_summaries,
+                STATUS_FAILED,
+                reason,
+                now,
+            );
+            configuration.last_modified_at = now.max(configuration.last_modified_at);
+        }
+    }
+
+    /// Report the teardown of the manager `manager_arn` names as having FAILED for
+    /// `reason`, and take the removal the delete had made due off the clock.
+    ///
+    /// What a teardown has to remove is the stack sets the manager's definitions were
+    /// deployed as ([`deployment_stack_set`]), so a teardown CloudFormation refused leaves
+    /// the manager exactly where it is: reported, in the status of a teardown that did not
+    /// complete, and takeable again by a later delete — never removed while what it
+    /// deployed is still deployed. Nothing to do when no manager has that ARN.
+    pub fn fail_teardown(&mut self, manager_arn: &str, reason: &str, now: SystemTime) {
+        let Some(manager) = self.managers.get_mut(manager_arn) else {
+            return;
+        };
+        fail_summaries(
+            &mut manager.status_summaries,
+            STATUS_DELETE_FAILED,
+            reason,
+            now,
+        );
+        manager.last_modified_at = now.max(manager.last_modified_at);
+        // The removal the delete made due is owed no longer: nothing was taken away, so a
+        // later delete is what asks for the teardown again.
+        manager.deletes_at = None;
+        for configuration in self.configurations.values_mut() {
+            if configuration.manager_arn != manager_arn {
+                continue;
+            }
+            fail_summaries(
+                &mut configuration.status_summaries,
+                STATUS_DELETE_FAILED,
+                reason,
+                now,
+            );
+            configuration.last_modified_at = now.max(configuration.last_modified_at);
+        }
     }
 }
 

@@ -423,103 +423,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one sees it at (`crate::state::recorded_now`).
         let created_at = crate::state::recorded_now();
 
-        let mut store = state.lock();
-        // So a manager whose teardown has already come due — and every configuration it
-        // owned — is gone from the store before this request measures what the store
-        // holds, rather than this create being refused for records the clock already
-        // reclaimed and whose removal no other call has to come along and materialise.
-        store.settle(created_at);
+        // The store lock is taken for the write and RELEASED at the end of this block: the
+        // deployment below reaches ANOTHER service's own control plane, so no request of
+        // this service waits on this one's deployment and no lock of this store is held
+        // across that call.
+        let (manager_arn, definitions) = {
+            let mut store = state.lock();
+            // So a manager whose teardown has already come due — and every configuration it
+            // owned — is gone from the store before this request measures what the store
+            // holds, rather than this create being refused for records the clock already
+            // reclaimed and whose removal no other call has to come along and materialise.
+            store.settle(created_at);
 
-        // The store is finite: a create that would take it past its cap is refused
-        // rather than growing it, the way the service refuses one past its quota.
-        if store.managers.len() >= crate::state::MAX_CONFIGURATION_MANAGERS {
-            return Err(CreateConfigurationManagerErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(format!(
-                        "this account already holds the maximum of {} configuration managers",
-                        crate::state::MAX_CONFIGURATION_MANAGERS
-                    )),
+            // The store is finite: a create that would take it past its cap is refused
+            // rather than growing it, the way the service refuses one past its quota.
+            if store.managers.len() >= crate::state::MAX_CONFIGURATION_MANAGERS {
+                return Err(CreateConfigurationManagerErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(format!(
+                            "this account already holds the maximum of {} configuration managers",
+                            crate::state::MAX_CONFIGURATION_MANAGERS
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            // Each definition deploys one configuration per account and Region its
+            // parameters target, so the configurations ONE create adds are the sum of those
+            // fan-outs: the store's own bound on them is read before anything is deployed
+            // and before any id is minted, so a create past it stores nothing at all. The
+            // fan-outs are COUNTED rather than built
+            // (`crate::state::deployment_target_count`), so nothing is allocated for a
+            // definition the bound refuses.
+            let planned_deployments: usize = input
+                .configuration_definitions
+                .iter()
+                .map(|definition| crate::state::deployment_target_count(&definition.parameters))
+                .sum();
+            if let Some(why) = crate::state::configuration_capacity_rejection(
+                store.configurations.len(),
+                planned_deployments,
+            ) {
+                return Err(CreateConfigurationManagerErrorModeled::ConflictException(
+                    ConflictException { message: Some(why) },
+                )
+                .into());
+            }
+
+            // The modelled `ManagerArn` pattern ends in a uuid, so that is what the
+            // resource segment carries; the account segment is the emulator's canonical one.
+            let manager_uuid = store.fresh_uuid();
+            let manager_arn = crate::state::manager_arn(&region, &manager_uuid);
+
+            let mut definitions = Vec::with_capacity(input.configuration_definitions.len());
+            for (definition, type_version) in input
+                .configuration_definitions
+                .into_iter()
+                .zip(resolved_versions)
+            {
+                let definition_id = store.fresh_definition_id();
+                let parameters = crate::state::to_shared_parameters(Some(definition.parameters));
+                let record = crate::state::ConfigurationDefinitionRecord {
+                    id: definition_id,
+                    type_: definition.r#type,
+                    // The published version this definition is deployed at, so the
+                    // definition and every configuration deployed from it report which
+                    // version was deployed rather than reporting none.
+                    type_version: Some(type_version),
+                    parameters,
+                    local_deployment_execution_role_name: definition
+                        .local_deployment_execution_role_name,
+                    local_deployment_administration_role_arn: definition
+                        .local_deployment_administration_role_arn,
+                };
+                // The definition's parameters name where it is deployed, so one
+                // configuration is deployed per targeted account and Region — the account
+                // and Region each of them then reports. A definition naming no account
+                // deploys in this manager's own account. Every configuration id is
+                // service-generated and distinct from the definition id it names.
+                let targets = crate::state::deployment_targets(&*record.parameters, &account);
+                store.deploy_definition(&manager_arn, &record, &targets, created_at);
+                definitions.push(record);
+            }
+
+            store.managers.insert(
+                manager_arn.clone(),
+                crate::state::ConfigurationManagerRecord {
+                    manager_arn: manager_arn.clone(),
+                    region: region.clone(),
+                    name: input.name,
+                    description: input.description.unwrap_or_default(),
+                    created_at,
+                    last_modified_at: created_at,
+                    tags: crate::state::to_btree_map(input.tags),
+                    definitions: definitions.clone(),
+                    // One summary per modelled kind of work, each walking its phases on
+                    // the clock from this instant.
+                    status_summaries: crate::state::fresh_manager_summaries(created_at),
+                    // Nothing is being torn down: a freshly created manager has had no
+                    // delete accepted for it.
+                    deletes_at: None,
                 },
-            )
-            .into());
-        }
+            );
+            (manager_arn, definitions)
+        };
 
-        // Each definition deploys one configuration per account and Region its
-        // parameters target, so the configurations ONE create adds are the sum of those
-        // fan-outs: the store's own bound on them is read before anything is deployed
-        // and before any id is minted, so a create past it stores nothing at all. The
-        // fan-outs are COUNTED rather than built (`crate::state::deployment_target_count`),
-        // so nothing is allocated for a definition the bound refuses.
-        let planned_deployments: usize = input
-            .configuration_definitions
-            .iter()
-            .map(|definition| crate::state::deployment_target_count(&definition.parameters))
-            .sum();
-        if let Some(why) = crate::state::configuration_capacity_rejection(
-            store.configurations.len(),
-            planned_deployments,
-        ) {
-            return Err(CreateConfigurationManagerErrorModeled::ConflictException(
-                ConflictException { message: Some(why) },
-            )
-            .into());
-        }
-
-        // The modelled `ManagerArn` pattern ends in a uuid, so that is what the
-        // resource segment carries; the account segment is the emulator's canonical one.
-        let manager_uuid = store.fresh_uuid();
-        let manager_arn = crate::state::manager_arn(&region, &manager_uuid);
-
-        let mut definitions = Vec::with_capacity(input.configuration_definitions.len());
-        for (definition, type_version) in input
-            .configuration_definitions
-            .into_iter()
-            .zip(resolved_versions)
+        // A configuration definition is deployed as a CloudFormation STACK SET, so the
+        // deployment this create submitted is carried out by creating those stack sets in
+        // the service that owns them (`crate::state::deployment_stack_set`). One that
+        // service REFUSED is a deployment that did not happen, so the manager reports that
+        // outcome instead of walking the clock to a success nothing stands behind; one it
+        // could not be asked about at all leaves the deployment as the clock has it.
+        if let Some(why) =
+            crate::state::deployment_stack_set::deploy_definitions(ctx, &region, &definitions).await
         {
-            let definition_id = store.fresh_definition_id();
-            let parameters = crate::state::to_shared_parameters(Some(definition.parameters));
-            let record = crate::state::ConfigurationDefinitionRecord {
-                id: definition_id,
-                type_: definition.r#type,
-                // The published version this definition is deployed at, so the
-                // definition and every configuration deployed from it report which
-                // version was deployed rather than reporting none.
-                type_version: Some(type_version),
-                parameters,
-                local_deployment_execution_role_name: definition
-                    .local_deployment_execution_role_name,
-                local_deployment_administration_role_arn: definition
-                    .local_deployment_administration_role_arn,
-            };
-            // The definition's parameters name where it is deployed, so one
-            // configuration is deployed per targeted account and Region — the account
-            // and Region each of them then reports. A definition naming no account
-            // deploys in this manager's own account. Every configuration id is
-            // service-generated and distinct from the definition id it names.
-            let targets = crate::state::deployment_targets(&*record.parameters, &account);
-            store.deploy_definition(&manager_arn, &record, &targets, created_at);
-            definitions.push(record);
+            state
+                .lock()
+                .fail_deployment(&manager_arn, &why, crate::state::recorded_now());
         }
-
-        store.managers.insert(
-            manager_arn.clone(),
-            crate::state::ConfigurationManagerRecord {
-                manager_arn: manager_arn.clone(),
-                region: region.clone(),
-                name: input.name,
-                description: input.description.unwrap_or_default(),
-                created_at,
-                last_modified_at: created_at,
-                tags: crate::state::to_btree_map(input.tags),
-                definitions,
-                // One summary per modelled kind of work, each walking its phases on
-                // the clock from this instant.
-                status_summaries: crate::state::fresh_manager_summaries(created_at),
-                // Nothing is being torn down: a freshly created manager has had no
-                // delete accepted for it.
-                deletes_at: None,
-            },
-        );
 
         Ok(CreateConfigurationManagerOutput { manager_arn })
     }
