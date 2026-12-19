@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     DataCatalogOutput, Dataset, DatabaseOutput, FormatOptions, Input, Job, JobRun, JobSample,
-    Output, PathOptions, ProfileConfiguration, Recipe, RecipeReference, RecipeStep, S3Location,
-    Sample, ValidationConfiguration,
+    Output, PathOptions, ProfileConfiguration, Project, Recipe, RecipeReference, RecipeStep,
+    S3Location, Sample, ValidationConfiguration,
 };
 
 /// The DATA PROFILE a run of a profile job computes from the rows it read, and the JSON
@@ -1129,6 +1129,42 @@ impl ProjectRecord {
                 size: Some(DEFAULT_SAMPLE_SIZE),
                 r#type: DEFAULT_SAMPLE_TYPE.to_string(),
             },
+        }
+    }
+
+    /// This record as the modelled `Project` that `ListProjects` returns.
+    ///
+    /// Every member a listing reports is the one `DescribeProject` reports for the same
+    /// project (model: `Project` carries the same members as `DescribeProjectResponse`
+    /// apart from `SessionStatus`, which the listed shape does not have), plus the
+    /// account that owns it, so a client reading a project out of a listing learns what
+    /// a read of it by name would say. A project nobody has opened reports neither
+    /// `OpenedBy` nor `OpenDate` (model: both optional on `Project`), which is what tells
+    /// an idle project from one being worked on.
+    pub fn to_wire(&self) -> Project {
+        Project {
+            account_id: Some(::engine::emulator_account_id().to_string()),
+            create_date: Some(wire_date(self.audit.create_date)),
+            created_by: Some(self.audit.created_by.clone()),
+            dataset_name: Some(self.dataset_name.clone()),
+            last_modified_date: self.audit.wire_last_modified_date(),
+            last_modified_by: self.audit.wire_last_modified_by(),
+            name: self.name.clone(),
+            recipe_name: self.recipe_name.clone(),
+            resource_arn: Some(self.resource_arn.clone()),
+            // The sample the project reads with, which is the documented default when
+            // the create asked for none — the same value a read by name reports.
+            sample: Some(self.effective_sample()),
+            tags: wire_tags(&self.tags),
+            role_arn: Some(self.role_arn.clone()),
+            opened_by: self
+                .session
+                .as_ref()
+                .map(|session| session.opened_by.clone()),
+            open_date: self
+                .session
+                .as_ref()
+                .map(|session| wire_date(session.open_date)),
         }
     }
 }
@@ -2647,11 +2683,20 @@ fn encode_page_token(key: &str) -> String {
 
 /// The key an opaque pagination token names, or the `ValidationException` message
 /// for a token this service did not mint.
+///
+/// The message names the token the request carried, which is what tells a caller WHICH
+/// of its tokens was refused when it is following several listings at once.
 fn decode_page_token(token: &str) -> Result<String, String> {
     hex::decode(token)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or_else(|| "The nextToken is not a token this service issued".to_string())
+        .ok_or_else(|| invalid_next_token_message(token))
+}
+
+/// The `ValidationException` message every paged listing of this service answers a
+/// token it did not issue with, naming that token.
+pub fn invalid_next_token_message(token: &str) -> String {
+    format!("Invalid next token: {token}")
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
