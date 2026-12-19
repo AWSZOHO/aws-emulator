@@ -74,6 +74,9 @@ enum Member {
     /// A byte string — the form CBOR carries a blob in. The JSON representation carries the
     /// same bytes as the base64 text it carries a blob in.
     Bytes(Vec<u8>),
+    /// An INSTANT, as each encoding carries one: the tagged epoch item over CBOR, and the bare
+    /// epoch value over JSON.
+    Instant(i64),
 }
 
 impl Member {
@@ -92,6 +95,7 @@ fn json_body(members: &[(&str, Member)]) -> Bytes {
             Member::Whole(number) => json!(number),
             Member::Flag(flag) => json!(flag),
             Member::Bytes(bytes) => json!(::aws_smithy_types::base64::encode(bytes)),
+            Member::Instant(secs) => json!(secs),
         };
         object.insert((*name).to_string(), held);
     }
@@ -116,6 +120,9 @@ fn cbor_body(members: &[(&str, Member)]) -> Bytes {
             }
             Member::Bytes(bytes) => {
                 encoder.blob(&Blob::new(bytes.clone()));
+            }
+            Member::Instant(secs) => {
+                encoder.timestamp(&::aws_smithy_types::DateTime::from_secs(*secs));
             }
         }
     }
@@ -1029,4 +1036,188 @@ async fn a_value_that_was_read_and_broke_a_bound_is_the_constraint_refusal() {
             );
         }
     }
+}
+
+/// RULE: this wire carries an INSTANT as a TAGGED epoch item, so a member the model types as a
+/// timestamp is read from that item and from no untagged scalar: such a scalar never became an
+/// instant at all, which is the SERIALIZATION class — `400 SerializationException` whose
+/// capitalized `Message` names the runtime CLASS the scalar arrived as and the modelled type it
+/// could not be converted to — while the tagged item every client of this encoding writes is
+/// read and served. The JSON representation carries an instant as the bare epoch value its
+/// format names, so the same scalar reads there.
+///
+/// The rows differ along what the rule generalises over: the operation and the member the
+/// timestamp is declared at (`smithy_query(query="operation",operation="GetShardIterator")` ->
+/// `Timestamp`; `...,operation="ListShards"` and `...,operation="ListStreamConsumers"` ->
+/// `StreamCreationTimestamp`), the class of scalar sent, the value itself, and the encoding.
+#[tokio::test]
+async fn an_untagged_scalar_at_an_instant_member_is_a_serialization_fault() {
+    let emulator = Emulator::new();
+    let case = "an instant member over the two encodings";
+    let stream = "instant-member-coercion";
+    emulator.active_stream(case, CBOR, stream, 1).await;
+    let shard = emulator.first_shard(case, CBOR, stream).await;
+    let summary = emulator
+        .ok(
+            case,
+            CBOR,
+            "DescribeStreamSummary",
+            &[("StreamName", Member::text(stream))],
+        )
+        .await;
+    let arn = summary
+        .body
+        .get("StreamDescriptionSummary")
+        .map(|held| held.text_at("StreamARN").to_string())
+        .unwrap_or_else(|| panic!("case {case}: the summary carries the stream's ARN"));
+
+    /// One row: a scalar at a member the model types as a timestamp, and the sentence the CBOR
+    /// front door states for it.
+    struct AtAnInstant {
+        case: &'static str,
+        operation: &'static str,
+        members: Vec<(&'static str, Member)>,
+        message: &'static str,
+    }
+
+    let at_timestamp = vec![
+        ("StreamName", Member::text(stream)),
+        ("ShardId", Member::text(&shard)),
+        ("ShardIteratorType", Member::text("AT_TIMESTAMP")),
+    ];
+    let rows: Vec<AtAnInstant> = vec![
+        AtAnInstant {
+            // The recorded case: the instant of an `AT_TIMESTAMP` read written as a bare whole
+            // number.
+            case: "a bare epoch value at the instant of a read",
+            operation: "GetShardIterator",
+            members: [
+                at_timestamp.clone(),
+                vec![("Timestamp", Member::Whole(1_797_481_958))],
+            ]
+            .concat(),
+            message: "class java.lang.Long can not be converted to a Timestamp",
+        },
+        AtAnInstant {
+            // Another whole number at the same member: ONE sentence, because the class and not
+            // the value is in it.
+            case: "a different bare epoch value at the same member",
+            operation: "GetShardIterator",
+            members: [at_timestamp.clone(), vec![("Timestamp", Member::Whole(0))]].concat(),
+            message: "class java.lang.Long can not be converted to a Timestamp",
+        },
+        AtAnInstant {
+            // The recorded case of the other class: the same instant written as text.
+            case: "the text of a date and time at the instant of a read",
+            operation: "GetShardIterator",
+            members: [
+                at_timestamp.clone(),
+                vec![("Timestamp", Member::text("2026-12-17T04:43:47Z"))],
+            ]
+            .concat(),
+            message: "class java.lang.String can not be converted to a Timestamp",
+        },
+        AtAnInstant {
+            case: "a flag at the instant of a read",
+            operation: "GetShardIterator",
+            members: [
+                at_timestamp.clone(),
+                vec![("Timestamp", Member::Flag(true))],
+            ]
+            .concat(),
+            message: "class java.lang.Boolean can not be converted to a Timestamp",
+        },
+        AtAnInstant {
+            // A member the recordings do not reach, declared on another operation: the rule is
+            // the modelled type's and not one member's.
+            case: "a bare epoch value at the creation instant of a shard listing",
+            operation: "ListShards",
+            members: vec![
+                ("StreamName", Member::text(stream)),
+                ("StreamCreationTimestamp", Member::Whole(1_797_481_958)),
+            ],
+            message: "class java.lang.Long can not be converted to a Timestamp",
+        },
+        AtAnInstant {
+            case: "the text of a date and time at the creation instant of a consumer listing",
+            operation: "ListStreamConsumers",
+            members: vec![
+                ("StreamARN", Member::text(&arn)),
+                (
+                    "StreamCreationTimestamp",
+                    Member::text("2026-12-17T04:43:47Z"),
+                ),
+            ],
+            message: "class java.lang.String can not be converted to a Timestamp",
+        },
+    ];
+
+    for AtAnInstant {
+        case: row,
+        operation,
+        members,
+        message,
+    } in rows
+    {
+        let answer = emulator.call(CBOR, operation, &members).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {row}: expected the serialization refusal rather than a served call, got {} \
+             with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "SerializationException",
+            "case {row}: expected the serialization class rather than a constraint one, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body.text_at("Message"),
+            message,
+            "case {row}: expected the capitalized Message to name the runtime class and the \
+             modelled type, got {:?}",
+            answer.body
+        );
+    }
+
+    // The item this wire carries an instant in is read and served: the same read, with the
+    // instant tagged, answers with an iterator.
+    let served = emulator
+        .ok(
+            case,
+            CBOR,
+            "GetShardIterator",
+            &[
+                at_timestamp.clone(),
+                vec![("Timestamp", Member::Instant(1_797_481_958))],
+            ]
+            .concat(),
+        )
+        .await;
+    assert!(
+        !served.body.text_at("ShardIterator").is_empty(),
+        "case {case}: expected a tagged instant to be read and the read served, got {:?}",
+        served.body
+    );
+
+    // The JSON representation carries an instant as the bare epoch value, so the scalar the
+    // CBOR door refuses is the one that reads there.
+    let over_json = emulator
+        .ok(
+            case,
+            JSON,
+            "GetShardIterator",
+            &[
+                at_timestamp,
+                vec![("Timestamp", Member::Whole(1_797_481_958))],
+            ]
+            .concat(),
+        )
+        .await;
+    assert!(
+        !over_json.body.text_at("ShardIterator").is_empty(),
+        "case {case}: expected the JSON door to read a bare epoch value, got {:?}",
+        over_json.body
+    );
 }

@@ -28,7 +28,8 @@
 //!   arrived at the member and what that could not be read into, each as the ENCODING's own
 //!   front door words them ([`unreadable_sentence`]) — a JSON body's refusal names the CLASS of
 //!   value and the member's modelled type, a CBOR body's the literal the body spells for it,
-//!   single-quoted ([`WireValue::stated`]), and the RUNTIME type that member is read into
+//!   single-quoted ([`WireValue::stated`]) — or, at an INSTANT member, the runtime CLASS of the
+//!   scalar that arrived ([`runtime_class`]) — and the RUNTIME type that member is read into
 //!   ([`runtime_target`]). An echo is held to the ceiling one clause of this tree
 //!   may quote (`service_common::validation::quoted_echo`), so no caller can size a refusal by
 //!   the value it sends. The sentence FRAME and the naming of a target the schema's own name
@@ -47,12 +48,13 @@
 //! # The two representations
 //!
 //! The body arrives in whichever encoding of `awsJson1_1` the caller asked for
-//! ([`super::cbor`]), and the two things an encoding changes are the wire form of a BLOB — JSON
-//! carries one as base64 TEXT, CBOR as a byte string — and the WORDING of the sentence, each
-//! door stating what arrived and what it could not become in its own terms
-//! ([`unreadable_sentence`]). So the classes are read per encoding ([`submitted_values`]) and
-//! the blob difference is stated once ([`reads_into`]); everything else — which class reads into
-//! which modelled type, the error class, the envelope — is shared.
+//! ([`super::cbor`]), and what an encoding changes is the wire form of the two members no scalar
+//! class carries on both wires — a BLOB, which JSON carries as base64 TEXT and CBOR as a byte
+//! string, and an INSTANT, which JSON carries as a bare epoch value and CBOR as a TAGGED item —
+//! and the WORDING of the sentence, each door stating what arrived and what it could not become
+//! in its own terms ([`unreadable_sentence`]). So the classes are read per encoding
+//! ([`submitted_values`]) and those two differences are stated once ([`reads_into`]); everything
+//! else — which class reads into which modelled type, the error class, the envelope — is shared.
 //!
 //! # What is left to the codec, deliberately
 //!
@@ -391,22 +393,60 @@ fn runtime_target(target: ShapeType) -> Option<&'static str> {
     }
 }
 
+/// How this front door NAMES the value that arrived at an INSTANT member it could not be read
+/// into: the runtime CLASS the encoding's reader hands that scalar to the conversion as, written
+/// `class <name>`. `None` for a form whose runtime class this layer states nothing for, for
+/// which it states no sentence at all ([`unreadable_sentence`]).
+///
+/// RECORDED, per target family: the conversion to an instant is the one this front door is
+/// recorded naming the CLASS of the submitted value for, where a blob or a string member is
+/// recorded naming the value itself ([`WireValue::stated`]) — so the class names are written
+/// here and nothing else changes about the sentence. The names are the boxed runtime types a
+/// scalar of each wire class arrives as: a whole number and a fractional one are the two numeric
+/// boxes, text is the character one, and a flag the boolean one. An aggregate and a byte string
+/// name none, so the refusal of one at an instant member is left to the codec, exactly as a form
+/// this layer can state no value for is ([`WireValue::stated`]).
+fn runtime_class(value: &WireValue) -> Option<&'static str> {
+    Some(match value {
+        WireValue::Number(number) if number.as_f64().is_some_and(|held| held.fract() != 0.0) => {
+            "class java.lang.Double"
+        }
+        WireValue::Number(_) => "class java.lang.Long",
+        WireValue::Text(_) => "class java.lang.String",
+        WireValue::Flag(_) => "class java.lang.Boolean",
+        WireValue::Bytes | WireValue::List | WireValue::Map => return None,
+        WireValue::Absent | WireValue::Unclassified => return None,
+    })
+}
+
 /// Whether `value`'s wire class can be READ into a member the model types as `target`.
 ///
-/// Every class but one is the tree's shared rule
+/// Every class but two is the tree's shared rule
 /// ([`service_common::json_wire_values::reads_as`]): a number reads into a numeric shape, a
 /// string into a string-shaped one, an array into a list, an object into a map, a structure
 /// or a union, anything into a document, and a null is absence rather than a type error.
 ///
-/// The one difference is the BLOB, and it is the encoding's: JSON carries a blob as base64
-/// text, so text reads into one there; CBOR carries it as a byte string, so a byte string
-/// reads into one and text does not. A class this layer does not classify reads into
-/// anything, because refusing on it would be refusing on a form it cannot name.
+/// The two differences are the members whose wire form the two encodings do not share, and both
+/// are the ENCODING's rather than the model's:
+///
+/// * a BLOB. JSON carries one as base64 text, so text reads into one there; CBOR carries it as a
+///   byte string, so a byte string reads into one and text does not.
+/// * an INSTANT. JSON carries one as the bare epoch value a `@timestampFormat` names, so a
+///   number — or the text of a date and time — reads into one there; CBOR carries an instant as
+///   a TAGGED item (RFC 8949 section 3.4), so no untagged scalar reads into a timestamp member
+///   over that wire, whatever epoch value or date text it spells.
+///
+/// A class this layer does not classify — which is the class a TAGGED item falls in
+/// ([`WireValue::read_cbor`]), so a properly encoded instant is admitted — reads into anything,
+/// because refusing on it would be refusing on a form it cannot name; and a null is absence at
+/// every member on either wire.
 fn reads_into(value: &WireValue, target: ShapeType, wire: Wire) -> bool {
     match value {
         WireValue::Unclassified => true,
+        WireValue::Absent => true,
         WireValue::Bytes => matches!(target, ShapeType::Blob | ShapeType::Document),
         WireValue::Text(_) if wire == Wire::Cbor && matches!(target, ShapeType::Blob) => false,
+        _ if wire == Wire::Cbor && matches!(target, ShapeType::Timestamp) => false,
         other => reads_as(target, &other.as_json()),
     }
 }
@@ -461,7 +501,10 @@ fn undecodable_blob(value: &WireValue, target: ShapeType, wire: Wire) -> bool {
 ///   `NUMBER_VALUE can not be converted to a String`.
 /// * CBOR states the literal the body spells at that member, quoted, and the RUNTIME type the
 ///   member's modelled type is read into ([`runtime_target`]): the same value is
-///   `'12' can not be converted to a CharSequence` there.
+///   `'12' can not be converted to a CharSequence` there. The one exception is an INSTANT
+///   member, where that door states the runtime CLASS of the scalar that arrived rather than
+///   the scalar ([`runtime_class`]): a whole number at one is
+///   `class java.lang.Long can not be converted to a Timestamp`.
 ///
 /// Either way both halves are built from the REQUEST and the MODEL, so a recorded instance of
 /// the sentence (one value at one member) is one row of the rule rather than the rule. The
@@ -484,7 +527,10 @@ fn unreadable_sentence(value: &WireValue, target: ShapeType, wire: Wire) -> Opti
             ))
         }
         Wire::Cbor => {
-            let stated = value.stated()?;
+            let stated = match target {
+                ShapeType::Timestamp => runtime_class(value)?.to_string(),
+                _ => value.stated()?,
+            };
             Some(match runtime_target(target) {
                 Some(named) => {
                     ::service_common::json_wire_values::unreadable_message(&stated, named)
@@ -575,10 +621,11 @@ mod tests {
     static DATA: Schema = member("Data", ShapeType::Blob, 1);
     static LIMIT: Schema = member("Limit", ShapeType::Integer, 2);
     static RECORDS: Schema = member("Records", ShapeType::List, 3);
+    static TIMESTAMP: Schema = member("Timestamp", ShapeType::Timestamp, 4);
     static INPUT_SCHEMA: Schema = Schema::new_struct(
         ShapeId::from_static("com.test#Input", "com.test", "Input"),
         ShapeType::Structure,
-        &[&STREAM_NAME, &DATA, &LIMIT, &RECORDS],
+        &[&STREAM_NAME, &DATA, &LIMIT, &RECORDS, &TIMESTAMP],
     );
 
     /// RULE: a blob member is read from the form its ENCODING carries a blob in — base64
@@ -605,6 +652,19 @@ mod tests {
             ("a map into a structure member", WireValue::Map, ShapeType::Structure, Wire::Cbor, true),
             ("a null into any member", WireValue::Absent, ShapeType::Integer, Wire::Cbor, true),
             ("a form this layer does not classify", WireValue::Unclassified, ShapeType::String, Wire::Cbor, true),
+            // An instant is a TAGGED item over CBOR, which is the form this layer does not
+            // classify, so no untagged scalar reads into a timestamp member there.
+            ("a tagged item into a CBOR timestamp", WireValue::Unclassified, ShapeType::Timestamp, Wire::Cbor, true),
+            ("a whole number into a CBOR timestamp", WireValue::Number(Number::from(1_797_481_958_i64)), ShapeType::Timestamp, Wire::Cbor, false),
+            ("a fraction into a CBOR timestamp", WireValue::Number(Number::from_f64(1.5).expect("a fraction")), ShapeType::Timestamp, Wire::Cbor, false),
+            ("text into a CBOR timestamp", WireValue::Text("2026-12-17T04:43:47Z".into()), ShapeType::Timestamp, Wire::Cbor, false),
+            ("a flag into a CBOR timestamp", WireValue::Flag(true), ShapeType::Timestamp, Wire::Cbor, false),
+            ("an array into a CBOR timestamp", WireValue::List, ShapeType::Timestamp, Wire::Cbor, false),
+            ("a null into a CBOR timestamp", WireValue::Absent, ShapeType::Timestamp, Wire::Cbor, true),
+            // A JSON body carries an instant as the bare epoch value its format names, so the
+            // same scalars read there.
+            ("an epoch into a JSON timestamp", WireValue::Number(Number::from(1_797_481_958_i64)), ShapeType::Timestamp, Wire::Json, true),
+            ("text into a JSON timestamp", WireValue::Text("2026-12-17T04:43:47Z".into()), ShapeType::Timestamp, Wire::Json, true),
         ];
         for (case, value, target, wire, expected) in rows.iter().cloned() {
             let actual = reads_into(&value, target, wire);
@@ -721,11 +781,50 @@ mod tests {
                 Some("STRING_VALUE can not be converted to an Integer"),
             ),
             (
+                // An instant member is the one the CBOR door states the runtime CLASS of the
+                // scalar for rather than the scalar itself.
+                "a whole number at a timestamp member",
+                WireValue::Number(Number::from(1_797_481_958_i64)),
+                ShapeType::Timestamp,
+                Wire::Cbor,
+                Some("class java.lang.Long can not be converted to a Timestamp"),
+            ),
+            (
+                // Another whole number at the same member: ONE sentence, because the class and
+                // not the value is in it.
+                "a different whole number at a timestamp member",
+                WireValue::Number(Number::from(-7)),
+                ShapeType::Timestamp,
+                Wire::Cbor,
+                Some("class java.lang.Long can not be converted to a Timestamp"),
+            ),
+            (
+                "a fraction at a timestamp member",
+                WireValue::Number(Number::from_f64(1.5).expect("a fraction")),
+                ShapeType::Timestamp,
+                Wire::Cbor,
+                Some("class java.lang.Double can not be converted to a Timestamp"),
+            ),
+            (
+                "a flag at a timestamp member",
+                WireValue::Flag(true),
+                ShapeType::Timestamp,
+                Wire::Cbor,
+                Some("class java.lang.Boolean can not be converted to a Timestamp"),
+            ),
+            (
+                "an array at a timestamp member, whose runtime class this door states none for",
+                WireValue::List,
+                ShapeType::Timestamp,
+                Wire::Cbor,
+                None,
+            ),
+            (
                 "text at a timestamp member",
                 WireValue::Text("half past four".into()),
                 ShapeType::Timestamp,
                 Wire::Cbor,
-                Some("'half past four' can not be converted to a Timestamp"),
+                Some("class java.lang.String can not be converted to a Timestamp"),
             ),
             (
                 "text at a list member",
@@ -909,6 +1008,14 @@ mod tests {
             // base64 text IS how JSON carries a blob, so this reads.
             ("base64 text at a blob member", r#"{"Data":"bm90"}"#, None),
             ("an array at a list member", r#"{"Records":[]}"#, None),
+            // A JSON body carries an instant as the bare epoch value its format names, so both
+            // forms read there.
+            ("an epoch at a timestamp member", r#"{"Timestamp":1797481958}"#, None),
+            (
+                "the text of a date and time at a timestamp member",
+                r#"{"Timestamp":"2026-12-17T04:43:47Z"}"#,
+                None,
+            ),
             ("a body that is not an object", r#"["orders"]"#, None),
             ("bytes that are not JSON at all", "not json", None),
         ];
@@ -988,6 +1095,32 @@ mod tests {
             body.extend_from_slice(&tail.into_writer());
             body
         };
+        let untagged_epoch_at_an_instant = {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.begin_map();
+            encoder.str("StreamName");
+            encoder.str("orders");
+            encoder.str("Timestamp");
+            encoder.long(1_797_481_958);
+            encoder.end();
+            encoder.into_writer()
+        };
+        let text_at_an_instant = {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.begin_map();
+            encoder.str("Timestamp");
+            encoder.str("2026-12-17T04:43:47Z");
+            encoder.end();
+            encoder.into_writer()
+        };
+        let tagged_instant = {
+            let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
+            encoder.begin_map();
+            encoder.str("Timestamp");
+            encoder.timestamp(&::aws_smithy_types::DateTime::from_secs(1_797_481_958));
+            encoder.end();
+            encoder.into_writer()
+        };
         let reads = {
             let mut encoder = ::aws_smithy_cbor::Encoder::new(Vec::new());
             encoder.begin_map();
@@ -1017,6 +1150,20 @@ mod tests {
                 Some("'notbytes' can not be converted to a ByteBuffer"),
             ),
             ("a byte string at a blob member", &bytes_at_a_blob, None),
+            (
+                // An instant is a TAGGED item on this wire, so an untagged scalar at such a
+                // member never became an instant — and the sentence names the runtime class of
+                // what arrived rather than the value.
+                "a bare epoch value at a timestamp member",
+                &untagged_epoch_at_an_instant,
+                Some("class java.lang.Long can not be converted to a Timestamp"),
+            ),
+            (
+                "the text of a date and time at a timestamp member",
+                &text_at_an_instant,
+                Some("class java.lang.String can not be converted to a Timestamp"),
+            ),
+            ("a tagged instant at a timestamp member", &tagged_instant, None),
             (
                 // A value this reader cannot narrow does not end the walk: the member after it
                 // is still judged.
