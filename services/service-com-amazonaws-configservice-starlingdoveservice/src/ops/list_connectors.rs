@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
-                crate::state::decode_page_token(token)
+                crate::state::decode_page_token(Self::NAME, token)
                     .filter(|key| crate::state::connector_arn_parts(key).is_some())
                     .ok_or_else(|| {
                         validation(
@@ -235,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if page.len() == page_size {
-                next_token = Some(crate::state::encode_page_token(key));
+                next_token = Some(crate::state::encode_page_token(Self::NAME, key));
                 break;
             }
             page.push(entry.to_summary());

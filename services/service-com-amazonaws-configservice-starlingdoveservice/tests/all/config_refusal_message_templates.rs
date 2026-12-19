@@ -279,7 +279,7 @@ async fn a_next_token_the_service_did_not_issue_is_refused_with_one_sentence() {
         ("a key that is no count of answered results", "not-a-number"),
         ("an empty key", ""),
     ] {
-        let token = state::encode_page_token(key);
+        let token = state::encode_page_token("SelectResourceConfig", key);
         let (status, code, message) = refusal(
             &emulator,
             "SelectResourceConfig",

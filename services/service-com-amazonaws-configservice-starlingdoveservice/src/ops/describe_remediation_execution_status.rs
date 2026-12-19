@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the information, and a caller reads the absent member as no message at all.
         let resume_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_remediation_execution_token(token) {
+            Some(token) => match crate::state::decode_remediation_execution_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(
@@ -286,10 +286,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if page.len() == page_size {
-                next_token = Some(crate::state::encode_remediation_execution_token(&(
-                    resource_type.clone(),
-                    resource_id.clone(),
-                )));
+                next_token = Some(crate::state::encode_remediation_execution_token(
+                    Self::NAME,
+                    &(resource_type.clone(), resource_id.clone()),
+                ));
                 break;
             }
             page.push(execution.to_shape(now));

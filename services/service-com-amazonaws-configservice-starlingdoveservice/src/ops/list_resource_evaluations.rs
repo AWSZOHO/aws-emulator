@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|token| !token.is_empty())
         {
             None => None,
-            Some(token) => match crate::state::decode_resource_evaluation_token(token) {
+            Some(token) => match crate::state::decode_resource_evaluation_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(
@@ -284,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if page.len() == limit {
-                next_token = Some(crate::state::encode_resource_evaluation_token(&key));
+                next_token = Some(crate::state::encode_resource_evaluation_token(Self::NAME, &key));
                 break;
             }
             page.push(entry.to_shape());

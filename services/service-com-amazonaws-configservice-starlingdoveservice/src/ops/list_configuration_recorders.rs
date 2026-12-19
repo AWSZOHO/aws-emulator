@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ValidationException` is the only refusal this operation models.
         let resume_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_page_token(token) {
+            Some(token) => match crate::state::decode_page_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(validation(
@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if page.len() == page_size {
-                next_token = Some(crate::state::encode_page_token(&entry.name));
+                next_token = Some(crate::state::encode_page_token(Self::NAME, &entry.name));
                 break;
             }
             page.push(summary);

@@ -111,7 +111,10 @@ async fn a_next_token_this_service_did_not_issue_is_refused_on_every_paged_read(
         ),
         (
             "a token this service issued with its check value changed",
-            with_a_changed_check(&encode_page_token("a-config-rule")),
+            with_a_changed_check(&encode_page_token(
+                "DescribeConfigRules",
+                "a-config-rule",
+            )),
         ),
     ];
 

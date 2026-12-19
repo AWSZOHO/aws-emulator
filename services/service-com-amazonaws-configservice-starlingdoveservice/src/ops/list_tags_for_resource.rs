@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A token this service did not mint names no page to resume at.
         let resume_at = match input.next_token.as_deref() {
-            Some(token) if !token.is_empty() => match crate::state::decode_page_token(token) {
+            Some(token) if !token.is_empty() => match crate::state::decode_page_token(Self::NAME, token) {
                 Some(key) => Some(key),
                 None => {
                     return Err(ListTagsForResourceErrorModeled::InvalidNextTokenException(
@@ -242,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page: Vec<(&String, &String)> = remaining.by_ref().take(page_size).collect();
         let next_token = remaining
             .next()
-            .map(|(key, _)| crate::state::encode_page_token(key));
+            .map(|(key, _)| crate::state::encode_page_token(Self::NAME, key));
 
         // "The tags for the resource": the member reports the tag set of the resource the
         // request named, so it is always there to be read — EMPTY when the resource holds

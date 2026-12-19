@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled length — can be one it issued.
         let resume_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_aggregation_authorization_token(token) {
+            Some(token) => match crate::state::decode_aggregation_authorization_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(
@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut next_token = None;
         for (key, entry) in store.aggregation_authorizations.range(resume_at..) {
             if page.len() == page_size {
-                next_token = Some(crate::state::encode_aggregation_authorization_token(key));
+                next_token = Some(crate::state::encode_aggregation_authorization_token(Self::NAME, key));
                 break;
             }
             page.push(entry.to_shape());

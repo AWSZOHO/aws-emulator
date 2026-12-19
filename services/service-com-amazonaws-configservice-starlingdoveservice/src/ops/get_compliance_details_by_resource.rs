@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused as the bad parameter it is.
         let resume_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_resource_compliance_detail_token(token) {
+            Some(token) => match crate::state::decode_resource_compliance_detail_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(invalid_parameter(
@@ -269,8 +269,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 }
                 if page.len() == crate::state::GET_COMPLIANCE_DETAILS_BY_RESOURCE_PAGE_SIZE {
-                    next_token =
-                        Some(crate::state::encode_resource_compliance_detail_token(&resume_key));
+                    next_token = Some(crate::state::encode_resource_compliance_detail_token(
+                        Self::NAME,
+                        &resume_key,
+                    ));
                     break 'rules;
                 }
                 page.push(result.to_shape(&rule.name));

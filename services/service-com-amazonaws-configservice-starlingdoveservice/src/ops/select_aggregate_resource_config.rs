@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The token is opaque: anything this operation did not issue is malformed.
-        let Some(resume_at) = crate::state::select_resume_at(input.next_token.as_deref()) else {
+        let Some(resume_at) = crate::state::select_resume_at(Self::NAME, input.next_token.as_deref()) else {
             return Err(
                 SelectAggregateResourceConfigErrorModeled::InvalidNextTokenException(
                     InvalidNextTokenException {
@@ -285,7 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let results = query.run(&documents);
         let (page, next_token) =
-            crate::state::select_results_page(&results, resume_at, page_size);
+            crate::state::select_results_page(Self::NAME, &results, resume_at, page_size);
 
         Ok(SelectAggregateResourceConfigOutput {
             results: Some(page),

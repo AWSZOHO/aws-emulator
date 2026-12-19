@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is opaque: anything this operation did not issue is malformed.
         let resume_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_page_token(token) {
+            Some(token) => match crate::state::decode_page_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(DescribeConfigRulesErrorModeled::InvalidNextTokenException(
@@ -220,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if page.len() == crate::state::DESCRIBE_CONFIG_RULES_PAGE_SIZE {
-                next_token = Some(crate::state::encode_page_token(name));
+                next_token = Some(crate::state::encode_page_token(Self::NAME, name));
                 break;
             }
             page.push(entry.to_describe_shape());

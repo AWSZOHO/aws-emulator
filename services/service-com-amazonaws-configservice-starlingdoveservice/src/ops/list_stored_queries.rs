@@ -176,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
-                crate::state::decode_page_token(token)
+                crate::state::decode_page_token(Self::NAME, token)
                     .filter(|key| crate::state::is_stored_query_name(key))
                     .ok_or_else(|| {
                         ListStoredQueriesErrorModeled::InvalidNextTokenException(
@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if page.len() == page_size {
-                next_token = Some(crate::state::encode_page_token(name));
+                next_token = Some(crate::state::encode_page_token(Self::NAME, name));
                 break;
             }
             page.push(entry.to_metadata());

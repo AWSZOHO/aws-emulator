@@ -1741,17 +1741,16 @@ pub fn requested_page_size(member: &str, requested: i32) -> Result<Option<usize>
 }
 
 /// Where in a query's results the page `next_token` names begins: 0 when the request
-/// carries no token, and `None` for a token outside the opaque form a select operation
-/// issues — which is the modelled `InvalidNextTokenException`.
+/// carries no token, and `None` for a token outside the opaque form the `listing` select
+/// operation issues — which is the modelled `InvalidNextTokenException`.
 ///
 /// The token is opaque to its holder: it names how many results of this query were
 /// already answered, which is what makes the next page the rows after them.
-pub fn select_resume_at(next_token: Option<&str>) -> Option<usize> {
+pub fn select_resume_at(listing: &str, next_token: Option<&str>) -> Option<usize> {
     match next_token {
         None => Some(0),
-        Some(token) => {
-            super::decode_page_token(token).and_then(|resume_at| resume_at.parse::<usize>().ok())
-        }
+        Some(token) => super::decode_page_token(listing, token)
+            .and_then(|resume_at| resume_at.parse::<usize>().ok()),
     }
 }
 
@@ -1762,6 +1761,7 @@ pub fn select_resume_at(next_token: Option<&str>) -> Option<usize> {
 /// Each result is one JSON document of the properties the query selected, which is what
 /// `Results` carries on the wire.
 pub fn select_results_page(
+    listing: &str,
     results: &[Value],
     resume_at: usize,
     page_size: usize,
@@ -1773,8 +1773,8 @@ pub fn select_results_page(
         .map(Value::to_string)
         .collect();
     let answered = resume_at.saturating_add(page.len());
-    let next_token =
-        (answered < results.len()).then(|| super::encode_page_token(&answered.to_string()));
+    let next_token = (answered < results.len())
+        .then(|| super::encode_page_token(listing, &answered.to_string()));
     (page, next_token)
 }
 

@@ -157,7 +157,7 @@ async fn an_unissued_remediation_page_token_is_refused_with_its_code_alone() {
         ("an id-looking value", "0123456789-abcdef".to_string()),
         (
             "this service's own codec over no resource key",
-            encode_page_token("resume-here"),
+            encode_page_token("DescribeRemediationExecutionStatus", "resume-here"),
         ),
     ];
 

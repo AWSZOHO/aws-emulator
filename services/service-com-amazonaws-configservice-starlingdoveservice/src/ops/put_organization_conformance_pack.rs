@@ -1,15 +1,45 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutOrganizationConformancePack
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutOrganizationConformancePack`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutOrganizationConformancePack::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the ORGANIZATION-level conformance pack deployment this account requested:
+//! the template it deploys, the Amazon S3 location Config stores that template at, the
+//! input parameters it carries and the accounts excluded from it. The pack is held by the
+//! account that deployed it — "The DescribeOrganizationConfigRules and
+//! DescribeOrganizationConformancePacks APIs can only see and interact with the
+//! organization-related resource that were deployed from within the account calling those
+//! APIs" — and is what `DescribeOrganizationConformancePacks` reports back.
+//!
+//! What this handler enforces, and where each rule comes from:
+//!
+//! * "You must specify either the TemplateS3Uri or the TemplateBody parameter, but not
+//!   both. If you provide both Config uses the TemplateS3Uri parameter and ignores the
+//!   TemplateBody parameter": a request carrying NEITHER names no template to deploy and
+//!   is refused with the modelled `ValidationException` ("there are missing required
+//!   fields"); one carrying both is stored with the Amazon S3 location, as documented.
+//!   Each member is optional on its own, so the request walk cannot judge the
+//!   COMBINATION;
+//! * "Subsequent requests won't create a duplicate resource": a pack this account already
+//!   holds under the name is REDEPLOYED in place, keeping the ARN and the tags it was
+//!   created with, and only a NEW pack has to fit under this account's organization
+//!   conformance pack quota
+//!   ([`crate::state::ORGANIZATION_CONFORMANCE_PACKS_QUOTA`], else
+//!   `MaxNumberOfOrganizationConformancePacksExceededException`);
+//! * "Config sets the state of a conformance pack to CREATE_IN_PROGRESS and
+//!   UPDATE_IN_PROGRESS until the conformance pack is created or updated. You cannot
+//!   update a conformance pack while it is in this state": a pack whose deployment
+//!   workflow is still in flight is refused with `ResourceInUseException` rather than
+//!   restarting work in progress;
+//! * the tags a create carries are judged by the content rules every tag write of this
+//!   service is judged by, and are this resource's one tag set.
+//!
+//! What this call does NOT do: the conformance packs it deploys are created in the
+//! organization's MEMBER accounts, which one engine's store — one account in one Region —
+//! does not hold, so nothing here reports a member account's resources. The reads that
+//! report a deployment's progress per member account
+//! (`DescribeOrganizationConformancePackStatuses`,
+//! `GetOrganizationConformancePackDetailedStatus`) are scaffolded, so they answer 501
+//! rather than reporting work nothing performed.
 //!
 //! ## Shape of an operation
 //!
@@ -233,18 +263,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutOrganizationConformancePack` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutOrganizationConformancePackErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutOrganizationConformancePack"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
+        })?;
+
+        // "You must specify either the TemplateS3Uri or the TemplateBody parameter, but
+        // not both. If you provide both Config uses the TemplateS3Uri parameter and
+        // ignores the TemplateBody parameter." Both members are optional on their own, so
+        // the request walk cannot refuse a request that carries NEITHER: such a request
+        // names no template to deploy, which is the modelled `ValidationException` ("You
+        // will see this exception if there are missing required fields"), worded from the
+        // members the request left out.
+        if input.template_s3_uri.is_none() && input.template_body.is_none() {
+            return Err(
+                PutOrganizationConformancePackErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            "You must specify either the TemplateS3Uri or the TemplateBody \
+                             parameter, and neither was specified"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The tags a create carries are judged by the same content rules every tag write
+        // of this service is judged by, before anything is stored.
+        if let Some(message) =
+            crate::state::tag_list_refusal(input.tags.as_deref().unwrap_or_default())
+        {
+            return Err(
+                PutOrganizationConformancePackErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let name = input.organization_conformance_pack_name;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let completes_at = now + crate::state::CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER;
+
+        let mut store = state.lock();
+
+        // "Config sets the state of a conformance pack to CREATE_IN_PROGRESS and
+        // UPDATE_IN_PROGRESS until the conformance pack is created or updated. You cannot
+        // update a conformance pack while it is in this state": the deployment this
+        // operation starts is still running when the call answers, so a further call for a
+        // pack whose workflow is in flight is refused rather than restarting work in
+        // progress. The refusal NAMES the pack, built from the request.
+        if store
+            .organization_conformance_packs
+            .get(&name)
+            .is_some_and(|pack| !pack.deployment_finished(now))
+        {
+            return Err(
+                PutOrganizationConformancePackErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(
+                            crate::state::organization_conformance_pack_workflow_in_progress_message(
+                                &name,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "Subsequent requests won't create a duplicate resource if one was already
+        // created": a pack this account already holds is REDEPLOYED from what this call
+        // carries, keeping the identity (the ARN) and the tags it was created with. Only a
+        // NEW pack has to fit under this account's organization conformance pack quota.
+        let (arn, tags) = match store.organization_conformance_packs.get(&name) {
+            Some(pack) => (pack.arn.clone(), pack.tags.clone()),
+            None => {
+                if store.organization_conformance_packs.len()
+                    >= crate::state::ORGANIZATION_CONFORMANCE_PACKS_QUOTA
+                {
+                    return Err(
+                        PutOrganizationConformancePackErrorModeled::MaxNumberOfOrganizationConformancePacksExceededException(
+                            MaxNumberOfOrganizationConformancePacksExceededException {
+                                message: Some(format!(
+                                    "this account already has the maximum of {} organization \
+                                     conformance packs",
+                                    crate::state::ORGANIZATION_CONFORMANCE_PACKS_QUOTA,
+                                )),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                // The ARN is Config's to assign, never read off the request.
+                let id = crate::state::mint_organization_conformance_pack_id();
+                (
+                    crate::state::organization_conformance_pack_arn(&region, &name, &id),
+                    // The tags a create carries are this resource's tag set, reached by
+                    // the tagging operations through the store's one ARN-to-tags path.
+                    crate::state::tag_set(input.tags.as_deref().unwrap_or_default()),
+                )
+            }
+        };
+
+        // "If you provide both Config uses the TemplateS3Uri parameter and ignores the
+        // TemplateBody parameter": exactly one template is stored, and it is the Amazon S3
+        // location whenever the request named one.
+        let (template_s3_uri, template_body) = match input.template_s3_uri {
+            Some(uri) => (Some(uri), None),
+            None => (None, input.template_body),
+        };
+
+        store.organization_conformance_packs.insert(
+            name.clone(),
+            crate::state::OrganizationConformancePackEntry {
+                name,
+                arn: arn.clone(),
+                delivery_s3_bucket: input.delivery_s3_bucket,
+                delivery_s3_key_prefix: input.delivery_s3_key_prefix,
+                input_parameters: input.conformance_pack_input_parameters.unwrap_or_default(),
+                excluded_accounts: input.excluded_accounts.unwrap_or_default(),
+                template_s3_uri,
+                template_body,
+                last_update_requested_at: now,
+                deployment_completes_at: completes_at,
+                tags,
+            },
+        );
+
+        Ok(PutOrganizationConformancePackOutput {
+            organization_conformance_pack_arn: Some(arn),
+        })
     }
 }

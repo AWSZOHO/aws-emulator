@@ -221,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is opaque: anything this operation did not issue is malformed.
         let resume_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_grouped_count_token(token) {
+            Some(token) => match crate::state::decode_grouped_count_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(
@@ -368,7 +368,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if grouped_resource_counts.len() == page_size {
-                next_token = Some(crate::state::encode_grouped_count_token(count, group_name));
+                next_token = Some(crate::state::encode_grouped_count_token(
+                    Self::NAME,
+                    count,
+                    group_name,
+                ));
                 break;
             }
             grouped_resource_counts.push(GroupedResourceCount {

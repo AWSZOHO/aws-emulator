@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(DEFAULT_PAGE_SIZE);
 
         // The token is opaque: anything this operation did not issue is malformed.
-        let Some(resume_at) = crate::state::select_resume_at(input.next_token.as_deref()) else {
+        let Some(resume_at) = crate::state::select_resume_at(Self::NAME, input.next_token.as_deref()) else {
             return Err(SelectResourceConfigErrorModeled::InvalidNextTokenException(
                 InvalidNextTokenException {
                     message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
@@ -214,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let documents = crate::state::resource_configuration_item_documents(&store, &region);
         let results = query.run(&documents);
         let (page, next_token) =
-            crate::state::select_results_page(&results, resume_at, page_size);
+            crate::state::select_results_page(Self::NAME, &results, resume_at, page_size);
 
         Ok(SelectResourceConfigOutput {
             results: Some(page),

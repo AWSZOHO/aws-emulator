@@ -277,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // malformed.
         let resume_after = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_page_token(token)
+            Some(token) => match crate::state::decode_page_token(Self::NAME, token)
                 .and_then(|resume_after| resume_after.parse::<i128>().ok())
             {
                 Some(resume_after) => Some(resume_after),
@@ -358,7 +358,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .then(|| {
                 page.last()
                     .and_then(|item| item.configuration_item_capture_time)
-                    .map(|at| crate::state::encode_page_token(&crate::state::epoch_nanos(at).to_string()))
+                    .map(|at| {
+                        crate::state::encode_page_token(
+                            Self::NAME,
+                            &crate::state::epoch_nanos(at).to_string(),
+                        )
+                    })
             })
             .flatten();
 

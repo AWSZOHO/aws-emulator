@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is opaque: anything this operation did not issue is malformed.
         let resume_at = match input.next_token.as_deref().filter(|_| !batch) {
             None => None,
-            Some(token) => match crate::state::decode_remediation_exception_token(token) {
+            Some(token) => match crate::state::decode_remediation_exception_token(Self::NAME, token) {
                 Some(resume_at) => Some(resume_at),
                 None => {
                     return Err(
@@ -296,10 +296,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A request that names its resources is answered with all of them, so only a
             // report of every exception the rule holds is cut into pages.
             if !batch && page.len() == page_size {
-                next_token = Some(crate::state::encode_remediation_exception_token(&(
-                    resource_type.clone(),
-                    resource_id.clone(),
-                )));
+                next_token = Some(crate::state::encode_remediation_exception_token(
+                    Self::NAME,
+                    &(resource_type.clone(), resource_id.clone()),
+                ));
                 break;
             }
             page.push(exception.to_shape());

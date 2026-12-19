@@ -228,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => {
-                match crate::state::decode_conformance_pack_compliance_detail_token(token) {
+                match crate::state::decode_conformance_pack_compliance_detail_token(Self::NAME, token) {
                     Some(resume_at) => Some(resume_at),
                     None => {
                         return Err(
@@ -392,7 +392,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
                 if page.len() == page_size {
                     next_token = Some(
-                        crate::state::encode_conformance_pack_compliance_detail_token(&at),
+                        crate::state::encode_conformance_pack_compliance_detail_token(
+                            Self::NAME,
+                            &at,
+                        ),
                     );
                     break 'rules;
                 }

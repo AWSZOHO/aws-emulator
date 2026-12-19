@@ -2186,6 +2186,17 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// NEW pack past that quota and an existing name is updated in place, so no
     /// sequence of calls can grow this map further.
     pub conformance_packs: BTreeMap<String, ConformancePackEntry>,
+    /// Organization conformance packs deployed from this account, keyed by
+    /// `OrganizationConformancePackName` — unique per account, which is what one
+    /// engine's store stands for. A `BTreeMap` so
+    /// `DescribeOrganizationConformancePacks` pages over a stable ordering (the packs'
+    /// name ordering) and a page token survives packs created and deleted between pages.
+    ///
+    /// BOUNDED at [`ORGANIZATION_CONFORMANCE_PACKS_QUOTA`] entries:
+    /// `PutOrganizationConformancePack` refuses a NEW pack past that quota and an
+    /// existing name is updated in place, so no sequence of calls can grow this map
+    /// further.
+    pub organization_conformance_packs: BTreeMap<String, OrganizationConformancePackEntry>,
     /// When set, the instant the next recording-and-evaluation pass of this account's
     /// running configuration recorder falls due. Written through
     /// [`Self::owe_recording_pass`] and taken by
@@ -3295,9 +3306,9 @@ pub fn aggregation_authorization_key(
 }
 
 /// Encode the key a `DescribeAggregationAuthorizations` page should resume at as an
-/// opaque `NextToken`.
-pub fn encode_aggregation_authorization_token(key: &str) -> String {
-    encode_page_token(key)
+/// opaque `NextToken`, for the `listing` that issues it.
+pub fn encode_aggregation_authorization_token(listing: &str, key: &str) -> String {
+    encode_page_token(listing, key)
 }
 
 /// The key a `NextToken` resumes at, or `None` when the token is malformed — i.e. not
@@ -3305,8 +3316,8 @@ pub fn encode_aggregation_authorization_token(key: &str) -> String {
 /// to a key of the form [`aggregation_authorization_key`] builds: an authorized account
 /// id of exactly twelve digits (`AccountId`, pattern `^\d{12}$`) and an authorized
 /// Region within `AwsRegion`'s 1..64 length.
-pub fn decode_aggregation_authorization_token(token: &str) -> Option<String> {
-    let key = decode_page_token(token)?;
+pub fn decode_aggregation_authorization_token(listing: &str, token: &str) -> Option<String> {
+    let key = decode_page_token(listing, token)?;
     let well_formed = match key.split_once(AGGREGATION_AUTHORIZATION_KEY_SEPARATOR) {
         Some((account, region)) => {
             is_account_id(account)
@@ -3325,18 +3336,26 @@ const AGGREGATED_SOURCE_STATUS_KEY_SEPARATOR: char = '/';
 
 /// Encode the (source id, Region) pair a `DescribeConfigurationAggregatorSourcesStatus`
 /// page should resume at as an opaque `NextToken`.
-pub fn encode_aggregated_source_status_token(source_id: &str, aws_region: &str) -> String {
-    encode_page_token(&format!(
-        "{source_id}{AGGREGATED_SOURCE_STATUS_KEY_SEPARATOR}{aws_region}"
-    ))
+pub fn encode_aggregated_source_status_token(
+    listing: &str,
+    source_id: &str,
+    aws_region: &str,
+) -> String {
+    encode_page_token(
+        listing,
+        &format!("{source_id}{AGGREGATED_SOURCE_STATUS_KEY_SEPARATOR}{aws_region}"),
+    )
 }
 
 /// The (source id, Region) pair a `NextToken` resumes at, or `None` when the token is
 /// malformed — i.e. not something [`encode_aggregated_source_status_token`] produced,
 /// so it does not decode to a source id of exactly twelve digits (`AccountId`, pattern
 /// `^\d{12}$`) and a Region within `AwsRegion`'s 1..64 length.
-pub fn decode_aggregated_source_status_token(token: &str) -> Option<(String, String)> {
-    let key = decode_page_token(token)?;
+pub fn decode_aggregated_source_status_token(
+    listing: &str,
+    token: &str,
+) -> Option<(String, String)> {
+    let key = decode_page_token(listing, token)?;
     let (source_id, aws_region) = key.split_once(AGGREGATED_SOURCE_STATUS_KEY_SEPARATOR)?;
     let well_formed = is_account_id(source_id)
         && (1..=AWS_REGION_MAX_LENGTH).contains(&aws_region.chars().count());
@@ -4251,22 +4270,29 @@ pub const DELIVERED_EVALUATION_COMPLIANCE_TYPES: [&str; 3] = [
 /// the codec this service's other tokens use. The rule name is LENGTH-PREFIXED because
 /// a `ConfigRuleName` is otherwise unconstrained in its characters, so no separator can
 /// be claimed as one.
+/// What the envelope of a `ResultToken` names as the listing it belongs to.
+///
+/// A `ResultToken` is not a page of any listing — it identifies the rule and the event that
+/// triggered an evaluation — so it carries a scope of its own, which is what keeps a page
+/// token of a paged read from being read as a result token and the other way round.
+const RESULT_TOKEN_SCOPE: &str = "Config.ResultToken";
+
 pub fn mint_result_token(config_rule_name: &str, invoked_at: SystemTime) -> String {
     let since_epoch = invoked_at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    encode_page_token(&format!(
-        "{}:{config_rule_name}{since_epoch}",
-        config_rule_name.len()
-    ))
+    encode_page_token(
+        RESULT_TOKEN_SCOPE,
+        &format!("{}:{config_rule_name}{since_epoch}", config_rule_name.len()),
+    )
 }
 
 /// The Config rule a `ResultToken` identifies, or `None` when the value is not a token
 /// [`mint_result_token`] produced — i.e. it does not decode to a length-prefixed rule
 /// name followed by the digits of an instant.
 pub fn result_token_rule(token: &str) -> Option<String> {
-    let decoded = decode_page_token(token)?;
+    let decoded = decode_page_token(RESULT_TOKEN_SCOPE, token)?;
     let (length, rest) = decoded.split_once(':')?;
     let length: usize = length.parse().ok()?;
     let name = rest.get(..length)?;
@@ -4681,6 +4707,10 @@ mod tests;
 mod aggregator;
 mod config_rule;
 mod conformance_pack;
+// One organization conformance pack deployed from this account — the ORGANIZATION-level
+// record of a conformance pack deployment — and the identifiers, ARNs and refusal texts
+// its read paths are built from.
+mod organization_conformance_pack;
 mod delivery_channel;
 mod discovered_resource;
 // How the ids above are DRAWN, in one place, so no mint derives one from a counter.
@@ -4713,6 +4743,7 @@ pub use aggregator::*;
 pub use config_rule::*;
 pub use conformance_pack::*;
 pub use connector::*;
+pub use organization_conformance_pack::*;
 pub use delivery_channel::*;
 pub use discovered_resource::*;
 pub use identifier::*;

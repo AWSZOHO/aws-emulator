@@ -116,6 +116,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         if let Some(pack) = self.conformance_packs.values().find(|entry| entry.arn == arn) {
             return Some(&pack.tags);
         }
+        if let Some(pack) = self
+            .organization_conformance_packs
+            .values()
+            .find(|entry| entry.arn == arn)
+        {
+            return Some(&pack.tags);
+        }
         if let Some(connector) = self.connectors.values().find(|entry| entry.arn == arn) {
             return Some(&connector.tags);
         }
@@ -154,6 +161,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         }
         if let Some(pack) = self
             .conformance_packs
+            .values_mut()
+            .find(|entry| entry.arn == arn)
+        {
+            return Some(&mut pack.tags);
+        }
+        if let Some(pack) = self
+            .organization_conformance_packs
             .values_mut()
             .find(|entry| entry.arn == arn)
         {

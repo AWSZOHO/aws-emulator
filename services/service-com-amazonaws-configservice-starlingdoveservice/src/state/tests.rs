@@ -5,6 +5,80 @@
 
 use super::*;
 
+/// The listing the evaluation-result token cases below belong to: the paged read that
+/// issues a token of that key shape, named as the operation names itself
+/// (`Operation::NAME`).
+const EVALUATION_RESULT_LISTING: &str = "GetComplianceDetailsByConfigRule";
+
+/// The listing the resource-evaluation token cases below belong to; see
+/// [`EVALUATION_RESULT_LISTING`].
+const RESOURCE_EVALUATION_LISTING: &str = "ListResourceEvaluations";
+
+#[test]
+fn a_page_token_is_a_page_only_of_the_listing_that_issued_it() {
+    // A page token is opaque, so the only thing that makes a value one is that this
+    // service issued it FOR THAT LISTING: a token one paged read hands out names a
+    // position in that read's own listing, so no other read may take it for a page of
+    // its own. Rows differ along which read issued the token and along the key it
+    // resumes at — a resource name, a key of two fields joined by a separator, a count
+    // and group name, and a position in a result set — the reads named as they name
+    // themselves (`Operation::NAME`).
+    let cases: [(&str, &str, &str); 4] = [
+        ("a Config rule name", "DescribeConfigRules", "a-config-rule"),
+        (
+            "a conformance pack name",
+            "DescribeConformancePacks",
+            "a-pack",
+        ),
+        (
+            "an organization conformance pack name",
+            "DescribeOrganizationConformancePacks",
+            "an-org-pack",
+        ),
+        ("a stored query name", "ListStoredQueries", "a-query"),
+    ];
+
+    for (case, listing, resume_at) in cases {
+        let token = encode_page_token(listing, resume_at);
+        assert_eq!(
+            decode_page_token(listing, &token).as_deref(),
+            Some(resume_at),
+            "case {case:?}: the listing that issued the token resumes at the key it carries, \
+             got {:?}",
+            decode_page_token(listing, &token)
+        );
+        for (other_case, other_listing, _) in cases {
+            if other_listing == listing {
+                continue;
+            }
+            let decoded = decode_page_token(other_listing, &token);
+            assert!(
+                decoded.is_none(),
+                "case {case:?} at {other_case:?}: a token {listing} issued is not a page of \
+                 {other_listing}, got {decoded:?}"
+            );
+        }
+        // A `ResultToken` is not a page of any listing, and a page token is not one of
+        // those either: neither is read as the other.
+        let as_result_token = result_token_rule(&token);
+        assert!(
+            as_result_token.is_none(),
+            "case {case:?}: a page token names no rule's evaluation, got {as_result_token:?}"
+        );
+    }
+
+    // The other way round: the token Config mints when it invokes a rule's evaluation is
+    // not a page of a paged read either.
+    let result_token = mint_result_token("a-config-rule", SystemTime::UNIX_EPOCH);
+    for (case, listing, _) in cases {
+        let decoded = decode_page_token(listing, &result_token);
+        assert!(
+            decoded.is_none(),
+            "case {case:?}: a result token is not a page of {listing}, got {decoded:?}"
+        );
+    }
+}
+
 /// A rule named `name` whose evaluated resources carry `compliance_types`, one
 /// per resource.
 fn rule_with(name: &str, compliance_types: &[&str]) -> ConfigRuleEntry {
@@ -325,8 +399,8 @@ fn an_evaluation_result_page_token_round_trips_every_key_it_is_given() {
     ];
 
     for (case, key) in cases {
-        let token = encode_evaluation_result_token(&key);
-        let decoded = decode_evaluation_result_token(&token);
+        let token = encode_evaluation_result_token(EVALUATION_RESULT_LISTING, &key);
+        let decoded = decode_evaluation_result_token(EVALUATION_RESULT_LISTING, &token);
         assert_eq!(
             decoded.as_ref(),
             Some(&key),
@@ -344,7 +418,7 @@ fn an_evaluation_result_page_token_round_trips_every_key_it_is_given() {
         &::aws_smithy_types::base64::encode("3:abc3:def3:ghi-trailing"),
         &::aws_smithy_types::base64::encode("99:abc0:0:"),
     ] {
-        let decoded = decode_evaluation_result_token(token);
+        let decoded = decode_evaluation_result_token(EVALUATION_RESULT_LISTING, token);
         assert!(
             decoded.is_none(),
             "case {token:?}: a token this operation did not issue is malformed, got \
@@ -629,8 +703,8 @@ fn a_resource_evaluation_page_token_round_trips_its_key() {
 
     for (case, nanos, id) in cases {
         let key = (::std::cmp::Reverse(nanos), id.to_string());
-        let token = encode_resource_evaluation_token(&key);
-        let decoded = decode_resource_evaluation_token(&token)
+        let token = encode_resource_evaluation_token(RESOURCE_EVALUATION_LISTING, &key);
+        let decoded = decode_resource_evaluation_token(RESOURCE_EVALUATION_LISTING, &token)
             .unwrap_or_else(|| panic!("case {case:?}: {token:?} must decode"));
         assert_eq!(
             decoded, key,
@@ -647,7 +721,7 @@ fn a_resource_evaluation_page_token_round_trips_its_key() {
         ("base64 with no id", "MTIzNDU2Nzg5MDo="),
     ];
     for (case, token) in malformed {
-        let decoded = decode_resource_evaluation_token(token);
+        let decoded = decode_resource_evaluation_token(RESOURCE_EVALUATION_LISTING, token);
         assert!(
             decoded.is_none(),
             "case {case:?}: expected {token:?} to be refused, got {decoded:?}"
