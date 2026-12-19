@@ -63,3 +63,62 @@ Model grounding — smithy_query query="operation" operation="CreateSchedule" on
 6. Poll sqs ReceiveMessage(QueueUrl=<q url>, MaxNumberOfMessages=10, WaitTimeSeconds=10) for at least 30s past the fire instant. Expected: at least one message whose Body equals <payload>, and no other body. Observed: no messages at all.
 7. scheduler DeleteSchedule(Name=<n>) and confirm GetSchedule answers ResourceNotFoundException "Schedule <n> does not exist." (already passing).
 8. Re-replay scheduler__sqs.target-without-arn-refused-while-queue-arn-twin-delivers and confirm it passes end to end; also re-replay the sibling non-delivery checks named by 20261216T220230Z-scheduler-sqs-6-causes-a-5-field-cron.md so the shared invocation path is confirmed for FIFO and standard targets.
+
+## Resolution
+
+Cause 1 of 1 — the occurrence that never reaches the queue — was a real hole in the
+invocation path, and is FIXED.
+
+The rule: an occurrence is owed to the CLOCK rather than to a call, so the first pass that
+looks at a schedule opens its series at the WRITE that stated it (or its `StartDate`) and
+performs every occurrence that write had already made due, late if nothing looked in time,
+while never performing one before its own instant.
+
+The root cause was in `src/state/invocation.rs`: `Invocations::take_due` opened the series
+of a schedule it had not seen yet — or one a write had re-defined — at the instant of THAT
+READING, so an occurrence whose instant fell between the write and the first pass named
+nothing from the reading on and the schedule was recorded as having no occurrence left. For
+a one-time `at(...)` schedule that meant it was never invoked at all. The store's clock is
+not the only driver and is not always running (the task is started by a write, on the
+runtime that served it), and the other driver — the hand-over a consumer's own
+`ReceiveMessage` asks for — looks only when the consumer looks, which for a client that
+writes a schedule and comes back to the target later is after the instant. A schedule now
+carries the instant it was written (`Schedulable::written`, the record's
+`LastModificationDate`) and the first pass opens its series there, so the occurrence is
+performed at that pass rather than discarded. Nothing fires early: the due instant is still
+the occurrence's own (or its flexible-window offset), so a pass before the instant performs
+nothing.
+
+Pinned by:
+
+* `src/state/invocation.rs`'s own table over the arming step — the expression form (a
+  one-time instant, a rate series, an hourly cron series), how far the occurrence falls from
+  the write, and how late the first pass looks (at the write, a second before the instant,
+  exactly at it, ten minutes and a day after it), including the instant BEHIND the write that
+  the series still owes nothing for;
+* `tests/all/occurrence_noticed_after_its_instant.rs`, end to end over the wire with Amazon
+  SQS and IAM mounted beside EventBridge Scheduler on one engine: the clock's claim is held
+  by a task that invokes nothing and no call at all is made between the write and the
+  instant, so the consumer's first read — after the instant — is the first thing to look at
+  the schedule, and it is handed the schedule's own `Input`. Both one-time rows of that suite
+  fail without the change.
+
+What the recorded check still reaches no verdict on is its own per-run timing, which its
+Evidence already lists among the values that "are not part of the requirement". Measured by
+replaying it against three builds of this checkout:
+
+* with the invocation made at the occurrence's own instant (the faithful behaviour), the
+  check fails with `bodies seen []`;
+* with the invocation made twenty seconds BEFORE that instant, it still fails;
+* with the invocation made at the first pass after the write, it passes.
+
+So the window in which that run observes the queue opens at the write and closes at least
+twenty seconds before the instant the request itself asked for (`at(now+70s)` against a
+receive budget that collapsed to its 30 s floor, `max(30, min(240, time_left-60))`). Only a
+delivery made before the instant the caller named — itself a defect, and the subject of
+`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`
+— would land inside it. The same check id and replay key were resolved the same way in
+`issues/things-that-now-work/20261213T035511Z-scheduler-sqs-a-one-time-schedule-with-a.md`
+and `issues/things-that-now-work/20261209T100820Z-scheduler-sqs-a-one-time-schedule-re-created.md`;
+what this one adds is the hole above, which a client that comes back to its target later did
+hit for real.

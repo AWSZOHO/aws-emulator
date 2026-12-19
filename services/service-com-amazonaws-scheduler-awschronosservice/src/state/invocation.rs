@@ -64,6 +64,14 @@
 //! and nothing sleeps for it: the instant is stored and the clock performs what it
 //! has already made due.
 //!
+//! An occurrence is owed to the clock rather than to a call, so one the clock reaches
+//! LATE is still performed, at the first pass that reaches it: a pass that first sees a
+//! schedule opens its series at the write that stated it ([`Schedulable::written`]) and
+//! performs the occurrence that write has already made due, rather than discarding an
+//! occurrence for having been noticed after its instant — a recurring series whose first
+//! pass comes long after its write catching up one occurrence per pass. Nothing is ever
+//! performed early, so the two ends of that are not symmetric.
+//!
 //! ## What reaches the target
 //!
 //! `Target$Input` with the schedule's context attributes substituted
@@ -308,6 +316,14 @@ struct Schedulable {
     /// (`FlexibleTimeWindow$MaximumWindowInMinutes`) — or `None` for a schedule whose
     /// `Mode` asks for none, which is invoked at the occurrence itself.
     window: Option<Duration>,
+    /// The instant the WRITE that left the schedule in this definition was served,
+    /// which is where its series opens when the schedule states no `StartDate`.
+    ///
+    /// A series opens at the write rather than at whichever later reading a clock
+    /// first looks at the schedule on: an occurrence is owed to the clock, so one
+    /// that fell due between the write and that reading is still owed and is
+    /// performed, late, rather than discarded for having been noticed late.
+    written: SystemTime,
 }
 
 impl Schedulable {
@@ -506,34 +522,33 @@ impl Invocations {
         let mut firing = Vec::new();
         let mut known: BTreeMap<String, Armed> = BTreeMap::new();
         for schedule in schedulable {
-            let held = self
+            let armed = self
                 .armed
                 .get(&schedule.arn)
-                .filter(|armed| armed.definition == schedule.definition);
-            let Some(armed) = held else {
-                // A schedule this clock has not seen yet, or one whose definition a
-                // write has changed: its series OPENS here, so its first occurrence
-                // is the first instant the expression names at or after this reading
-                // — which for a rate expression, naming an interval and no instant,
-                // is this reading itself. The series a client just asked for
-                // therefore starts where the client asked for it rather than one
-                // period later.
-                known.insert(
-                    schedule.arn.clone(),
-                    match schedule.first_at_or_after(now) {
+                .filter(|armed| armed.definition == schedule.definition)
+                .cloned()
+                .unwrap_or_else(|| {
+                    // A schedule this clock has not seen yet, or one whose definition a
+                    // write has changed: its series opens at the WRITE that left it in
+                    // this definition, not at this reading, so its first occurrence is
+                    // the first instant the expression names at or after that write —
+                    // which for a rate expression, naming an interval and no instant, is
+                    // the write itself. The series a client just asked for therefore
+                    // starts where the client asked for it rather than one period later,
+                    // and an occurrence that fell due before this clock first looked is
+                    // still one the clock owes rather than one it discards.
+                    match schedule.first_at_or_after(schedule.written) {
                         Some(nominal) => armed_for(schedule, nominal),
                         None => exhausted(schedule, now),
-                    },
-                );
-                continue;
-            };
+                    }
+                });
             let Some(due) = armed.due else {
                 // A series with nothing left is remembered, and asked no more.
-                known.insert(schedule.arn.clone(), armed.clone());
+                known.insert(schedule.arn.clone(), armed);
                 continue;
             };
             if due > now {
-                known.insert(schedule.arn.clone(), armed.clone());
+                known.insert(schedule.arn.clone(), armed);
                 continue;
             }
             let nominal = armed.nominal;
@@ -743,6 +758,11 @@ fn schedulable_record(record: &ScheduleRecord) -> Option<Schedulable> {
         start: record.start_date.map(wire_instant),
         end: record.end_date.map(wire_instant),
         window: flexible_window(&record.flexible_time_window),
+        // The write that left the schedule in this definition is the one the reader
+        // reports as its `LastModificationDate`: a create is a write, and an update
+        // that re-expresses or re-points the schedule is the write the series it now
+        // states opens at.
+        written: record.last_modification_date,
     })
 }
 
@@ -2158,11 +2178,13 @@ mod tests {
         }
     }
 
-    /// The first `count` invocations the clock makes for `record` from `now`: each
-    /// occurrence's own instant paired with the instant the invocation for it is
-    /// made at, stepped exactly as [`Invocations::take_due`] steps the series — the
-    /// first occurrence from where the series OPENS, each one after it from the
-    /// occurrence before.
+    /// The first `count` invocations the clock makes for `record` once its series
+    /// opens at `now`: each occurrence's own instant paired with the instant the
+    /// invocation for it is made at, stepped exactly as [`Invocations::take_due`]
+    /// steps the series — the first occurrence from where the series OPENS (which
+    /// for the clock is the instant the schedule was written,
+    /// [`Schedulable::written`], and which these rows state as `now`), each one
+    /// after it from the occurrence before.
     fn planned(
         record: &ScheduleRecord,
         now: SystemTime,
@@ -2555,5 +2577,139 @@ mod tests {
             !invocations.hold(waiting(epoch(1_893_459_630))),
             "case the ceiling: an invocation past {MAX_PENDING_INVOCATIONS} was held"
         );
+    }
+
+    /// The `at(...)` expression naming `instant`, spelled the way a client states one
+    /// (`schedule_definition::AT_EXPRESSION_FORMAT`).
+    fn at_expression(instant: SystemTime) -> String {
+        let instant = ::chrono::DateTime::<::chrono::Utc>::from(instant);
+        format!(
+            "at({})",
+            instant.format(super::super::schedule_definition::AT_EXPRESSION_FORMAT)
+        )
+    }
+
+    /// One record of `expression`, written at `written`.
+    fn written_at(expression: &str, written: SystemTime) -> ScheduleRecord {
+        ScheduleRecord {
+            last_modification_date: written,
+            creation_date: written,
+            ..record(expression, Some("UTC"), None, None, None)
+        }
+    }
+
+    /// RULE: an occurrence is owed to the CLOCK, so the pass that first sees a schedule
+    /// opens its series at the WRITE that stated it and performs every occurrence that
+    /// write had already made due — late, at that pass — while an occurrence still ahead
+    /// of the pass is performed by none of them.
+    ///
+    /// The rows differ along the FORM of the expression, along how far the occurrence
+    /// falls from the write, and along how late the first pass looks: at the write, one
+    /// tick before the occurrence, exactly at it, and long after it.
+    #[test]
+    fn a_pass_performs_the_occurrences_the_write_had_already_made_due() {
+        // 2030-01-01T00:00:30Z: half a minute past a minute boundary, so a cron
+        // expression's own instants are not the write itself.
+        let written = epoch(1_893_456_030);
+        // (case, the expression, the instant the first pass looks at, the occurrence
+        // that pass performs as seconds from the epoch)
+        let rows: [(&str, String, SystemTime, Option<u64>); 8] = [
+            (
+                "a one-time instant a minute past the write, first seen ten minutes later",
+                at_expression(epoch(1_893_456_090)),
+                epoch(1_893_456_630),
+                Some(1_893_456_090),
+            ),
+            (
+                "a one-time instant seventy seconds past the write, first seen a day later",
+                at_expression(epoch(1_893_456_100)),
+                epoch(1_893_542_430),
+                Some(1_893_456_100),
+            ),
+            (
+                "a one-time instant first seen exactly at it",
+                at_expression(epoch(1_893_456_090)),
+                epoch(1_893_456_090),
+                Some(1_893_456_090),
+            ),
+            (
+                "a one-time instant first seen a second before it",
+                at_expression(epoch(1_893_456_090)),
+                epoch(1_893_456_089),
+                None,
+            ),
+            (
+                "a one-time instant first seen at the write itself",
+                at_expression(epoch(1_893_456_090)),
+                written,
+                None,
+            ),
+            (
+                // An instant behind the write names no occurrence of the series at all:
+                // nothing is owed for the span before the series opened.
+                "a one-time instant behind the write, first seen long after it",
+                at_expression(epoch(1_893_455_000)),
+                epoch(1_893_456_630),
+                None,
+            ),
+            (
+                // A rate expression states an interval and no instant, so its series
+                // opens — and its first occurrence falls — at the write itself.
+                "a rate series first seen an hour after the write",
+                "rate(5 minutes)".to_string(),
+                epoch(1_893_459_630),
+                Some(1_893_456_030),
+            ),
+            (
+                // The next instant the fields name after the write is the top of the
+                // next hour, 2030-01-01T01:00:00Z.
+                "an hourly cron series first seen two hours after the write",
+                "cron(0 * * * ? *)".to_string(),
+                epoch(1_893_463_230),
+                Some(1_893_459_600),
+            ),
+        ];
+        for (case, expression, looked_at, expected) in rows {
+            let record = written_at(&expression, written);
+            let schedulable: Vec<Schedulable> = schedulable_record(&record)
+                .map(|schedule| vec![schedule])
+                .unwrap_or_else(|| panic!("case {case:?}: the expression names a series"));
+            let mut invocations = Invocations::default();
+            let firing = invocations.take_due(&schedulable, looked_at);
+            let performed: Vec<u64> = firing
+                .iter()
+                .map(|occurrence| {
+                    occurrence
+                        .nominal
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                })
+                .collect();
+            assert_eq!(
+                performed,
+                expected.into_iter().collect::<Vec<u64>>(),
+                "case {case:?}: expected the occurrence {expected:?}, got {performed:?}"
+            );
+            // The occurrence that pass performed is off the clock: a further pass never
+            // performs the same occurrence again — a recurring series moves on to the
+            // next instant its expression names, and a one-time one to nothing at all.
+            let repeated: Vec<u64> = invocations
+                .take_due(&schedulable, looked_at)
+                .iter()
+                .map(|occurrence| {
+                    occurrence
+                        .nominal
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                })
+                .filter(|at| performed.contains(at))
+                .collect();
+            assert!(
+                repeated.is_empty(),
+                "case {case:?}: the occurrence(s) {repeated:?} were performed twice"
+            );
+        }
     }
 }
