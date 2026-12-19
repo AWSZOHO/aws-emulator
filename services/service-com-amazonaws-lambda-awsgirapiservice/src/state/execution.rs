@@ -2431,6 +2431,16 @@ fn run_log(
         i64::try_from(finished.elapsed.as_micros().div_ceil(1_000).max(1)).unwrap_or(i64::MAX);
     let used_mb = max_memory_used_mb(finished.max_memory_bytes, memory_size);
     let ended = started.checked_add(finished.elapsed).unwrap_or(started);
+    // WHOSE the INIT phase of the execution environment serving this invocation was. An
+    // environment an allocation of provisioned concurrency keeps initialised is initialised for
+    // the ALLOCATION — "initializes a requested number of execution environments so that they
+    // are prepared to respond immediately to your function's invocations"
+    // (`PutProvisionedConcurrencyConfig`) — so no invocation served in it pays that phase or
+    // reports it as a span of its own. Every other environment is built on the path of the
+    // invocation that found none standing, which is the one that waited for the phase and the
+    // one whose own report states it.
+    let environments_own_init = invocation.initialization_type
+        == crate::state::execution_slot::INITIALIZATION_TYPE_PROVISIONED_CONCURRENCY;
     let mut records = Vec::new();
     // A run that BUILT the execution environment it ran in opens the environment's log with
     // the initialization: the record that states which runtime version the environment stands
@@ -2469,26 +2479,26 @@ fn run_log(
             },
         )));
         records.extend(finished.init_records.iter().cloned());
-        // ... and the records that CLOSE that phase, which the structured format states as
-        // records of their own: the runtime reporting its half of the phase done, and the
-        // report of what the phase spent ([`log_records::init_done`]). Under the plain-text
-        // format the same span is on this run's own `REPORT` line instead, so there is
-        // nothing to write here.
-        if let (true, Some(took)) = (json, finished.init_duration) {
+        // ... and the records that CLOSE that phase: the runtime reporting its half of the
+        // phase done and the report of what the phase spent, which the structured format states
+        // as records of their own ([`log_records::init_done`]). Under the plain-text format
+        // that span is stated on the `REPORT` line of the invocation that PAID the phase, so
+        // there is nothing to write there — unless the phase was no invocation's own, which is
+        // the one case that line cannot state it: then the phase reports itself
+        // ([`log_records::init_report`]).
+        if let Some(took) = finished.init_duration {
             let done = started.checked_add(took).unwrap_or(started);
-            records.extend(
-                log_records::init_done(
-                    done,
-                    &log_records::InitDone {
-                        initialization_type: invocation.initialization_type,
-                        took,
-                        failed: matches!(&finished.completion, Completion::Raised { error_type, .. }
-                            if raised_during_initialization(error_type)),
-                    },
-                )
-                .into_iter()
-                .map(framed),
-            );
+            let phase = log_records::InitDone {
+                initialization_type: invocation.initialization_type,
+                took,
+                failed: matches!(&finished.completion, Completion::Raised { error_type, .. }
+                    if raised_during_initialization(error_type)),
+            };
+            if json {
+                records.extend(log_records::init_done(done, &phase).into_iter().map(framed));
+            } else if environments_own_init {
+                records.push(framed(log_records::init_report(&phase)));
+            }
         }
     }
     // The initialization record is the one record of the ENVIRONMENT's log above: everything
@@ -2531,9 +2541,13 @@ fn run_log(
             used_mb,
             // What the initialization of this run's own execution environment took, for a run
             // that paid one: an invocation an already-initialized environment served states
-            // no such span, which is how a client tells a cold start from a warm one.
+            // no such span, which is how a client tells a cold start from a warm one. An
+            // initialization that was the ALLOCATION's rather than this invocation's is
+            // reported by the phase itself instead ([`log_records::init_report`]), so this
+            // line states none either.
             init_ms: finished
                 .init_duration
+                .filter(|_| !environments_own_init)
                 .map(|spent| spent.as_secs_f64() * 1_000.0),
             // ... and what the RESTORE of it took, for a run served in an environment restored
             // from a SnapStart snapshot: such an environment was not initialized from the

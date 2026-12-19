@@ -220,6 +220,26 @@ pub(super) fn init_done(at: SystemTime, phase: &InitDone<'_>) -> Vec<String> {
     ]
 }
 
+/// The frame that states what the INIT phase of an execution environment SPENT, for a phase
+/// that was NO invocation's own.
+///
+/// Under the plain-text format the span of an initialization an invocation PAID is stated on
+/// that invocation's own `REPORT` line ([`Report::init_ms`]), because the invocation waited for
+/// it. A phase that ran outside every invocation has no such line to be stated on — the
+/// invocations served in the environment afterwards did not pay it — so it is reported as a
+/// record of its own, carrying the same three fields the structured record of the phase does
+/// ([`init_done`]): the span it spent, which phase it was, and what it came to. It carries no
+/// request id for the same reason: it is no invocation's.
+pub(super) fn init_report(phase: &InitDone<'_>) -> String {
+    let spent = phase.took.as_secs_f64() * 1_000.0;
+    let status = if phase.failed {
+        STATUS_ERROR
+    } else {
+        STATUS_SUCCESS
+    };
+    format!("INIT_REPORT Init Duration: {spent:.2} ms\tPhase: {INIT_PHASE}\tStatus: {status}")
+}
+
 /// What the record that closes the handler's run states it produced: the figures that
 /// record's own metrics carry.
 #[derive(Debug, Clone, Copy)]

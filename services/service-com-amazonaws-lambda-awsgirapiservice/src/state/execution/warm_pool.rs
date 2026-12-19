@@ -340,10 +340,11 @@ pub fn serve(key: &EnvironmentKey, served: Served) -> Finished {
         }
         return match answer.recv() {
             Ok(Answered {
-                finished,
+                mut finished,
                 reusable,
                 grown,
             }) => {
+                charge_the_initialization(key, &mut finished);
                 if reusable {
                     give_back(key, standing, grown);
                 }
@@ -357,6 +358,34 @@ pub fn serve(key: &EnvironmentKey, served: Served) -> Finished {
         };
     }
     reported("the execution environment did not take the invocation".to_string())
+}
+
+/// Charge the INIT phase of the environment that served this invocation to WHOEVER it was
+/// for: the allocation that keeps that environment initialised, or the invocation itself.
+///
+/// An environment of a READY provisioned-concurrency allocation stands because of that
+/// allocation — "initializes a requested number of execution environments so that they are
+/// prepared to respond immediately to your function's invocations", and
+/// [`crate::state::execution_slot`] is what admits an invocation into one — so its
+/// initialization is the allocation's and the invocation served in it waited for its own run.
+/// The span itself is still MEASURED and still reported, as the phase's own record rather than
+/// on the invocation's report ([`super::log_records::init_report`]).
+///
+/// Every other environment is built on the path of the invocation that found none standing,
+/// which did wait for both phases: its run keeps the whole span, as the environment's own
+/// thread composed it ([`serve_in`], [`serve_node_jobs`]).
+fn charge_the_initialization(key: &EnvironmentKey, finished: &mut Finished) {
+    if key.initialization_type
+        != crate::state::execution_slot::INITIALIZATION_TYPE_PROVISIONED_CONCURRENCY
+    {
+        return;
+    }
+    // The span the environment's own thread took the initialization to be, taken back out of
+    // what this invocation is reported to have spent: what is left is the handler's own run,
+    // which is the figure that thread measured before the phase was added to it.
+    if let Some(initialization) = finished.init_duration {
+        finished.elapsed = finished.elapsed.saturating_sub(initialization);
+    }
 }
 
 /// What this module reports for a run that did not happen at all: never a result, only the
