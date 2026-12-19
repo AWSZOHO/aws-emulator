@@ -359,12 +359,10 @@ impl AutoScalingState {
     /// instance type and placement, in launch order.
     ///
     /// Every value comes from the record of the instance itself — the type Amazon EC2
-    /// launched it as and the zone the group placed it in, with the subnet read from the
-    /// account's own Amazon EC2 store ([`ec2_instances::subnet_of`]), where the placement
-    /// is EC2's own fact — so the collection reports what was launched rather than what was
-    /// asked for. `MarketType` is left unfilled: neither this service nor the account's
-    /// Amazon EC2 record of the instance holds one, the way `WeightedCapacity` is left
-    /// unfilled on an instance ([`super::StoredInstance::to_instance`]).
+    /// launched it as, the market it bought it on ([`ec2_instances::market_type_of`]) and the
+    /// zone the group placed it in, with the subnet read from the account's own Amazon EC2
+    /// store ([`ec2_instances::subnet_of`]), where the placement is EC2's own fact — so the
+    /// collection reports what was launched rather than what was asked for.
     fn launched_collections<Eng: Send + Sync + 'static>(
         &self,
         engine: &Eng,
@@ -384,10 +382,12 @@ impl AutoScalingState {
                 continue;
             };
             let subnet_id = ec2_instances::subnet_of(engine, instance_id);
+            let market_type = ec2_instances::market_type_of(engine, instance_id);
             let instance_type = instance.instance_type.clone();
             let zone = instance.availability_zone.clone();
             if let Some(collection) = collections.iter_mut().find(|collection| {
                 collection.instance_type == instance_type
+                    && collection.market_type.as_deref() == market_type
                     && collection.subnet_id == subnet_id
                     && collection.availability_zone.as_deref() == Some(zone.as_str())
             }) {
@@ -399,7 +399,7 @@ impl AutoScalingState {
             }
             collections.push(InstanceCollection {
                 instance_type,
-                market_type: None,
+                market_type: market_type.map(str::to_string),
                 subnet_id,
                 availability_zone: Some(zone.clone()),
                 availability_zone_id: zone_id_of(&zone),
@@ -417,7 +417,10 @@ impl AutoScalingState {
     /// asked for, and the group's own when the request named none. The instance type is the
     /// one the group would have launched them as — the type its launch source names,
     /// resolved against the account's own Amazon EC2 launch templates — because there is no
-    /// launched instance to read it off.
+    /// launched instance to read it off. `MarketType` is left unfilled for the same reason the
+    /// other way round: which market a unit of a group's capacity is bought on is a fact of
+    /// the PURCHASE Amazon EC2 made for it ([`ec2_instances::market_type_of`]), and no
+    /// purchase was made for a unit that was never placed.
     fn shortfall_error<Eng: Send + Sync + 'static>(
         &self,
         engine: &Eng,

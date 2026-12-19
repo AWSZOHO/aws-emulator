@@ -670,8 +670,18 @@ pub const REFRESH_ROLLBACK_FAILED: &str = "RollbackFailed";
 /// whether a manual or automatic rollback was initiated)"
 /// (`smithy_query(query="doc",shape="RollbackDetails",member="RollbackReason")`), and
 /// every rollback this service starts is one a caller asked for: nothing here starts
-/// one on its own.
-pub const MANUAL_ROLLBACK_REASON: &str = "A manual rollback was initiated.";
+/// one on its own. The sentence is the service-authored one for that class, wholly fixed
+/// text naming nothing of the request.
+pub const MANUAL_ROLLBACK_REASON: &str = "Rollback triggered due to user request.";
+
+/// What `InstanceRefresh$StatusReason` reports for a refresh a CALLER cancelled.
+///
+/// The member reports "the explanation for the specific status assigned to this operation"
+/// (`smithy_query(query="doc",shape="InstanceRefresh",member="StatusReason")`), and the
+/// explanation of a cancelled refresh is that a caller asked for the cancellation:
+/// `CancelInstanceRefresh` is the only thing that cancels one, so the sentence is the
+/// service-authored one for that class — wholly fixed text naming nothing of the request.
+pub const CANCELLED_BY_USER_STATUS_REASON: &str = "Cancelled due to user request.";
 
 /// The prefix an Amazon EC2 launch template's `ImageId` carries when it names a
 /// Systems Manager parameter rather than an AMI id is Amazon EC2's own reading of that
@@ -3941,28 +3951,43 @@ pub fn audited_resources(resources: &[String]) -> String {
     }
 }
 
-/// Convert a stored instant to the wire timestamp type.
+/// Convert a stored instant to the wire timestamp type, at the precision Amazon EC2 Auto
+/// Scaling reports an instant to: WHOLE MILLISECONDS.
+///
+/// A timestamp member of a response leaves this service as ISO 8601 UTC with at most a
+/// thousandths fraction — the same precision the documents this service renders itself carry
+/// ([`millisecond_text`]) — so the instant is read in whole milliseconds here rather than
+/// through a floating-point conversion, whose remainder prints as a sub-millisecond fraction
+/// no response of this service carries and which a client reading the text with a parser
+/// bounded at milliseconds cannot read.
+///
+/// THE ONE conversion to the wire type for every timestamp member of every response, so no
+/// operation states the precision a second time; [`from_date_time`] is its inverse.
 pub fn to_date_time(time: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = time
+    let millis = time
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+        .unwrap_or_default()
+        .as_millis();
+    ::aws_smithy_types::DateTime::from_millis(i64::try_from(millis).unwrap_or(i64::MAX))
 }
 
 /// Convert a wire timestamp a request states to a stored instant: the inverse of
-/// [`to_date_time`].
+/// [`to_date_time`], at the same precision — whole milliseconds, so a value this service wrote
+/// reads back as the instant it wrote and a request stating a finer fraction is held to the
+/// precision this service reports one to.
 ///
 /// An instant at or before the epoch — which no clock reports and no request this service
 /// answers states — reads as the epoch itself rather than failing the call.
 #[must_use]
 pub fn from_date_time(time: ::aws_smithy_types::DateTime) -> SystemTime {
-    let since_epoch = time.as_secs_f64();
-    if !since_epoch.is_finite() || since_epoch <= 0.0 {
+    let Ok(millis) = time.to_millis() else {
         return SystemTime::UNIX_EPOCH;
-    }
-    Duration::try_from_secs_f64(since_epoch)
-        .ok()
-        .and_then(|since_epoch| SystemTime::UNIX_EPOCH.checked_add(since_epoch))
+    };
+    let Ok(millis) = u64::try_from(millis) else {
+        return SystemTime::UNIX_EPOCH;
+    };
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_millis(millis))
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
@@ -3989,11 +4014,11 @@ pub fn whole_seconds_text(at: SystemTime) -> String {
 /// THE ONE rendering of an instant inside a document this service renders itself — the
 /// Amazon SNS notifications of [`sns_notifications`] and the EventBridge event details of
 /// [`lifecycle_events`] — so the two reports of one lifecycle step state its instants
-/// identically. The instant is read in whole milliseconds rather than through the
-/// floating-point conversion the wire SHAPES take ([`to_date_time`]), whose remainder prints
-/// as a sub-millisecond fraction that no document of this service's own carries and that a
-/// client reading the document with a date-time parser bounded at microseconds — the bound
-/// of the one in every Python standard library — cannot read at all.
+/// identically. The instant is read in whole milliseconds, exactly as the conversion to the
+/// wire type reads one ([`to_date_time`]): a sub-millisecond fraction is one no document and
+/// no response of this service carries, and a client reading it with a date-time parser
+/// bounded at microseconds — the bound of the one in every Python standard library — cannot
+/// read it at all.
 pub fn millisecond_text(at: SystemTime) -> String {
     let millis = at
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -4610,4 +4635,78 @@ pub fn constraint_violation_message(
         "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
          constraint: {constraint}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_date_time, to_date_time};
+    use std::time::{Duration, SystemTime};
+
+    /// RULE: an instant leaves this service at the precision Amazon EC2 Auto Scaling reports
+    /// one to — ISO 8601 UTC with AT MOST a thousandths fraction — so the conversion to the
+    /// wire type truncates the remainder a clock reads finer than a millisecond.
+    ///
+    /// The rows differ along what the rule generalises over: how much sub-second precision the
+    /// instant carries (none, a tenth, whole milliseconds, finer than a millisecond, the finest
+    /// a clock reads) and where it sits (the epoch itself, and a present-day instant).
+    #[test]
+    fn an_instant_reaches_the_wire_at_whole_millisecond_precision() {
+        // (case, whole seconds since the epoch, the nanoseconds past them, the milliseconds the
+        // wire value must carry)
+        let rows: [(&str, u64, u32, i64); 6] = [
+            ("the epoch itself", 0, 0, 0),
+            ("a whole second", 1_765_400_867, 0, 1_765_400_867_000),
+            (
+                "a tenth of a second",
+                1_765_400_867,
+                400_000_000,
+                1_765_400_867_400,
+            ),
+            (
+                "whole milliseconds",
+                1_765_400_867,
+                880_000_000,
+                1_765_400_867_880,
+            ),
+            (
+                "a fraction finer than a millisecond, which is truncated",
+                1_765_400_867,
+                880_370_000,
+                1_765_400_867_880,
+            ),
+            (
+                "the finest fraction a clock reads",
+                1_765_400_867,
+                999_999_999,
+                1_765_400_867_999,
+            ),
+        ];
+
+        for (case, secs, nanos, expected) in rows {
+            let at = SystemTime::UNIX_EPOCH + Duration::new(secs, nanos);
+            let written = to_date_time(at);
+            let millis = written.to_millis().unwrap_or_else(|error| {
+                panic!("case {case:?}: the wire value must be readable in milliseconds: {error}")
+            });
+            assert_eq!(
+                millis, expected,
+                "case {case:?}: expected the wire value to carry {expected} ms, got {millis}"
+            );
+            assert_eq!(
+                written.subsec_nanos() % 1_000_000,
+                0,
+                "case {case:?}: expected no fraction finer than a millisecond, got {written:?}"
+            );
+            // And the inverse reads the same instant back, truncated to the same precision: a
+            // value this service wrote is one it can read ([`from_date_time`]).
+            let read_back = from_date_time(written);
+            let expected_back =
+                SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(expected).expect("a positive instant"));
+            assert_eq!(
+                read_back, expected_back,
+                "case {case:?}: expected the stated instant to read back as {expected_back:?}, \
+                 got {read_back:?}"
+            );
+        }
+    }
 }

@@ -895,6 +895,26 @@ pub fn elb_health_checks_enabled(group: &StoredGroup) -> bool {
         .any(|kind| kind.trim() == HEALTH_CHECK_TYPE_ELB)
 }
 
+/// Whether an attachment of a target group or load balancer to `group` is still WAITING on an
+/// Elastic Load Balancing health check before it can be reported in service.
+///
+/// "`InService` - at least one Auto Scaling instance passed an `ELB` health check. Note that
+/// the target group enters this state immediately if you attach it in the
+/// `CreateAutoScalingGroup` API call"
+/// (`smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`, and the
+/// same two sentences on `LoadBalancerState$State`): the check an attachment waits on is a
+/// check of an INSTANCE of the group, under the group's own Elastic Load Balancing health
+/// checks — so an attachment has none to wait on when the group does not take its instances'
+/// health from that service, and none when the group holds no instance for it to check, which
+/// is where a group stands at the instant it is created with the attachment.
+///
+/// THE ONE reading of that question, shared by the attachment states of a target group
+/// ([`attachment_states`]) and of a Classic Load Balancer
+/// ([`crate::state::elb_classic_instances::attachment_states`]).
+pub fn awaits_an_elb_health_check(group: &StoredGroup, owed: usize) -> bool {
+    elb_health_checks_enabled(group) && owed > 0
+}
+
 /// The state each target group in `arns` is reported in for the group `group`, in the order
 /// given — what `DescribeLoadBalancerTargetGroups` answers for an attachment.
 ///
@@ -906,14 +926,17 @@ pub fn elb_health_checks_enabled(group: &StoredGroup) -> bool {
 ///   some instance of the group is not registered there yet, which is also what an
 ///   attachment whose target group that service no longer holds, and one whose target group
 ///   takes a different kind of target altogether, is left in.
-/// * `Added` — "all Auto Scaling instances are registered with the target group", which a
-///   group holding no instance satisfies with none.
+/// * `Added` — every instance of the group is registered with the target group and the
+///   attachment is still waiting on the Elastic Load Balancing health check that would put
+///   it in service ([`awaits_an_elb_health_check`]): the group takes its instances' health
+///   from that service and none of those registrations has passed a check yet.
 /// * `InService` — "at least one Auto Scaling instance passed an `ELB` health check": one of
-///   those registrations is reported healthy by the service that checks it, and Elastic Load
-///   Balancing health checks are enabled for the group ("if Elastic Load Balancing health
-///   checks are enabled for the Auto Scaling group, the state transitions to InService after
-///   at least one Auto Scaling instance passes the health check",
-///   `DescribeLoadBalancerTargetGroups`).
+///   those registrations is reported healthy by the service that checks it — or the
+///   attachment has no such check to wait on at all, which is what an attachment of a group
+///   that does not take its instances' health from that service, and one of a group that
+///   holds no instance, stand in ("note that the target group enters this state immediately
+///   if you attach it in the `CreateAutoScalingGroup` API call", which is a group holding no
+///   instance yet).
 ///
 /// A READ of the other service's store, exactly as [`unresolved_attachments`] reads it: it
 /// takes that store's lock for the read alone and locks nothing of this service inside it,
@@ -945,7 +968,9 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
     let Some(state) = elbv2::service_state(engine) else {
         return arns.iter().map(|_| unregistered).collect();
     };
-    let elb_health_checked = elb_health_checks_enabled(group);
+    // Whether a registered attachment of this group is still waiting on a health check of
+    // that service before it is in service ([`awaits_an_elb_health_check`]).
+    let awaiting_a_check = awaits_an_elb_health_check(group, owed.len());
     let store = state.lock();
     arns.iter()
         .map(|arn| {
@@ -981,7 +1006,7 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
             if registered.len() < owed.len() {
                 return ATTACHMENT_ADDING;
             }
-            if elb_health_checked && passed_a_health_check {
+            if passed_a_health_check || !awaiting_a_check {
                 return ATTACHMENT_IN_SERVICE;
             }
             ATTACHMENT_ADDED

@@ -38,9 +38,11 @@
 //! The state a client reads off an attachment ([`attachment_states`]) is derived from the
 //! same two facts, every time it is asked for: the registrations the attachment owes and the
 //! ones Elastic Load Balancing holds. So an attachment is `Adding` while an instance of the
-//! group is not registered there yet, `Added` once every one of them is, and `InService` once
-//! that service reports one of those registrations in service — nothing is stored beside the
-//! attachment to say so.
+//! group is not registered there yet, `Added` once every one of them is while the group is
+//! still waiting on the health check of that service that puts the attachment in service, and
+//! `InService` once that service reports one of those registrations in service — or at once
+//! where there is no such check to wait on — and nothing is stored beside the attachment to
+//! say so.
 //!
 //! # Lock order
 //!
@@ -56,8 +58,8 @@ use std::time::SystemTime;
 use ::service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::state as elb;
 
 use crate::state::elbv2_targets::{
-    belongs_to_group, elb_health_checks_enabled, workload, ATTACHMENT_ADDED, ATTACHMENT_ADDING,
-    ATTACHMENT_IN_SERVICE,
+    awaits_an_elb_health_check, belongs_to_group, elb_health_checks_enabled, workload,
+    ATTACHMENT_ADDED, ATTACHMENT_ADDING, ATTACHMENT_IN_SERVICE,
 };
 use crate::state::{AutoScalingState, StoredGroup};
 
@@ -201,14 +203,18 @@ where
 /// * `Adding` — "the Auto Scaling instances are being registered with the load balancer":
 ///   some instance of the group is not registered there yet, which is also what an attachment
 ///   whose load balancer that service no longer holds is left in.
-/// * `Added` — "all Auto Scaling instances are registered with the load balancer", which a
-///   group holding no instance satisfies with none.
+/// * `Added` — every instance of the group is registered with the load balancer and the
+///   attachment is still waiting on the Elastic Load Balancing health check that would put it
+///   in service ([`crate::state::elbv2_targets::awaits_an_elb_health_check`]): the group takes
+///   its instances' health from that service and none of those registrations has passed a
+///   check yet.
 /// * `InService` — "at least one Auto Scaling instance passed an `ELB` health check": one of
-///   those registrations is reported in service by the service that checks it, and Elastic
-///   Load Balancing health checks are enabled for the group ("if Elastic Load Balancing
-///   health checks are enabled for the Auto Scaling group, the state transitions to InService
-///   after at least one Auto Scaling instance passes the health check",
-///   `DescribeLoadBalancers`).
+///   those registrations is reported in service by the service that checks it — or the
+///   attachment has no such check to wait on at all, which is what an attachment of a group
+///   that does not take its instances' health from that service, and one of a group that
+///   holds no instance, stand in ("note that the load balancer enters this state immediately
+///   if you attach it in the `CreateAutoScalingGroup` API call", which is a group holding no
+///   instance yet).
 ///
 /// The health checks the clock has already made due are run first, exactly as that service's
 /// own `DescribeInstanceHealth` runs them: they were owed at `now` whether or not anybody
@@ -254,7 +260,9 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
     let Some(state) = elb::service_state(engine) else {
         return names.iter().map(|_| unregistered).collect();
     };
-    let elb_health_checked = elb_health_checks_enabled(group);
+    // Whether a registered attachment of this group is still waiting on a health check of
+    // that service before it is in service ([`awaits_an_elb_health_check`]).
+    let awaiting_a_check = awaits_an_elb_health_check(group, owed.len());
     let mut store = state.lock();
     let Some(records) = store.load_balancers_in_mut(&group.region) else {
         return names.iter().map(|_| unregistered).collect();
@@ -286,7 +294,7 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
             if registered.len() < owed.len() {
                 return ATTACHMENT_ADDING;
             }
-            if elb_health_checked && one_in_service {
+            if one_in_service || !awaiting_a_check {
                 return ATTACHMENT_IN_SERVICE;
             }
             ATTACHMENT_ADDED

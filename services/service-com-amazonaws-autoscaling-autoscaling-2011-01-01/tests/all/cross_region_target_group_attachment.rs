@@ -451,14 +451,15 @@ async fn a_create_naming_a_target_group_outside_this_region_is_refused() {
         "expected the created group to report its same-Region attachment, got {attached:?}"
     );
     // The reader whose subject these attachments are reports the same one, in the state an
-    // attachment of a group with no instance to register is in.
-    let added = autoscaling::state::elbv2_targets::ATTACHMENT_ADDED;
+    // attachment of a group with no instance to register is in: in service, there being no
+    // registration outstanding and no Elastic Load Balancing health check to wait on.
+    let in_service = autoscaling::state::elbv2_targets::ATTACHMENT_IN_SERVICE;
     let reported = described_attachments(&router, "asg-create-ok").await;
     assert_eq!(
         reported,
-        vec![(in_region, added.to_string())],
-        "expected DescribeLoadBalancerTargetGroups to report the attachment as {added:?}, got \
-         {reported:?}"
+        vec![(in_region, in_service.to_string())],
+        "expected DescribeLoadBalancerTargetGroups to report the attachment as {in_service:?}, \
+         got {reported:?}"
     );
 }
 

@@ -45,7 +45,7 @@ use crate::support::{
 use super::{
     attachments, create_group, create_launch_template, create_target_group, emulator, poll_budget,
     settled_instance_count, vpc_of, ReportedAttachment, HEALTH_CHECK_EC2, POLL_INTERVAL,
-    STATE_ADDED, STATE_ADDING,
+    STATE_ADDED, STATE_ADDING, STATE_IN_SERVICE,
 };
 
 /// The three `TrafficSourceIdentifier$Type` values an association can be held under, from
@@ -90,14 +90,29 @@ struct ReportedTrafficSource {
     state: String,
 }
 
-/// The source `identifier`, held under `source_type`, as a group owing no registration
-/// reports it: "all Auto Scaling instances are registered with the load balancer or target
-/// group", which a group holding no instance satisfies with none.
+/// The source `identifier`, held under `source_type`, as a group owing no registration reports
+/// one whose registrations it cannot read at all: the Classic Load Balancer no Elastic Load
+/// Balancing record of this account answers to, and the VPC Lattice target group no emulated
+/// service holds targets in.
 fn added(identifier: &str, source_type: &str) -> ReportedTrafficSource {
     ReportedTrafficSource {
         identifier: identifier.to_string(),
         source_type: source_type.to_string(),
         state: STATE_ADDED.to_string(),
+    }
+}
+
+/// The same source as a group owing no registration reports one the owning service DOES hold:
+/// every instance of the group is registered with it (there are none) and no Elastic Load
+/// Balancing health check is outstanding for it to wait on, which is the state such an
+/// attachment enters at once ("note that the target group enters this state immediately if you
+/// attach it in the `CreateAutoScalingGroup` API call",
+/// `smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`).
+fn in_service(identifier: &str, source_type: &str) -> ReportedTrafficSource {
+    ReportedTrafficSource {
+        identifier: identifier.to_string(),
+        source_type: source_type.to_string(),
+        state: STATE_IN_SERVICE.to_string(),
     }
 }
 
@@ -272,17 +287,20 @@ async fn every_held_traffic_source_is_reported_and_the_type_selects_among_them()
             mixed,
             None,
             vec![
-                added(&first, TYPE_ELBV2),
+                in_service(&first, TYPE_ELBV2),
                 added(CLASSIC_LOAD_BALANCER, TYPE_ELB),
                 added(&lattice, TYPE_VPC_LATTICE),
-                added(&second, TYPE_ELBV2),
+                in_service(&second, TYPE_ELBV2),
             ],
         ),
         (
             "the two elbv2 sources, in the order the group holds them",
             mixed,
             Some(TYPE_ELBV2),
-            vec![added(&first, TYPE_ELBV2), added(&second, TYPE_ELBV2)],
+            vec![
+                in_service(&first, TYPE_ELBV2),
+                in_service(&second, TYPE_ELBV2),
+            ],
         ),
         (
             "the one elb source",
@@ -381,13 +399,16 @@ async fn the_traffic_sources_are_paged_by_max_records() {
 
     for (case, max_records, selected) in page_rows() {
         let expected: Vec<ReportedTrafficSource> = match selected {
-            Some(TYPE_ELBV2) => vec![added(&first, TYPE_ELBV2), added(&second, TYPE_ELBV2)],
+            Some(TYPE_ELBV2) => vec![
+                in_service(&first, TYPE_ELBV2),
+                in_service(&second, TYPE_ELBV2),
+            ],
             Some(other) => panic!("case {case:?}: no row selects {other:?}"),
             None => vec![
-                added(&first, TYPE_ELBV2),
+                in_service(&first, TYPE_ELBV2),
                 added(CLASSIC_LOAD_BALANCER, TYPE_ELB),
                 added(&lattice, TYPE_VPC_LATTICE),
-                added(&second, TYPE_ELBV2),
+                in_service(&second, TYPE_ELBV2),
             ],
         };
         let limit = usize::try_from(
@@ -530,7 +551,7 @@ async fn an_unusable_request_is_refused_and_the_bounds_are_served() {
     ];
     attach(&router, "the sources the refusals must not touch", name, &held).await;
     let expected: Vec<ReportedTrafficSource> = vec![
-        added(&target_group, TYPE_ELBV2),
+        in_service(&target_group, TYPE_ELBV2),
         added(CLASSIC_LOAD_BALANCER, TYPE_ELB),
         added(&lattice, TYPE_VPC_LATTICE),
     ];
@@ -670,13 +691,13 @@ async fn one_association_reads_one_state_through_both_readers() {
     attach(&router, case, name, &[(arn.clone(), TYPE_ELBV2)]).await;
     settled_instance_count(&router, case, name, 1).await;
 
-    let sources = settled_traffic_sources(&router, case, name, STATE_ADDED).await;
+    let sources = settled_traffic_sources(&router, case, name, STATE_IN_SERVICE).await;
     assert_eq!(
         sources,
         vec![ReportedTrafficSource {
             identifier: arn.clone(),
             source_type: TYPE_ELBV2.to_string(),
-            state: STATE_ADDED.to_string(),
+            state: STATE_IN_SERVICE.to_string(),
         }],
         "case {case:?}: expected the traffic-source reader to report the attachment once in the \
          state its registration put it in, got {sources:?}"
@@ -686,7 +707,7 @@ async fn one_association_reads_one_state_through_both_readers() {
         reported,
         vec![ReportedAttachment {
             arn: arn.clone(),
-            state: STATE_ADDED.to_string(),
+            state: STATE_IN_SERVICE.to_string(),
         }],
         "case {case:?}: expected the load-balancer reader to report the same state for the same \
          attachment, got {reported:?}"

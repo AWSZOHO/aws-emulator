@@ -65,9 +65,19 @@ pub fn detach_description(instance_id: &str) -> String {
 /// instances, which is what tells an instance a client took out of the group apart from one
 /// the group scaled in for itself.
 ///
-/// Reads as the subject of [`AutoScalingState::capacity_change_cause`] when the detach also
-/// moved the group's desired capacity, and as a sentence of its own when it did not.
+/// Reads as the subject of [`AutoScalingState::capacity_change_cause`] for the CONVERGENCE the
+/// detach leaves the group to make — a step of the group rather than of any one instance, so
+/// it names none. The activity of each instance the call RELEASED names that instance
+/// instead, in the one wording this service words such an activity with
+/// ([`super::user_requested_instance_move_cause`], beside the termination a caller named).
 const DETACH_REASON: &str = "a user request explicitly detached instances from the group";
+
+/// The move a detach a CALLER asked for states: the instance the request named was released
+/// from the group at that caller's request.
+///
+/// Reads as the `moved` clause of [`super::user_requested_instance_move_cause`], beside the
+/// termination and the standby moves that word the same class.
+const WAS_DETACHED: &str = "was detached";
 
 /// Whether `instance` is in a state a detach may release it from: `InService`, or parked out
 /// of service in `Standby`.
@@ -223,6 +233,10 @@ impl AutoScalingState {
         } else {
             desired_capacity
         };
+        // The clause the CONVERGENCE this request leaves the group to make records as what
+        // asked for the capacity it launches ([`DETACH_REASON`]), naming the capacities the
+        // request moved the group between when it moved them. The activity of each instance
+        // this call released names that instance instead, below.
         let cause = if new_desired_capacity == desired_capacity {
             Self::reason_cause(now, DETACH_REASON)
         } else {
@@ -259,16 +273,30 @@ impl AutoScalingState {
 
         // One activity per instance detached, completing when its transient state does, so
         // the activity a client reads reports the detach it is watching.
+        //
+        // Its CAUSE is the one this class of activity is worded with: the instance the request
+        // named, released from the group at that request
+        // ([`super::user_requested_instance_move_cause`]), with the capacities the group moved
+        // between when the request decremented its capacity. One cause per instance, because
+        // the sentence names the instance its own activity is about — which is what a client
+        // reading the audit trail takes the instance id out of.
         let activity_ids: Vec<String> = detaching
             .iter()
             .map(|instance_id| {
+                let instance_cause = super::user_requested_instance_move_cause(
+                    now,
+                    instance_id,
+                    WAS_DETACHED,
+                    desired_capacity,
+                    new_desired_capacity,
+                );
                 self.record_activity(
                     engine,
                     &super::ActivityRecord {
                         group_name,
                         group_arn: &arn,
                         description: detach_description(instance_id),
-                        cause: cause.clone(),
+                        cause: instance_cause,
                         start_time: now,
                         completes_at: Some(due),
                         milestone: super::ActivityMilestone::InProgress,

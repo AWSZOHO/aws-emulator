@@ -90,6 +90,12 @@ impl AutoScalingState {
         };
         let refresh = self.instance_refreshes.get_mut(index)?;
         refresh.status = REFRESH_CANCELLING.to_string();
+        // Why the refresh is in the status it now reports: a caller asked for the
+        // cancellation, which is the only thing that cancels one
+        // ([`CANCELLED_BY_USER_STATUS_REASON`]). It is written as the cancellation is asked
+        // for, so the explanation is there for a reader of the refresh while it is
+        // `Cancelling` and once the clock has left it `Cancelled`.
+        refresh.status_reason = Some(CANCELLED_BY_USER_STATUS_REASON.to_string());
         refresh.next_step_due = Some(in_flight_settled + INSTANCE_REFRESH_CANCELLATION);
         Some(refresh.instance_refresh_id.clone())
     }

@@ -52,6 +52,11 @@ const LAUNCH_TEMPLATE: &str = "lt-classic-elb";
 const SERVED_ROOT: &str = "/srv/site";
 const SERVED_PORT: i32 = 80;
 
+/// A port no instance of this suite serves, so a health check that connects to it is one no
+/// registration can ever pass — which is what leaves an attachment of a group on Elastic Load
+/// Balancing health checks reported `Added`.
+const UNSERVED_PORT: i32 = 8081;
+
 /// The program every instance of this suite's groups runs when its guest comes up.
 ///
 /// A Classic Load Balancer health check connects to the port its `HealthCheck$Target` names
@@ -195,6 +200,17 @@ async fn elb_query(
 /// the port its instances serve ([`SERVED_PORT`]) and its health check has to name that
 /// target.
 async fn create_load_balancer(router: &MultiServiceRouter, name: &str) {
+    create_load_balancer_checking(router, name, SERVED_PORT).await;
+}
+
+/// The same, with the port the health check CONNECTS to named: [`SERVED_PORT`] for a check the
+/// instances of a group answer, and any other port for a check nothing answers — which is how a
+/// row pins an attachment whose Elastic Load Balancing health check never passes.
+async fn create_load_balancer_checking(
+    router: &MultiServiceRouter,
+    name: &str,
+    health_check_port: i32,
+) {
     let (status, body) = elb_query(
         router,
         "CreateLoadBalancer",
@@ -217,7 +233,7 @@ async fn create_load_balancer(router: &MultiServiceRouter, name: &str) {
         "ConfigureHealthCheck",
         &[
             p("LoadBalancerName", name),
-            p("HealthCheck.Target", format!("HTTP:{SERVED_PORT}/")),
+            p("HealthCheck.Target", format!("HTTP:{health_check_port}/")),
             p("HealthCheck.Interval", "5"),
             p("HealthCheck.Timeout", "2"),
             p("HealthCheck.HealthyThreshold", HEALTHY_THRESHOLD.to_string()),
@@ -566,13 +582,16 @@ async fn classic_load_balancer_attachments_are_additive_and_held_once() {
             "case {:?}: expected the attachments {:?}, got {reported:?}",
             case.case, case.held
         );
-        // A group holding no instance has every instance of it registered with none: "Added -
-        // all Auto Scaling instances are registered with the load balancer".
+        // A group holding no instance has every instance of it registered with none, and no
+        // Elastic Load Balancing health check is outstanding for the attachment to wait on, so
+        // it is reported in service at once: "note that the load balancer enters this state
+        // immediately if you attach it in the CreateAutoScalingGroup API call"
+        // (`smithy_query(query="doc",shape="LoadBalancerState",member="State")`).
         for (name, state) in &reported {
             assert_eq!(
-                state, ADDED,
-                "case {:?}: expected {name:?} to be reported {ADDED:?} for a group holding no \
-                 instance, got {state:?}",
+                state, IN_SERVICE,
+                "case {:?}: expected {name:?} to be reported {IN_SERVICE:?} for a group holding \
+                 no instance, got {state:?}",
                 case.case
             );
         }
@@ -862,7 +881,10 @@ async fn the_group_instances_are_registered_with_every_attached_load_balancer() 
     with_caller.push(caller_instance.clone());
     settled_registrations(&router, "both attached", "clb-a", &with_caller).await;
     settled_registrations(&router, "both attached", "clb-b", &instances).await;
-    settled_attachment_state(&router, "both attached", group, "clb-a", ADDED).await;
+    // Every instance of the group is registered and the group takes its instances' health from
+    // Amazon EC2, so the attachment has no Elastic Load Balancing health check to wait on and
+    // is reported in service.
+    settled_attachment_state(&router, "both attached", group, "clb-a", IN_SERVICE).await;
 
     // A scale-in takes the instances it terminates out of the load balancers they were
     // registered with, and leaves the caller's registration where it is.
@@ -908,25 +930,59 @@ async fn the_group_instances_are_registered_with_every_attached_load_balancer() 
 }
 
 /// The state an attachment is reported in follows the registrations it owes and the health
-/// checks the load balancer runs: `InService` only where Elastic Load Balancing health checks
-/// are enabled for the group and one of its registrations has passed one.
+/// checks the load balancer runs: `Added` only while an Elastic Load Balancing health check of
+/// the group's own instances is still outstanding, and `InService` once one has passed — or
+/// once there is none to wait on, which is a group that does not take its instances' health
+/// from that service.
 #[tokio::test]
 async fn the_attachment_state_follows_the_health_check_type() {
-    // One row per `HealthCheckType` the group may carry, and the state its attachment must
-    // then settle in: the member admits `EC2`, `ELB` and `ELB,EC2`
-    // (`smithy_query(query="doc",shape="CreateAutoScalingGroupType",member="HealthCheckType")`).
-    let cases: Vec<(&str, &str, &str, &str)> = vec![
-        ("elb health checks", "ELB", "clb-elb", IN_SERVICE),
-        ("both health check types", "ELB,EC2", "clb-both", IN_SERVICE),
-        ("ec2 health checks only", "EC2", "clb-ec2", ADDED),
+    // One row per `HealthCheckType` the group may carry — the member admits `EC2`, `ELB` and
+    // `ELB,EC2`
+    // (`smithy_query(query="doc",shape="CreateAutoScalingGroupType",member="HealthCheckType")`)
+    // — plus the one case that leaves an attachment `Added`: a group whose health checks ARE
+    // that service's and whose registration cannot pass one, because the load balancer checks
+    // a port nothing answers on. Its grace period keeps the group from replacing the instance
+    // the check fails, so what the row asserts is the state of the attachment rather than a
+    // race with the replacement.
+    //
+    // (case, HealthCheckType, the load balancer, the port its check connects to, the
+    // group's HealthCheckGracePeriod, the state the attachment must settle in)
+    let cases: Vec<(&str, &str, &str, i32, &str, &str)> = vec![
+        ("elb health checks", "ELB", "clb-elb", SERVED_PORT, "0", IN_SERVICE),
+        (
+            "both health check types",
+            "ELB,EC2",
+            "clb-both",
+            SERVED_PORT,
+            "0",
+            IN_SERVICE,
+        ),
+        (
+            "ec2 health checks only",
+            "EC2",
+            "clb-ec2",
+            SERVED_PORT,
+            "0",
+            IN_SERVICE,
+        ),
+        (
+            "elb health checks nothing answers",
+            "ELB",
+            "clb-unanswered",
+            UNSERVED_PORT,
+            "3600",
+            ADDED,
+        ),
     ];
 
     let (router, _engine) = emulator();
-    for (_, _, name, _) in &cases {
-        create_load_balancer(&router, name).await;
+    for (_, _, name, health_check_port, _, _) in &cases {
+        create_load_balancer_checking(&router, name, *health_check_port).await;
     }
 
-    for (index, (case, health_check_type, name, expected)) in cases.iter().enumerate() {
+    for (index, (case, health_check_type, name, _, grace_period, expected)) in
+        cases.iter().enumerate()
+    {
         let group = format!("asg-state-{index}");
         create_group(
             &router,
@@ -934,7 +990,7 @@ async fn the_attachment_state_follows_the_health_check_type() {
             &[
                 p("DesiredCapacity", "1"),
                 p("HealthCheckType", *health_check_type),
-                p("HealthCheckGracePeriod", "0"),
+                p("HealthCheckGracePeriod", *grace_period),
             ],
         )
         .await;
@@ -947,11 +1003,9 @@ async fn the_attachment_state_follows_the_health_check_type() {
         );
         settled_registrations(&router, case, name, &instances).await;
 
-        if *expected == ADDED {
+        if *expected == IN_SERVICE && *health_check_type != "EC2" {
             // The condition this row turns on is Elastic Load Balancing's own verdict, so the
-            // wait is for THAT — never for a span of time: once the registration has passed
-            // its health checks, a group whose health checks are not Elastic Load Balancing's
-            // still reports the attachment as `Added`.
+            // wait is for THAT — never for a span of time.
             let deadline = Instant::now() + poll_budget();
             loop {
                 let health = reported_health(&router, name, &instances[0]).await;

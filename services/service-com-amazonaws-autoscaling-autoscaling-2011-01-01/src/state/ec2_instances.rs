@@ -1011,6 +1011,30 @@ pub fn subnet_of<Eng: Send + Sync + 'static>(engine: &Eng, instance_id: &str) ->
     store.instances.get(instance_id)?.subnet_id.clone()
 }
 
+/// The MARKET the account's Amazon EC2 store bought `instance_id` on: `spot` for an instance
+/// a Spot Instance request launched, and `on-demand` for one bought outright.
+///
+/// "The market type for the instances (On-Demand or Spot)"
+/// (`smithy_query(query="doc",shape="InstanceCollection",member="MarketType")`): which market
+/// an instance runs on is Amazon EC2's own fact — the purchase [`launch`] above made, which an
+/// instance bought as a Spot unit of a group's capacity records as the Spot Instance request
+/// it fulfils ([`fulfil_spot_request`]) — so a consumer that has to report it reads it from
+/// there, in the words that service reports it in ([`ec2::instance_lifecycle_of`], the one
+/// reading of an instance's purchase option).
+///
+/// `None` for an instance EC2 holds no record of and when this engine carries no Amazon EC2
+/// store at all: there is then no purchase to report, and none is invented. EC2's store lock
+/// is taken for the one lookup and released before this returns.
+pub fn market_type_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    instance_id: &str,
+) -> Option<&'static str> {
+    let state = ec2::service_state(engine)?;
+    let store = state.lock();
+    let record = store.instances.get(instance_id)?;
+    Some(ec2::instance_lifecycle_of(record).unwrap_or(ec2::INSTANCE_LIFECYCLE_ON_DEMAND))
+}
+
 /// The VPC each of `instance_ids` runs IN, keyed by instance id, as the account's own
 /// Amazon EC2 store holds it: the VPC of the subnet the instance was placed in.
 ///

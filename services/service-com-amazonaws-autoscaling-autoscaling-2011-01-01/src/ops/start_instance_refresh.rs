@@ -370,6 +370,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
+        // The desired configuration this refresh is RECORDED with, completed with the half of
+        // each launch-template specification the request did not state: "conditional: you must
+        // specify either a `LaunchTemplateId` or a `LaunchTemplateName`"
+        // (`LaunchTemplateSpecification`), so a specification reaching this service states one
+        // of them and Amazon EC2 Auto Scaling resolves the other against the account's own
+        // launch-template store — which is why every read of a stored specification reports
+        // both ([`crate::state::ec2_instances::complete_launch_template_specifications`], the
+        // same resolution the create and the update of a group make, and the one a refresh's
+        // desired configuration takes when it reaches the group it succeeded on). Resolved
+        // BEFORE this service's store is locked, so only one store is ever held at a time.
+        let desired_configuration = {
+            let mut desired = input.desired_configuration.clone();
+            if let Some(desired) = desired.as_mut() {
+                crate::state::ec2_instances::complete_launch_template_specifications(
+                    &*self.engine,
+                    desired.launch_template.as_mut(),
+                    desired.mixed_instances_policy.as_mut(),
+                );
+            }
+            desired
+        };
         // Whether the refresh skips the instances already running the configuration it
         // would give them.
         let skip_matching = input
@@ -411,7 +432,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The launch source the refresh moves the group's instances ONTO: the desired
             // configuration's where the request states one, else the group's own.
-            let (target_template, target_policy) = match input.desired_configuration.as_ref() {
+            let (target_template, target_policy) = match desired_configuration.as_ref() {
                 Some(desired) => (
                     crate::state::launch_template_of(
                         desired.launch_template.as_ref(),
@@ -525,7 +546,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 end_time: None,
                 strategy,
                 preferences: Some(preferences),
-                desired_configuration: input.desired_configuration.clone(),
+                desired_configuration: desired_configuration.clone(),
                 instances_at_start,
                 pending_instance_ids,
                 // Nothing has been replaced yet, so a rollback asked for now has

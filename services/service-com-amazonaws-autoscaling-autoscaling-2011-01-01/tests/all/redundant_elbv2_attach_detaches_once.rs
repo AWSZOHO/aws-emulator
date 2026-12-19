@@ -46,13 +46,13 @@ const TARGET_TYPE_INSTANCE: &str = "instance";
 /// Load Balancer, or Network Load Balancer target group".
 const TYPE_ELBV2: &str = "elbv2";
 
-/// The state an attachment owing no registration is reported in: "all Auto Scaling instances
-/// are registered with the load balancer or target group"
-/// (`smithy_query(query="doc",shape="TrafficSourceState",member="State")`), which a group
-/// holding no instance satisfies with none. What matters to this suite is that a HELD
-/// attachment is reported in a live state, never in the `Removing`/`Removed` pair a removal
-/// resolves through.
-const STATE_ADDED: &str = "Added";
+/// The state an attachment owing no registration is reported in once the service that owns it
+/// holds it: every instance of the group is registered with it (there are none) and no Elastic
+/// Load Balancing health check is outstanding for it to wait on
+/// (`smithy_query(query="doc",shape="TrafficSourceState",member="State")`). What matters to
+/// this suite is that a HELD attachment is reported in a live state, never in the
+/// `Removing`/`Removed` pair a removal resolves through.
+const STATE_IN_SERVICE: &str = "InService";
 
 /// The port every target group of this suite listens on.
 const TARGET_GROUP_PORT: i32 = 80;
@@ -136,7 +136,7 @@ impl Views {
     /// The one answer every view owes when the group holds nothing: an empty list from each,
     /// with no entry left in any state.
     fn holding_nothing() -> Self {
-        Self::holding(&[], STATE_ADDED)
+        Self::holding(&[], STATE_IN_SERVICE)
     }
 }
 
@@ -478,7 +478,7 @@ async fn one_detach_clears_a_redundantly_attached_target_group_from_every_view()
             &router,
             &label,
             &group,
-            &Views::holding(&arns, STATE_ADDED),
+            &Views::holding(&arns, STATE_IN_SERVICE),
             "after the attaches",
         )
         .await;

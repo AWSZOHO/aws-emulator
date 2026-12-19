@@ -6,11 +6,14 @@
 //! The rule under test: a read of a group's load-balancer attachments answers exactly the
 //! target groups the group holds an attachment to, in the order it holds them, each in the
 //! state its REGISTRATIONS put it in — `Adding` while an instance of the group is not
-//! registered with that target group yet, `Added` once every one of them is ("all Auto
-//! Scaling instances are registered with the target group", which a group holding no
-//! instance satisfies with none), and `InService` once Elastic Load Balancing health checks
-//! are enabled for the group and one of those registrations has passed one ("at least one
-//! Auto Scaling instance passed an `ELB` health check",
+//! registered with that target group yet, `Added` once every one of them is while the
+//! attachment is still waiting on the Elastic Load Balancing health check that puts it in
+//! service, and `InService` once one of those registrations has passed such a check ("at
+//! least one Auto Scaling instance passed an `ELB` health check") or the attachment has no
+//! such check to wait on at all — the group does not take its instances' health from that
+//! service, or it holds no instance for one to check, which is where a group stands at the
+//! instant it is created with the attachment ("note that the target group enters this state
+//! immediately if you attach it in the `CreateAutoScalingGroup` API call",
 //! `smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`). The
 //! state is therefore derived from the two services' own records on every read, never stored
 //! beside the attachment, and the read moves nothing: a second read of the same instant
@@ -488,7 +491,7 @@ fn state_rows() -> Vec<StateRow> {
             forwarded: false,
             health_check_type: HEALTH_CHECK_EC2,
             deleted: false,
-            expected: STATE_ADDED,
+            expected: STATE_IN_SERVICE,
         },
         StateRow {
             case: "one instance registered with one target group",
@@ -497,7 +500,7 @@ fn state_rows() -> Vec<StateRow> {
             forwarded: false,
             health_check_type: HEALTH_CHECK_EC2,
             deleted: false,
-            expected: STATE_ADDED,
+            expected: STATE_IN_SERVICE,
         },
         StateRow {
             case: "three instances registered with two target groups",
@@ -506,7 +509,7 @@ fn state_rows() -> Vec<StateRow> {
             forwarded: false,
             health_check_type: HEALTH_CHECK_EC2,
             deleted: false,
-            expected: STATE_ADDED,
+            expected: STATE_IN_SERVICE,
         },
         StateRow {
             case: "a load balancer forwarding, with the group on EC2 health checks",
@@ -514,6 +517,15 @@ fn state_rows() -> Vec<StateRow> {
             target_groups: 1,
             forwarded: true,
             health_check_type: HEALTH_CHECK_EC2,
+            deleted: false,
+            expected: STATE_IN_SERVICE,
+        },
+        StateRow {
+            case: "a group on ELB health checks whose target group nothing forwards to",
+            desired: 1,
+            target_groups: 1,
+            forwarded: false,
+            health_check_type: HEALTH_CHECK_ELB,
             deleted: false,
             expected: STATE_ADDED,
         },
@@ -578,8 +590,7 @@ async fn every_attachment_is_reported_in_the_state_its_registrations_put_it_in()
             forward_to(&router, &format!("lb-s{row}"), &subnets, &arns[0]).await;
             // The health check that decides `InService` is Elastic Load Balancing v2's own,
             // so the row waits on THAT service reporting a healthy registration rather than
-            // on any span of its own — and the row that expects `Added` waits on the same
-            // condition, so it asserts the state of a group whose target IS healthy.
+            // on any span of its own.
             wait_for_a_healthy_target(&router, case.case, &arns[0]).await;
         }
         if case.deleted {
@@ -694,7 +705,7 @@ async fn the_attachments_are_paged_by_max_records() {
             .iter()
             .map(|arn| ReportedAttachment {
                 arn: arn.clone(),
-                state: STATE_ADDED.to_string(),
+                state: STATE_IN_SERVICE.to_string(),
             })
             .collect();
         assert_eq!(
@@ -825,7 +836,7 @@ async fn an_unusable_request_is_refused() {
         reported,
         vec![ReportedAttachment {
             arn: arn.clone(),
-            state: STATE_ADDED.to_string(),
+            state: STATE_IN_SERVICE.to_string(),
         }],
         "the refused requests must leave the attachment of {name:?} in place, got {reported:?}"
     );
@@ -866,15 +877,16 @@ async fn an_attachment_is_reported_once_and_leaves_with_the_detach() {
         );
     }
 
-    let reported = settled_attachments(&router, "after two re-attaches", name, STATE_ADDED).await;
+    let reported =
+        settled_attachments(&router, "after two re-attaches", name, STATE_IN_SERVICE).await;
     let expected = vec![
         ReportedAttachment {
             arn: created.clone(),
-            state: STATE_ADDED.to_string(),
+            state: STATE_IN_SERVICE.to_string(),
         },
         ReportedAttachment {
             arn: later.clone(),
-            state: STATE_ADDED.to_string(),
+            state: STATE_IN_SERVICE.to_string(),
         },
     ];
     assert_eq!(
@@ -892,7 +904,7 @@ async fn an_attachment_is_reported_once_and_leaves_with_the_detach() {
         reported,
         vec![ReportedAttachment {
             arn: later.clone(),
-            state: STATE_ADDED.to_string(),
+            state: STATE_IN_SERVICE.to_string(),
         }],
         "a detached target group must be gone from the read, got {reported:?}"
     );
